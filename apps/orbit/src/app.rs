@@ -21,6 +21,7 @@ use iced::{
     Task, Theme,
 };
 use orbit_core::agent_resume::{self, LaunchMode};
+use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
 use orbit_core::{
@@ -258,6 +259,8 @@ pub enum Message {
     IsolatedAgentReady(AgentKind, Result<IsolatedStart, String>),
     LaunchAgent(AgentKind),
     AgentStatusTick,
+    AgentUsageTick,
+    AgentUsageLoaded(Vec<(SessionId, ClaudeUsageReader, Option<SessionUsage>)>),
     FocusAgentNotification(SessionId),
     DismissAgentNotification(SessionId),
 
@@ -517,6 +520,10 @@ pub struct OrbitApp {
     session_status: HashMap<SessionId, String>,
     /// Input queued for freshly started agents until their TUI is ready to read it.
     pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
+    /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
+    agent_usage: HashMap<SessionId, SessionUsage>,
+    usage_readers: HashMap<SessionId, ClaudeUsageReader>,
+    usage_polling: bool,
     session_titles: HashMap<SessionId, String>,
     session_shells: HashMap<SessionId, String>,
     session_display_modes: HashMap<SessionId, DisplayMode>,
@@ -907,6 +914,9 @@ impl OrbitApp {
             terminals: HashMap::new(),
             session_status: HashMap::new(),
             pending_agent_input: HashMap::new(),
+            agent_usage: HashMap::new(),
+            usage_readers: HashMap::new(),
+            usage_polling: false,
             session_titles: HashMap::new(),
             session_shells: HashMap::new(),
             session_display_modes,
@@ -1084,6 +1094,9 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(StdDuration::from_secs(3)).map(|_| Message::SystemThemeTick),
             );
+        }
+        if self.has_claude_agent_session() {
+            subs.push(iced::time::every(AGENT_USAGE_INTERVAL).map(|_| Message::AgentUsageTick));
         }
         if self.needs_agent_tick() {
             subs.push(
@@ -1870,6 +1883,19 @@ impl OrbitApp {
             },
             Message::LaunchAgent(kind) => {
                 return self.launch_from_picker(kind);
+            }
+            Message::AgentUsageTick => return self.poll_agent_usage(),
+            Message::AgentUsageLoaded(results) => {
+                self.usage_polling = false;
+                for (sid, reader, usage) in results {
+                    if self.session_ref(sid).is_none() {
+                        continue;
+                    }
+                    self.usage_readers.insert(sid, reader);
+                    if let Some(usage) = usage {
+                        self.agent_usage.insert(sid, usage);
+                    }
+                }
             }
             Message::AgentStatusTick => {
                 self.tick_agent_statuses();
@@ -4707,6 +4733,9 @@ impl OrbitApp {
                 );
             }
         }
+        if let Some(item) = self.view_agent_usage_item(STATUS_TEXT) {
+            right_group = right_group.push(item);
+        }
         if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
             right_group = right_group.push(remote_item.map(Message::Remote));
         }
@@ -4745,6 +4774,123 @@ impl OrbitApp {
                 tokio::time::sleep(std::time::Duration::from_secs(4)).await;
             },
             move |()| Message::UpdateNoticeClear(generation),
+        )
+    }
+
+    /// Tokens da sessao de agente ativa, com o detalhe numa dica ao passar o mouse.
+    fn view_agent_usage_item(&self, size: f32) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let usage = self.agent_usage.get(&self.active_session_id()?)?;
+        if usage.totals.total() == 0 {
+            return None;
+        }
+        let label = text(format!(
+            "{} tokens",
+            agent_usage::compact_count(usage.totals.total())
+        ))
+        .size(size)
+        .font(tokens.font_regular())
+        .color(tokens.text_muted)
+        .wrapping(Wrapping::None);
+        let line = |name: &str, value: u64| {
+            row![
+                text(name.to_string())
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_secondary)
+                    .width(Length::Fixed(92.0)),
+                text(agent_usage::grouped_count(value))
+                    .size(11)
+                    .font(self.appearance.font_for_style(false, false))
+                    .color(tokens.text_primary),
+            ]
+            .spacing(8)
+        };
+        let mut detail = column![
+            line("Entrada", usage.totals.input),
+            line("Saída", usage.totals.output),
+            line("Cache lido", usage.totals.cache_read),
+            line("Cache gravado", usage.totals.cache_creation),
+        ]
+        .spacing(3);
+        let mut footer = format!(
+            "{} {}",
+            usage.responses,
+            if usage.responses == 1 {
+                "resposta"
+            } else {
+                "respostas"
+            }
+        );
+        if let Some(model) = &usage.model {
+            footer.push_str(" · ");
+            footer.push_str(model);
+        }
+        detail = detail.push(
+            text(footer)
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted),
+        );
+        Some(
+            tooltip(
+                container(label).padding([2, 4]),
+                container(detail).padding([6, 10]).style(theme::tooltip_box),
+                tooltip::Position::Top,
+            )
+            .gap(6)
+            .into(),
+        )
+    }
+
+    fn has_claude_agent_session(&self) -> bool {
+        self.workspaces
+            .iter()
+            .flat_map(|w| w.sessions.iter())
+            .any(|s| s.agent_kind == Some(AgentKind::Claude))
+    }
+
+    /// Le, numa thread, as linhas novas dos transcripts do Claude Code das abas abertas.
+    fn poll_agent_usage(&mut self) -> Task<Message> {
+        if self.usage_polling {
+            return Task::none();
+        }
+        let Some(config_dir) = agent_resume::claude_config_dir() else {
+            return Task::none();
+        };
+        let sessions: Vec<SessionId> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| w.sessions.iter())
+            .filter(|s| s.agent_kind == Some(AgentKind::Claude))
+            .map(|s| s.id)
+            .collect();
+        self.usage_readers.retain(|sid, _| sessions.contains(sid));
+        self.agent_usage.retain(|sid, _| sessions.contains(sid));
+        if sessions.is_empty() {
+            return Task::none();
+        }
+        let jobs: Vec<(SessionId, ClaudeUsageReader)> = sessions
+            .into_iter()
+            .map(|sid| (sid, self.usage_readers.remove(&sid).unwrap_or_default()))
+            .collect();
+        self.usage_polling = true;
+        Task::perform(
+            async move {
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let results: Vec<_> = jobs
+                        .into_iter()
+                        .map(|(sid, mut reader)| {
+                            let usage = reader.poll(&config_dir, sid);
+                            (sid, reader, usage)
+                        })
+                        .collect();
+                    let _ = tx.send(results);
+                });
+                rx.await.unwrap_or_default()
+            },
+            Message::AgentUsageLoaded,
         )
     }
 
@@ -14930,6 +15076,8 @@ fn resolve_inherited_cwd(
 }
 
 const ACTIVITY_BAR_WIDTH: f32 = theme::dim::RAIL_WIDTH;
+/// Intervalo da leitura do consumo de tokens das sessoes de agente.
+const AGENT_USAGE_INTERVAL: StdDuration = StdDuration::from_secs(5);
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
 const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
 const SIDEBAR_MIN_WIDTH: f32 = 196.0;
