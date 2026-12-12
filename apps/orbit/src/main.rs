@@ -8,6 +8,7 @@ mod browser;
 mod composer;
 mod density;
 mod diagnostics;
+mod docker_panel;
 mod editor;
 mod explorer;
 mod git_panel;

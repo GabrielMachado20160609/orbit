@@ -48,6 +48,7 @@ use crate::block_ai::{self, BlockAi};
 use crate::browser::{BrowserState, NativeBrowser};
 use crate::composer::{self, ComposerState};
 use crate::density::DensityMetrics;
+use crate::docker_panel::{self, DockerPanel};
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
     scan_workspace_files, syntax_theme_for_tokens, EditorDocument, FileFinder, LineNumberGutter,
@@ -402,6 +403,7 @@ pub enum Message {
     History(history_search::Msg),
     Global(global_search::Msg),
     BlockAi(block_ai::Msg),
+    Docker(docker_panel::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -487,6 +489,7 @@ pub struct OrbitApp {
     history: history_search::HistorySearch,
     global: global_search::GlobalSearch,
     block_ai: BlockAi,
+    docker: DockerPanel,
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
@@ -883,6 +886,7 @@ impl OrbitApp {
             history: history_search::HistorySearch::default(),
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
+            docker: DockerPanel::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
             browser: BrowserState::new(),
@@ -1048,6 +1052,8 @@ impl OrbitApp {
             event::listen_with(listen_history_events)
         } else if self.global.is_open() {
             event::listen_with(listen_global_events)
+        } else if self.docker.is_open() {
+            event::listen_with(listen_docker_events)
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -1099,6 +1105,12 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(git_panel::REFRESH_INTERVAL)
                     .map(|_| Message::Git(git_panel::Msg::Tick)),
+            );
+        }
+        if self.docker.is_open() {
+            subs.push(
+                iced::time::every(docker_panel::REFRESH_INTERVAL)
+                    .map(|_| Message::Docker(docker_panel::Msg::Tick)),
             );
         }
         if !self.lsp_files.is_empty() {
@@ -2751,6 +2763,17 @@ impl OrbitApp {
                 }
                 return task;
             }
+            Message::Docker(docker_panel::Msg::OpenShell(id)) => {
+                self.open_docker_shell(&id);
+                return Task::none();
+            }
+            Message::Docker(msg) => {
+                let task = self.docker.update(msg).map(Message::Docker);
+                if !self.docker.is_open() {
+                    self.sync_terminal_focus();
+                }
+                return task;
+            }
             Message::ProcessesClose => {
                 self.processes.close();
                 self.sync_terminal_focus();
@@ -3476,6 +3499,36 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.docker.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Docker(docker_panel::Msg::Close));
+            let panel = self
+                .docker
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::Docker);
+            let overlay =
+                container(mouse_area(panel).on_press(Message::Docker(docker_panel::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 56.0,
+                        right: 24.0,
+                        bottom: 40.0,
+                        left: 24.0,
+                    });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -9228,6 +9281,16 @@ impl OrbitApp {
             Command::GlobalSearch => {
                 task = self.open_global_search();
             }
+            Command::ToggleDocker => {
+                if self.docker.is_open() {
+                    self.docker.close();
+                } else {
+                    task = Task::batch([
+                        self.docker.open().map(Message::Docker),
+                        text_input::focus(text_input::Id::new(docker_panel::FILTER_INPUT_ID)),
+                    ]);
+                }
+            }
             Command::SaveScrollback => {
                 task = self.save_scrollback();
             }
@@ -9380,6 +9443,7 @@ impl OrbitApp {
             || self.processes.is_open()
             || self.history.is_open()
             || self.global.is_open()
+            || self.docker.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
             || self.block_ai.is_open()
@@ -11018,6 +11082,39 @@ impl OrbitApp {
         let mut line = orbit_core::ssh::command_line(&target.args, quoting);
         line.push('\r');
         // Digitado quando o shell já desenhou o prompt (ver flush_pending_agent_input).
+        self.pending_agent_input
+            .insert(session_id, (line.into_bytes(), Instant::now()));
+        self.sync_terminal_focus();
+        self.persist_state();
+    }
+
+    /// Abre uma aba de shell e digita `docker exec -it <container> sh` quando o prompt aparece.
+    fn open_docker_shell(&mut self, id: &str) {
+        let Some(c) = self.docker.container(id) else {
+            return;
+        };
+        let Some(target) = c.exec_target().map(str::to_string) else {
+            return;
+        };
+        let Some(mut line) = docker_panel::exec_line(&target) else {
+            return;
+        };
+        let title = format!("docker: {}", c.name);
+        self.docker.close();
+        let cwd = self.inherited_cwd(false);
+        let Some((session_id, fallback_title)) =
+            self.create_session_in_active_workspace_with_cwd(SessionKind::Shell, cwd)
+        else {
+            return;
+        };
+        let ws_id = self.active_workspace;
+        self.workspace_tabs
+            .entry(ws_id)
+            .or_default()
+            .open_tab(session_id, fallback_title);
+        self.session_titles.insert(session_id, title);
+        line.push('\r');
+        // Digitado quando o shell ja desenhou o prompt (ver flush_pending_agent_input).
         self.pending_agent_input
             .insert(session_id, (line.into_bytes(), Instant::now()));
         self.sync_terminal_focus();
@@ -14208,6 +14305,26 @@ fn listen_git_events(event: Event, _status: event::Status, window: window::Id) -
     }
 }
 
+fn listen_docker_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Docker(docker_panel::Msg::Close)),
+        _ => None,
+    }
+}
+
 fn listen_project_links_events(
     event: Event,
     _status: event::Status,
@@ -15198,6 +15315,7 @@ fn palette_icon(category: &str) -> Icon {
         "Links" => Icon::Link,
         "Notes" => Icon::FileText,
         "Git" => Icon::GitBranch,
+        "Docker" => Icon::Container,
         "Editor" => Icon::Edit,
         "Blocks" => Icon::Blocks,
         "Workspace" => Icon::Folder,

@@ -55,6 +55,7 @@ pub enum Command {
     ToggleGit,
     HistorySearch,
     GlobalSearch,
+    ToggleDocker,
     SaveScrollback,
     OpenProjectNote,
     OpenDailyNote,
@@ -380,6 +381,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Sessions",
         shortcut: Some("Ctrl+Shift+F"),
         keywords: "busca global procurar arquivos notas blocos grep find in files workspace",
+    },
+    StaticCommand {
+        command: Command::ToggleDocker,
+        title: "Docker",
+        category: "Docker",
+        shortcut: None,
+        keywords: "docker containers container conteiner logs exec terminal compose imagens iniciar parar reiniciar",
     },
     StaticCommand {
         command: Command::SaveScrollback,

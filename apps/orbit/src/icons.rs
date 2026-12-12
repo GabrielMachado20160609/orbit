@@ -52,6 +52,7 @@ pub enum Icon {
     WindowRestore,
     Smartphone,
     Zap,
+    Container,
 }
 
 #[cfg(test)]
@@ -101,6 +102,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::WindowRestore,
     Icon::Smartphone,
     Icon::Zap,
+    Icon::Container,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -935,6 +937,27 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&body, stroke);
                 frame.stroke(&home, stroke);
             }
+            Icon::Container => {
+                // Lucide `box`
+                let outline = Path::new(|b| {
+                    b.move_to(p(8.0, 1.5));
+                    b.line_to(p(13.8, 4.8));
+                    b.line_to(p(13.8, 11.2));
+                    b.line_to(p(8.0, 14.5));
+                    b.line_to(p(2.2, 11.2));
+                    b.line_to(p(2.2, 4.8));
+                    b.close();
+                });
+                let inner = Path::new(|b| {
+                    b.move_to(p(2.4, 4.9));
+                    b.line_to(p(8.0, 8.1));
+                    b.line_to(p(13.6, 4.9));
+                    b.move_to(p(8.0, 8.1));
+                    b.line_to(p(8.0, 14.4));
+                });
+                frame.stroke(&outline, stroke);
+                frame.stroke(&inner, stroke);
+            }
             Icon::Zap => {
                 // Lucide `zap`
                 let bolt = Path::new(|b| {
@@ -1090,7 +1113,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 45);
+        assert_eq!(ALL_ICONS.len(), 46);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
