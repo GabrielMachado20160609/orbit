@@ -41,7 +41,9 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Command palette and search
 
 - Command palette (`Ctrl+K`): actions, files, themes, agents, project links, and project tasks discovered from `package.json`, `Cargo.toml`, `Makefile`, and `justfile`.
-- Scrollback search (`Ctrl+F` in the terminal, `Ctrl+Shift+F` in alt-screen) with highlighted matches, counter, and navigation across collapsed blocks.
+- Scrollback search (`Ctrl+F` in the terminal) with highlighted matches, counter, and navigation across collapsed blocks.
+- Global search (`Ctrl+Shift+F`): files (name and content, respecting `.gitignore`), vault notes, and command blocks of the workspace, grouped; Enter opens the file at the line, the note, or jumps to the block.
+- Searchable command history (`Ctrl+R`).
 
 ### Notes, links, and browser
 
@@ -71,7 +73,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally
 - `Ctrl+K` command palette, `Ctrl+,` settings
 - `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy
-- `Ctrl+F` find (terminal or editor), `Ctrl+Shift+F` find in alt-screen
+- `Ctrl+F` find (terminal or editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
 - `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
 - `Ctrl+B` explorer, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
 - `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes

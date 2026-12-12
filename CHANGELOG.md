@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-12
+
+### Added
+- **Busca global (Duet)**: Ctrl+Shift+F busca em arquivos (nome e conteudo, respeitando .gitignore), notas dos vaults e blocos de comandos, com resultados agrupados.
+- **Historico de comandos pesquisavel**: Ctrl+R.
+
 ## [0.29.0] - 2026-12-12
 
 ### Added
