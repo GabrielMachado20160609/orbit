@@ -2216,7 +2216,7 @@ impl OrbitApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.block_notice = Some(format!("Saida salva em {name}"));
+                self.block_notice = Some(format!("Saída salva em {name}"));
             }
             Message::ScrollbackSaved(Err(err)) => self.block_notice = Some(err),
             Message::EditorToggleFind => {
@@ -2911,7 +2911,7 @@ impl OrbitApp {
             }
             Message::ProcessesKilled(pid, ok) => {
                 if !ok {
-                    self.block_notice = Some(format!("Nao foi possivel encerrar o processo {pid}"));
+                    self.block_notice = Some(format!("Não foi possível encerrar o processo {pid}"));
                 }
             }
             Message::ComposerSuggestionNext => self.composer.suggestion_next(),
@@ -10580,7 +10580,7 @@ impl OrbitApp {
                         RemoteMessage::AgentStatus {
                             session_id: session_id.to_string(),
                             status: RemoteAgentStatus::Running,
-                            detail: Some("Agent session started".to_string()),
+                            detail: Some("Sessão do agente iniciada".to_string()),
                         },
                     ),
                     Err(message) => self.send_remote_message(
@@ -10661,7 +10661,10 @@ impl OrbitApp {
             {
                 workspace.remove_session(session_id);
             }
-            return Err(format!("Could not start agent '{}'.", kind.binary()));
+            return Err(format!(
+                "Não foi possível iniciar o agente '{}'.",
+                kind.binary()
+            ));
         }
         self.workspace_tabs
             .entry(workspace_id)
@@ -10866,7 +10869,7 @@ impl OrbitApp {
             .get(&session_id)
             .and_then(|t| t.block_command(block_id))
         {
-            self.block_notice = Some("Copied command".to_string());
+            self.block_notice = Some("Comando copiado".to_string());
             return iced::clipboard::write(cmd);
         }
         Task::none()
@@ -10887,11 +10890,11 @@ impl OrbitApp {
             return Task::none();
         };
         self.block_notice = Some(if !mask {
-            "Copied as Markdown (unmasked)".to_string()
+            "Copiado como Markdown (sem mascarar)".to_string()
         } else if masked > 0 {
-            format!("Copied as Markdown ({masked} secret(s) masked)")
+            format!("Copiado como Markdown ({masked} segredo(s) mascarado(s))")
         } else {
-            "Copied as Markdown".to_string()
+            "Copiado como Markdown".to_string()
         });
         iced::clipboard::write(md)
     }
@@ -10903,10 +10906,10 @@ impl OrbitApp {
             .and_then(|t| t.extract_block_output(block_id))
         {
             if output.is_empty() {
-                self.block_notice = Some("Block has no output".to_string());
+                self.block_notice = Some("Bloco sem saída".to_string());
                 return Task::none();
             }
-            self.block_notice = Some("Copied output".to_string());
+            self.block_notice = Some("Saída copiada".to_string());
             return iced::clipboard::write(output);
         }
         Task::none()
@@ -11141,7 +11144,7 @@ impl OrbitApp {
                     let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
                 }
             } else {
-                self.block_notice = Some("Rerunning command".to_string());
+                self.block_notice = Some("Reexecutando o comando".to_string());
             }
         }
     }
@@ -12741,7 +12744,7 @@ impl OrbitApp {
         };
         let text = term.emulator().scrollback_text();
         if text.trim().is_empty() {
-            self.block_notice = Some("Terminal sem saida".to_string());
+            self.block_notice = Some("Terminal sem saída".to_string());
             return Task::none();
         }
         self.block_notice = None;
@@ -14528,7 +14531,7 @@ async fn pick_scrollback_save_file(start_dir: Option<PathBuf>, name: String) -> 
         return Some(dir.join(&name));
     }
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("Salvar saida em arquivo")
+        .set_title("Salvar saída em arquivo")
         .set_file_name(&name)
         .add_filter("Texto", &["txt"]);
     if let Some(dir) = start_dir {

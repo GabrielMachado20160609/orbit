@@ -113,10 +113,10 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::NewTab,
-        title: "New Tab",
+        title: "Nova aba",
         category: "Tabs",
         shortcut: Some("Ctrl+T"),
-        keywords: "nova aba open shell terminal create",
+        keywords: "nova aba new tab open shell terminal create",
     },
     StaticCommand {
         command: Command::OpenAgentPicker,
@@ -141,17 +141,17 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::ClosePane,
-        title: "Close Pane / Tab",
+        title: "Fechar painel ou aba",
         category: "Tabs",
         shortcut: Some("Ctrl+W"),
-        keywords: "fechar painel aba close kill exit",
+        keywords: "fechar painel aba close pane tab kill exit",
     },
     StaticCommand {
         command: Command::SplitVertical,
-        title: "Split Vertical (Side by Side)",
+        title: "Dividir lado a lado",
         category: "Splits",
         shortcut: Some("Ctrl+Shift+D"),
-        keywords: "split vertical lado a lado right pane dividir",
+        keywords: "split vertical side by side lado a lado direita right pane dividir",
     },
     StaticCommand {
         command: Command::AgentGrid,
@@ -169,66 +169,66 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::SplitHorizontal,
-        title: "Split Horizontal (Stacked)",
+        title: "Dividir empilhado",
         category: "Splits",
         shortcut: Some("Ctrl+Shift+E"),
-        keywords: "split horizontal empilhado bottom down pane dividir",
+        keywords: "split horizontal stacked empilhado embaixo bottom down pane dividir",
     },
     StaticCommand {
         command: Command::NextTab,
-        title: "Next Tab",
+        title: "Próxima aba",
         category: "Tabs",
         shortcut: Some("Ctrl+Tab"),
-        keywords: "proxima aba switch cycle forward",
+        keywords: "proxima aba next tab switch cycle forward",
     },
     StaticCommand {
         command: Command::PrevTab,
-        title: "Previous Tab",
+        title: "Aba anterior",
         category: "Tabs",
         shortcut: Some("Ctrl+Shift+Tab"),
-        keywords: "aba anterior switch cycle backward",
+        keywords: "aba anterior previous tab switch cycle backward",
     },
     StaticCommand {
         command: Command::FocusNextPane,
-        title: "Focus Next Pane",
+        title: "Focar próximo painel",
         category: "Splits",
         shortcut: None,
-        keywords: "focar proximo painel switch pane focus cycle",
+        keywords: "focar proximo painel focus next pane switch cycle",
     },
     StaticCommand {
         command: Command::ToggleBlocksMode,
-        title: "Alternar modo blocos",
+        title: "Alternar modo de blocos",
         category: "Blocks",
         shortcut: Some("Ctrl+Shift+B"),
         keywords: "toggle blocks mode raw warp modo cru blocos",
     },
     StaticCommand {
         command: Command::SelectPrevBlock,
-        title: "Previous Block",
+        title: "Bloco anterior",
         category: "Blocks",
         shortcut: Some("Ctrl+Up"),
-        keywords: "bloco anterior navegar prev block up",
+        keywords: "bloco anterior navegar previous prev block up",
     },
     StaticCommand {
         command: Command::SelectNextBlock,
-        title: "Next Block",
+        title: "Próximo bloco",
         category: "Blocks",
         shortcut: Some("Ctrl+Down"),
         keywords: "proximo bloco navegar next block down",
     },
     StaticCommand {
         command: Command::CopyBlockCmd,
-        title: "Copy Selected Block Command",
+        title: "Copiar comando do bloco",
         category: "Blocks",
         shortcut: None,
-        keywords: "copiar comando bloco copy cmd",
+        keywords: "copiar comando bloco copy selected block command cmd",
     },
     StaticCommand {
         command: Command::CopyBlockOutput,
-        title: "Copy Selected Block Output",
+        title: "Copiar saída do bloco",
         category: "Blocks",
         shortcut: None,
-        keywords: "copiar saida bloco copy output",
+        keywords: "copiar saida bloco copy selected block output",
     },
     StaticCommand {
         command: Command::CopyBlockMarkdown,
@@ -274,24 +274,24 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::RerunBlock,
-        title: "Rerun Selected Block",
+        title: "Reexecutar bloco",
         category: "Blocks",
         shortcut: None,
-        keywords: "reexecutar rodar novamente bloco rerun",
+        keywords: "reexecutar rodar novamente bloco rerun selected block",
     },
     StaticCommand {
         command: Command::ClearTerminal,
-        title: "Clear Terminal",
+        title: "Limpar terminal",
         category: "Terminal",
         shortcut: None,
-        keywords: "limpar terminal reset scrollback cls",
+        keywords: "limpar terminal clear reset scrollback cls",
     },
     StaticCommand {
         command: Command::SendInterrupt,
-        title: "Send Interrupt (SIGINT)",
+        title: "Interromper (SIGINT)",
         category: "Terminal",
         shortcut: Some("Ctrl+C"),
-        keywords: "interromper cancelar stop sigint",
+        keywords: "interromper cancelar send interrupt stop sigint",
     },
     StaticCommand {
         command: Command::ToggleBroadcastInput,
@@ -303,10 +303,10 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::NewWorkspace,
-        title: "New Workspace",
+        title: "Novo workspace",
         category: "Workspace",
         shortcut: None,
-        keywords: "novo workspace projeto folder",
+        keywords: "novo workspace new projeto folder pasta",
     },
     StaticCommand {
         command: Command::OpenSettings,
@@ -415,7 +415,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::SaveScrollback,
-        title: "Salvar saida em arquivo...",
+        title: "Salvar saída em arquivo...",
         category: "Sessions",
         shortcut: None,
         keywords: "salvar saida arquivo scrollback historico terminal txt exportar log save output",
@@ -793,11 +793,42 @@ fn is_word_boundary(chars: &[char], idx: usize) -> bool {
         || (prev.is_lowercase() && curr.is_uppercase())
 }
 
+/// True when each query word is the start of some word in `text` (case-insensitive).
+fn words_prefix_match(query: &str, text: &str) -> bool {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let mut any = false;
+    for token in query.split_whitespace() {
+        let token = token.to_lowercase();
+        if !words.iter().any(|w| w.starts_with(&token)) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Score a [`CommandDescriptor`] against a user query, prioritizing matches in the title.
 pub fn score_command(query: &str, desc: &CommandDescriptor) -> Option<i32> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Some(0);
+    }
+
+    // Every query word starting a word of the title or of the keywords (the
+    // English names live there) beats a loose subsequence spread over a title.
+    if words_prefix_match(trimmed, desc.title.as_ref()) {
+        if let Some(score) = fuzzy_score(trimmed, desc.title.as_ref()) {
+            return Some(score + 220);
+        }
+    }
+    if words_prefix_match(trimmed, desc.keywords.as_ref()) {
+        if let Some(score) = fuzzy_score(trimmed, desc.keywords.as_ref()) {
+            return Some(score + 200);
+        }
     }
 
     if let Some(title_score) = fuzzy_score(trimmed, desc.title.as_ref()) {
@@ -1185,6 +1216,54 @@ mod tests {
         assert_eq!(settings_en[0].command, Command::OpenSettings);
 
         assert!(filter_commands(&commands, "zzzz_nonexistent").is_empty());
+    }
+
+    #[test]
+    fn command_titles_are_in_portuguese_and_english_queries_still_work() {
+        let commands = static_commands();
+        let english_starts = [
+            "New ",
+            "Close ",
+            "Split ",
+            "Next ",
+            "Previous ",
+            "Focus ",
+            "Copy ",
+            "Rerun ",
+            "Clear ",
+            "Send ",
+            "Open ",
+            "Save ",
+        ];
+        for desc in &commands {
+            assert!(
+                !english_starts.iter().any(|w| desc.title.starts_with(w)),
+                "title still in English: {}",
+                desc.title
+            );
+        }
+        for (query, expected) in [
+            ("new tab", Command::NewTab),
+            ("close pane", Command::ClosePane),
+            ("side by side", Command::SplitVertical),
+            ("stacked", Command::SplitHorizontal),
+            ("next tab", Command::NextTab),
+            ("previous tab", Command::PrevTab),
+            ("focus next pane", Command::FocusNextPane),
+            ("block output", Command::CopyBlockOutput),
+            ("rerun", Command::RerunBlock),
+            ("clear terminal", Command::ClearTerminal),
+            ("new workspace", Command::NewWorkspace),
+            ("proximo bloco", Command::SelectNextBlock),
+            ("dividir lado", Command::SplitVertical),
+        ] {
+            let found = filter_commands(&commands, query);
+            assert_eq!(
+                found.first().map(|d| d.command.clone()),
+                Some(expected),
+                "query {query:?}"
+            );
+        }
     }
 
     #[test]
