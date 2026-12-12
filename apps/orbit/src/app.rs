@@ -615,22 +615,27 @@ fn focus_zoom_appearance(appearance: TerminalAppearance) -> TerminalAppearance {
 /// fora dos paineis da aba ativa, so a propria origem recebe. Ligada na aba
 /// ativa, recebem todos os paineis da aba com PTY vivo (so terminais: abas de
 /// arquivo/ferramenta nao tem sessoes), com a origem incluida uma unica vez.
+/// Paineis de agente nunca sao alvo: a entrada transmitida nao deve virar
+/// prompt/comando para um agente. E se a origem for um painel de agente, nao
+/// transmite nada: digitar para o agente nao pode vazar para os shells.
 fn broadcast_targets(
     broadcast_tab: Option<TabId>,
     active_tab_id: Option<TabId>,
     origin: SessionId,
     pane_sessions: &[SessionId],
     has_pty: impl Fn(SessionId) -> bool,
+    is_agent: impl Fn(SessionId) -> bool,
 ) -> Vec<SessionId> {
     let broadcasting = broadcast_tab.is_some()
         && broadcast_tab == active_tab_id
-        && pane_sessions.contains(&origin);
+        && pane_sessions.contains(&origin)
+        && !is_agent(origin);
     if !broadcasting {
         return vec![origin];
     }
     let mut targets: Vec<SessionId> = Vec::new();
     for &sid in pane_sessions {
-        if has_pty(sid) && !targets.contains(&sid) {
+        if has_pty(sid) && !is_agent(sid) && !targets.contains(&sid) {
             targets.push(sid);
         }
     }
@@ -4332,10 +4337,13 @@ impl OrbitApp {
         // para nunca digitar em varios paineis sem perceber.
         if let Some(tab) = self.active_tab() {
             if self.broadcast_tab == Some(tab.id) && tab.is_terminal() {
+                // So paineis elegiveis: PTY vivo e nao-agente (ver
+                // broadcast_targets), para a contagem nao prometer alvos
+                // que a transmissao nao alcanca.
                 let panes = tab
                     .session_ids()
                     .iter()
-                    .filter(|sid| self.ptys.contains_key(sid))
+                    .filter(|sid| self.ptys.contains_key(sid) && !self.is_agent_session(**sid))
                     .count();
                 let label = if panes > 1 {
                     format!("Transmitindo · {panes} painéis")
@@ -10579,6 +10587,7 @@ impl OrbitApp {
             origin,
             &pane_sessions,
             |sid| self.ptys.contains_key(&sid),
+            |sid| self.is_agent_session(sid),
         )
     }
 
@@ -14489,17 +14498,24 @@ mod tests {
 
         // Desligado: so a origem.
         assert_eq!(
-            broadcast_targets(None, Some(tab), origin, &panes, |_| true),
+            broadcast_targets(None, Some(tab), origin, &panes, |_| true, |_| false),
             vec![origin]
         );
         // Ligado em outra aba: trocar de aba nao transmite nela.
         assert_eq!(
-            broadcast_targets(Some(other_tab), Some(tab), origin, &panes, |_| true),
+            broadcast_targets(
+                Some(other_tab),
+                Some(tab),
+                origin,
+                &panes,
+                |_| true,
+                |_| false
+            ),
             vec![origin]
         );
         // Origem fora dos paineis da aba ativa (ex.: aba de arquivo): so ela.
         assert_eq!(
-            broadcast_targets(Some(tab), Some(tab), origin, &[], |_| true),
+            broadcast_targets(Some(tab), Some(tab), origin, &[], |_| true, |_| false),
             vec![origin]
         );
     }
@@ -14514,8 +14530,48 @@ mod tests {
         // Origem repetida na lista nao duplica; painel sem PTY fica fora.
         let panes = [origin, second, dead, origin];
 
-        let targets = broadcast_targets(Some(tab), Some(tab), origin, &panes, |sid| sid != dead);
+        let targets = broadcast_targets(
+            Some(tab),
+            Some(tab),
+            origin,
+            &panes,
+            |sid| sid != dead,
+            |_| false,
+        );
         assert_eq!(targets, vec![origin, second]);
+    }
+
+    #[test]
+    fn broadcast_targets_exclude_agent_panes() {
+        use super::broadcast_targets;
+        let tab = uuid::Uuid::new_v4();
+        let origin = uuid::Uuid::new_v4();
+        let shell = uuid::Uuid::new_v4();
+        let agent = uuid::Uuid::new_v4();
+        let panes = [origin, agent, shell];
+
+        // Painel de agente com PTY vivo nao recebe a transmissao.
+        let targets = broadcast_targets(
+            Some(tab),
+            Some(tab),
+            origin,
+            &panes,
+            |_| true,
+            |sid| sid == agent,
+        );
+        assert_eq!(targets, vec![origin, shell]);
+
+        // Origem sendo o painel de agente: nao transmite para os shells,
+        // so o proprio agente recebe o que foi digitado nele.
+        let targets = broadcast_targets(
+            Some(tab),
+            Some(tab),
+            agent,
+            &panes,
+            |_| true,
+            |sid| sid == agent,
+        );
+        assert_eq!(targets, vec![agent]);
     }
 
     use super::breadcrumb_segments;
