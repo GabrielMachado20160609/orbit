@@ -12,6 +12,7 @@ mod diagnostics;
 mod docker_panel;
 mod editor;
 mod explorer;
+mod file_preview;
 mod git_panel;
 mod global_search;
 mod history_search;

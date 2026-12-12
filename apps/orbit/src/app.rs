@@ -453,6 +453,9 @@ pub enum Message {
     UpdateDownloadFailed(String),
     UpdateNoticeClear(u64),
     EditorToggleFind,
+    /// Liga ou desliga a prévia (Markdown, JSON, CSV) do arquivo ativo.
+    EditorTogglePreview,
+    EditorPreview(FileId, crate::file_preview::Msg),
     EditorCloseFind,
     EditorFindQueryChanged(String),
     EditorFindNext,
@@ -639,6 +642,8 @@ pub struct OrbitApp {
     active_workspace: WorkspaceId,
     workspace_tabs: HashMap<WorkspaceId, TabManager>,
     editors: HashMap<FileId, EditorDocument>,
+    /// Prévias ligadas por arquivo (o editor de texto volta quando sai daqui).
+    previews: HashMap<FileId, crate::file_preview::FilePreview>,
     file_finder: FileFinder,
     explorer: FileExplorer,
     explorer_hovered: bool,
@@ -1066,6 +1071,7 @@ impl OrbitApp {
             active_workspace: active_workspace_id,
             workspace_tabs,
             editors,
+            previews: HashMap::new(),
             file_finder: FileFinder::new(),
             explorer,
             explorer_hovered: false,
@@ -2418,6 +2424,14 @@ impl OrbitApp {
             Message::ScrollbackSaved(Err(err)) => self.block_notice = Some(err),
             Message::EditorToggleFind => {
                 return self.open_find_in_active_editor();
+            }
+            Message::EditorTogglePreview => self.toggle_editor_preview(),
+            Message::EditorPreview(file_id, msg) => {
+                if let Some(preview) = self.previews.get_mut(&file_id) {
+                    if let crate::file_preview::Outcome::OpenUrl(url) = preview.update(msg) {
+                        self.open_web_url(&url, self.modifiers.shift());
+                    }
+                }
             }
             Message::LspTick => self.lsp_tick(),
             Message::LspToggleList => {
@@ -6371,6 +6385,30 @@ impl OrbitApp {
             let find_pad = if compact_actions { [4, 7] } else { [4, 9] };
             let save_pad = if compact_actions { [4, 8] } else { [4, 10] };
 
+            if crate::file_preview::PreviewKind::for_path(&doc.path).is_some() {
+                let previewing = self
+                    .active_file_id()
+                    .is_some_and(|id| self.previews.contains_key(&id));
+                let (icon, label) = if previewing {
+                    (Icon::FileCode, "Código")
+                } else {
+                    (Icon::FileText, "Prévia")
+                };
+                bar_row = bar_row.push(
+                    button(
+                        row![
+                            icons::icon(icon, 12.0, tokens.text_secondary),
+                            ui_text(label, tokens).size(11).wrapping(Wrapping::None),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(find_pad)
+                    .style(theme::secondary_button)
+                    .on_press(Message::EditorTogglePreview),
+                );
+            }
+
             bar_row = bar_row
                 .push(
                     button(
@@ -7235,6 +7273,17 @@ impl OrbitApp {
         let Some(doc) = self.editors.get(&file_id) else {
             return self.view_empty_state();
         };
+        if let Some(preview) = self.previews.get(&file_id) {
+            let mono = self.appearance.font_for_style(false, false);
+            return container(
+                preview
+                    .view(self.active_tokens, mono)
+                    .map(move |msg| Message::EditorPreview(file_id, msg)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        }
 
         let tokens = self.active_tokens;
         let font = self.appearance.font_for_style(false, false);
@@ -13065,10 +13114,28 @@ impl OrbitApp {
         self.close_tab(tab_id);
     }
 
+    fn toggle_editor_preview(&mut self) {
+        let Some(file_id) = self.active_file_id() else {
+            return;
+        };
+        if self.previews.remove(&file_id).is_some() {
+            return;
+        }
+        let Some(doc) = self.editors.get(&file_id) else {
+            return;
+        };
+        let Some(kind) = crate::file_preview::PreviewKind::for_path(&doc.path) else {
+            return;
+        };
+        let preview = crate::file_preview::FilePreview::new(kind, &doc.content.text());
+        self.previews.insert(file_id, preview);
+    }
+
     fn drop_closed_files(&mut self, file_ids: &[FileId]) {
         for id in file_ids {
             self.lsp_close_file(*id);
             self.editors.remove(id);
+            self.previews.remove(id);
         }
     }
 
