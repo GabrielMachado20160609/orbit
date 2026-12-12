@@ -53,7 +53,10 @@ use crate::editor::{
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::git_panel::{self, GitPanel};
 use crate::icons::{self, Icon};
-use crate::links::{normalize_web_url, open_url};
+use crate::links::{
+    is_blocked_link_scheme, normalize_web_url, open_url, open_url_after_confirmation,
+    suspicious_link, SuspiciousLink,
+};
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
     state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
@@ -286,6 +289,8 @@ pub enum Message {
     DirtyCloseSaveAndProceed,
     DirtyCloseDiscardAndProceed,
     DirtyCloseCancel,
+    LinkOpenConfirm,
+    LinkOpenCancel,
     EditorScrolled(FileId, scrollable::Viewport),
     EditorFindSubmit,
     TermSearchQueryChanged(String),
@@ -417,6 +422,13 @@ pub enum WindowControl {
     Close,
 }
 
+/// Link suspeito ou nao-http aguardando confirmacao antes de abrir.
+struct PendingLinkOpen {
+    url: String,
+    external: bool,
+    suspicious: SuspiciousLink,
+}
+
 #[derive(Debug, Clone)]
 enum DirtyCloseAction {
     CloseTab {
@@ -468,6 +480,7 @@ pub struct OrbitApp {
     /// e abas, com zoom de fonte no painel focado. Nao persistido.
     focus_mode: FocusModeState,
     pending_dirty_close: Option<DirtyCloseAction>,
+    pending_link_open: Option<PendingLinkOpen>,
     /// Gerenciadores LSP por raiz de workspace (iniciados sob demanda).
     lsp: HashMap<PathBuf, LspManager>,
     /// Arquivos abertos no LSP e a raiz do gerenciador que os atende.
@@ -854,6 +867,7 @@ impl OrbitApp {
             inspector_visible: false,
             focus_mode: FocusModeState::default(),
             pending_dirty_close: None,
+            pending_link_open: None,
             lsp: HashMap::new(),
             lsp_files: HashMap::new(),
             lsp_pending: HashSet::new(),
@@ -994,6 +1008,8 @@ impl OrbitApp {
         let pty_sub = Subscription::run(pty_wakeup_stream);
         let event_sub = if self.pending_dirty_close.is_some() {
             event::listen_with(listen_dirty_close_events)
+        } else if self.pending_link_open.is_some() {
+            event::listen_with(listen_link_confirm_events)
         } else if self.settings_open {
             event::listen_with(listen_settings_events)
         } else if self.processes.is_open() {
@@ -2104,6 +2120,22 @@ impl OrbitApp {
                     return focus_code_editor();
                 }
             }
+            Message::LinkOpenConfirm => {
+                if let Some(pending) = self.pending_link_open.take() {
+                    self.open_web_url_confirmed(&pending.url, pending.external);
+                }
+                self.sync_terminal_focus();
+                if self.active_file_id().is_some() {
+                    return focus_code_editor();
+                }
+            }
+            Message::LinkOpenCancel => {
+                self.pending_link_open = None;
+                self.sync_terminal_focus();
+                if self.active_file_id().is_some() {
+                    return focus_code_editor();
+                }
+            }
             Message::EditorScrolled(file_id, viewport) => {
                 if let Some(doc) = self.editors.get_mut(&file_id) {
                     doc.viewport_y = viewport.absolute_offset().y;
@@ -3154,6 +3186,30 @@ impl OrbitApp {
             .on_press(Message::DirtyCloseCancel);
 
             let overlay = container(self.view_dirty_close_modal(dirty_action))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 110.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if let Some(ref pending) = self.pending_link_open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::LinkOpenCancel);
+
+            let overlay = container(self.view_link_confirm_modal(pending))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
@@ -6771,6 +6827,58 @@ impl OrbitApp {
         mouse_area(card).on_press(Message::Noop).into()
     }
 
+    fn view_link_confirm_modal(&self, pending: &PendingLinkOpen) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let header = row![
+            icons::icon(Icon::Alert, 16.0, tokens.warning),
+            text("Abrir link suspeito?")
+                .size(15)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let actions = row![
+            button(ui_text("Cancelar", tokens).size(12))
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::LinkOpenCancel),
+            horizontal_space(),
+            button(
+                text("Abrir mesmo assim")
+                    .size(12)
+                    .font(tokens.font_medium())
+            )
+            .padding([7, 14])
+            .style(theme::primary_button)
+            .on_press(Message::LinkOpenConfirm),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let card = container(
+            column![
+                header,
+                ui_text(pending.suspicious.reason(), tokens)
+                    .size(13)
+                    .color(tokens.text_secondary),
+                text(pending.url.clone())
+                    .size(12)
+                    .font(self.appearance.font_for_style(false, false))
+                    .color(tokens.text_primary),
+                horizontal_rule(1).style(theme::subtle_rule),
+                actions,
+            ]
+            .spacing(14),
+        )
+        .padding(18)
+        .width(Length::Fixed(460.0))
+        .style(theme::palette_card);
+
+        mouse_area(card).on_press(Message::Noop).into()
+    }
+
     fn view_dirty_close_modal(&self, action: &DirtyCloseAction) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let (title, body_text) = match action {
@@ -8867,6 +8975,7 @@ impl OrbitApp {
             || self.notes.creating_note
             || (self.notes.is_open() && self.notes.is_editing())
             || self.pending_dirty_close.is_some()
+            || self.pending_link_open.is_some()
             || self.agent_picker_open
             || self.settings_open
             || self.processes.is_open()
@@ -11805,12 +11914,44 @@ impl OrbitApp {
         }
     }
 
+    /// Ponto unico de abertura de links: link suspeito ou nao-http pede
+    /// confirmacao discreta antes; esquema de script nunca abre.
     fn open_web_url(&mut self, url: &str, external: bool) {
+        if is_blocked_link_scheme(url) {
+            let err = "Esquema de link bloqueado por segurança".to_string();
+            self.browser.error = Some(err.clone());
+            self.block_notice = Some(err);
+            return;
+        }
+        if let Some(suspicious) = suspicious_link(url) {
+            self.pending_link_open = Some(PendingLinkOpen {
+                url: url.trim().to_string(),
+                external,
+                suspicious,
+            });
+            return;
+        }
+        self.open_web_url_confirmed(url, external);
+    }
+
+    fn open_web_url_confirmed(&mut self, url: &str, external: bool) {
         let normalized = match BrowserState::normalize_url(url) {
             Ok(u) => u,
             Err(err) => {
-                self.browser.error = Some(err.clone());
-                self.block_notice = Some(err);
+                // Nao-http confirmado pelo usuario: entrega ao aplicativo
+                // padrao do sistema (ex.: mailto:, vscode://).
+                match open_url_after_confirmation(url) {
+                    Ok(()) => {
+                        let msg = format!("Abrindo link externo: {}", url.trim());
+                        self.browser.notice = Some(msg.clone());
+                        self.browser.error = None;
+                        self.block_notice = Some(msg);
+                    }
+                    Err(_) => {
+                        self.browser.error = Some(err.clone());
+                        self.block_notice = Some(err);
+                    }
+                }
                 return;
             }
         };
@@ -13600,6 +13741,24 @@ fn listen_dirty_close_events(
         Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
             Key::Named(Named::Escape) => Some(Message::DirtyCloseCancel),
             Key::Named(Named::Enter) => Some(Message::DirtyCloseSaveAndProceed),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn listen_link_confirm_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
+            Key::Named(Named::Escape) => Some(Message::LinkOpenCancel),
+            Key::Named(Named::Enter) => Some(Message::LinkOpenConfirm),
             _ => None,
         },
         _ => None,
