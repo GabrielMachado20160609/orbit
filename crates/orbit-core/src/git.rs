@@ -67,7 +67,7 @@ impl ChangeKind {
             Self::Renamed => "Renomeado",
             Self::Copied => "Copiado",
             Self::Unmerged => "Em conflito",
-            Self::Untracked => "Nao rastreado",
+            Self::Untracked => "Não rastreado",
         }
     }
 }
@@ -479,7 +479,7 @@ pub fn untracked_diff(
     let probe = &bytes[..bytes.len().min(8 * 1024)];
     if probe.contains(&0) {
         diff.binary = true;
-        diff.lines.push(meta("Arquivo binario"));
+        diff.lines.push(meta("Arquivo binário"));
         return diff;
     }
     let text = String::from_utf8_lossy(bytes);
@@ -522,8 +522,8 @@ pub enum GitError {
 impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled => f.write_str("git nao encontrado no PATH"),
-            Self::NotARepository => f.write_str("Esta pasta nao esta em um repositorio git"),
+            Self::NotInstalled => f.write_str("git não encontrado no PATH"),
+            Self::NotARepository => f.write_str("Esta pasta não está em um repositório git"),
             Self::Failed(msg) => f.write_str(msg),
         }
     }
@@ -536,6 +536,8 @@ fn git_command(cwd: &Path) -> Command {
     cmd.current_dir(cwd)
         .args([
             "--no-optional-locks",
+            // Caminhos vindos do status sao literais: `*`, `?` e `:(` nao viram pathspec.
+            "--literal-pathspecs",
             "-c",
             "core.quotepath=false",
             "-c",
@@ -650,6 +652,124 @@ fn read_untracked(root: &Path, path: &str) -> Result<FileDiff, GitError> {
         size > MAX_UNTRACKED_BYTES,
         MAX_DIFF_LINES,
     ))
+}
+
+/// Caminhos por chamada do git, para nao estourar o limite de linha de comando do Windows.
+const PATHS_PER_CALL: usize = 200;
+
+fn run_checked(cwd: &Path, args: &[&str]) -> Result<Output, GitError> {
+    let output = run(cwd, args)?;
+    if output.status.success() {
+        Ok(output)
+    } else {
+        Err(failure(&output))
+    }
+}
+
+/// Roda `base -- <paths>` em lotes.
+fn run_with_paths(root: &Path, base: &[&str], paths: &[String]) -> Result<(), GitError> {
+    for chunk in paths.chunks(PATHS_PER_CALL) {
+        let mut args: Vec<&str> = base.to_vec();
+        args.push("--");
+        args.extend(chunk.iter().map(String::as_str));
+        run_checked(root, &args)?;
+    }
+    Ok(())
+}
+
+/// Prepara os caminhos para commit, inclusive remocoes e arquivos novos.
+pub fn stage(root: &Path, paths: &[String]) -> Result<(), GitError> {
+    run_with_paths(root, &["add", "-A"], paths)
+}
+
+/// Prepara todas as alteracoes de arquivos ja rastreados (sem os nao rastreados).
+pub fn stage_tracked(root: &Path) -> Result<(), GitError> {
+    run_checked(root, &["add", "-u"]).map(|_| ())
+}
+
+/// Tira os caminhos do indice, mantendo a arvore de trabalho intacta. `has_head` e `false`
+/// num repositorio sem commits, onde nao ha HEAD para voltar.
+pub fn unstage(root: &Path, paths: &[String], has_head: bool) -> Result<(), GitError> {
+    if has_head {
+        run_with_paths(root, &["reset", "-q", "HEAD"], paths)
+    } else {
+        run_with_paths(root, &["rm", "--cached", "-r", "-q"], paths)
+    }
+}
+
+/// Tira tudo do indice.
+pub fn unstage_all(root: &Path, has_head: bool) -> Result<(), GitError> {
+    if has_head {
+        run_checked(root, &["reset", "-q"]).map(|_| ())
+    } else {
+        run_checked(root, &["rm", "--cached", "-r", "-q", "."]).map(|_| ())
+    }
+}
+
+/// Limpa a mensagem de commit: tira espacos no fim das linhas, no inicio do titulo e linhas
+/// vazias nas pontas.
+/// Devolve `None` quando nao sobra texto.
+pub fn normalize_commit_message(message: &str) -> Option<String> {
+    let lines: Vec<&str> = message.lines().map(str::trim_end).collect();
+    let start = lines.iter().position(|l| !l.is_empty())?;
+    let end = lines.iter().rposition(|l| !l.is_empty())?;
+    let mut out = lines[start].trim_start().to_string();
+    for line in &lines[start + 1..=end] {
+        out.push('\n');
+        out.push_str(line);
+    }
+    Some(out)
+}
+
+/// Faz o commit do que esta preparado e devolve o hash curto do novo commit.
+///
+/// A mensagem vai pelo stdin (`-F -`), sem editor. Hooks do repositorio rodam normalmente.
+pub fn commit(root: &Path, message: &str) -> Result<String, GitError> {
+    use std::io::Write;
+
+    let Some(message) = normalize_commit_message(message) else {
+        return Err(GitError::Failed("Escreva uma mensagem de commit".into()));
+    };
+    let mut child = git_command(root)
+        .args(["commit", "--quiet", "--cleanup=strip", "-F", "-"])
+        .env("GIT_EDITOR", "true")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitError::NotInstalled
+            } else {
+                GitError::Failed(e.to_string())
+            }
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(message.as_bytes())
+            .map_err(|e| GitError::Failed(e.to_string()))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| GitError::Failed(e.to_string()))?;
+    if !output.status.success() {
+        return Err(commit_failure(&output));
+    }
+    let head = run_checked(root, &["rev-parse", "--short", "HEAD"])?;
+    Ok(String::from_utf8_lossy(&head.stdout).trim().to_string())
+}
+
+/// O `git commit` costuma explicar o motivo no stdout (ex.: nada preparado).
+fn commit_failure(output: &Output) -> GitError {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("git commit falhou");
+    GitError::Failed(line.to_string())
 }
 
 #[cfg(test)]
@@ -926,6 +1046,63 @@ mod tests {
 
         let diff = read_diff(&root, "dir/new file.txt", None, DiffSide::Untracked).unwrap();
         assert_eq!(diff.added(), 3);
+    }
+
+    #[test]
+    fn normalizes_commit_messages() {
+        assert_eq!(normalize_commit_message("   \n \n"), None);
+        assert_eq!(
+            normalize_commit_message("\n feat: x  \n\n  body  \n\n"),
+            Some("feat: x\n\n  body".to_string())
+        );
+    }
+
+    #[test]
+    fn stage_unstage_and_commit_in_real_repository() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        let root = repo.0.clone();
+
+        // Sem HEAD: preparar e tirar do indice funcionam sem `reset`.
+        repo.write("a.txt", "a\n");
+        repo.write("weird [x] v1.txt", "w\n");
+        let paths = vec!["a.txt".to_string(), "weird [x] v1.txt".to_string()];
+        stage(&root, &paths).unwrap();
+        assert_eq!(read_status(&root).unwrap().staged().count(), 2);
+        unstage(&root, &paths[..1], false).unwrap();
+        let status = read_status(&root).unwrap();
+        assert_eq!(status.staged().count(), 1);
+        assert_eq!(status.untracked().count(), 1);
+
+        stage(&root, &paths).unwrap();
+        assert!(matches!(commit(&root, "  \n"), Err(GitError::Failed(_))));
+        let oid = commit(&root, "first\n\nbody\n").unwrap();
+        assert!(!oid.is_empty());
+        let status = read_status(&root).unwrap();
+        assert!(status.is_clean());
+        assert!(status.branch.oid.unwrap().starts_with(&oid));
+
+        // Com HEAD: remocao + modificacao, preparar tudo e voltar.
+        repo.write("a.txt", "changed\n");
+        std::fs::remove_file(root.join("weird [x] v1.txt")).unwrap();
+        stage_tracked(&root).unwrap();
+        let status = read_status(&root).unwrap();
+        assert_eq!(status.staged().count(), 2);
+        assert_eq!(
+            status.find("weird [x] v1.txt").unwrap().index,
+            Some(ChangeKind::Deleted)
+        );
+        unstage_all(&root, true).unwrap();
+        let status = read_status(&root).unwrap();
+        assert_eq!(status.staged().count(), 0);
+        assert_eq!(status.unstaged().count(), 2);
+
+        // Nada preparado: o motivo do git chega na mensagem de erro.
+        match commit(&root, "nothing") {
+            Err(GitError::Failed(msg)) => assert!(!msg.is_empty()),
+            other => panic!("esperava erro, veio {other:?}"),
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Painel Git: status do repositorio da sessao ativa e diff do arquivo selecionado.
+//! Painel Git: status do repositorio da sessao ativa, diff do arquivo selecionado,
+//! preparar/tirar do indice e commit.
 //!
 //! Todas as chamadas ao `git` do sistema rodam numa thread propria por pedido; a UI so recebe
 //! o resultado por mensagem. Cada leitura carrega uma geracao, e respostas atrasadas de uma
@@ -6,12 +7,14 @@
 
 use std::path::{Path, PathBuf};
 
+use iced::keyboard::key::Named;
+use iced::keyboard::Key;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, row, scrollable, text,
-    vertical_rule, Column,
+    text_editor, vertical_rule, Column,
 };
-use iced::{alignment, Alignment, Background, Border, Color, Element, Font, Length, Task};
+use iced::{alignment, Alignment, Background, Border, Color, Element, Font, Length, Task, Theme};
 use orbit_core::git::{
     self, ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, RepoStatus, StatusEntry,
 };
@@ -68,8 +71,8 @@ impl Group {
         match self {
             Group::Conflicts => "Conflitos",
             Group::Staged => "Preparadas",
-            Group::Unstaged => "Alteracoes",
-            Group::Untracked => "Nao rastreados",
+            Group::Unstaged => "Alterações",
+            Group::Untracked => "Não rastreados",
         }
     }
 
@@ -132,6 +135,45 @@ pub fn split_path(path: &str) -> (&str, &str) {
     }
 }
 
+/// Operacao que altera o repositorio; roda uma por vez.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Op {
+    Stage(Vec<String>),
+    /// `git add -u`: alteracoes de arquivos rastreados.
+    StageTracked,
+    Unstage(Vec<String>),
+    UnstageAll,
+    Commit(String),
+}
+
+/// Resultado de uma [`Op`] bem-sucedida.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpOutcome {
+    Changed,
+    Committed(String),
+}
+
+/// Aviso curto mostrado sob o cabecalho.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub is_error: bool,
+}
+
+/// Caminhos a tirar do indice para uma entrada preparada (a origem de uma renomeacao junto).
+pub fn unstage_paths(entry: &StatusEntry) -> Vec<String> {
+    let mut paths = vec![entry.path.clone()];
+    if let Some(orig) = &entry.orig_path {
+        paths.push(orig.clone());
+    }
+    paths
+}
+
+/// O botao de commit so aparece ativo com algo preparado, mensagem e nada em andamento.
+pub fn can_commit(status: &RepoStatus, message: &str, busy: bool) -> bool {
+    !busy && status.staged().next().is_some() && git::normalize_commit_message(message).is_some()
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Close,
@@ -141,6 +183,10 @@ pub enum Msg {
     StatusLoaded(u64, Result<(PathBuf, RepoStatus), GitError>),
     Select(Selection),
     DiffLoaded(u64, Selection, Result<FileDiff, GitError>),
+    Run(Op),
+    OpDone(Result<OpOutcome, GitError>),
+    MessageAction(text_editor::Action),
+    Commit,
 }
 
 #[derive(Debug, Default)]
@@ -156,6 +202,11 @@ pub struct GitPanel {
     diff: Option<Result<FileDiff, GitError>>,
     diff_loading: bool,
     diff_generation: u64,
+    /// Mensagem de commit; sobrevive a fechar e reabrir o painel.
+    message: text_editor::Content,
+    /// Uma operacao de escrita (stage, unstage, commit) esta em andamento.
+    busy: bool,
+    notice: Option<Notice>,
 }
 
 impl GitPanel {
@@ -170,6 +221,7 @@ impl GitPanel {
             self.status = None;
             self.selected = None;
             self.diff = None;
+            self.notice = None;
         }
         self.open = true;
         self.cwd = cwd;
@@ -194,7 +246,7 @@ impl GitPanel {
             Msg::Noop => Task::none(),
             Msg::Refresh => self.load_status(),
             Msg::Tick => {
-                if self.open && !self.status_loading && !self.diff_loading {
+                if self.open && !self.status_loading && !self.diff_loading && !self.busy {
                     self.load_status()
                 } else {
                     Task::none()
@@ -229,6 +281,46 @@ impl GitPanel {
                 }
             }
             Msg::Select(sel) => self.load_diff(sel),
+            Msg::Run(op) => self.run_op(op),
+            Msg::Commit => {
+                let ready = matches!(
+                    &self.status,
+                    Some(Ok(status)) if can_commit(status, &self.message.text(), self.busy)
+                );
+                if ready {
+                    self.run_op(Op::Commit(self.message.text()))
+                } else {
+                    Task::none()
+                }
+            }
+            Msg::MessageAction(action) => {
+                self.message.perform(action);
+                Task::none()
+            }
+            Msg::OpDone(result) => {
+                self.busy = false;
+                match result {
+                    Ok(OpOutcome::Committed(oid)) => {
+                        self.message = text_editor::Content::new();
+                        self.notice = Some(Notice {
+                            text: format!("Commit {oid} criado"),
+                            is_error: false,
+                        });
+                    }
+                    Ok(OpOutcome::Changed) => self.notice = None,
+                    Err(err) => {
+                        self.notice = Some(Notice {
+                            text: err.to_string(),
+                            is_error: true,
+                        });
+                    }
+                }
+                if self.open {
+                    self.load_status()
+                } else {
+                    Task::none()
+                }
+            }
             Msg::DiffLoaded(generation, sel, result) => {
                 if generation != self.diff_generation || self.selected.as_ref() != Some(&sel) {
                     return Task::none();
@@ -241,6 +333,34 @@ impl GitPanel {
                 Task::none()
             }
         }
+    }
+
+    fn run_op(&mut self, op: Op) -> Task<Msg> {
+        if self.busy {
+            return Task::none();
+        }
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        let has_head = matches!(&self.status, Some(Ok(s)) if s.branch.oid.is_some());
+        self.busy = true;
+        self.notice = None;
+        Task::perform(
+            run_blocking(move || match op {
+                Op::Stage(paths) => git::stage(&root, &paths).map(|_| OpOutcome::Changed),
+                Op::StageTracked => git::stage_tracked(&root).map(|_| OpOutcome::Changed),
+                Op::Unstage(paths) => {
+                    git::unstage(&root, &paths, has_head).map(|_| OpOutcome::Changed)
+                }
+                Op::UnstageAll => git::unstage_all(&root, has_head).map(|_| OpOutcome::Changed),
+                Op::Commit(message) => git::commit(&root, &message).map(OpOutcome::Committed),
+            }),
+            |result| {
+                Msg::OpDone(
+                    result.unwrap_or_else(|| Err(GitError::Failed("Operação interrompida".into()))),
+                )
+            },
+        )
     }
 
     fn load_status(&mut self) -> Task<Msg> {
@@ -301,12 +421,18 @@ impl GitPanel {
         let header = self.view_header(tokens, mono);
 
         let body: Element<'_, Msg> = match &self.status {
-            None => muted_line("Lendo o repositorio...", tokens).into(),
+            None => muted_line("Lendo o repositório...", tokens).into(),
             Some(Err(err)) => self.view_error(err, tokens, mono),
             Some(Ok(status)) => row![
-                container(self.view_file_list(status, tokens, mono))
-                    .width(Length::Fixed(300.0))
-                    .height(Length::Fill),
+                container(
+                    column![
+                        container(self.view_file_list(status, tokens, mono)).height(Length::Fill),
+                        self.view_commit_box(status, tokens, mono),
+                    ]
+                    .spacing(10)
+                )
+                .width(Length::Fixed(320.0))
+                .height(Length::Fill),
                 vertical_rule(1).style(theme::hairline_rule),
                 container(self.view_diff(status, tokens, mono))
                     .width(Length::Fill)
@@ -368,9 +494,22 @@ impl GitPanel {
         } else {
             tokens.text_muted
         };
+        let notice: Element<'_, Msg> = match &self.notice {
+            Some(notice) => text(notice.text.clone())
+                .font(tokens.font_regular())
+                .size(12.5)
+                .color(if notice.is_error {
+                    tokens.danger
+                } else {
+                    tokens.success
+                })
+                .into(),
+            None => horizontal_space().width(0).into(),
+        };
         row![
             title,
             horizontal_space(),
+            notice,
             button(icons::icon(Icon::Refresh, 14.0, refresh_color))
                 .padding([6, 6])
                 .style(theme::icon_ghost_button)
@@ -434,27 +573,28 @@ impl GitPanel {
             if entries.is_empty() {
                 continue;
             }
-            list = list.push(
-                container(
-                    row![
-                        text(group.title())
-                            .font(tokens.font_medium())
-                            .size(11.5)
-                            .color(tokens.text_muted),
-                        text(entries.len().to_string())
-                            .font(mono)
-                            .size(11.5)
-                            .color(tokens.text_muted),
-                    ]
-                    .spacing(6),
-                )
-                .padding(iced::Padding {
-                    top: 12.0,
-                    right: 6.0,
-                    bottom: 4.0,
-                    left: 6.0,
-                }),
-            );
+            let mut header = row![
+                text(group.title())
+                    .font(tokens.font_medium())
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                text(entries.len().to_string())
+                    .font(mono)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                horizontal_space(),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if let Some((icon, op)) = group_action(group, &entries) {
+                header = header.push(self.action_button(icon, op, tokens));
+            }
+            list = list.push(container(header).padding(iced::Padding {
+                top: 10.0,
+                right: 0.0,
+                bottom: 2.0,
+                left: 6.0,
+            }));
             for entry in entries {
                 let sel = Selection::for_entry(entry, group.side());
                 let selected = self.selected.as_ref() == Some(&sel);
@@ -484,19 +624,28 @@ impl GitPanel {
                             .wrapping(Wrapping::None),
                     );
                 }
+                let (icon, op) = match group {
+                    Group::Staged => (Icon::Minus, Op::Unstage(unstage_paths(entry))),
+                    _ => (Icon::Plus, Op::Stage(vec![entry.path.clone()])),
+                };
                 list = list.push(
-                    button(label)
-                        .width(Length::Fill)
-                        .padding([4, 6])
-                        .style(theme::palette_row_button(selected))
-                        .on_press(Msg::Select(sel)),
+                    row![
+                        button(label)
+                            .width(Length::Fill)
+                            .padding([4, 6])
+                            .style(theme::palette_row_button(selected))
+                            .on_press(Msg::Select(sel)),
+                        self.action_button(icon, op, tokens),
+                    ]
+                    .spacing(2)
+                    .align_y(Alignment::Center),
                 );
             }
         }
         if status.truncated {
             list = list.push(
                 container(muted_line(
-                    "Lista cortada: ha mais arquivos do que o painel mostra.",
+                    "Lista cortada: há mais arquivos do que o painel mostra.",
                     tokens,
                 ))
                 .padding([8, 6]),
@@ -508,6 +657,64 @@ impl GitPanel {
             .into()
     }
 
+    fn action_button<'a>(&self, icon: Icon, op: Op, tokens: ThemeTokens) -> Element<'a, Msg> {
+        let color = if self.busy {
+            tokens.text_muted
+        } else {
+            tokens.text_secondary
+        };
+        button(icons::icon(icon, 13.0, color))
+            .padding([5, 5])
+            .style(theme::icon_ghost_button)
+            .on_press_maybe((!self.busy).then_some(Msg::Run(op)))
+            .into()
+    }
+
+    fn view_commit_box<'a>(
+        &'a self,
+        status: &'a RepoStatus,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let staged = status.staged().count();
+        let editor = text_editor(&self.message)
+            .placeholder("Mensagem do commit")
+            .font(mono)
+            .size(12.5)
+            .padding(8)
+            .height(Length::Fixed(76.0))
+            .key_binding(commit_key_binding)
+            .on_action(Msg::MessageAction)
+            .style(commit_editor_style);
+        let enabled = can_commit(status, &self.message.text(), self.busy);
+        let label = if self.busy { "Aguarde..." } else { "Commit" };
+        let hint = if staged == 0 {
+            "Nada preparado".to_string()
+        } else if staged == 1 {
+            "1 arquivo · Ctrl Enter".to_string()
+        } else {
+            format!("{staged} arquivos · Ctrl Enter")
+        };
+        column![
+            editor,
+            row![
+                text(hint)
+                    .font(tokens.font_regular())
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                horizontal_space(),
+                button(text(label).font(tokens.font_medium()).size(12.5))
+                    .padding([5, 14])
+                    .style(theme::primary_button)
+                    .on_press_maybe(enabled.then_some(Msg::Commit)),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8)
+        .padding([0, 8])
+        .into()
+    }
+
     fn view_diff<'a>(
         &'a self,
         status: &'a RepoStatus,
@@ -516,7 +723,7 @@ impl GitPanel {
     ) -> Element<'a, Msg> {
         let Some(sel) = &self.selected else {
             let msg = if status.is_clean() {
-                "Arvore de trabalho limpa"
+                "Árvore de trabalho limpa"
             } else {
                 "Selecione um arquivo"
             };
@@ -548,7 +755,7 @@ impl GitPanel {
         head = head.push(
             text(match sel.side {
                 DiffSide::Staged => "Preparado",
-                DiffSide::Unstaged => "Arvore de trabalho",
+                DiffSide::Unstaged => "Árvore de trabalho",
                 DiffSide::Untracked => "Novo arquivo",
             })
             .font(tokens.font_regular())
@@ -559,9 +766,9 @@ impl GitPanel {
         let body: Element<'a, Msg> = match &self.diff {
             None => muted_line("Carregando diff...", tokens).into(),
             Some(Err(err)) => muted_line(err.to_string(), tokens).into(),
-            Some(Ok(diff)) if diff.binary => muted_line("Arquivo binario", tokens).into(),
+            Some(Ok(diff)) if diff.binary => muted_line("Arquivo binário", tokens).into(),
             Some(Ok(diff)) if diff.is_empty() => {
-                muted_line("Sem diferencas de conteudo", tokens).into()
+                muted_line("Sem diferenças de conteúdo", tokens).into()
             }
             Some(Ok(diff)) => view_diff_lines(diff, tokens, mono),
         };
@@ -652,7 +859,7 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
     if diff.truncated || rendered > shown {
         col = col.push(
             container(muted_line(
-                "Diff grande: so o inicio aparece aqui. Use git diff no terminal para ver tudo.",
+                "Diff grande: só o início aparece aqui. Use git diff no terminal para ver tudo.",
                 tokens,
             ))
             .padding([8, 8]),
@@ -662,6 +869,51 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
         .into()
+}
+
+/// Acao em massa do cabecalho de um grupo.
+fn group_action(group: Group, entries: &[&StatusEntry]) -> Option<(Icon, Op)> {
+    match group {
+        Group::Staged => Some((Icon::Minus, Op::UnstageAll)),
+        Group::Unstaged => Some((Icon::Plus, Op::StageTracked)),
+        Group::Untracked => Some((
+            Icon::Plus,
+            Op::Stage(entries.iter().map(|e| e.path.clone()).collect()),
+        )),
+        // Conflitos sao resolvidos um a um.
+        Group::Conflicts => None,
+    }
+}
+
+/// Ctrl+Enter faz o commit; os demais atalhos globais nao viram texto.
+fn commit_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>> {
+    if press.status != text_editor::Status::Focused {
+        return None;
+    }
+    if matches!(press.key.as_ref(), Key::Named(Named::Enter)) && press.modifiers.control() {
+        return Some(text_editor::Binding::Custom(Msg::Commit));
+    }
+    text_editor::Binding::from_key_press(press)
+}
+
+fn commit_editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let t = theme::tokens_from_theme(theme);
+    let border = match status {
+        text_editor::Status::Focused => t.border_active,
+        _ => t.border_subtle,
+    };
+    text_editor::Style {
+        background: Background::Color(t.bg_input),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: theme::radius::CONTROL.into(),
+        },
+        icon: t.text_muted,
+        placeholder: t.text_muted,
+        value: t.text_primary,
+        selection: theme::with_alpha(t.accent, if t.is_light { 0.25 } else { 0.34 }),
+    }
 }
 
 fn counter<'a>(icon: Icon, n: u32, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg> {
@@ -801,6 +1053,61 @@ mod tests {
         let sel = first_selection(&st).unwrap();
         assert_eq!(sel.side, DiffSide::Staged);
         assert_eq!(sel.orig_path.as_deref(), Some("old.rs"));
+    }
+
+    #[test]
+    fn unstaging_a_rename_includes_origin() {
+        let st = status(&["2 R. N... 100644 100644 100644 a b R100 new.rs", "old.rs"]);
+        let entry = st.find("new.rs").unwrap();
+        assert_eq!(unstage_paths(entry), vec!["new.rs", "old.rs"]);
+    }
+
+    #[test]
+    fn commit_needs_staged_files_and_message() {
+        let st = sample();
+        assert!(can_commit(&st, "feat: x", false));
+        assert!(!can_commit(&st, "  \n ", false));
+        assert!(!can_commit(&st, "feat: x", true));
+        let nothing_staged = status(&["1 .M N... 100644 100644 100644 a b README.md"]);
+        assert!(!can_commit(&nothing_staged, "feat: x", false));
+    }
+
+    #[test]
+    fn group_actions() {
+        let st = sample();
+        let untracked = Group::Untracked.entries(&st);
+        assert_eq!(
+            group_action(Group::Untracked, &untracked).map(|(_, op)| op),
+            Some(Op::Stage(vec!["new.txt".into()]))
+        );
+        assert_eq!(
+            group_action(Group::Unstaged, &[]).map(|(_, op)| op),
+            Some(Op::StageTracked)
+        );
+        assert_eq!(
+            group_action(Group::Staged, &[]).map(|(_, op)| op),
+            Some(Op::UnstageAll)
+        );
+        assert!(group_action(Group::Conflicts, &[]).is_none());
+    }
+
+    #[test]
+    fn failed_op_shows_error_and_unblocks() {
+        let mut panel = GitPanel {
+            busy: true,
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::OpDone(Err(GitError::Failed("boom".into()))));
+        assert!(!panel.busy);
+        assert_eq!(
+            panel.notice,
+            Some(Notice {
+                text: "boom".into(),
+                is_error: true
+            })
+        );
+        let _ = panel.update(Msg::OpDone(Ok(OpOutcome::Committed("abc1234".into()))));
+        assert_eq!(panel.notice.unwrap().text, "Commit abc1234 criado");
     }
 
     #[test]
