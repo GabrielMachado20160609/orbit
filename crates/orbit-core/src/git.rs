@@ -1,0 +1,944 @@
+//! Leitura do estado git de um repositorio usando o `git` do sistema.
+//!
+//! Nada aqui toca a UI: as funcoes que executam `git` sao bloqueantes e devem rodar numa
+//! thread propria. A interpretacao da saida (`status --porcelain=v2 -z` e diff unificado)
+//! e pura e testada sem processo externo.
+
+use std::fmt;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+/// Limite de linhas de diff entregues a UI; o resto e descartado com `truncated = true`.
+pub const MAX_DIFF_LINES: usize = 20_000;
+/// Limite de bytes lidos de um arquivo nao rastreado para montar o diff.
+pub const MAX_UNTRACKED_BYTES: u64 = 2 * 1024 * 1024;
+/// Limite de entradas de status; repositorios gigantes nao travam a lista.
+pub const MAX_STATUS_ENTRIES: usize = 5_000;
+
+/// Tipo de mudanca de um lado (indice ou arvore de trabalho) de uma entrada de status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChangeKind {
+    Modified,
+    TypeChanged,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+    Unmerged,
+    Untracked,
+}
+
+impl ChangeKind {
+    fn from_code(code: char) -> Option<Self> {
+        match code {
+            'M' => Some(Self::Modified),
+            'T' => Some(Self::TypeChanged),
+            'A' => Some(Self::Added),
+            'D' => Some(Self::Deleted),
+            'R' => Some(Self::Renamed),
+            'C' => Some(Self::Copied),
+            'U' => Some(Self::Unmerged),
+            _ => None,
+        }
+    }
+
+    /// Letra curta usada na lista (mesma convencao do `git status --short`).
+    pub fn letter(self) -> char {
+        match self {
+            Self::Modified => 'M',
+            Self::TypeChanged => 'T',
+            Self::Added => 'A',
+            Self::Deleted => 'D',
+            Self::Renamed => 'R',
+            Self::Copied => 'C',
+            Self::Unmerged => 'U',
+            Self::Untracked => 'U',
+        }
+    }
+
+    /// Rotulo em portugues para dicas e leitores de tela.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modified => "Modificado",
+            Self::TypeChanged => "Tipo alterado",
+            Self::Added => "Adicionado",
+            Self::Deleted => "Removido",
+            Self::Renamed => "Renomeado",
+            Self::Copied => "Copiado",
+            Self::Unmerged => "Em conflito",
+            Self::Untracked => "Nao rastreado",
+        }
+    }
+}
+
+/// Uma linha do `git status`: um caminho com o estado do indice e da arvore de trabalho.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusEntry {
+    /// Caminho relativo a raiz do repositorio, com `/` como separador.
+    pub path: String,
+    /// Caminho de origem em renomeacoes e copias.
+    pub orig_path: Option<String>,
+    /// Mudanca registrada no indice (preparada para commit).
+    pub index: Option<ChangeKind>,
+    /// Mudanca na arvore de trabalho ainda nao preparada.
+    pub worktree: Option<ChangeKind>,
+}
+
+impl StatusEntry {
+    pub fn is_untracked(&self) -> bool {
+        self.worktree == Some(ChangeKind::Untracked)
+    }
+
+    pub fn is_conflicted(&self) -> bool {
+        self.index == Some(ChangeKind::Unmerged) || self.worktree == Some(ChangeKind::Unmerged)
+    }
+
+    /// Tem mudanca preparada (exceto conflitos, que tem grupo proprio).
+    pub fn is_staged(&self) -> bool {
+        !self.is_conflicted() && self.index.is_some()
+    }
+
+    /// Tem mudanca na arvore de trabalho que ainda nao foi preparada.
+    pub fn is_unstaged(&self) -> bool {
+        !self.is_conflicted() && !self.is_untracked() && self.worktree.is_some()
+    }
+}
+
+/// Ramo atual e distancia do upstream.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BranchInfo {
+    /// Nome do ramo; `None` com HEAD destacado.
+    pub head: Option<String>,
+    /// Commit atual; `None` num repositorio sem commits.
+    pub oid: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+impl BranchInfo {
+    /// Texto curto para o cabecalho: nome do ramo ou o commit abreviado quando destacado.
+    pub fn display_name(&self) -> String {
+        match (&self.head, &self.oid) {
+            (Some(name), _) => name.clone(),
+            (None, Some(oid)) => format!("HEAD destacado em {}", short_oid(oid)),
+            (None, None) => "HEAD destacado".to_string(),
+        }
+    }
+}
+
+fn short_oid(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
+}
+
+/// Estado completo do repositorio lido de uma vez.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoStatus {
+    pub branch: BranchInfo,
+    pub entries: Vec<StatusEntry>,
+    /// `true` quando havia mais que [`MAX_STATUS_ENTRIES`] entradas.
+    pub truncated: bool,
+}
+
+impl RepoStatus {
+    pub fn staged(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_staged())
+    }
+
+    pub fn unstaged(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_unstaged())
+    }
+
+    pub fn untracked(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_untracked())
+    }
+
+    pub fn conflicted(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_conflicted())
+    }
+
+    pub fn find(&self, path: &str) -> Option<&StatusEntry> {
+        self.entries.iter().find(|e| e.path == path)
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Interpreta `git status --porcelain=v2 --branch -z`.
+pub fn parse_status_v2(raw: &[u8]) -> RepoStatus {
+    let text = String::from_utf8_lossy(raw);
+    let mut records = text.split('\0');
+    let mut status = RepoStatus::default();
+
+    while let Some(record) = records.next() {
+        if record.is_empty() {
+            continue;
+        }
+        if let Some(header) = record.strip_prefix("# ") {
+            parse_branch_header(header, &mut status.branch);
+            continue;
+        }
+        let entry = match record.as_bytes()[0] {
+            b'1' => parse_ordinary(record),
+            b'2' => {
+                // Em `-z`, o caminho de origem vem como o registro seguinte.
+                let orig = records.next().map(str::to_string);
+                parse_renamed(record, orig)
+            }
+            b'u' => parse_unmerged(record),
+            b'?' => record.strip_prefix("? ").map(|path| StatusEntry {
+                path: path.to_string(),
+                orig_path: None,
+                index: None,
+                worktree: Some(ChangeKind::Untracked),
+            }),
+            _ => None,
+        };
+        if let Some(entry) = entry {
+            if status.entries.len() >= MAX_STATUS_ENTRIES {
+                status.truncated = true;
+                continue;
+            }
+            status.entries.push(entry);
+        }
+    }
+    status
+}
+
+fn parse_branch_header(header: &str, branch: &mut BranchInfo) {
+    let (key, value) = header.split_once(' ').unwrap_or((header, ""));
+    match key {
+        "branch.oid" => {
+            branch.oid = (value != "(initial)" && !value.is_empty()).then(|| value.to_string())
+        }
+        "branch.head" => {
+            branch.head = (value != "(detached)" && !value.is_empty()).then(|| value.to_string())
+        }
+        "branch.upstream" => branch.upstream = Some(value.to_string()),
+        "branch.ab" => {
+            for part in value.split_whitespace() {
+                if let Some(n) = part.strip_prefix('+') {
+                    branch.ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = part.strip_prefix('-') {
+                    branch.behind = n.parse().unwrap_or(0);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn split_xy(xy: &str) -> (Option<ChangeKind>, Option<ChangeKind>) {
+    let mut chars = xy.chars();
+    let x = chars.next().and_then(ChangeKind::from_code);
+    let y = chars.next().and_then(ChangeKind::from_code);
+    (x, y)
+}
+
+fn parse_ordinary(record: &str) -> Option<StatusEntry> {
+    // 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+    let fields: Vec<&str> = record.splitn(9, ' ').collect();
+    let (index, worktree) = split_xy(fields.get(1)?);
+    Some(StatusEntry {
+        path: fields.get(8)?.to_string(),
+        orig_path: None,
+        index,
+        worktree,
+    })
+}
+
+fn parse_renamed(record: &str, orig: Option<String>) -> Option<StatusEntry> {
+    // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>
+    let fields: Vec<&str> = record.splitn(10, ' ').collect();
+    let (index, worktree) = split_xy(fields.get(1)?);
+    Some(StatusEntry {
+        path: fields.get(9)?.to_string(),
+        orig_path: orig.filter(|o| !o.is_empty()),
+        index,
+        worktree,
+    })
+}
+
+fn parse_unmerged(record: &str) -> Option<StatusEntry> {
+    // u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+    let fields: Vec<&str> = record.splitn(11, ' ').collect();
+    Some(StatusEntry {
+        path: fields.get(10)?.to_string(),
+        orig_path: None,
+        index: Some(ChangeKind::Unmerged),
+        worktree: Some(ChangeKind::Unmerged),
+    })
+}
+
+/// Qual versao de um arquivo comparar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiffSide {
+    /// Indice contra HEAD (`git diff --cached`).
+    Staged,
+    /// Arvore de trabalho contra o indice (`git diff`).
+    Unstaged,
+    /// Arquivo nao rastreado: todo o conteudo aparece como adicionado.
+    Untracked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    /// Cabecalhos `diff --git`, `index`, `---`, `+++`, modos e renomeacoes.
+    Meta,
+    /// `@@ -a,b +c,d @@ contexto`.
+    Hunk,
+    Context,
+    Added,
+    Removed,
+    /// `\ No newline at end of file`.
+    NoNewline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    /// Numero da linha na versao antiga (contexto e removidas).
+    pub old_no: Option<u32>,
+    /// Numero da linha na versao nova (contexto e adicionadas).
+    pub new_no: Option<u32>,
+    /// Texto sem o prefixo `+`/`-`/espaco.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileDiff {
+    pub lines: Vec<DiffLine>,
+    pub binary: bool,
+    pub truncated: bool,
+}
+
+impl FileDiff {
+    pub fn added(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Added)
+            .count()
+    }
+
+    pub fn removed(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|l| l.kind == DiffLineKind::Removed)
+            .count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.binary
+            && !self
+                .lines
+                .iter()
+                .any(|l| !matches!(l.kind, DiffLineKind::Meta))
+    }
+}
+
+/// Interpreta um diff unificado (inclusive o combinado `diff --cc` de conflitos).
+pub fn parse_unified_diff(raw: &str, max_lines: usize) -> FileDiff {
+    let mut diff = FileDiff::default();
+    let mut old_no = 0u32;
+    let mut new_no = 0u32;
+    let mut combined = false;
+    let mut in_hunk = false;
+
+    for line in raw.lines() {
+        if diff.lines.len() >= max_lines {
+            diff.truncated = true;
+            break;
+        }
+        if line.starts_with("diff --") {
+            combined = line.starts_with("diff --cc") || line.starts_with("diff --combined");
+            in_hunk = false;
+            diff.lines.push(meta(line));
+            continue;
+        }
+        if line.starts_with("Binary files ") && line.ends_with(" differ") {
+            diff.binary = true;
+            diff.lines.push(meta(line));
+            continue;
+        }
+        if line.starts_with("@@") {
+            in_hunk = true;
+            if let Some((old, new)) = parse_hunk_header(line) {
+                old_no = old;
+                new_no = new;
+            }
+            diff.lines.push(DiffLine {
+                kind: DiffLineKind::Hunk,
+                old_no: None,
+                new_no: None,
+                text: line.to_string(),
+            });
+            continue;
+        }
+        if !in_hunk {
+            diff.lines.push(meta(line));
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('\\') {
+            diff.lines.push(DiffLine {
+                kind: DiffLineKind::NoNewline,
+                old_no: None,
+                new_no: None,
+                text: rest.trim_start().to_string(),
+            });
+            continue;
+        }
+        if combined {
+            // Duas colunas de marcadores, uma por pai.
+            let (marks, text) = split_at_char(line, 2);
+            let kind = if marks.contains('+') {
+                DiffLineKind::Added
+            } else if marks.contains('-') {
+                DiffLineKind::Removed
+            } else {
+                DiffLineKind::Context
+            };
+            diff.lines.push(DiffLine {
+                kind,
+                old_no: None,
+                new_no: None,
+                text: text.to_string(),
+            });
+            continue;
+        }
+        let (mark, text) = split_at_char(line, 1);
+        let (kind, old, new) = match mark {
+            "+" => {
+                new_no += 1;
+                (DiffLineKind::Added, None, Some(new_no))
+            }
+            "-" => {
+                old_no += 1;
+                (DiffLineKind::Removed, Some(old_no), None)
+            }
+            _ => {
+                old_no += 1;
+                new_no += 1;
+                (DiffLineKind::Context, Some(old_no), Some(new_no))
+            }
+        };
+        diff.lines.push(DiffLine {
+            kind,
+            old_no: old,
+            new_no: new,
+            text: text.to_string(),
+        });
+    }
+    diff
+}
+
+fn meta(line: &str) -> DiffLine {
+    DiffLine {
+        kind: DiffLineKind::Meta,
+        old_no: None,
+        new_no: None,
+        text: line.to_string(),
+    }
+}
+
+fn split_at_char(line: &str, n: usize) -> (&str, &str) {
+    let idx = line
+        .char_indices()
+        .nth(n)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
+    line.split_at(idx)
+}
+
+/// Le `@@ -a[,b] +c[,d] @@` e devolve o numero da linha anterior ao primeiro de cada lado.
+fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
+    let mut parts = line.split_whitespace().skip(1);
+    let old = parts.next()?.strip_prefix('-')?;
+    let new = parts.next()?.strip_prefix('+')?;
+    let start = |range: &str| -> Option<u32> {
+        let first = range.split(',').next()?;
+        first.parse::<u32>().ok()
+    };
+    Some((start(old)?.saturating_sub(1), start(new)?.saturating_sub(1)))
+}
+
+/// Monta o diff de um arquivo nao rastreado: tudo adicionado, ou binario.
+pub fn untracked_diff(
+    path: &str,
+    bytes: &[u8],
+    truncated_read: bool,
+    max_lines: usize,
+) -> FileDiff {
+    let header = format!("diff --git a/{path} b/{path}");
+    let mut diff = FileDiff {
+        lines: vec![meta(&header), meta("new file")],
+        ..FileDiff::default()
+    };
+    let probe = &bytes[..bytes.len().min(8 * 1024)];
+    if probe.contains(&0) {
+        diff.binary = true;
+        diff.lines.push(meta("Arquivo binario"));
+        return diff;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let count = text.lines().count();
+    diff.lines.push(DiffLine {
+        kind: DiffLineKind::Hunk,
+        old_no: None,
+        new_no: None,
+        text: format!("@@ -0,0 +1,{count} @@"),
+    });
+    for (i, line) in text.lines().enumerate() {
+        if diff.lines.len() >= max_lines {
+            diff.truncated = true;
+            break;
+        }
+        diff.lines.push(DiffLine {
+            kind: DiffLineKind::Added,
+            old_no: None,
+            new_no: Some(i as u32 + 1),
+            text: line.to_string(),
+        });
+    }
+    if truncated_read {
+        diff.truncated = true;
+    }
+    diff
+}
+
+/// Erro ao consultar o git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitError {
+    /// O executavel `git` nao foi encontrado no PATH.
+    NotInstalled,
+    /// A pasta nao esta dentro de um repositorio.
+    NotARepository,
+    /// O comando falhou; carrega a primeira linha util do stderr.
+    Failed(String),
+}
+
+impl fmt::Display for GitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInstalled => f.write_str("git nao encontrado no PATH"),
+            Self::NotARepository => f.write_str("Esta pasta nao esta em um repositorio git"),
+            Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for GitError {}
+
+fn git_command(cwd: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd)
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "color.ui=false",
+        ])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn run(cwd: &Path, args: &[&str]) -> Result<Output, GitError> {
+    git_command(cwd).args(args).output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            GitError::NotInstalled
+        } else {
+            GitError::Failed(e.to_string())
+        }
+    })
+}
+
+fn failure(output: &Output) -> GitError {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("git falhou");
+    if line.contains("not a git repository") {
+        GitError::NotARepository
+    } else {
+        GitError::Failed(line.to_string())
+    }
+}
+
+/// Descobre a raiz do repositorio que contem `cwd`.
+pub fn discover_root(cwd: &Path) -> Result<PathBuf, GitError> {
+    let output = run(cwd, &["rev-parse", "--show-toplevel"])?;
+    if !output.status.success() {
+        return Err(failure(&output));
+    }
+    let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if root.is_empty() {
+        return Err(GitError::NotARepository);
+    }
+    Ok(dunce::simplified(Path::new(&root)).to_path_buf())
+}
+
+/// Le ramo e status da raiz `root`.
+pub fn read_status(root: &Path) -> Result<RepoStatus, GitError> {
+    let output = run(
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(failure(&output));
+    }
+    Ok(parse_status_v2(&output.stdout))
+}
+
+/// Le o diff de um arquivo. `orig_path` inclui a origem de uma renomeacao preparada.
+pub fn read_diff(
+    root: &Path,
+    path: &str,
+    orig_path: Option<&str>,
+    side: DiffSide,
+) -> Result<FileDiff, GitError> {
+    if side == DiffSide::Untracked {
+        return read_untracked(root, path);
+    }
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "-M"];
+    if side == DiffSide::Staged {
+        args.push("--cached");
+    }
+    args.push("--");
+    if let Some(orig) = orig_path {
+        args.push(orig);
+    }
+    args.push(path);
+    let output = run(root, &args)?;
+    if !output.status.success() {
+        return Err(failure(&output));
+    }
+    Ok(parse_unified_diff(
+        &String::from_utf8_lossy(&output.stdout),
+        MAX_DIFF_LINES,
+    ))
+}
+
+fn read_untracked(root: &Path, path: &str) -> Result<FileDiff, GitError> {
+    let full = root.join(path);
+    let file = std::fs::File::open(&full).map_err(|e| GitError::Failed(e.to_string()))?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut bytes = Vec::new();
+    file.take(MAX_UNTRACKED_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|e| GitError::Failed(e.to_string()))?;
+    Ok(untracked_diff(
+        path,
+        &bytes,
+        size > MAX_UNTRACKED_BYTES,
+        MAX_DIFF_LINES,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn z(records: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for r in records {
+            out.extend_from_slice(r.as_bytes());
+            out.push(0);
+        }
+        out
+    }
+
+    #[test]
+    fn parses_branch_headers() {
+        let raw = z(&[
+            "# branch.oid 1234567890abcdef",
+            "# branch.head main",
+            "# branch.upstream origin/main",
+            "# branch.ab +2 -3",
+        ]);
+        let status = parse_status_v2(&raw);
+        assert_eq!(status.branch.head.as_deref(), Some("main"));
+        assert_eq!(status.branch.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((status.branch.ahead, status.branch.behind), (2, 3));
+        assert_eq!(status.branch.display_name(), "main");
+        assert!(status.is_clean());
+    }
+
+    #[test]
+    fn detached_and_initial_heads() {
+        let raw = z(&["# branch.oid abcdef0123456", "# branch.head (detached)"]);
+        let status = parse_status_v2(&raw);
+        assert_eq!(status.branch.head, None);
+        assert_eq!(status.branch.display_name(), "HEAD destacado em abcdef0");
+
+        let raw = z(&["# branch.oid (initial)", "# branch.head main"]);
+        let status = parse_status_v2(&raw);
+        assert_eq!(status.branch.oid, None);
+        assert_eq!(status.branch.head.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn parses_entries_with_spaces_renames_and_conflicts() {
+        let raw = z(&[
+            "# branch.head main",
+            "1 .M N... 100644 100644 100644 aaa bbb src/main.rs",
+            "1 A. N... 000000 100644 100644 000 ccc docs/new file.md",
+            "1 MM N... 100644 100644 100644 aaa bbb both.rs",
+            "2 R. N... 100644 100644 100644 aaa bbb R100 src/new name.rs",
+            "src/old name.rs",
+            "u UU N... 100644 100644 100644 100644 a b c conflict.txt",
+            "? notes/todo list.txt",
+        ]);
+        let status = parse_status_v2(&raw);
+        assert_eq!(status.entries.len(), 6);
+
+        let main = status.find("src/main.rs").unwrap();
+        assert_eq!(main.index, None);
+        assert_eq!(main.worktree, Some(ChangeKind::Modified));
+        assert!(main.is_unstaged() && !main.is_staged());
+
+        let added = status.find("docs/new file.md").unwrap();
+        assert_eq!(added.index, Some(ChangeKind::Added));
+        assert!(added.is_staged() && !added.is_unstaged());
+
+        let both = status.find("both.rs").unwrap();
+        assert!(both.is_staged() && both.is_unstaged());
+
+        let renamed = status.find("src/new name.rs").unwrap();
+        assert_eq!(renamed.index, Some(ChangeKind::Renamed));
+        assert_eq!(renamed.orig_path.as_deref(), Some("src/old name.rs"));
+
+        let conflict = status.find("conflict.txt").unwrap();
+        assert!(conflict.is_conflicted());
+        assert!(!conflict.is_staged() && !conflict.is_unstaged());
+
+        let untracked = status.find("notes/todo list.txt").unwrap();
+        assert!(untracked.is_untracked() && !untracked.is_unstaged());
+
+        assert_eq!(status.staged().count(), 3);
+        assert_eq!(status.unstaged().count(), 2);
+        assert_eq!(status.untracked().count(), 1);
+        assert_eq!(status.conflicted().count(), 1);
+    }
+
+    #[test]
+    fn caps_status_entries() {
+        let records: Vec<String> = (0..MAX_STATUS_ENTRIES + 3)
+            .map(|i| format!("? f{i}"))
+            .collect();
+        let refs: Vec<&str> = records.iter().map(String::as_str).collect();
+        let status = parse_status_v2(&z(&refs));
+        assert_eq!(status.entries.len(), MAX_STATUS_ENTRIES);
+        assert!(status.truncated);
+    }
+
+    #[test]
+    fn parses_unified_diff_with_line_numbers() {
+        let raw = "diff --git a/a.rs b/a.rs\n\
+                   index 1111..2222 100644\n\
+                   --- a/a.rs\n\
+                   +++ b/a.rs\n\
+                   @@ -10,3 +10,4 @@ fn main() {\n \
+                   keep\n\
+                   -old\n\
+                   +new\n\
+                   +extra\n \
+                   tail\n\
+                   \\ No newline at end of file\n";
+        let diff = parse_unified_diff(raw, MAX_DIFF_LINES);
+        assert!(!diff.binary && !diff.truncated);
+        assert_eq!(diff.added(), 2);
+        assert_eq!(diff.removed(), 1);
+        let body: Vec<_> = diff
+            .lines
+            .iter()
+            .filter(|l| !matches!(l.kind, DiffLineKind::Meta))
+            .collect();
+        assert_eq!(body[0].kind, DiffLineKind::Hunk);
+        assert_eq!(
+            (body[1].kind, body[1].old_no, body[1].new_no),
+            (DiffLineKind::Context, Some(10), Some(10))
+        );
+        assert_eq!(body[1].text, "keep");
+        assert_eq!(
+            (body[2].kind, body[2].old_no, body[2].new_no),
+            (DiffLineKind::Removed, Some(11), None)
+        );
+        assert_eq!(
+            (body[3].kind, body[3].new_no),
+            (DiffLineKind::Added, Some(11))
+        );
+        assert_eq!(
+            (body[4].kind, body[4].new_no),
+            (DiffLineKind::Added, Some(12))
+        );
+        assert_eq!((body[5].old_no, body[5].new_no), (Some(12), Some(13)));
+        assert_eq!(body[6].kind, DiffLineKind::NoNewline);
+    }
+
+    #[test]
+    fn hunk_header_without_counts() {
+        assert_eq!(parse_hunk_header("@@ -1 +1 @@"), Some((0, 0)));
+        assert_eq!(parse_hunk_header("@@ -0,0 +1,5 @@"), Some((0, 0)));
+        assert_eq!(parse_hunk_header("@@ broken"), None);
+    }
+
+    #[test]
+    fn detects_binary_and_truncates() {
+        let diff = parse_unified_diff(
+            "diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n",
+            MAX_DIFF_LINES,
+        );
+        assert!(diff.binary);
+        assert!(!diff.is_empty());
+
+        let mut raw = String::from("@@ -1,100 +1,100 @@\n");
+        for i in 0..100 {
+            raw.push_str(&format!("+line {i}\n"));
+        }
+        let diff = parse_unified_diff(&raw, 10);
+        assert!(diff.truncated);
+        assert_eq!(diff.lines.len(), 10);
+    }
+
+    #[test]
+    fn combined_conflict_diff() {
+        let raw =
+            "diff --cc c.txt\n@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n +ours\n  same\n- theirs\n";
+        let diff = parse_unified_diff(raw, MAX_DIFF_LINES);
+        let kinds: Vec<_> = diff.lines.iter().map(|l| l.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                DiffLineKind::Meta,
+                DiffLineKind::Hunk,
+                DiffLineKind::Added,
+                DiffLineKind::Added,
+                DiffLineKind::Context,
+                DiffLineKind::Removed,
+            ]
+        );
+        assert_eq!(diff.lines[2].text, "<<<<<<< HEAD");
+    }
+
+    #[test]
+    fn untracked_text_and_binary() {
+        let diff = untracked_diff("a.txt", b"one\ntwo\n", false, MAX_DIFF_LINES);
+        assert_eq!(diff.added(), 2);
+        assert_eq!(diff.lines.last().unwrap().new_no, Some(2));
+        assert!(!diff.truncated);
+
+        let diff = untracked_diff("b.bin", &[1, 0, 2], false, MAX_DIFF_LINES);
+        assert!(diff.binary);
+        assert_eq!(diff.added(), 0);
+    }
+
+    #[test]
+    fn empty_diff_is_empty() {
+        assert!(parse_unified_diff("", MAX_DIFF_LINES).is_empty());
+    }
+
+    /// Repositorio temporario real; o teste e ignorado em silencio sem `git` no PATH.
+    struct TempRepo(PathBuf);
+
+    impl TempRepo {
+        fn new() -> Option<Self> {
+            let dir = std::env::temp_dir().join(format!("orbit-git-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).ok()?;
+            let repo = Self(dir);
+            repo.git(&["init", "-q", "-b", "main"])?;
+            repo.git(&["config", "user.email", "orbit@example.invalid"])?;
+            repo.git(&["config", "user.name", "Orbit Test"])?;
+            repo.git(&["config", "commit.gpgsign", "false"])?;
+            Some(repo)
+        }
+
+        fn git(&self, args: &[&str]) -> Option<()> {
+            let out = git_command(&self.0).args(args).output().ok()?;
+            out.status.success().then_some(())
+        }
+
+        fn write(&self, rel: &str, body: &str) {
+            let path = self.0.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, body).unwrap();
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn reads_real_repository() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        repo.write("tracked.txt", "a\nb\n");
+        repo.git(&["add", "."]).unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).unwrap();
+
+        repo.write("tracked.txt", "a\nB\n");
+        repo.write("staged.txt", "s\n");
+        repo.git(&["add", "staged.txt"]).unwrap();
+        repo.write("dir/new file.txt", "x\ny\nz\n");
+
+        let nested = repo.0.join("dir");
+        let root = discover_root(&nested).unwrap();
+        assert_eq!(
+            dunce::canonicalize(&root).unwrap(),
+            dunce::canonicalize(&repo.0).unwrap()
+        );
+
+        let status = read_status(&root).unwrap();
+        assert_eq!(status.branch.head.as_deref(), Some("main"));
+        assert!(status.branch.oid.is_some());
+        assert_eq!(status.unstaged().count(), 1);
+        assert_eq!(status.staged().count(), 1);
+        assert_eq!(status.untracked().count(), 1);
+
+        let diff = read_diff(&root, "tracked.txt", None, DiffSide::Unstaged).unwrap();
+        assert_eq!((diff.added(), diff.removed()), (1, 1));
+
+        let diff = read_diff(&root, "staged.txt", None, DiffSide::Staged).unwrap();
+        assert_eq!((diff.added(), diff.removed()), (1, 0));
+
+        let diff = read_diff(&root, "dir/new file.txt", None, DiffSide::Untracked).unwrap();
+        assert_eq!(diff.added(), 3);
+    }
+
+    #[test]
+    fn outside_repository_is_reported() {
+        let dir = std::env::temp_dir().join(format!("orbit-git-norepo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let result = discover_root(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        match result {
+            Err(GitError::NotARepository) | Err(GitError::NotInstalled) => {}
+            // Um repositorio acima da pasta temporaria (raro) tambem e aceitavel.
+            Ok(_) => {}
+            Err(other) => panic!("erro inesperado: {other}"),
+        }
+    }
+}

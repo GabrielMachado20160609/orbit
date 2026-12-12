@@ -32,6 +32,8 @@ pub enum AppShortcut {
     ToggleComposer,
     /// Ctrl+Shift+P: painel de processos das sessoes.
     ToggleProcesses,
+    /// Ctrl+Shift+G: painel Git (status e diff).
+    ToggleGit,
 }
 
 impl AppShortcut {
@@ -104,6 +106,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         }
         if is_char_key(key, modified_key, 'p') {
             return Some(AppShortcut::ToggleProcesses);
+        }
+        if is_char_key(key, modified_key, 'g') {
+            return Some(AppShortcut::ToggleGit);
         }
         return None;
     }
@@ -259,6 +264,10 @@ mod tests {
         assert_eq!(
             match_shortcut(&char_key("p"), &char_key("P"), ctrl_shift),
             Some(AppShortcut::ToggleProcesses)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("g"), &char_key("G"), ctrl_shift),
+            Some(AppShortcut::ToggleGit)
         );
         assert_eq!(
             match_shortcut(&char_key("i"), &char_key("i"), ctrl),

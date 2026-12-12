@@ -9,6 +9,7 @@ mod density;
 mod diagnostics;
 mod editor;
 mod explorer;
+mod git_panel;
 mod icons;
 mod links;
 mod notes_panel;

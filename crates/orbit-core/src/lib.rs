@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod background;
 pub mod config_reload;
+pub mod git;
 pub mod links;
 pub mod lsp;
 pub mod notes;

@@ -51,6 +51,7 @@ use crate::editor::{
     WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::git_panel::{self, GitPanel};
 use crate::icons::{self, Icon};
 use crate::links::{normalize_web_url, open_url};
 use crate::notes_panel::NotesPanel;
@@ -379,6 +380,8 @@ pub enum Message {
     ComposerPaste,
     ComposerPasteImage(Option<PathBuf>),
     ComposerPasteText(Option<String>),
+    /// Painel Git (paleta: "Git", Ctrl+Shift+G).
+    Git(git_panel::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -452,6 +455,8 @@ pub struct OrbitApp {
     composer: ComposerState,
     /// Painel de processos das sessoes (coleta em thread propria, so enquanto aberto).
     processes: ProcessPanel,
+    /// Painel Git: status e diff do repositorio da sessao ativa.
+    git: GitPanel,
     browser: BrowserState,
     native_browser: NativeBrowser,
     active_activity: ActivityItem,
@@ -833,6 +838,7 @@ impl OrbitApp {
             notes,
             composer: ComposerState::new().with_drafts_dir(drafts_dir),
             processes: ProcessPanel::default(),
+            git: GitPanel::default(),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             active_activity: ActivityItem::Sessions,
@@ -984,6 +990,8 @@ impl OrbitApp {
             event::listen_with(listen_settings_events)
         } else if self.processes.is_open() {
             event::listen_with(listen_processes_events)
+        } else if self.git.is_open() {
+            event::listen_with(listen_git_events)
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -1024,6 +1032,12 @@ impl OrbitApp {
             // Apenas drena o canal da thread de coleta (a coleta em si ocorre a cada 2 s).
             subs.push(
                 iced::time::every(StdDuration::from_millis(500)).map(|_| Message::ProcessesTick),
+            );
+        }
+        if self.git.is_open() {
+            subs.push(
+                iced::time::every(git_panel::REFRESH_INTERVAL)
+                    .map(|_| Message::Git(git_panel::Msg::Tick)),
             );
         }
         if !self.lsp_files.is_empty() {
@@ -2531,6 +2545,13 @@ impl OrbitApp {
             }
             Message::ComposerPasteText(Some(text)) => self.composer.insert_text(&text),
             Message::ComposerPasteText(None) => {}
+            Message::Git(msg) => {
+                let task = self.git.update(msg).map(Message::Git);
+                if !self.git.is_open() {
+                    self.sync_terminal_focus();
+                }
+                return task;
+            }
             Message::ProcessesClose => {
                 self.processes.close();
                 self.sync_terminal_focus();
@@ -3170,6 +3191,37 @@ impl OrbitApp {
                         bottom: 40.0,
                         left: 24.0,
                     });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.git.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Git(git_panel::Msg::Close));
+
+            let panel = self
+                .git
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::Git);
+            let overlay = container(mouse_area(panel).on_press(Message::Git(git_panel::Msg::Noop)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 56.0,
+                    right: 24.0,
+                    bottom: 40.0,
+                    left: 24.0,
+                });
 
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
@@ -8483,6 +8535,7 @@ impl OrbitApp {
             }
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
+            AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
             AppShortcut::ToggleBrowser => self.execute_command(Command::ToggleBrowser),
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {
@@ -8637,6 +8690,16 @@ impl OrbitApp {
                     let roots = self.process_roots();
                     self.processes.open(roots);
                     task = text_input::focus(text_input::Id::new("orbit-processes-search"));
+                }
+            }
+            Command::ToggleGit => {
+                if self.git.is_open() {
+                    self.git.close();
+                } else {
+                    let cwd = self
+                        .active_live_cwd()
+                        .or_else(|| self.active_workspace_root());
+                    task = self.git.open(cwd).map(Message::Git);
                 }
             }
             Command::SaveScrollback => {
@@ -10217,6 +10280,15 @@ impl OrbitApp {
         } else {
             self.config.inherit_cwd_new_tab
         };
+        if !enabled {
+            return None;
+        }
+        self.active_live_cwd()
+    }
+
+    /// Pasta viva da sessao ativa: OSC 7 e, enquanto o shell nao saiu da pasta do workspace,
+    /// o cwd real do processo.
+    fn active_live_cwd(&self) -> Option<PathBuf> {
         let session = self.session_ref(self.active_session_id()?)?;
         let workspace_cwd = self.active_workspace().map(|w| w.cwd.as_path());
         // OSC 7 is the primary source; only when the session never moved away from the
@@ -10228,7 +10300,7 @@ impl OrbitApp {
         } else {
             None
         };
-        resolve_inherited_cwd(enabled, Some(&session.cwd), live.as_deref())
+        resolve_inherited_cwd(true, Some(&session.cwd), live.as_deref())
     }
 
     fn open_new_tab(&mut self, kind: SessionKind) {
@@ -13262,6 +13334,31 @@ fn listen_processes_events(
     }
 }
 
+fn listen_git_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Git(git_panel::Msg::Close)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => match match_shortcut(&key, &modified_key, modifiers) {
+            Some(AppShortcut::ToggleGit) => Some(Message::Git(git_panel::Msg::Close)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn listen_project_links_events(
     event: Event,
     _status: event::Status,
@@ -14225,6 +14322,7 @@ fn palette_icon(category: &str) -> Icon {
         "Browser" => Icon::Globe,
         "Links" => Icon::Link,
         "Notes" => Icon::FileText,
+        "Git" => Icon::GitBranch,
         "Editor" => Icon::Edit,
         "Blocks" => Icon::Blocks,
         "Workspace" => Icon::Folder,
