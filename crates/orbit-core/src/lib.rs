@@ -4,6 +4,7 @@ pub mod agent_resume;
 pub mod agent_usage;
 pub mod agent_worktree;
 pub mod background;
+pub mod command_history;
 pub mod config_reload;
 pub mod git;
 pub mod links;

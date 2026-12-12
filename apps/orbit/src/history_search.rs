@@ -11,7 +11,10 @@ use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, row, scrollable, text, text_input,
 };
 use iced::{event, Alignment, Element, Event, Font, Length};
-use orbit_core::{CommandBlock, SessionId};
+use orbit_core::command_history::HistoryRecord;
+#[cfg(test)]
+use orbit_core::CommandBlock;
+use orbit_core::SessionId;
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -36,17 +39,23 @@ pub struct HistoryEntry {
 
 /// Junta os blocos em entradas distintas, da execução mais recente para a mais antiga.
 /// Comandos iguais (ignorando espaços nas pontas) viram uma entrada com a execução mais nova.
+#[cfg(test)]
 pub fn collect<'a>(blocks: impl IntoIterator<Item = &'a CommandBlock>) -> Vec<HistoryEntry> {
-    let mut all: Vec<&CommandBlock> = blocks
+    collect_records(blocks.into_iter().filter_map(HistoryRecord::from_block))
+}
+
+/// Mesmo que [`collect`], para execuções já salvas (abas fechadas) junto com as dos blocos.
+pub fn collect_records(records: impl IntoIterator<Item = HistoryRecord>) -> Vec<HistoryEntry> {
+    let mut all: Vec<HistoryRecord> = records
         .into_iter()
-        .filter(|b| !b.command.trim().is_empty())
+        .filter(|r| !r.command.trim().is_empty())
         .collect();
-    all.sort_by_key(|b| std::cmp::Reverse(b.started_at));
+    all.sort_by_key(|r| std::cmp::Reverse(r.at));
 
     let mut out: Vec<HistoryEntry> = Vec::new();
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for block in all {
-        let command = block.command.trim().to_string();
+    for record in all {
+        let command = record.command.trim().to_string();
         if let Some(&idx) = seen.get(&command) {
             out[idx].runs += 1;
             continue;
@@ -57,9 +66,9 @@ pub fn collect<'a>(blocks: impl IntoIterator<Item = &'a CommandBlock>) -> Vec<Hi
         seen.insert(command.clone(), out.len());
         out.push(HistoryEntry {
             command,
-            cwd: block.cwd.clone(),
-            exit_code: block.exit_code,
-            at: block.started_at,
+            cwd: record.cwd,
+            exit_code: record.exit_code,
+            at: record.at,
             runs: 1,
         });
     }
@@ -401,6 +410,26 @@ mod tests {
         assert_eq!(entries[0].runs, 2);
         assert_eq!(entries[0].exit_code, Some(0));
         assert_eq!(entries[1].command, "git status");
+    }
+
+    #[test]
+    fn saved_runs_from_closed_tabs_join_live_blocks() {
+        let saved: Vec<HistoryRecord> =
+            [block("cargo test", 60, Some(1)), block("make", 50, Some(0))]
+                .iter()
+                .filter_map(HistoryRecord::from_block)
+                .collect();
+        let live = [block("cargo test", 5, Some(0))];
+        let entries = collect_records(
+            saved
+                .into_iter()
+                .chain(live.iter().filter_map(HistoryRecord::from_block)),
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].command, "cargo test");
+        assert_eq!(entries[0].runs, 2);
+        assert_eq!(entries[0].exit_code, Some(0));
+        assert_eq!(entries[1].command, "make");
     }
 
     #[test]

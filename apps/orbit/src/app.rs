@@ -25,6 +25,7 @@ use iced::{
 use orbit_core::agent_resume::{self, LaunchMode};
 use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart};
+use orbit_core::command_history;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
@@ -9976,12 +9977,17 @@ impl OrbitApp {
             return Task::none();
         };
         let name = ws.name.clone();
-        let entries = history_search::collect(
-            ws.sessions
-                .iter()
-                .filter_map(|s| self.terminals.get(&s.id))
-                .flat_map(|t| t.blocks().blocks()),
-        );
+        let saved = command_history::load(&command_history::history_path(
+            self.storage.config_dir(),
+            ws.id,
+        ));
+        let live = ws
+            .sessions
+            .iter()
+            .filter_map(|s| self.terminals.get(&s.id))
+            .flat_map(|t| t.blocks().blocks())
+            .filter_map(command_history::HistoryRecord::from_block);
+        let entries = history_search::collect_records(saved.into_iter().chain(live));
         self.palette.close();
         self.agent_picker_open = false;
         let task = self.history.open(target, name, entries);
@@ -11520,6 +11526,10 @@ impl OrbitApp {
         self.cleanup_sessions(&session_ids);
         self.workspaces.remove(idx);
         self.workspace_remotes.remove(&workspace_id);
+        command_history::remove(&command_history::history_path(
+            self.storage.config_dir(),
+            workspace_id,
+        ));
 
         if self.active_workspace == workspace_id {
             let next_idx = idx.min(self.workspaces.len().saturating_sub(1));
@@ -11841,7 +11851,28 @@ impl OrbitApp {
         self.persist_state();
     }
 
+    /// Guarda os comandos das sessões que vão fechar no histórico do workspace, para o
+    /// Ctrl+R continuar achando os comandos depois que a aba some.
+    fn save_closed_session_history(&self, session_ids: &[SessionId]) {
+        for ws in &self.workspaces {
+            let records: Vec<_> = session_ids
+                .iter()
+                .filter(|sid| ws.sessions.iter().any(|s| s.id == **sid))
+                .filter_map(|sid| self.terminals.get(sid))
+                .flat_map(|t| t.blocks().blocks())
+                .filter_map(command_history::HistoryRecord::from_block)
+                .collect();
+            if records.is_empty() {
+                continue;
+            }
+            let path = command_history::history_path(self.storage.config_dir(), ws.id);
+            // Falha de disco aqui só deixa o Ctrl+R sem os comandos desta aba.
+            let _ = command_history::append(&path, records);
+        }
+    }
+
     fn cleanup_sessions(&mut self, session_ids: &[SessionId]) {
+        self.save_closed_session_history(session_ids);
         for &sid in session_ids {
             if let Some(pty) = self.ptys.remove(&sid) {
                 pty.close();
