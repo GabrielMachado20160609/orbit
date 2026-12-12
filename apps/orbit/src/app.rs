@@ -42,6 +42,7 @@ use orbit_core::{
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::agent_options;
 use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
@@ -407,6 +408,8 @@ pub enum Message {
     Global(global_search::Msg),
     BlockAi(block_ai::Msg),
     Docker(docker_panel::Msg),
+    AgentOptions(agent_options::Msg),
+    OpenAgentOptions(SessionId),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -493,6 +496,7 @@ pub struct OrbitApp {
     global: global_search::GlobalSearch,
     block_ai: BlockAi,
     docker: DockerPanel,
+    agent_options: agent_options::AgentOptionsDialog,
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
@@ -787,6 +791,7 @@ impl OrbitApp {
                                     title: psess.title,
                                     kind: psess.kind,
                                     agent_kind: psess.agent_kind,
+                                    agent_options: psess.agent_options.clone(),
                                     cwd: sess_cwd.clone(),
                                     blocks: restored_blocks.clone(),
                                     active_block_id: None,
@@ -894,6 +899,7 @@ impl OrbitApp {
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
             docker: DockerPanel::default(),
+            agent_options: agent_options::AgentOptionsDialog::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
             browser: BrowserState::new(),
@@ -1064,6 +1070,8 @@ impl OrbitApp {
             event::listen_with(listen_global_events)
         } else if self.docker.is_open() {
             event::listen_with(listen_docker_events)
+        } else if self.agent_options.is_open() {
+            event::listen_with(listen_agent_options_events)
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -2734,6 +2742,14 @@ impl OrbitApp {
                 history_search::Outcome::Closed => self.sync_terminal_focus(),
                 history_search::Outcome::None => {}
             },
+            Message::AgentOptions(msg) => match self.agent_options.update(msg) {
+                agent_options::Outcome::Apply(session, options) => {
+                    self.apply_agent_options(session, options);
+                }
+                agent_options::Outcome::Closed => self.sync_terminal_focus(),
+                agent_options::Outcome::None => {}
+            },
+            Message::OpenAgentOptions(session) => self.open_agent_options(Some(session)),
             Message::ComposerAction(action) => {
                 self.composer.perform(action);
             }
@@ -3555,6 +3571,34 @@ impl OrbitApp {
                         bottom: 40.0,
                         left: 24.0,
                     });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.agent_options.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::AgentOptions(agent_options::Msg::Close));
+            let card = self
+                .agent_options
+                .view(self.active_tokens)
+                .map(Message::AgentOptions);
+            let overlay = container(
+                mouse_area(card).on_press(Message::AgentOptions(agent_options::Msg::Noop)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding {
+                top: 68.0,
+                right: 24.0,
+                bottom: 24.0,
+                left: 24.0,
+            });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -5169,6 +5213,9 @@ impl OrbitApp {
                 })
                 .wrapping(Wrapping::None),
         );
+        if let Some(chip) = self.view_agent_options_chip(tab, is_active || hovered) {
+            label = label.push(chip);
+        }
         let pane_count = tab.pane_count();
         if pane_count > 1 {
             label = label.push(
@@ -9437,6 +9484,7 @@ impl OrbitApp {
                     ]);
                 }
             }
+            Command::AgentOptions => self.open_agent_options(None),
             Command::SaveScrollback => {
                 task = self.save_scrollback();
             }
@@ -10588,6 +10636,7 @@ impl OrbitApp {
                             title: session.title.clone(),
                             kind: session.kind,
                             agent_kind: session.agent_kind,
+                            agent_options: session.agent_options.clone(),
                             cwd: session.cwd.clone(),
                             display_mode,
                             blocks,
@@ -12046,7 +12095,13 @@ impl OrbitApp {
         let mut tracker = AgentStateMachine::new(kind, now);
 
         let program_str = binary_path.to_string_lossy().into_owned();
-        let args = agent_resume::launch_args(kind, session_id, mode);
+        let mut args = agent_resume::launch_args(kind, session_id, mode);
+        if let Some(session) = self.session_ref(session_id) {
+            args.extend(orbit_core::agent_options::option_args(
+                kind,
+                &session.agent_options,
+            ));
+        }
         let config = ShellConfig::for_agent_with_args(program_str, args, cwd)
             .with_size(size.cols, size.rows);
         let waker = self.make_pty_waker();
@@ -12074,6 +12129,46 @@ impl OrbitApp {
         self.agent_trackers.insert(session_id, tracker);
     }
 
+    /// Abre "Modelo e esforço" para `session`, ou para o painel focado; sem agente, avisa.
+    fn open_agent_options(&mut self, session: Option<SessionId>) {
+        let target = session.or_else(|| self.active_session_id());
+        let Some((sid, kind, options)) = target.and_then(|sid| {
+            let s = self.session_ref(sid)?;
+            Some((sid, s.agent_kind?, s.agent_options.clone()))
+        }) else {
+            self.block_notice = Some("Abra uma aba de agente para escolher o modelo".to_string());
+            return;
+        };
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.agent_options.open(sid, kind, &options);
+        self.sync_terminal_focus();
+    }
+
+    /// Guarda a escolha e reinicia o agente com os argumentos novos.
+    fn apply_agent_options(
+        &mut self,
+        session_id: SessionId,
+        options: orbit_core::agent_options::AgentRunOptions,
+    ) {
+        let Some((kind, cwd)) = self.session_mut(session_id).and_then(|s| {
+            s.agent_options = options;
+            Some((s.agent_kind?, s.cwd.clone()))
+        }) else {
+            return;
+        };
+        if let Some(pty) = self.ptys.remove(&session_id) {
+            pty.close();
+        }
+        self.terminals.remove(&session_id);
+        self.agent_trackers.remove(&session_id);
+        self.restore_agent_runtime(session_id, Some(kind), cwd);
+        self.block_notice = Some("Agente reiniciado com o novo modelo".to_string());
+        self.sync_terminal_focus();
+        self.persist_state();
+    }
+
     fn is_agent_session(&self, session_id: SessionId) -> bool {
         self.agent_trackers.contains_key(&session_id)
             || self
@@ -12094,6 +12189,41 @@ impl OrbitApp {
         tab.focused_session()
             .and_then(of)
             .or_else(|| tab.session_ids().into_iter().find_map(of))
+    }
+
+    /// Chip discreto da aba de agente: mostra o modelo e o esforço escolhidos (ou só uma
+    /// seta na aba ativa/sob o mouse) e abre "Modelo e esforço".
+    fn view_agent_options_chip<'a>(
+        &self,
+        tab: &TerminalTab,
+        emphasized: bool,
+    ) -> Option<Element<'a, Message>> {
+        let tokens = self.active_tokens;
+        let sid = tab.focused_session()?;
+        let session = self.session_ref(sid)?;
+        session.agent_kind?;
+        let summary = orbit_core::agent_options::summary(&session.agent_options);
+        if summary.is_none() && !emphasized {
+            return None;
+        }
+        let mut content = row![].spacing(3).align_y(Alignment::Center);
+        if let Some(summary) = summary {
+            content = content.push(
+                text(truncate_single_line(&summary, 18))
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            );
+        }
+        content = content.push(icons::icon(Icon::ChevronDown, 9.0, tokens.text_muted));
+        Some(
+            button(content)
+                .padding([1, 3])
+                .style(theme::tab_close_button)
+                .on_press(Message::OpenAgentOptions(sid))
+                .into(),
+        )
     }
 
     fn tab_agent_status(&self, tab: &TerminalTab) -> Option<AgentStatus> {
@@ -14392,6 +14522,17 @@ fn listen_block_ai_events(
         return Some(msg);
     }
     block_ai::key_msg(&event, status).map(Message::BlockAi)
+}
+
+fn listen_agent_options_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    agent_options::key_msg(&event, status).map(Message::AgentOptions)
 }
 
 fn listen_history_events(

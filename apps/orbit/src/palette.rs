@@ -56,6 +56,7 @@ pub enum Command {
     HistorySearch,
     GlobalSearch,
     ToggleDocker,
+    AgentOptions,
     SaveScrollback,
     OpenProjectNote,
     OpenDailyNote,
@@ -121,6 +122,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: Some("Ctrl+Shift+A"),
         keywords: "new agent novo agente launch ai cli claude codex gemini agy",
+    },
+    StaticCommand {
+        command: Command::AgentOptions,
+        title: "Modelo e esforço do agente",
+        category: "Agents",
+        shortcut: None,
+        keywords: "modelo model esforco effort reasoning raciocinio agente agent sonnet opus haiku gpt gemini",
     },
     StaticCommand {
         command: Command::RescanAgents,

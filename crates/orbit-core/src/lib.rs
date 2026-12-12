@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_options;
 pub mod agent_resume;
 pub mod agent_usage;
 pub mod agent_worktree;
@@ -319,6 +320,9 @@ pub struct Session {
     pub kind: SessionKind,
     #[serde(default)]
     pub agent_kind: Option<AgentKind>,
+    /// Model and effort picked for this agent tab; default = CLI default.
+    #[serde(default)]
+    pub agent_options: agent_options::AgentRunOptions,
     pub cwd: PathBuf,
     pub blocks: Vec<CommandBlock>,
     pub active_block_id: Option<BlockId>,
@@ -338,6 +342,7 @@ impl Session {
             title: title.into(),
             kind,
             agent_kind: None,
+            agent_options: Default::default(),
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,
@@ -356,6 +361,7 @@ impl Session {
             title: agent_kind.tab_title().to_string(),
             kind: SessionKind::Agent,
             agent_kind: Some(agent_kind),
+            agent_options: Default::default(),
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,
