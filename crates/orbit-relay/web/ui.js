@@ -202,3 +202,29 @@ export function layoutGraph(subtasks = [], options = {}) {
     height: maxRows ? maxRows * nodeHeight + (maxRows - 1) * gap : 0,
   };
 }
+
+/** Longest wait between automatic reconnection attempts (same cap as the desktop). */
+export const RECONNECT_MAX_MS = 30000;
+
+/** Wait before reconnection attempt `attempt` (0-based): 1s, 2s, 4s ... up to 30s. */
+export function reconnectDelay(attempt = 0) {
+  const step = Math.max(0, Math.min(Number(attempt) || 0, 16));
+  return Math.min(1000 * 2 ** step, RECONNECT_MAX_MS);
+}
+
+/**
+ * Saved computer to reconnect to when the app opens: the one used last, or
+ * the only one saved. With several and no record of the last, the user picks.
+ */
+export function pickAutoDesktop(desktops = [], lastId = null) {
+  if (!desktops.length) return null;
+  return desktops.find((desktop) => desktop.id === lastId) ?? (desktops.length === 1 ? desktops[0] : null);
+}
+
+/** Status line under the computer name: connected, reconnecting or offline. */
+export function connectionLabel({ connected = false, reconnecting = false, revoked = false } = {}) {
+  if (connected) return "Conectado";
+  if (revoked) return "Acesso revogado no desktop";
+  if (reconnecting) return "Reconectando…";
+  return "Sem conexão";
+}

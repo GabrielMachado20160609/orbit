@@ -4,9 +4,10 @@ Orbit Remote permite acompanhar e (na Fase B) controlar o Orbit do desktop pelo
 celular, sem abrir portas no computador e sem que o servidor intermediário consiga
 ler o conteúdo das mensagens.
 
-Status: **Fase B, fatia 1** — PWA mobile pareável, criptografia no navegador,
-reconexão persistida, sessões/terminal/aprovações e início de agente pelo
-protocolo remoto. Web Push/VAPID e visualização do grafo seguem pendentes.
+Status: **Fase B** — PWA mobile pareável, criptografia no navegador,
+reconexão automática, computadores salvos, sessões/terminal/aprovações, início
+de agente, grafo do Orquestrador e Web Push/VAPID. O que falta está em
+[Pendências](#pendências).
 
 ## Arquitetura
 
@@ -32,8 +33,8 @@ protocolo remoto. Web Push/VAPID e visualização do grafo seguem pendentes.
   reconexão automática, pareamento por QR, revogação e indicador na barra de status;
   o app encaminha os pedidos remotos para workspaces, PTYs e agentes.
 - **PWA (`crates/orbit-relay/web`)**: UI mobile responsiva, pareamento por URL/código,
-  reconnect, terminal, aprovações e novo agente; identidade e desktops pareados
-  ficam no IndexedDB.
+  reconexão automática, terminal, aprovações e novo agente; identidade e desktops
+  pareados ficam no IndexedDB.
 
 ## Modelo de segurança
 
@@ -127,6 +128,20 @@ carregada de CDN. O segredo de pareamento fica no
 fragmento do QR, e o navegador o remove da barra de endereço ao abrir `/pair`.
 O storage IndexedDB contém a identidade X25519 do dispositivo e os dados
 públicos/URLs dos desktops pareados.
+
+### Reconexão e computadores salvos
+
+- Ao abrir, o app reconecta sozinho ao último computador usado (ou ao único
+  salvo). Com vários e nenhum registro do último, a tela inicial lista os
+  computadores para escolher.
+- Se a conexão cai (celular dormiu, troca de rede, relay reiniciou), o app tenta
+  de novo com espera exponencial de 1s, 2s, 4s ... até 30s, e tenta na hora
+  quando volta para a frente ou a rede volta. A linha do computador mostra
+  *Reconectando…*. Depois de uma revogação o app não tenta mais.
+- **Ajustes > Computadores** lista os computadores salvos: **Conectar** troca de
+  computador e **Esquecer** apaga os dados dele deste aparelho (pede
+  confirmação). Esquecer não revoga o aparelho no desktop; para isso use
+  **Revogar** em Configurações > Remoto.
 
 ## Testes do cliente web
 
@@ -330,6 +345,5 @@ identidade do desktop (chave privada), dispositivos pareados e a preferência
 ## Pendências
 
 - Persistência opcional das inscrições push (hoje só em memória).
-- Visão mobile do grafo do orquestrador, verificação do *safety number* e
-  renomeação de dispositivos.
+- Verificação do *safety number* e renomeação de dispositivos.
 - TLS nativo opcional no relay e métricas.

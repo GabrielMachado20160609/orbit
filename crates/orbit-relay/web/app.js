@@ -20,10 +20,13 @@ import {
 import {
   GRAPH,
   KEY_SEQUENCES,
+  connectionLabel,
   extractPairingUrl,
   flattenSessions,
   layoutGraph,
   parseBlocks,
+  pickAutoDesktop,
+  reconnectDelay,
   relativeTime,
   runProgress,
   runStatusInfo,
@@ -66,6 +69,11 @@ const state = {
   runsExpanded: false,
   graphRunId: null,
   graphNode: null,
+  reconnectAttempt: 0,
+  reconnectTimer: null,
+  reconnecting: false,
+  revoked: false,
+  forgetPending: null,
 };
 
 const ORCHESTRATOR_POLL_MS = 5000;
@@ -303,8 +311,13 @@ async function connectPairing(pairing) {
   }
 }
 
-async function reconnectDesktop(desktop) {
-  if (state.busy) return;
+async function reconnectDesktop(desktop, { background = false } = {}) {
+  if (state.busy) {
+    // Something else holds the connection flow: try again on the next tick.
+    if (background) scheduleReconnect();
+    return;
+  }
+  clearReconnect();
   setBusy(true);
   try {
     const identity = state.identity;
@@ -336,13 +349,92 @@ async function reconnectDesktop(desktop) {
       peerEphemeralPublic: decodeBase64(ready.desktop_ephemeral_key),
     });
     activateSocket(ws);
-    setScreen("home");
+    state.reconnectAttempt = 0;
+    state.reconnecting = false;
+    state.revoked = false;
+    dbPut({ key: "last-desktop", value: desktop.id }).catch(() => {});
+    if (state.screen === "pairing" || (state.screen === "settings" && !background)) setScreen("home");
     sendApp({ type: "hello", version: 1, device_name: "Orbit Web" });
     sendApp({ type: "list_workspaces" });
+    // Back on the terminal after a drop: subscribe again to the same session.
+    if (state.screen === "terminal" && state.activeSession) subscribe(state.activeSession);
   } catch (error) {
-    setError(error.message || "Falha ao reconectar.");
+    if (background) {
+      scheduleReconnect();
+    } else {
+      setError(error.message || "Falha ao reconectar.");
+    }
   } finally {
     setBusy(false);
+  }
+}
+
+function clearReconnect() {
+  if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+}
+
+/** Try the current computer again after the next backoff delay. */
+function scheduleReconnect() {
+  const desktop = state.desktop;
+  if (!desktop || state.revoked || state.socket) return;
+  clearReconnect();
+  state.reconnecting = true;
+  const delay = reconnectDelay(state.reconnectAttempt);
+  state.reconnectAttempt += 1;
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    if (state.desktop?.id === desktop.id && !state.socket) reconnectDesktop(desktop, { background: true });
+  }, delay);
+  render();
+}
+
+/** Reconnect now (app back in front, network back). */
+function reconnectSoon() {
+  if (!state.desktop || state.socket || state.revoked || state.busy) return;
+  state.reconnectAttempt = 0;
+  reconnectDesktop(state.desktop, { background: true });
+}
+
+/** Close the current connection on purpose (switch or forget): no retry. */
+function disconnect() {
+  clearReconnect();
+  const socket = state.socket;
+  state.socket = null;
+  state.session = null;
+  state.reconnecting = false;
+  state.pushRegistered = false;
+  socket?.close();
+}
+
+async function switchDesktop(desktop) {
+  if (state.desktop?.id === desktop.id && connected()) return;
+  disconnect();
+  state.workspaces = [];
+  state.statuses.clear();
+  state.approvals.clear();
+  state.orchestratorRuns = [];
+  state.orchestratorLoaded = false;
+  state.activeSession = null;
+  state.desktop = desktop;
+  state.revoked = false;
+  await reconnectDesktop(desktop);
+}
+
+async function forgetDesktop(id) {
+  state.forgetPending = null;
+  await dbDelete(`desktop:${id}`);
+  const last = (await dbGet("last-desktop"))?.value;
+  if (last === id) await dbDelete("last-desktop");
+  await refreshDesktops();
+  if (state.desktop?.id === id) {
+    disconnect();
+    state.desktop = null;
+    state.workspaces = [];
+    state.activeSession = null;
+    setScreen("pairing");
+  } else {
+    render();
   }
 }
 
@@ -353,6 +445,7 @@ function hostName(relayUrl) {
 async function saveDesktop() {
   if (!state.desktop) return;
   await dbPut({ key: `desktop:${state.desktop.id}`, value: state.desktop });
+  await dbPut({ key: "last-desktop", value: state.desktop.id });
   await refreshDesktops();
 }
 
@@ -440,6 +533,7 @@ function activateSocket(socket) {
         if (frame.from !== state.desktop.id) throw new Error("Identidade do desktop não confere.");
         handleRemoteMessage(state.session.decryptMessage(frame.ciphertext));
       } else if (frame.type === "revoked") {
+        state.revoked = true;
         throw new Error(`Dispositivo revogado: ${frame.reason}`);
       } else if (frame.type === "push_registered") {
         state.pushRegistered = true;
@@ -461,7 +555,12 @@ function activateSocket(socket) {
       state.pushRegistered = false;
       state.socket = null;
       state.session = null;
-      render();
+      // Unexpected drop (sleep, network change, relay restart): retry with backoff.
+      if (state.desktop && !state.revoked) {
+        scheduleReconnect();
+      } else {
+        render();
+      }
     }
   });
 }
@@ -640,7 +739,7 @@ function renderHome() {
     </section>` : "";
   return `<main class="page">
     <header class="page-head">
-      <div><h1>Orbit</h1><p class="device-line"><span class="dot ${connected() ? "ok" : ""}"></span>${escapeHtml(state.desktop?.name ?? "Desconectado")}</p></div>
+      <div><h1>Orbit</h1><p class="device-line"><span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>${escapeHtml(state.desktop?.name ?? "Desconectado")}${connected() ? "" : ` · ${escapeHtml(connectionStatus().toLowerCase())}`}</p></div>
       <button class="icon-button" data-action="refresh" aria-label="Atualizar lista">${icon("refresh")}</button>
     </header>
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
@@ -768,6 +867,24 @@ function syncOrchestratorPolling() {
   }
 }
 
+function connectionStatus() {
+  return connectionLabel({ connected: connected(), reconnecting: state.reconnecting, revoked: state.revoked });
+}
+
+function renderDesktopRow(desktop) {
+  const current = state.desktop?.id === desktop.id;
+  const status = current ? connectionStatus() : hostName(desktop.relayUrl);
+  let action;
+  if (state.forgetPending === desktop.id) {
+    action = `<button class="text-button" data-forget-cancel="${escapeHtml(desktop.id)}">Cancelar</button><button class="text-button danger" data-forget-confirm="${escapeHtml(desktop.id)}">Esquecer</button>`;
+  } else if (current && (connected() || state.reconnecting)) {
+    action = `<button class="text-button" data-forget="${escapeHtml(desktop.id)}">Esquecer</button>`;
+  } else {
+    action = `<button class="text-button accent" data-switch="${escapeHtml(desktop.id)}" ${state.busy ? "disabled" : ""}>Conectar</button><button class="text-button" data-forget="${escapeHtml(desktop.id)}">Esquecer</button>`;
+  }
+  return `<div class="setting-row">${icon("monitor")}<span class="session-copy"><strong>${escapeHtml(desktop.name)}</strong><small>${escapeHtml(status)}</small></span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
+}
+
 function renderPushControl() {
   if (!pushSupported(window)) return "";
   const hint = state.pushHint ? `<small class="push-hint">${escapeHtml(state.pushHint)}</small>` : "";
@@ -782,9 +899,9 @@ function renderSettings() {
     <header class="page-head"><div><h1>Ajustes</h1></div></header>
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     <section class="section">
-      <p class="label">Dispositivo</p>
-      <div class="setting-row">${icon("monitor")}<span class="session-copy"><strong>${escapeHtml(state.desktop?.name ?? "Desconectado")}</strong><small>${connected() ? "Conectado" : "Sem conexão"}</small></span><span class="dot ${connected() ? "ok" : ""}"></span></div>
-      <div class="setting-row">${icon("link")}<span class="session-copy"><strong>Parear outro dispositivo</strong></span><button class="text-button accent" data-action="pair">Abrir</button></div>
+      <p class="label">Computadores</p>
+      ${state.desktops.map(renderDesktopRow).join("")}
+      <div class="setting-row">${icon("link")}<span class="session-copy"><strong>Parear outro computador</strong></span><button class="text-button accent" data-action="pair">Abrir</button></div>
     </section>
     <section class="section"><p class="label">Preferências</p>${renderPushControl()}</section>
   </main>
@@ -1000,6 +1117,23 @@ function bindEvents() {
       if (desktop) reconnectDesktop(desktop);
     });
   });
+  app.querySelectorAll("[data-switch]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const desktop = state.desktops.find((item) => item.id === button.dataset.switch);
+      if (desktop) switchDesktop(desktop);
+    });
+  });
+  app.querySelectorAll("[data-forget]").forEach((button) => {
+    button.addEventListener("click", () => { state.forgetPending = button.dataset.forget; render(); });
+  });
+  app.querySelectorAll("[data-forget-cancel]").forEach((button) => {
+    button.addEventListener("click", () => { state.forgetPending = null; render(); });
+  });
+  app.querySelectorAll("[data-forget-confirm]").forEach((button) => {
+    button.addEventListener("click", () => {
+      forgetDesktop(button.dataset.forgetConfirm).catch((error) => setError(error.message));
+    });
+  });
   app.querySelectorAll("[data-review]").forEach((button) => {
     button.addEventListener("click", () => subscribe(button.dataset.review));
   });
@@ -1112,13 +1246,23 @@ async function start() {
       state.pasteValue = initialPairUrl;
     }
     render();
+    // Open straight on the computer used last (not when a pairing link was opened).
+    const auto = initialPairUrl ? null : pickAutoDesktop(state.desktops, (await dbGet("last-desktop"))?.value);
+    if (auto && state.identity) {
+      state.desktop = auto;
+      await reconnectDesktop(auto);
+    }
   } catch (error) {
     state.error = `Não foi possível abrir o armazenamento local: ${error.message}`;
     render();
   }
 }
 
-document.addEventListener("visibilitychange", () => syncOrchestratorPolling());
+document.addEventListener("visibilitychange", () => {
+  syncOrchestratorPolling();
+  if (document.visibilityState === "visible") reconnectSoon();
+});
+window.addEventListener("online", () => reconnectSoon());
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("./sw.js").catch((error) => {

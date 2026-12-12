@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  RECONNECT_MAX_MS,
+  connectionLabel,
   extractPairingUrl,
   flattenSessions,
   folderName,
   layoutGraph,
   parseBlocks,
+  pickAutoDesktop,
+  reconnectDelay,
   relativeTime,
   runProgress,
   runStatusInfo,
@@ -144,4 +148,30 @@ test("run helpers report progress and a live status", () => {
   assert.equal(subtaskStateInfo("skipped").label, "Pulada");
   assert.equal(subtaskStateInfo("???").label, "Pendente");
   assert.equal(tierLabel("heavy"), "Pesado");
+});
+
+test("reconnectDelay doubles from 1s and stops at 30s", () => {
+  assert.deepEqual([0, 1, 2, 3, 4].map(reconnectDelay), [1000, 2000, 4000, 8000, 16000]);
+  assert.equal(reconnectDelay(5), RECONNECT_MAX_MS);
+  assert.equal(reconnectDelay(500), RECONNECT_MAX_MS);
+  assert.equal(reconnectDelay(-3), 1000);
+  assert.equal(reconnectDelay(undefined), 1000);
+});
+
+test("pickAutoDesktop prefers the last computer, else the only one", () => {
+  const a = { id: "a" };
+  const b = { id: "b" };
+  assert.equal(pickAutoDesktop([], "a"), null);
+  assert.equal(pickAutoDesktop([a], null), a);
+  assert.equal(pickAutoDesktop([a, b], "b"), b);
+  assert.equal(pickAutoDesktop([a, b], null), null);
+  assert.equal(pickAutoDesktop([a, b], "gone"), null);
+  assert.equal(pickAutoDesktop([a], "gone"), a);
+});
+
+test("connectionLabel covers connected, reconnecting, revoked and offline", () => {
+  assert.equal(connectionLabel({ connected: true, reconnecting: true }), "Conectado");
+  assert.equal(connectionLabel({ reconnecting: true }), "Reconectando…");
+  assert.equal(connectionLabel({ revoked: true, reconnecting: true }), "Acesso revogado no desktop");
+  assert.equal(connectionLabel(), "Sem conexão");
 });
