@@ -20,6 +20,7 @@ use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
     Task, Theme,
 };
+use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
@@ -244,6 +245,8 @@ pub enum Message {
     RescanAgents,
     AgentPickerMoveSelection(isize),
     AgentPickerLaunchSelected,
+    AgentPickerToggleIsolation,
+    IsolatedAgentReady(AgentKind, Result<IsolatedStart, String>),
     LaunchAgent(AgentKind),
     AgentStatusTick,
     FocusAgentNotification(SessionId),
@@ -532,6 +535,8 @@ pub struct OrbitApp {
     notifier: crate::notify::Notifier,
     agent_picker_open: bool,
     agent_picker_selected: usize,
+    /// Abrir o agente do iniciador numa worktree própria.
+    agent_picker_isolate: bool,
     pulse_phase: bool,
     settings_open: bool,
     orchestrator_menu_open: bool,
@@ -909,6 +914,7 @@ impl OrbitApp {
             notifier: crate::notify::Notifier::default(),
             agent_picker_open: false,
             agent_picker_selected: initial_agent_sel,
+            agent_picker_isolate: false,
             pulse_phase: false,
             settings_open: false,
             orchestrator_menu_open: false,
@@ -1772,12 +1778,30 @@ impl OrbitApp {
                 if let Some(agent) = self.detected_agents.get(self.agent_picker_selected) {
                     if agent.is_available() {
                         let kind = agent.kind;
-                        self.launch_agent(kind);
+                        return self.launch_from_picker(kind);
                     }
                 }
             }
+            Message::AgentPickerToggleIsolation => {
+                self.agent_picker_isolate = !self.agent_picker_isolate;
+            }
+            Message::IsolatedAgentReady(kind, result) => match result {
+                Ok(start) => {
+                    if self.launch_agent_at(kind, Some(start.start_dir)).is_some() {
+                        let iso = start.isolation;
+                        self.block_notice = Some(format!(
+                            "Agente isolado na branch {} em {}",
+                            iso.branch,
+                            iso.worktree.display()
+                        ));
+                    }
+                }
+                Err(err) => {
+                    self.block_notice = Some(format!("Não foi possível isolar o agente: {err}"));
+                }
+            },
             Message::LaunchAgent(kind) => {
-                self.launch_agent(kind);
+                return self.launch_from_picker(kind);
             }
             Message::AgentStatusTick => {
                 self.tick_agent_statuses();
@@ -8498,6 +8522,9 @@ impl OrbitApp {
             ui_text("R: Reescanear", tokens)
                 .size(11)
                 .color(tokens.text_muted),
+            ui_text("W: Worktree", tokens)
+                .size(11)
+                .color(tokens.text_muted),
             ui_text("Esc: Fechar", tokens)
                 .size(11)
                 .color(tokens.text_muted),
@@ -8520,6 +8547,7 @@ impl OrbitApp {
                 header,
                 horizontal_rule(1).style(theme::subtle_rule),
                 list,
+                self.view_agent_isolation_toggle(),
                 horizontal_rule(1).style(theme::subtle_rule),
                 footer,
             ]
@@ -11136,7 +11164,66 @@ impl OrbitApp {
         self.agent_picker_selected = available_indices[next_pos];
     }
 
+    /// Abre o agente escolhido no iniciador; com "isolar em worktree" ligado, cria antes a
+    /// branch e a worktree dele numa thread separada.
+    fn launch_from_picker(&mut self, kind: AgentKind) -> Task<Message> {
+        if !self.agent_picker_isolate {
+            self.launch_agent(kind);
+            return Task::none();
+        }
+        let Some(cwd) = self.active_workspace().map(|w| w.cwd.clone()) else {
+            return Task::none();
+        };
+        self.agent_picker_open = false;
+        self.block_notice = Some("Criando a worktree do agente".to_string());
+        self.sync_terminal_focus();
+        Task::perform(
+            git_panel::run_blocking(move || {
+                agent_worktree::prepare(&cwd, kind, &agent_worktree::random_suffix())
+                    .map_err(|e| e.to_string())
+            }),
+            move |result| {
+                Message::IsolatedAgentReady(
+                    kind,
+                    result.unwrap_or_else(|| Err("o git não respondeu".to_string())),
+                )
+            },
+        )
+    }
+
+    fn view_agent_isolation_toggle(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        row![
+            icons::icon(Icon::GitBranch, 14.0, tokens.text_secondary),
+            column![
+                ui_text("Isolar em worktree", tokens)
+                    .size(12)
+                    .color(tokens.text_primary),
+                ui_text(
+                    "Cria uma branch orbit/<agente> e uma pasta própria ao lado do repositório.",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.text_muted),
+            ]
+            .spacing(2),
+            horizontal_space(),
+            toggler(self.agent_picker_isolate)
+                .size(18)
+                .on_toggle(|_| Message::AgentPickerToggleIsolation),
+        ]
+        .spacing(10)
+        .padding([2, 4])
+        .align_y(Alignment::Center)
+        .into()
+    }
+
     fn launch_agent(&mut self, kind: AgentKind) {
+        self.launch_agent_at(kind, None);
+    }
+
+    /// Abre uma aba de agente; `cwd` substitui a pasta do workspace (worktree isolada).
+    fn launch_agent_at(&mut self, kind: AgentKind, cwd: Option<PathBuf>) -> Option<SessionId> {
         self.agent_picker_open = false;
         if self.palette.is_open() {
             self.palette.close();
@@ -11158,15 +11245,16 @@ impl OrbitApp {
         let Some(binary_path) = resolved_path else {
             self.block_notice = Some(format!("Agente '{}' não encontrado no PATH", kind.binary()));
             self.sync_terminal_focus();
-            return;
+            return None;
         };
 
         let (session_id, cwd) = {
-            let Some(ws) = self.active_workspace_mut() else {
-                return;
-            };
-            let cwd = ws.cwd.clone();
+            let ws = self.active_workspace_mut()?;
+            let cwd = cwd.unwrap_or_else(|| ws.cwd.clone());
             let id = ws.add_agent_session(kind);
+            if let Some(session) = ws.session_mut(id) {
+                session.cwd = cwd.clone();
+            }
             (id, cwd)
         };
 
@@ -11179,6 +11267,7 @@ impl OrbitApp {
         tabs.open_tab(session_id, kind.tab_title());
         self.sync_terminal_focus();
         self.persist_state();
+        Some(session_id)
     }
 
     fn restore_agent_runtime(
@@ -13956,6 +14045,14 @@ fn listen_agent_picker_events(
                         && s.eq_ignore_ascii_case("r") =>
                 {
                     Some(Message::RescanAgents)
+                }
+                Key::Character(ref s)
+                    if !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && s.eq_ignore_ascii_case("w") =>
+                {
+                    Some(Message::AgentPickerToggleIsolation)
                 }
                 _ => None,
             }

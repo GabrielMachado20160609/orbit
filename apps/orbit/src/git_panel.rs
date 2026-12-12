@@ -1656,7 +1656,7 @@ fn root_label(root: &Path) -> String {
 }
 
 /// Roda `f` numa thread dedicada e devolve o resultado sem bloquear o executor da UI.
-async fn run_blocking<T, F>(f: F) -> Option<T>
+pub(crate) async fn run_blocking<T, F>(f: F) -> Option<T>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,

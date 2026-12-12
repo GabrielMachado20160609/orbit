@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_worktree;
 pub mod background;
 pub mod config_reload;
 pub mod git;
