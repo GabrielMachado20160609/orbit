@@ -17,6 +17,7 @@ pub mod project_tasks;
 pub mod remote;
 pub mod ssh;
 pub mod storage;
+pub mod text_fold;
 pub mod theme;
 pub mod theme_editor;
 pub mod theme_import;

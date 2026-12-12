@@ -624,7 +624,12 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     }
 
     let cand_chars: Vec<char> = candidate.chars().collect();
-    let cand_lower: Vec<char> = cand_chars.iter().flat_map(|c| c.to_lowercase()).collect();
+    // Um caractere por caractere: os índices continuam alinhados com `cand_chars`, que é
+    // onde os limites de palavra são lidos.
+    let cand_lower: Vec<char> = cand_chars
+        .iter()
+        .map(|&c| orbit_core::text_fold::fold_char(c))
+        .collect();
 
     if cand_lower.is_empty() {
         return None;
@@ -633,7 +638,10 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     let mut total_score: i32 = 0;
 
     for token in trimmed.split_whitespace() {
-        let token_lower: Vec<char> = token.chars().flat_map(|c| c.to_lowercase()).collect();
+        let token_lower: Vec<char> = token
+            .chars()
+            .map(orbit_core::text_fold::fold_char)
+            .collect();
         let token_score = score_token(&token_lower, &cand_chars, &cand_lower)?;
         total_score += token_score;
     }
@@ -1075,6 +1083,19 @@ mod tests {
         ]);
         let titles: Vec<_> = out.iter().map(|d| d.title.to_string()).collect();
         assert_eq!(titles, ["a1", "a2", "t1", "t2", "f1"]);
+    }
+
+    #[test]
+    fn fuzzy_score_ignores_accents_both_ways() {
+        assert!(fuzzy_score("configuracoes", "Configurações").is_some());
+        assert!(fuzzy_score("ação", "Acao rapida").is_some());
+        assert!(fuzzy_score("REVISAO", "Revisão de diff").is_some());
+        // Mesma pontuação com ou sem acento na busca.
+        assert_eq!(
+            fuzzy_score("revisao", "Revisão de diff"),
+            fuzzy_score("revisão", "Revisão de diff")
+        );
+        assert!(fuzzy_score("xyz", "Revisão").is_none());
     }
 
     #[test]

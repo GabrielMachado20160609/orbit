@@ -65,6 +65,7 @@ pub struct NoteMeta {
     pub tags: Vec<String>,
     pub outgoing_links: Vec<WikiLink>,
     /// Lowercased searchable content (body + title + relative path).
+    /// Corpo em minúsculas e sem acentos, para a busca.
     search_body_lower: String,
 }
 
@@ -141,7 +142,7 @@ impl VaultIndex {
                 let links_with_ctx = extract_wikilinks_with_context(&content);
                 let outgoing_links: Vec<WikiLink> =
                     links_with_ctx.iter().map(|(l, _)| l.clone()).collect();
-                let search_body_lower = content.to_lowercase();
+                let search_body_lower = crate::text_fold::fold(&content);
 
                 let note_idx = notes.len();
                 notes.push(NoteMeta {
@@ -314,13 +315,18 @@ impl VaultIndex {
     }
 
     /// Search notes by name, title, relative path, tags and content, with optional tag filter.
+    ///
+    /// Ignora acentos e maiúsculas. Cada palavra da busca precisa aparecer em algum campo; a
+    /// nota sobe quando as palavras estão no título ou no nome (exato, início, início de
+    /// palavra), depois no caminho e nas tags, e por fim no corpo (mais vezes, mais pontos).
     pub fn search(&self, query: &str, tag_filter: Option<&str>) -> Vec<&NoteMeta> {
-        let query_trimmed = query.trim().to_lowercase();
+        let query_folded = crate::text_fold::fold(query.trim());
+        let tokens: Vec<&str> = query_folded.split_whitespace().collect();
         let normalized_tag = tag_filter
             .map(|t| t.trim().trim_start_matches('#').to_lowercase())
             .filter(|t| !t.is_empty());
 
-        let mut scored: Vec<(u8, &NoteMeta)> = self
+        let mut scored: Vec<(i64, &NoteMeta)> = self
             .notes
             .iter()
             .filter(|note| {
@@ -332,33 +338,15 @@ impl VaultIndex {
                 true
             })
             .filter_map(|note| {
-                if query_trimmed.is_empty() {
+                if tokens.is_empty() {
                     return Some((0, note));
                 }
-                let stem_lower = note.stem.to_lowercase();
-                let title_lower = note.title.to_lowercase();
-                let rel_lower = note.relative_path.to_lowercase();
-
-                if stem_lower == query_trimmed || title_lower == query_trimmed {
-                    Some((0, note))
-                } else if stem_lower.contains(&query_trimmed)
-                    || title_lower.contains(&query_trimmed)
-                {
-                    Some((1, note))
-                } else if rel_lower.contains(&query_trimmed)
-                    || note.tags.iter().any(|t| t.contains(&query_trimmed))
-                {
-                    Some((2, note))
-                } else if note.search_body_lower.contains(&query_trimmed) {
-                    Some((3, note))
-                } else {
-                    None
-                }
+                note_score(note, &query_folded, &tokens).map(|score| (score, note))
             })
             .collect();
 
-        scored.sort_by(|(rank_a, a), (rank_b, b)| {
-            rank_a.cmp(rank_b).then_with(|| {
+        scored.sort_by(|(score_a, a), (score_b, b)| {
+            score_b.cmp(score_a).then_with(|| {
                 a.relative_path
                     .to_lowercase()
                     .cmp(&b.relative_path.to_lowercase())
@@ -367,6 +355,43 @@ impl VaultIndex {
 
         scored.into_iter().map(|(_, note)| note).collect()
     }
+}
+
+/// Pontuação de relevância de uma nota; `None` se alguma palavra da busca não aparece.
+fn note_score(note: &NoteMeta, query: &str, tokens: &[&str]) -> Option<i64> {
+    use crate::text_fold::{fold, starts_word};
+    let stem = fold(&note.stem);
+    let title = fold(&note.title);
+    let rel = fold(&note.relative_path);
+    let mut score: i64 = 0;
+    if stem == query || title == query {
+        score += 1_000;
+    } else if stem.starts_with(query) || title.starts_with(query) {
+        score += 400;
+    }
+    for token in tokens {
+        let in_name = |f: &str| {
+            if starts_word(f, token) {
+                Some(120)
+            } else if f.contains(token) {
+                Some(70)
+            } else {
+                None
+            }
+        };
+        let token_score = in_name(&title)
+            .max(in_name(&stem))
+            .or_else(|| {
+                (rel.contains(token) || note.tags.iter().any(|t| fold(t).contains(token)))
+                    .then_some(40)
+            })
+            .or_else(|| {
+                let hits = note.search_body_lower.matches(token).take(10).count() as i64;
+                (hits > 0).then(|| 8 + hits * 2)
+            })?;
+        score += token_score;
+    }
+    Some(score)
 }
 
 /// Split optional leading YAML frontmatter (`---\n...\n---`) from the Markdown body.
@@ -1076,6 +1101,38 @@ let x = 1;
             extract_tags(inline_array_fm),
             vec!["alpha", "beta", "delta", "gamma"]
         );
+    }
+
+    #[test]
+    fn search_ignores_accents_and_ranks_by_relevance() {
+        let vault = TempDir::new("search-rank");
+        vault.write(
+            "Reunião de equipe.md",
+            "# Reunião de equipe\n\nPauta da semana.",
+        );
+        vault.write(
+            "Notas.md",
+            "# Notas\n\nDepois da reuniao, revisar a pauta. Reunião longa.",
+        );
+        vault.write("Planejamento.md", "# Planejamento\n\nNada aqui.");
+        vault.write("Ações.md", "# Ações do trimestre\n\nLista.");
+        let index = VaultIndex::scan(std::slice::from_ref(&vault.path));
+
+        let hits: Vec<&str> = index
+            .search("reuniao", None)
+            .iter()
+            .map(|n| n.stem.as_str())
+            .collect();
+        assert_eq!(hits, vec!["Reunião de equipe", "Notas"]);
+        // Todas as palavras precisam aparecer; a ordem delas não importa.
+        let hits: Vec<&str> = index
+            .search("pauta REUNIÃO", None)
+            .iter()
+            .map(|n| n.stem.as_str())
+            .collect();
+        assert_eq!(hits, vec!["Reunião de equipe", "Notas"]);
+        assert_eq!(index.search("acoes", None)[0].stem, "Ações");
+        assert!(index.search("reuniao planejamento", None).is_empty());
     }
 
     #[test]
