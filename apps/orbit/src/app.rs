@@ -155,6 +155,8 @@ pub enum Message {
     SelectTab(TabId),
     CloseTab(TabId),
     FocusPane(pane_grid::Pane),
+    /// Mouse entrou no corpo de um painel (foco segue o mouse, se ligado).
+    HoverPane(pane_grid::Pane),
     ResizePane(pane_grid::ResizeEvent),
     ClosePane(pane_grid::Pane),
 
@@ -194,6 +196,7 @@ pub enum Message {
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
     SetCursorBlink(bool),
+    SetFocusFollowsMouse(bool),
     /// Alterna a fase do cursor piscante (so com `cursor_blink` ligado).
     CursorBlinkTick,
     TestNotification,
@@ -640,6 +643,22 @@ impl FocusModeState {
             }
         }
     }
+}
+
+/// O hover pode mover o foco para o painel sob o mouse?
+///
+/// So com a opcao ligada, a janela em foco, nenhum overlay capturando o
+/// teclado (paleta, configuracoes, busca...) e o painel ainda nao focado.
+/// Arrastar uma selecao nao chega aqui: o widget do terminal captura o
+/// `CursorMoved` durante o arrasto, entao o `on_enter` do painel vizinho
+/// nem dispara no meio da selecao.
+fn hover_focus_allowed(
+    enabled: bool,
+    window_focused: bool,
+    overlay_open: bool,
+    already_focused: bool,
+) -> bool {
+    enabled && window_focused && !overlay_open && !already_focused
 }
 
 /// Escala de fonte do painel focado com o modo foco ligado.
@@ -1259,6 +1278,25 @@ impl OrbitApp {
                 self.sync_terminal_focus();
                 self.persist_state();
             }
+            Message::HoverPane(pane) => {
+                let already_focused = self
+                    .active_tab()
+                    .and_then(|tab| tab.terminal_parts())
+                    .is_some_and(|(_, focused_pane, _)| focused_pane == pane);
+                if hover_focus_allowed(
+                    self.config.focus_follows_mouse,
+                    self.window_focused,
+                    self.input_overlay_active(),
+                    already_focused,
+                ) {
+                    if let Some(tabs) = self.active_tabs_mut() {
+                        tabs.focus_pane(pane);
+                    }
+                    self.acknowledge_focused_agent();
+                    self.sync_terminal_focus();
+                    self.persist_state();
+                }
+            }
             Message::ResizePane(event) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.resize_pane(event);
@@ -1624,6 +1662,12 @@ impl OrbitApp {
                     self.cursor_blink_visible = true;
                     self.persist_config();
                     self.apply_config_live(false);
+                }
+            }
+            Message::SetFocusFollowsMouse(on) => {
+                if self.config.focus_follows_mouse != on {
+                    self.config.focus_follows_mouse = on;
+                    self.persist_config();
                 }
             }
             Message::CursorBlinkTick => {
@@ -6549,6 +6593,16 @@ impl OrbitApp {
                 .into()
             };
 
+            // Foco segue o mouse: entrar no corpo de outro painel avisa o
+            // app, que decide (opcao ligada, sem overlay...) em HoverPane.
+            // O mouse_area so observa a entrada e repassa os eventos ao
+            // terminal; com um painel so nao ha o que seguir.
+            let body: Element<'a, Message> = if multi_pane {
+                mouse_area(body).on_enter(Message::HoverPane(pane)).into()
+            } else {
+                body
+            };
+
             let mut content = pane_grid::Content::new(body)
                 .style(theme::pane_content_style(is_focused, multi_pane));
 
@@ -8441,6 +8495,22 @@ impl OrbitApp {
             ]),
         ];
 
+        let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
+            .size(18)
+            .on_toggle(Message::SetFocusFollowsMouse);
+        let focus_block = column![
+            settings_ui::section_title("Foco", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Foco segue o mouse",
+                "Ao passar o mouse sobre outro painel dividido, o foco do teclado vai para ele. Desligado, o foco só muda ao clicar.",
+                focus_mouse_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title("Notificações", tokens),
             settings_ui::hairline(),
@@ -8671,6 +8741,7 @@ impl OrbitApp {
             SettingsSection::Terminal => column![
                 shell_section,
                 cursor_block,
+                focus_block,
                 inherit_block,
                 notify_block,
                 awake_block,
@@ -15773,6 +15844,21 @@ mod tests {
             state.toggle(&mut sidebar, &mut inspector);
             assert_eq!((sidebar, inspector), (sidebar0, inspector0));
         }
+    }
+
+    #[test]
+    fn hover_focus_only_when_enabled_without_overlay() {
+        use super::hover_focus_allowed;
+        // Ligado, janela em foco, sem overlay, outro painel: move o foco.
+        assert!(hover_focus_allowed(true, true, false, false));
+        // Desligado por padrao: hover nunca rouba o foco.
+        assert!(!hover_focus_allowed(false, true, false, false));
+        // Janela sem foco: voltar com o mouse nao troca o painel.
+        assert!(!hover_focus_allowed(true, false, false, false));
+        // Overlay capturando o teclado (paleta, configuracoes...): nao mexe.
+        assert!(!hover_focus_allowed(true, true, true, false));
+        // Ja e o painel focado: nada a fazer (sem persistir a toa).
+        assert!(!hover_focus_allowed(true, true, false, true));
     }
 
     #[test]

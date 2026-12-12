@@ -107,6 +107,10 @@ pub struct AppConfig {
     /// Blink the terminal cursor while its pane is focused.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cursor_blink: bool,
+    /// Focus the split pane under the mouse pointer (Settings > Terminal).
+    /// Off by default: hovering another pane does not steal keyboard focus.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub focus_follows_mouse: bool,
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
@@ -234,6 +238,7 @@ impl Default for AppConfig {
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
             cursor_blink: false,
+            focus_follows_mouse: false,
             orchestrator_provider: None,
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
@@ -1145,6 +1150,27 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn focus_follows_mouse_defaults_off_and_round_trips() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
+        )
+        .expect("old config without focus_follows_mouse");
+        assert!(!old.focus_follows_mouse);
+
+        let text = toml::to_string(&AppConfig::default()).expect("serialize default");
+        assert!(!text.contains("focus_follows_mouse"), "{text}");
+
+        let cfg = AppConfig {
+            focus_follows_mouse: true,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize focus_follows_mouse");
+        assert!(text.contains("focus_follows_mouse = true"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse focus_follows_mouse");
+        assert!(back.focus_follows_mouse);
+    }
+
+    #[test]
     fn round_trips_app_config_toml_and_clamps_font_size() {
         let dir = temp_test_dir("config-roundtrip");
         let store = OrbitStorage::new(&dir);
@@ -1177,6 +1203,7 @@ host = "-oProxyCommand=x"
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
             cursor_blink: true,
+            focus_follows_mouse: true,
             orchestrator_provider: Some("codex".to_string()),
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
@@ -1231,6 +1258,7 @@ host = "-oProxyCommand=x"
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),
             cursor_blink: false,
+            focus_follows_mouse: false,
             orchestrator_provider: Some("  ".to_string()),
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
