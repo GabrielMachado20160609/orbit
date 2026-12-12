@@ -346,7 +346,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Git",
         category: "Git",
         shortcut: Some("Ctrl+Shift+G"),
-        keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm",
+        keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm revisar revisao review aprovar descartar agente",
     },
     StaticCommand {
         command: Command::SaveScrollback,

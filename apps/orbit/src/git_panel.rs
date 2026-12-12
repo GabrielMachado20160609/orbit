@@ -155,6 +155,12 @@ pub enum Op {
         path: PathBuf,
     },
     RemoveWorktree(PathBuf),
+    /// Joga fora as alteracoes de um arquivo: volta um rastreado para a versao do indice ou
+    /// apaga um nao rastreado.
+    Discard {
+        path: String,
+        untracked: bool,
+    },
 }
 
 /// Resultado de uma [`Op`] bem-sucedida.
@@ -165,6 +171,7 @@ pub enum OpOutcome {
     Switched(String),
     WorktreeAdded(PathBuf),
     WorktreeRemoved,
+    Discarded(String),
 }
 
 impl OpOutcome {
@@ -178,6 +185,9 @@ impl OpOutcome {
                 Some(format!("Worktree criada em {}", path.display()))
             }
             OpOutcome::WorktreeRemoved => Some("Worktree removida".to_string()),
+            OpOutcome::Discarded(path) => {
+                Some(format!("Alterações descartadas em {}", split_path(path).0))
+            }
         }
     }
 }
@@ -244,6 +254,14 @@ pub enum Msg {
     ArmRemove(PathBuf),
     /// Abre uma aba de terminal na pasta; tratado pelo app.
     OpenTerminal(PathBuf),
+    /// Aprova o arquivo em revisao (prepara) e passa para o proximo.
+    Approve(Selection),
+    /// Primeiro clique em "Descartar": pede confirmacao.
+    ArmDiscard(Selection),
+    /// Segundo clique: descarta e passa para o proximo.
+    Discard(Selection),
+    /// Tira do indice o arquivo em revisao e passa para o proximo.
+    Unapprove(Selection),
 }
 
 #[derive(Debug, Default)]
@@ -272,6 +290,10 @@ pub struct GitPanel {
     new_branch: String,
     /// Worktree aguardando o segundo clique em "Remover".
     confirm_remove: Option<PathBuf>,
+    /// Arquivo aguardando o segundo clique em "Descartar".
+    confirm_discard: Option<Selection>,
+    /// Proximo arquivo a selecionar depois de aprovar ou descartar o atual.
+    pending_next: Option<Selection>,
 }
 
 impl GitPanel {
@@ -293,6 +315,7 @@ impl GitPanel {
         self.open = true;
         self.cwd = cwd;
         self.confirm_remove = None;
+        self.confirm_discard = None;
         let status = self.load_status();
         if self.view == View::Branches {
             Task::batch([status, self.load_branches()])
@@ -311,6 +334,8 @@ impl GitPanel {
         self.diff_loading = false;
         self.branches_loading = false;
         self.confirm_remove = None;
+        self.confirm_discard = None;
+        self.pending_next = None;
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
@@ -344,6 +369,7 @@ impl GitPanel {
             Msg::ShowView(view) => {
                 self.view = view;
                 self.confirm_remove = None;
+                self.confirm_discard = None;
                 if view == View::Branches && self.open {
                     self.load_branches()
                 } else {
@@ -395,7 +421,11 @@ impl GitPanel {
                 self.status_loading = false;
                 match result {
                     Ok((root, status)) => {
-                        let next = reconcile_selection(&status, self.selected.as_ref());
+                        let hint = self.pending_next.take();
+                        let next = match hint {
+                            Some(hint) if is_listed(&status, &hint) => Some(hint),
+                            _ => reconcile_selection(&status, self.selected.as_ref()),
+                        };
                         self.root = Some(root);
                         self.status = Some(Ok(status));
                         match next {
@@ -416,7 +446,52 @@ impl GitPanel {
                     }
                 }
             }
-            Msg::Select(sel) => self.load_diff(sel),
+            Msg::Select(sel) => {
+                self.confirm_discard = None;
+                self.load_diff(sel)
+            }
+            Msg::Approve(sel) => {
+                let next = self.next_after(&sel);
+                let task = self.run_op(Op::Stage(vec![sel.path]));
+                if self.busy {
+                    self.pending_next = next;
+                }
+                task
+            }
+            Msg::Unapprove(sel) => {
+                let paths = match &self.status {
+                    Some(Ok(status)) => status
+                        .find(&sel.path)
+                        .map(unstage_paths)
+                        .unwrap_or_else(|| vec![sel.path.clone()]),
+                    _ => vec![sel.path.clone()],
+                };
+                let next = self.next_after(&sel);
+                let task = self.run_op(Op::Unstage(paths));
+                if self.busy {
+                    self.pending_next = next;
+                }
+                task
+            }
+            Msg::ArmDiscard(sel) => {
+                self.confirm_discard = Some(sel);
+                Task::none()
+            }
+            Msg::Discard(sel) => {
+                if self.confirm_discard.as_ref() != Some(&sel) || !can_discard(&sel) {
+                    return Task::none();
+                }
+                let next = self.next_after(&sel);
+                let untracked = sel.side == DiffSide::Untracked;
+                let task = self.run_op(Op::Discard {
+                    path: sel.path,
+                    untracked,
+                });
+                if self.busy {
+                    self.pending_next = next;
+                }
+                task
+            }
             Msg::Run(op) => self.run_op(op),
             Msg::Commit => {
                 let ready = matches!(
@@ -436,6 +511,10 @@ impl GitPanel {
             Msg::OpDone(result) => {
                 self.busy = false;
                 self.confirm_remove = None;
+                self.confirm_discard = None;
+                if result.is_err() {
+                    self.pending_next = None;
+                }
                 match result {
                     Ok(outcome) => {
                         match &outcome {
@@ -445,7 +524,9 @@ impl GitPanel {
                             OpOutcome::Switched(_) | OpOutcome::WorktreeAdded(_) => {
                                 self.new_branch.clear();
                             }
-                            OpOutcome::Changed | OpOutcome::WorktreeRemoved => {}
+                            OpOutcome::Changed
+                            | OpOutcome::WorktreeRemoved
+                            | OpOutcome::Discarded(_) => {}
                         }
                         self.notice = outcome.notice().map(|text| Notice {
                             text,
@@ -512,6 +593,15 @@ impl GitPanel {
                 Op::RemoveWorktree(path) => {
                     git::remove_worktree(&root, &path).map(|_| OpOutcome::WorktreeRemoved)
                 }
+                Op::Discard { path, untracked } => {
+                    let paths = vec![path.clone()];
+                    let result = if untracked {
+                        git::discard_untracked(&root, &paths)
+                    } else {
+                        git::discard_tracked(&root, &paths)
+                    };
+                    result.map(|_| OpOutcome::Discarded(path))
+                }
             }),
             |result| {
                 Msg::OpDone(
@@ -542,6 +632,14 @@ impl GitPanel {
                 )
             },
         )
+    }
+
+    /// Arquivo seguinte (ou anterior, se for o ultimo) no mesmo grupo de `sel`.
+    fn next_after(&self, sel: &Selection) -> Option<Selection> {
+        let Some(Ok(status)) = &self.status else {
+            return None;
+        };
+        next_in_group(status, sel)
     }
 
     fn load_branches(&mut self) -> Task<Msg> {
@@ -1213,6 +1311,63 @@ impl GitPanel {
         .into()
     }
 
+    /// Botoes de revisao do arquivo aberto no diff.
+    fn review_actions<'a>(
+        &self,
+        status: &RepoStatus,
+        sel: &Selection,
+        tokens: ThemeTokens,
+    ) -> Element<'a, Msg> {
+        let conflicted = status
+            .find(&sel.path)
+            .is_some_and(StatusEntry::is_conflicted);
+        let mut actions = row![].spacing(6).align_y(Alignment::Center);
+        if conflicted {
+            return actions.into();
+        }
+        let enabled = !self.busy;
+        let small = |label: &'a str| text(label).font(tokens.font_regular()).size(12);
+        match sel.side {
+            DiffSide::Staged => {
+                actions = actions.push(
+                    button(small("Tirar do índice"))
+                        .padding([3, 10])
+                        .style(theme::secondary_button)
+                        .on_press_maybe(enabled.then(|| Msg::Unapprove(sel.clone()))),
+                );
+            }
+            DiffSide::Unstaged | DiffSide::Untracked => {
+                let armed = self.confirm_discard.as_ref() == Some(sel);
+                let discard = if armed {
+                    button(
+                        text(if sel.side == DiffSide::Untracked {
+                            "Apagar arquivo"
+                        } else {
+                            "Confirmar"
+                        })
+                        .font(tokens.font_medium())
+                        .size(12),
+                    )
+                    .padding([3, 10])
+                    .style(theme::danger_button)
+                    .on_press_maybe(enabled.then(|| Msg::Discard(sel.clone())))
+                } else {
+                    button(small("Descartar"))
+                        .padding([3, 10])
+                        .style(theme::danger_ghost_button)
+                        .on_press_maybe(enabled.then(|| Msg::ArmDiscard(sel.clone())))
+                };
+                actions = actions.push(discard).push(
+                    button(text("Aprovar").font(tokens.font_medium()).size(12))
+                        .padding([3, 12])
+                        .style(theme::primary_button)
+                        .on_press_maybe(enabled.then(|| Msg::Approve(sel.clone()))),
+                );
+            }
+        }
+        actions.into()
+    }
+
     fn view_diff<'a>(
         &'a self,
         status: &'a RepoStatus,
@@ -1250,6 +1405,7 @@ impl GitPanel {
             );
         }
         head = head.push(horizontal_space());
+        head = head.push(self.review_actions(status, sel, tokens));
         head = head.push(
             text(match sel.side {
                 DiffSide::Staged => "Preparado",
@@ -1367,6 +1523,34 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
         .into()
+}
+
+/// So arquivos da arvore de trabalho (rastreados ou nao) podem ser descartados.
+pub fn can_discard(sel: &Selection) -> bool {
+    matches!(sel.side, DiffSide::Unstaged | DiffSide::Untracked)
+}
+
+/// `sel` ainda aparece na lista, no mesmo lado.
+pub fn is_listed(status: &RepoStatus, sel: &Selection) -> bool {
+    Group::ALL.iter().any(|group| {
+        group.side() == sel.side && group.entries(status).iter().any(|e| e.path == sel.path)
+    })
+}
+
+/// Arquivo seguinte a `sel` no mesmo grupo, ou o anterior quando `sel` e o ultimo. Serve para
+/// continuar a revisao depois de aprovar ou descartar um arquivo.
+pub fn next_in_group(status: &RepoStatus, sel: &Selection) -> Option<Selection> {
+    Group::ALL.iter().find_map(|group| {
+        if group.side() != sel.side {
+            return None;
+        }
+        let entries = group.entries(status);
+        let index = entries.iter().position(|e| e.path == sel.path)?;
+        let neighbor = entries
+            .get(index + 1)
+            .or_else(|| index.checked_sub(1).and_then(|i| entries.get(i)))?;
+        Some(Selection::for_entry(neighbor, group.side()))
+    })
 }
 
 /// Acao em massa do cabecalho de um grupo.
@@ -1721,5 +1905,127 @@ mod tests {
         panel.close();
         let _ = panel.update(Msg::BranchesLoaded(3, Err(GitError::NotARepository)));
         assert_eq!(panel.branches, Some(Ok(BranchData::default())));
+    }
+
+    fn review_sample() -> RepoStatus {
+        status(&[
+            "# branch.head main",
+            "# branch.oid 1234567",
+            "1 M. N... 100644 100644 100644 a b ok.rs",
+            "1 .M N... 100644 100644 100644 a b a.rs",
+            "1 .M N... 100644 100644 100644 a b b.rs",
+            "1 .D N... 100644 100644 000000 a b c.rs",
+            "? novo.txt",
+        ])
+    }
+
+    fn unstaged(path: &str) -> Selection {
+        Selection {
+            path: path.into(),
+            orig_path: None,
+            side: DiffSide::Unstaged,
+        }
+    }
+
+    #[test]
+    fn review_moves_to_the_next_file_of_the_same_group() {
+        let st = review_sample();
+        assert_eq!(
+            next_in_group(&st, &unstaged("a.rs")),
+            Some(unstaged("b.rs"))
+        );
+        assert_eq!(
+            next_in_group(&st, &unstaged("c.rs")),
+            Some(unstaged("b.rs"))
+        );
+        let only_new = Selection {
+            path: "novo.txt".into(),
+            orig_path: None,
+            side: DiffSide::Untracked,
+        };
+        assert_eq!(next_in_group(&st, &only_new), None);
+        assert!(is_listed(&st, &unstaged("b.rs")));
+        assert!(!is_listed(&st, &unstaged("ok.rs")));
+    }
+
+    #[test]
+    fn discard_needs_a_second_click_on_the_same_file() {
+        let mut panel = GitPanel {
+            open: true,
+            root: Some(PathBuf::from("/nao-existe")),
+            status: Some(Ok(review_sample())),
+            ..GitPanel::default()
+        };
+        // Sem armar, nada acontece.
+        let _ = panel.update(Msg::Discard(unstaged("a.rs")));
+        assert!(!panel.busy);
+        // Armado em outro arquivo, tambem nao.
+        let _ = panel.update(Msg::ArmDiscard(unstaged("b.rs")));
+        let _ = panel.update(Msg::Discard(unstaged("a.rs")));
+        assert!(!panel.busy);
+        // Trocar de arquivo desarma.
+        let _ = panel.update(Msg::Select(unstaged("a.rs")));
+        assert!(panel.confirm_discard.is_none());
+        // Preparados nao se descartam.
+        let staged = Selection {
+            path: "ok.rs".into(),
+            orig_path: None,
+            side: DiffSide::Staged,
+        };
+        assert!(!can_discard(&staged));
+        let _ = panel.update(Msg::ArmDiscard(staged.clone()));
+        let _ = panel.update(Msg::Discard(staged));
+        assert!(!panel.busy);
+        // Armado no mesmo arquivo, roda e guarda o proximo.
+        let _ = panel.update(Msg::ArmDiscard(unstaged("a.rs")));
+        let _ = panel.update(Msg::Discard(unstaged("a.rs")));
+        assert!(panel.busy);
+        assert_eq!(panel.pending_next, Some(unstaged("b.rs")));
+    }
+
+    #[test]
+    fn approve_keeps_reviewing_in_place() {
+        let mut panel = GitPanel {
+            open: true,
+            status_generation: 1,
+            root: Some(PathBuf::from("/nao-existe")),
+            status: Some(Ok(review_sample())),
+            selected: Some(unstaged("a.rs")),
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::Approve(unstaged("a.rs")));
+        assert!(panel.busy);
+        assert_eq!(panel.pending_next, Some(unstaged("b.rs")));
+        let _ = panel.update(Msg::OpDone(Ok(OpOutcome::Changed)));
+        // A releitura depois da operacao cai no proximo arquivo, nao no topo da lista.
+        let generation = panel.status_generation;
+        let after = status(&[
+            "# branch.head main",
+            "# branch.oid 1234567",
+            "1 M. N... 100644 100644 100644 a b ok.rs",
+            "1 M. N... 100644 100644 100644 a b a.rs",
+            "1 .M N... 100644 100644 100644 a b b.rs",
+        ]);
+        let _ = panel.update(Msg::StatusLoaded(
+            generation,
+            Ok((PathBuf::from("/nao-existe"), after)),
+        ));
+        assert_eq!(panel.selected, Some(unstaged("b.rs")));
+        assert!(panel.pending_next.is_none());
+    }
+
+    #[test]
+    fn failed_review_op_forgets_the_next_file() {
+        let mut panel = GitPanel {
+            busy: true,
+            pending_next: Some(unstaged("b.rs")),
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::OpDone(Err(GitError::Failed("x".into()))));
+        assert!(panel.pending_next.is_none());
+        assert_eq!(
+            OpOutcome::Discarded("src/a.rs".into()).notice().as_deref(),
+            Some("Alterações descartadas em a.rs")
+        );
     }
 }

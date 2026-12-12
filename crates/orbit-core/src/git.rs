@@ -706,6 +706,18 @@ pub fn unstage_all(root: &Path, has_head: bool) -> Result<(), GitError> {
     }
 }
 
+/// Descarta as alteracoes da arvore de trabalho nos caminhos rastreados, voltando cada um
+/// para a versao do indice. O que ja esta preparado fica como esta.
+pub fn discard_tracked(root: &Path, paths: &[String]) -> Result<(), GitError> {
+    run_with_paths(root, &["restore", "--worktree"], paths)
+}
+
+/// Apaga arquivos nao rastreados. So aceita caminhos que o git lista como nao rastreados,
+/// e nunca toca arquivos ignorados.
+pub fn discard_untracked(root: &Path, paths: &[String]) -> Result<(), GitError> {
+    run_with_paths(root, &["clean", "-f", "-q"], paths)
+}
+
 /// Limpa a mensagem de commit: tira espacos no fim das linhas, no inicio do titulo e linhas
 /// vazias nas pontas.
 /// Devolve `None` quando nao sobra texto.
@@ -1429,5 +1441,45 @@ mod tests {
         assert!(!wt_path.exists());
         assert_eq!(list_worktrees(&root).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&wt_path);
+    }
+
+    #[test]
+    fn discard_in_real_repository() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.write("b.txt", "b\n");
+        repo.git(&["add", "."]).unwrap();
+        repo.git(&["commit", "-q", "-m", "primeiro"]).unwrap();
+        let root = discover_root(&repo.0).unwrap();
+
+        // a.txt: parte preparada, parte nao; descartar so volta a parte nao preparada.
+        repo.write("a.txt", "a\nprep\n");
+        stage(&root, &["a.txt".into()]).unwrap();
+        repo.write("a.txt", "a\nprep\nsolto\n");
+        // b.txt apagado; novo [x].txt e ignorado.log nao rastreados.
+        std::fs::remove_file(repo.0.join("b.txt")).unwrap();
+        repo.write(".gitignore", "*.log\n");
+        repo.write("novo [x].txt", "n\n");
+        repo.write("ignorado.log", "i\n");
+
+        discard_tracked(&root, &["a.txt".into(), "b.txt".into()]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("a.txt")).unwrap(),
+            "a\nprep\n"
+        );
+        assert!(repo.0.join("b.txt").exists());
+
+        discard_untracked(&root, &["novo [x].txt".into()]).unwrap();
+        assert!(!repo.0.join("novo [x].txt").exists());
+        assert!(repo.0.join("ignorado.log").exists());
+        assert!(repo.0.join(".gitignore").exists());
+
+        let status = read_status(&root).unwrap();
+        assert!(status
+            .find("a.txt")
+            .is_some_and(|e| e.is_staged() && !e.is_unstaged()));
+        assert!(status.find("b.txt").is_none());
     }
 }
