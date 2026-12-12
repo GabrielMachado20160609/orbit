@@ -34,15 +34,22 @@ pub enum AppShortcut {
     ToggleProcesses,
     /// Ctrl+Shift+G: painel Git (status e diff).
     ToggleGit,
+    /// Ctrl+R: historico de comandos do workspace (so com blocos; sem eles vai ao shell).
+    HistorySearch,
 }
 
 impl AppShortcut {
-    /// Returns `true` for shortcuts that navigate command blocks (`Ctrl+Up` / `Ctrl+Down`).
+    /// Returns `true` for shortcuts that work on command blocks (`Ctrl+Up` / `Ctrl+Down`, and
+    /// `Ctrl+R` for the block history).
     ///
     /// When the active terminal is in raw mode or alt-screen (e.g. `vim`/`htop`), these
-    /// chords pass through to the PTY instead of being consumed by the app.
+    /// chords pass through to the PTY instead of being consumed by the app, so `Ctrl+R` stays
+    /// the shell's own reverse search there.
     pub fn is_block_navigation(self) -> bool {
-        matches!(self, Self::SelectPrevBlock | Self::SelectNextBlock)
+        matches!(
+            self,
+            Self::SelectPrevBlock | Self::SelectNextBlock | Self::HistorySearch
+        )
     }
 
     /// Returns `true` for shortcuts that must pass through when a terminal has focus.
@@ -151,6 +158,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
     }
     if is_char_key(key, modified_key, ',') {
         return Some(AppShortcut::ToggleSettings);
+    }
+    if is_char_key(key, modified_key, 'r') {
+        return Some(AppShortcut::HistorySearch);
     }
 
     // Direct tab switching: Ctrl+1 .. Ctrl+9
@@ -291,6 +301,11 @@ mod tests {
         );
         assert!(AppShortcut::SelectPrevBlock.is_block_navigation());
         assert!(AppShortcut::SelectNextBlock.is_block_navigation());
+        assert_eq!(
+            match_shortcut(&char_key("r"), &char_key("r"), ctrl),
+            Some(AppShortcut::HistorySearch)
+        );
+        assert!(AppShortcut::HistorySearch.is_block_navigation());
         assert!(!AppShortcut::ToggleBlocksMode.is_block_navigation());
 
         // Editor & file shortcuts

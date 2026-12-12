@@ -50,6 +50,7 @@ pub enum Command {
     ToggleBrowser,
     ToggleProcesses,
     ToggleGit,
+    HistorySearch,
     SaveScrollback,
     OpenProjectNote,
     OpenDailyNote,
@@ -347,6 +348,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Git",
         shortcut: Some("Ctrl+Shift+G"),
         keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm revisar revisao review aprovar descartar agente",
+    },
+    StaticCommand {
+        command: Command::HistorySearch,
+        title: "Histórico de comandos",
+        category: "Sessions",
+        shortcut: Some("Ctrl+R"),
+        keywords: "historico history comandos anteriores buscar reverse search ctrl+r",
     },
     StaticCommand {
         command: Command::SaveScrollback,

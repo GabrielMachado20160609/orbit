@@ -10,6 +10,7 @@ mod diagnostics;
 mod editor;
 mod explorer;
 mod git_panel;
+mod history_search;
 mod icons;
 mod keep_awake;
 mod links;

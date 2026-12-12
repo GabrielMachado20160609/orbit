@@ -54,6 +54,7 @@ use crate::editor::{
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::git_panel::{self, GitPanel};
+use crate::history_search;
 use crate::icons::{self, Icon};
 use crate::links::{
     is_blocked_link_scheme, normalize_web_url, open_url, open_url_after_confirmation,
@@ -392,6 +393,7 @@ pub enum Message {
     ComposerPasteText(Option<String>),
     /// Painel Git (paleta: "Git", Ctrl+Shift+G).
     Git(git_panel::Msg),
+    History(history_search::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -474,6 +476,7 @@ pub struct OrbitApp {
     processes: ProcessPanel,
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
+    history: history_search::HistorySearch,
     keep_awake: crate::keep_awake::KeepAwake,
     browser: BrowserState,
     native_browser: NativeBrowser,
@@ -865,6 +868,7 @@ impl OrbitApp {
             composer: ComposerState::new().with_drafts_dir(drafts_dir),
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
+            history: history_search::HistorySearch::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
@@ -1023,6 +1027,8 @@ impl OrbitApp {
             event::listen_with(listen_processes_events)
         } else if self.git.is_open() {
             event::listen_with(listen_git_events)
+        } else if self.history.is_open() {
+            event::listen_with(listen_history_events)
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -2602,6 +2608,19 @@ impl OrbitApp {
                 }
             }
             Message::ClipboardPaste(_, None) => {}
+            Message::History(msg) => match self.history.update(msg) {
+                history_search::Outcome::Insert(session, command) => {
+                    if let Some(term) = self.terminals.get_mut(&session) {
+                        let payload = encode_paste(&command, term.emulator().mode());
+                        term.scroll_to_bottom();
+                        term.clear_selection();
+                        self.write_to_pty(session, &payload);
+                    }
+                    self.sync_terminal_focus();
+                }
+                history_search::Outcome::Closed => self.sync_terminal_focus(),
+                history_search::Outcome::None => {}
+            },
             Message::ComposerAction(action) => {
                 self.composer.perform(action);
             }
@@ -3325,6 +3344,36 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.history.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::History(history_search::Msg::Close));
+            let card = self
+                .history
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::History);
+            let overlay =
+                container(mouse_area(card).on_press(Message::History(history_search::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 68.0,
+                        right: 24.0,
+                        bottom: 24.0,
+                        left: 24.0,
+                    });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -8763,6 +8812,12 @@ impl OrbitApp {
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
             AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
+            AppShortcut::HistorySearch => {
+                if self.active_effective_blocks_mode() {
+                    return self.execute_command(Command::HistorySearch);
+                }
+                Task::none()
+            }
             AppShortcut::ToggleBrowser => self.execute_command(Command::ToggleBrowser),
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {
@@ -8929,6 +8984,9 @@ impl OrbitApp {
                     task = self.git.open(cwd).map(Message::Git);
                 }
             }
+            Command::HistorySearch => {
+                task = self.open_history_search();
+            }
             Command::SaveScrollback => {
                 task = self.save_scrollback();
             }
@@ -8996,6 +9054,36 @@ impl OrbitApp {
                 .is_some_and(|id| self.composer.is_open_for(id))
     }
 
+    /// Abre (ou fecha) o histórico de comandos do workspace para o terminal focado.
+    fn open_history_search(&mut self) -> Task<Message> {
+        if self.history.is_open() {
+            self.history.close();
+            self.sync_terminal_focus();
+            return Task::none();
+        }
+        let Some(target) = self
+            .active_session_id()
+            .filter(|id| self.active_file_id().is_none() && self.terminals.contains_key(id))
+        else {
+            return Task::none();
+        };
+        let Some(ws) = self.active_workspace() else {
+            return Task::none();
+        };
+        let name = ws.name.clone();
+        let entries = history_search::collect(
+            ws.sessions
+                .iter()
+                .filter_map(|s| self.terminals.get(&s.id))
+                .flat_map(|t| t.blocks().blocks()),
+        );
+        self.palette.close();
+        self.agent_picker_open = false;
+        let task = self.history.open(target, name, entries);
+        self.sync_terminal_focus();
+        task
+    }
+
     fn input_overlay_active(&self) -> bool {
         self.palette.is_open()
             || self.composer_active()
@@ -9008,6 +9096,7 @@ impl OrbitApp {
             || self.agent_picker_open
             || self.settings_open
             || self.processes.is_open()
+            || self.history.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
     }
@@ -13657,6 +13746,22 @@ fn listen_processes_events(
         }) => Some(Message::ProcessesClose),
         _ => None,
     }
+}
+
+fn listen_history_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    let toggle = matches!(
+        &event,
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modified_key, modifiers, .. })
+            if match_shortcut(key, modified_key, *modifiers) == Some(AppShortcut::HistorySearch)
+    );
+    history_search::key_msg(&event, status, toggle).map(Message::History)
 }
 
 fn listen_git_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
