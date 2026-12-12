@@ -10,7 +10,9 @@ use chrono::{DateTime, Utc};
 use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::{Color, Font};
-use orbit_core::{AppConfig, BlockId, CommandBlock, SessionId, DEFAULT_FONT_FAMILY};
+use orbit_core::{
+    AppConfig, BlockId, CommandBlock, SessionId, TerminalCursorStyle, DEFAULT_FONT_FAMILY,
+};
 use orbit_term::{
     BlockFeedResult, BlockTracker, CommandProgress, GridSize, ProgressState, Scroll, SelectionType,
     Side, TerminalEmulator, TerminalPalette,
@@ -136,6 +138,13 @@ pub struct TerminalAppearance {
     pub density: DensityMetrics,
     /// Keep the block action bar on the latest block without hovering it.
     pub always_show_block_actions: bool,
+    /// Preferred cursor shape; a program may override it via DECSCUSR.
+    pub cursor_style: TerminalCursorStyle,
+    /// Blink the cursor while the pane is focused.
+    pub cursor_blink: bool,
+    /// Current blink phase (`true` = visible half of the cycle). The app
+    /// flips it on a timer; only meaningful when `cursor_blink` is on.
+    pub cursor_blink_visible: bool,
 }
 
 impl TerminalAppearance {
@@ -150,6 +159,9 @@ impl TerminalAppearance {
             tokens,
             density: DensityMetrics::for_density(config.block_density),
             always_show_block_actions: config.always_show_block_actions,
+            cursor_style: config.cursor_style,
+            cursor_blink: config.cursor_blink,
+            cursor_blink_visible: true,
         }
     }
 

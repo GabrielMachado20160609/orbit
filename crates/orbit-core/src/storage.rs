@@ -100,6 +100,13 @@ pub struct AppConfig {
     /// Prevent idle system sleep while an agent or a long command runs.
     #[serde(default, skip_serializing_if = "KeepAwakeMode::is_default")]
     pub keep_awake: KeepAwakeMode,
+    /// Preferred terminal cursor shape (Settings > Terminal). Programs may
+    /// still request another shape temporarily (DECSCUSR).
+    #[serde(default, skip_serializing_if = "TerminalCursorStyle::is_default")]
+    pub cursor_style: TerminalCursorStyle,
+    /// Blink the terminal cursor while its pane is focused.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cursor_blink: bool,
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
@@ -155,6 +162,32 @@ impl KeepAwakeMode {
     }
 }
 
+/// Preferred terminal cursor shape (Settings > Terminal).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCursorStyle {
+    #[default]
+    Block,
+    Beam,
+    Underline,
+}
+
+impl TerminalCursorStyle {
+    pub const ALL: [Self; 3] = [Self::Block, Self::Beam, Self::Underline];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Block => "Bloco",
+            Self::Beam => "Barra",
+            Self::Underline => "Sublinhado",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Block
+    }
+}
+
 /// Non-secret Orbit Remote settings persisted in `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -196,6 +229,8 @@ impl Default for AppConfig {
             notify_long_commands: true,
             notify_agent_events: true,
             keep_awake: KeepAwakeMode::OnAc,
+            cursor_style: TerminalCursorStyle::Block,
+            cursor_blink: false,
             orchestrator_provider: None,
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
@@ -1040,6 +1075,39 @@ mod tests {
     }
 
     #[test]
+    fn cursor_style_and_blink_default_and_round_trip() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
+        )
+        .expect("old config without cursor fields");
+        assert_eq!(old.cursor_style, TerminalCursorStyle::Block);
+        assert!(!old.cursor_blink);
+
+        let text = toml::to_string(&AppConfig::default()).expect("serialize default");
+        assert!(!text.contains("cursor_style"), "{text}");
+        assert!(!text.contains("cursor_blink"), "{text}");
+
+        for style in TerminalCursorStyle::ALL {
+            let cfg = AppConfig {
+                cursor_style: style,
+                cursor_blink: true,
+                ..AppConfig::default()
+            };
+            let text = toml::to_string(&cfg).expect("serialize cursor");
+            assert!(text.contains("cursor_blink = true"), "{text}");
+            let back: AppConfig = toml::from_str(&text).expect("parse cursor");
+            assert_eq!(back.cursor_style, style);
+            assert!(back.cursor_blink);
+        }
+        let beam = toml::to_string(&AppConfig {
+            cursor_style: TerminalCursorStyle::Beam,
+            ..AppConfig::default()
+        })
+        .expect("serialize beam");
+        assert!(beam.contains("cursor_style = \"beam\""), "{beam}");
+    }
+
+    #[test]
     fn round_trips_app_config_toml_and_clamps_font_size() {
         let dir = temp_test_dir("config-roundtrip");
         let store = OrbitStorage::new(&dir);
@@ -1070,6 +1138,8 @@ mod tests {
             notify_long_commands: true,
             notify_agent_events: true,
             keep_awake: KeepAwakeMode::Always,
+            cursor_style: TerminalCursorStyle::Beam,
+            cursor_blink: true,
             orchestrator_provider: Some("codex".to_string()),
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
@@ -1121,6 +1191,8 @@ mod tests {
             notify_long_commands: true,
             notify_agent_events: true,
             keep_awake: KeepAwakeMode::OnAc,
+            cursor_style: TerminalCursorStyle::default(),
+            cursor_blink: false,
             orchestrator_provider: Some("  ".to_string()),
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,

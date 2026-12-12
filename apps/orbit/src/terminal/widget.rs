@@ -14,7 +14,9 @@ use iced::widget::canvas::{Frame, Path, Stroke, Text as CanvasText};
 use iced::widget::text::{LineHeight, Shaping};
 use iced::window;
 use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
-use orbit_core::{BlockId, BlockStatus, LinkDetector, SessionId, WorkspaceLinkContext};
+use orbit_core::{
+    BlockId, BlockStatus, LinkDetector, SessionId, TerminalCursorStyle, WorkspaceLinkContext,
+};
 use orbit_term::{
     block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, AnsiColor, CellFlags,
     CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side, TermMode,
@@ -601,6 +603,40 @@ fn rgb_to_color(rgb: Rgb) -> Color {
     Color::from_rgb8(rgb.r, rgb.g, rgb.b)
 }
 
+/// Cursor shape to draw, combining the user's preference with what the
+/// program asked for. `None` draws nothing.
+///
+/// The emulator reports `Block` both for its default and for an explicit
+/// DECSCUSR block request, so the preference replaces `Block`; any other
+/// shape a program requests (beam, underline, hollow, hidden) wins while
+/// it lasts, as before this setting existed. An unfocused pane keeps the
+/// hollow outline, and blinking only hides the focused cursor.
+fn effective_cursor_shape(
+    preferred: TerminalCursorStyle,
+    requested: CursorShape,
+    focused: bool,
+    blink: bool,
+    blink_visible: bool,
+) -> Option<CursorShape> {
+    if requested == CursorShape::Hidden {
+        return None;
+    }
+    if !focused {
+        return Some(CursorShape::HollowBlock);
+    }
+    if blink && !blink_visible {
+        return None;
+    }
+    Some(match requested {
+        CursorShape::Block => match preferred {
+            TerminalCursorStyle::Block => CursorShape::Block,
+            TerminalCursorStyle::Beam => CursorShape::Beam,
+            TerminalCursorStyle::Underline => CursorShape::Underline,
+        },
+        other => other,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RunStyle {
     fg: Rgb,
@@ -707,8 +743,14 @@ fn draw_terminal(
     let selection = content.selection;
     let colors = content.colors;
     let cursor_vp = point_to_viewport(display_offset, cursor.point);
-    let cursor_is_filled_block =
-        emu.is_focused() && cursor.shape == CursorShape::Block && cursor_vp.is_some();
+    let cursor_shape = effective_cursor_shape(
+        appearance.cursor_style,
+        cursor.shape,
+        emu.is_focused(),
+        appearance.cursor_blink,
+        appearance.cursor_blink_visible,
+    );
+    let cursor_is_filled_block = cursor_shape == Some(CursorShape::Block) && cursor_vp.is_some();
 
     // Ocorrencia atual da busca: texto em contraste sobre o fundo de acento.
     let current_hit = session
@@ -977,18 +1019,12 @@ fn draw_terminal(
     }
 
     // Draw terminal cursor.
-    if cursor.shape != CursorShape::Hidden {
+    if let Some(effective_shape) = cursor_shape {
         if let Some(vp) = cursor_vp {
             let x = TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w;
             let y = TERMINAL_PADDING + row_layout.row_y(vp.line);
             let cursor_rgb = palette.resolve_color(AnsiColor::Named(NamedColor::Cursor), colors);
             let cursor_color = rgb_to_color(cursor_rgb);
-
-            let effective_shape = if emu.is_focused() {
-                cursor.shape
-            } else {
-                CursorShape::HollowBlock
-            };
 
             match effective_shape {
                 CursorShape::Block => {
@@ -2046,6 +2082,56 @@ fn draw_spinner(frame: &mut Frame, center: Point, radius: f32, millis: u32, colo
 mod tests {
     use super::*;
     use crate::terminal::{cell_metrics_for_font_size, FONT_SIZE};
+
+    #[test]
+    fn cursor_preference_replaces_default_block_but_program_shape_wins() {
+        use CursorShape as Shape;
+        use TerminalCursorStyle as Pref;
+        // Preference applies over the emulator default (block).
+        assert_eq!(
+            effective_cursor_shape(Pref::Beam, Shape::Block, true, false, true),
+            Some(Shape::Beam)
+        );
+        assert_eq!(
+            effective_cursor_shape(Pref::Underline, Shape::Block, true, false, true),
+            Some(Shape::Underline)
+        );
+        assert_eq!(
+            effective_cursor_shape(Pref::Block, Shape::Block, true, false, true),
+            Some(Shape::Block)
+        );
+        // A shape the program explicitly requested wins while it lasts.
+        assert_eq!(
+            effective_cursor_shape(Pref::Block, Shape::Beam, true, false, true),
+            Some(Shape::Beam)
+        );
+        assert_eq!(
+            effective_cursor_shape(Pref::Beam, Shape::Underline, true, false, true),
+            Some(Shape::Underline)
+        );
+        assert_eq!(
+            effective_cursor_shape(Pref::Beam, Shape::Hidden, true, false, true),
+            None
+        );
+        // Unfocused panes keep the hollow outline and never blink away.
+        assert_eq!(
+            effective_cursor_shape(Pref::Beam, Shape::Block, false, true, false),
+            Some(Shape::HollowBlock)
+        );
+        // Blinking hides only the focused cursor in the off phase.
+        assert_eq!(
+            effective_cursor_shape(Pref::Block, Shape::Block, true, true, false),
+            None
+        );
+        assert_eq!(
+            effective_cursor_shape(Pref::Block, Shape::Block, true, true, true),
+            Some(Shape::Block)
+        );
+        assert_eq!(
+            effective_cursor_shape(Pref::Block, Shape::Block, true, false, false),
+            Some(Shape::Block)
+        );
+    }
 
     #[test]
     fn computes_widget_grid_size_subtracting_padding() {

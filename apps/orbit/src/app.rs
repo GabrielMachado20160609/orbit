@@ -33,9 +33,9 @@ use orbit_core::{
     KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
     OrchestratorMode, ParsedPathLink, PersistedSession, PersistedState, PersistedTab,
     PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
-    ResolvedTheme, Session, SessionId, SessionKind, TaskTier, ThemeCatalog, ThemeExportFormat,
-    ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID,
-    MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
+    ResolvedTheme, Session, SessionId, SessionKind, TaskTier, TerminalCursorStyle, ThemeCatalog,
+    ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext,
+    DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
     SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
@@ -116,7 +116,7 @@ impl SettingsSection {
     fn subtitle(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Tudo aqui é aplicado na hora.",
-            SettingsSection::Terminal => "Shell padrão e arquivos de configuração.",
+            SettingsSection::Terminal => "Shell padrão, cursor e arquivos de configuração.",
             SettingsSection::Notes => "Vaults Obsidian usados em notas e daily notes.",
             SettingsSection::Remote => "Orbit Remoto: parear e controlar o celular.",
         }
@@ -189,6 +189,10 @@ pub enum Message {
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
     SetKeepAwake(KeepAwakeMode),
+    SetCursorStyle(TerminalCursorStyle),
+    SetCursorBlink(bool),
+    /// Alterna a fase do cursor piscante (so com `cursor_blink` ligado).
+    CursorBlinkTick,
     TestNotification,
     SetInheritCwdSplit(bool),
     Noop,
@@ -484,6 +488,8 @@ pub struct OrbitApp {
     global: global_search::GlobalSearch,
     block_ai: BlockAi,
     keep_awake: crate::keep_awake::KeepAwake,
+    /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
+    cursor_blink_visible: bool,
     browser: BrowserState,
     native_browser: NativeBrowser,
     active_activity: ActivityItem,
@@ -878,6 +884,7 @@ impl OrbitApp {
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
+            cursor_blink_visible: true,
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             active_activity: ActivityItem::Sessions,
@@ -1075,6 +1082,11 @@ impl OrbitApp {
         if self.needs_agent_tick() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick),
+            );
+        }
+        if self.config.cursor_blink {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(530)).map(|_| Message::CursorBlinkTick),
             );
         }
         if self.processes.is_open() && process_panel::SUPPORTED {
@@ -1554,6 +1566,30 @@ impl OrbitApp {
                     self.config.keep_awake = mode;
                     self.persist_config();
                     self.refresh_keep_awake();
+                }
+            }
+            Message::SetCursorStyle(style) => {
+                if self.config.cursor_style != style {
+                    self.config.cursor_style = style;
+                    self.cursor_blink_visible = true;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetCursorBlink(on) => {
+                if self.config.cursor_blink != on {
+                    self.config.cursor_blink = on;
+                    self.cursor_blink_visible = true;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::CursorBlinkTick => {
+                if self.config.cursor_blink {
+                    self.cursor_blink_visible = !self.cursor_blink_visible;
+                    for term in self.terminals.values_mut() {
+                        term.invalidate_cache();
+                    }
                 }
             }
             Message::TestNotification => {
@@ -6154,7 +6190,8 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let multi_pane = tab.pane_count() > 1;
         let overlay_open = self.input_overlay_active();
-        let appearance = self.appearance;
+        let mut appearance = self.appearance;
+        appearance.cursor_blink_visible = self.cursor_blink_visible;
         let focus_zoom = self.focus_mode.is_on();
 
         let grid = pane_grid::PaneGrid::new(panes, |pane, &session_id, _is_maximized| {
@@ -8055,6 +8092,54 @@ impl OrbitApp {
             )]),
         ];
 
+        let cursor_segment = |style: TerminalCursorStyle| {
+            button(
+                container(ui_text(style.label(), tokens).size(12))
+                    .center_x(Length::Shrink)
+                    .padding([0, 4]),
+            )
+            .padding([5, 12])
+            .style(theme::settings_segment_button(
+                self.config.cursor_style == style,
+            ))
+            .on_press(Message::SetCursorStyle(style))
+        };
+        let cursor_style_control = container(
+            row![
+                cursor_segment(TerminalCursorStyle::Block),
+                cursor_segment(TerminalCursorStyle::Beam),
+                cursor_segment(TerminalCursorStyle::Underline),
+            ]
+            .spacing(2),
+        )
+        .padding(2)
+        .style(theme::settings_segment_track);
+        let cursor_blink_toggle = toggler(self.config.cursor_blink)
+            .size(18)
+            .on_toggle(Message::SetCursorBlink);
+        let cursor_block = column![
+            settings_ui::section_title("Cursor", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    "Forma do cursor",
+                    "Programas podem trocar a forma temporariamente (ex.: editor em modo de inserção).",
+                    cursor_style_control.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Cursor piscando",
+                    "Pisca apenas no painel em foco; digitar mantém o cursor visível.",
+                    cursor_blink_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+            ]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title("Notificações", tokens),
             settings_ui::hairline(),
@@ -8284,6 +8369,7 @@ impl OrbitApp {
             .into(),
             SettingsSection::Terminal => column![
                 shell_section,
+                cursor_block,
                 inherit_block,
                 notify_block,
                 awake_block,
@@ -11102,6 +11188,8 @@ impl OrbitApp {
         match event {
             TerminalEvent::Input(bytes) => {
                 self.block_notice = None;
+                // Digitar mantem o cursor visivel; o piscar recomeca dai.
+                self.cursor_blink_visible = true;
                 // Com a transmissao ligada na aba, a entrada vai para todos os
                 // paineis dela; desligada, so para a sessao de origem.
                 for target in self.broadcast_targets_for(session_id) {
