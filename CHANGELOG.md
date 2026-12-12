@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-12
+
 ### Added
+- **Painel Git (Duet)**: status e diff, preparar e tirar do indice, commit com Ctrl+Enter, aba Branches (trocar, criar, worktrees) e abrir terminal na worktree.
+- **Revisor de diff**: aprovar ou descartar por arquivo, com segundo clique para descartar.
+- **Agente em worktree isolada**: opcao "Isolar em worktree" (tecla W) no iniciador de agentes.
+- **Retomar sessao do agente**: abas do Claude Code reabrem com `--resume` quando o transcript existe.
+- **Modo foco e zoom do painel focado (Muse)**.
+- **Confirmacao antes de abrir link suspeito ou nao-http**.
 - **Manter o Windows acordado**: enquanto um agente trabalha ou um comando roda ha 10 s ou mais, o Orbit evita a suspensao ociosa (a tela pode apagar). Opcao em Configuracoes > Terminal > Energia: na tomada (padrao), sempre ou nunca; icone discreto na barra de status quando ativo. Sem efeito fora do Windows.
+
+### Changed
+- A transmissao de entrada nao envia mais aos paineis de agente.
 
 ## [0.28.0] - 2026-12-12
 
