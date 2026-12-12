@@ -20,9 +20,9 @@ pub const COLLECT_INTERVAL: Duration = Duration::from_secs(2);
 /// Tempo apos o Ctrl+C antes de oferecer o kill.
 pub const KILL_GRACE: Duration = Duration::from_secs(3);
 
-/// `true` onde a arvore de processos e coletada (Linux/macOS). No Windows o painel abre
-/// como aviso informativo.
-pub const SUPPORTED: bool = cfg!(unix);
+/// `true` onde a arvore de processos e coletada (Linux, macOS e Windows). Em outras plataformas
+/// o painel abre como aviso informativo.
+pub const SUPPORTED: bool = cfg!(any(unix, windows));
 
 /// PTY a observar: sessao, titulo da aba e PID raiz do processo filho.
 pub type RootSpec = (SessionId, String, u32);
