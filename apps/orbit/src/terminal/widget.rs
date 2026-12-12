@@ -1199,6 +1199,7 @@ const ACTION_ICON_SIZE: f32 = 14.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockAction {
     FixWithAgent,
+    ExplainError,
     Stop,
     CopyCommand,
     CopyOutput,
@@ -1211,6 +1212,7 @@ impl BlockAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::FixWithAgent => "Corrigir com agente",
+            Self::ExplainError => "Explicar erro",
             Self::Stop => "Parar",
             Self::CopyCommand => "Copiar comando",
             Self::CopyOutput => "Copiar saída",
@@ -1227,6 +1229,7 @@ pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
     match status {
         BlockStatus::Failed(_) => &[
             FixWithAgent,
+            ExplainError,
             CopyCommand,
             CopyOutput,
             CopyMarkdown,
@@ -1962,6 +1965,23 @@ fn draw_action_icon(
             frame.stroke(&polyline(&[(19.0, 2.0), (19.0, 8.0)]), stroke);
             frame.stroke(&polyline(&[(16.0, 5.0), (22.0, 5.0)]), stroke);
         }
+        BlockAction::ExplainError => {
+            // Lucide "circle-help": círculo, ponto de interrogação e o ponto.
+            frame.stroke(&Path::circle(p(12.0, 12.0), 9.0 * s), stroke);
+            frame.stroke(
+                &Path::new(|b| {
+                    b.arc(iced::widget::canvas::path::Arc {
+                        center: p(12.0, 9.5),
+                        radius: 2.8 * s,
+                        start_angle: iced::Radians(std::f32::consts::PI),
+                        end_angle: iced::Radians(2.4 * std::f32::consts::PI),
+                    });
+                    b.line_to(p(12.0, 13.6));
+                }),
+                stroke,
+            );
+            frame.fill(&Path::circle(p(12.0, 17.0), 1.2 * s.max(0.5)), color);
+        }
         BlockAction::Stop => {
             frame.stroke(
                 &Path::rounded_rectangle(
@@ -2223,7 +2243,7 @@ mod tests {
         let actions = block_actions(BlockStatus::Failed(2));
         assert_eq!(actions[0], BlockAction::FixWithAgent);
         let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
-        assert_eq!(bar.width, 6.0 * 28.0 + 4.0);
+        assert_eq!(bar.width, 7.0 * 28.0 + 4.0);
         assert_eq!(bar.height, 32.0);
         assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
         assert_eq!(bar.y, 94.0);
@@ -2235,22 +2255,26 @@ mod tests {
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(1)),
-            Some(BlockAction::CopyCommand)
+            Some(BlockAction::ExplainError)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(2)),
-            Some(BlockAction::CopyOutput)
+            Some(BlockAction::CopyCommand)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(3)),
-            Some(BlockAction::CopyMarkdown)
+            Some(BlockAction::CopyOutput)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(4)),
-            Some(BlockAction::Rerun)
+            Some(BlockAction::CopyMarkdown)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(5)),
+            Some(BlockAction::Rerun)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(6)),
             Some(BlockAction::More)
         );
         // Bar padding, above the bar and left of it are not buttons.
@@ -2283,6 +2307,7 @@ mod tests {
         assert_eq!(block_actions(BlockStatus::Running)[0], BlockAction::Stop);
         assert!(!block_actions(BlockStatus::Running).contains(&BlockAction::Rerun));
         assert!(!block_actions(BlockStatus::Succeeded).contains(&BlockAction::FixWithAgent));
+        assert!(!block_actions(BlockStatus::Succeeded).contains(&BlockAction::ExplainError));
     }
 
     #[test]

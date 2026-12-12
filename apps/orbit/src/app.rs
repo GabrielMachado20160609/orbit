@@ -44,6 +44,7 @@ use orbit_term::{encode_paste, GridSize, TermEvent};
 use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
+use crate::block_ai::{self, BlockAi};
 use crate::browser::{BrowserState, NativeBrowser};
 use crate::composer::{self, ComposerState};
 use crate::density::DensityMetrics;
@@ -396,6 +397,7 @@ pub enum Message {
     Git(git_panel::Msg),
     History(history_search::Msg),
     Global(global_search::Msg),
+    BlockAi(block_ai::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -480,6 +482,7 @@ pub struct OrbitApp {
     git: GitPanel,
     history: history_search::HistorySearch,
     global: global_search::GlobalSearch,
+    block_ai: BlockAi,
     keep_awake: crate::keep_awake::KeepAwake,
     browser: BrowserState,
     native_browser: NativeBrowser,
@@ -873,6 +876,7 @@ impl OrbitApp {
             git: GitPanel::default(),
             history: history_search::HistorySearch::default(),
             global: global_search::GlobalSearch::default(),
+            block_ai: BlockAi::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
@@ -1025,6 +1029,8 @@ impl OrbitApp {
             event::listen_with(listen_dirty_close_events)
         } else if self.pending_link_open.is_some() {
             event::listen_with(listen_link_confirm_events)
+        } else if self.block_ai.is_open() {
+            event::listen_with(listen_block_ai_events)
         } else if self.settings_open {
             event::listen_with(listen_settings_events)
         } else if self.processes.is_open() {
@@ -2669,6 +2675,33 @@ impl OrbitApp {
             }
             Message::ComposerPasteText(Some(text)) => self.composer.insert_text(&text),
             Message::ComposerPasteText(None) => {}
+            Message::BlockAi(msg) => {
+                let (outcome, task) = self.block_ai.update(msg);
+                let task = task.map(Message::BlockAi);
+                match outcome {
+                    block_ai::Outcome::None => return task,
+                    block_ai::Outcome::Closed => self.sync_terminal_focus(),
+                    block_ai::Outcome::Copy(text) => {
+                        self.block_notice = Some("Copiado".to_string());
+                        return iced::clipboard::write(text);
+                    }
+                    block_ai::Outcome::Insert(session, command) => {
+                        // Entra no prompt como colagem: o usuário confere e aperta Enter.
+                        if let Some(term) = self.terminals.get_mut(&session) {
+                            let payload = encode_paste(&command, term.emulator().mode());
+                            term.scroll_to_bottom();
+                            term.clear_selection();
+                            self.write_to_pty(session, &payload);
+                        }
+                        self.focus_session_anywhere(session);
+                    }
+                    block_ai::Outcome::FixWithAgent(session, block) => {
+                        self.sync_terminal_focus();
+                        self.fix_block_with_agent(session, block);
+                    }
+                }
+                return Task::none();
+            }
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
                 self.git.close();
                 self.open_new_tab_in_dir(SessionKind::Shell, path);
@@ -3345,6 +3378,36 @@ impl OrbitApp {
                         left: 24.0,
                     });
 
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.block_ai.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::BlockAi(block_ai::Msg::Close));
+            let panel = self
+                .block_ai
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::BlockAi);
+            let overlay =
+                container(mouse_area(panel).on_press(Message::BlockAi(block_ai::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 96.0,
+                        right: 24.0,
+                        bottom: 40.0,
+                        left: 24.0,
+                    });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -8984,6 +9047,25 @@ impl OrbitApp {
             Command::OpenSelectionInEditor => {
                 task = self.open_selection_in_editor();
             }
+            Command::ExplainBlockError => {
+                let target = self.active_selected_block_ids().or_else(|| {
+                    let sid = self.active_session_id()?;
+                    let block = self
+                        .terminals
+                        .get(&sid)?
+                        .blocks()
+                        .blocks()
+                        .iter()
+                        .rev()
+                        .find(|b| b.exit_code.is_some_and(|c| c != 0))?;
+                    Some((sid, block.id))
+                });
+                match target {
+                    Some((sid, bid)) => task = self.explain_block_error(sid, bid),
+                    None => self.block_notice = Some("Nenhum bloco com erro para explicar".into()),
+                }
+            }
+            Command::AiGenerateShell => task = self.open_generate_command(),
             Command::RerunBlock => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
                     self.rerun_block(sid, bid);
@@ -9211,6 +9293,7 @@ impl OrbitApp {
             || self.global.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
+            || self.block_ai.is_open()
     }
 
     fn open_settings(&mut self) {
@@ -10433,6 +10516,7 @@ impl OrbitApp {
                 }
             }
             BlockAction::FixWithAgent => self.fix_block_with_agent(session_id, block_id),
+            BlockAction::ExplainError => return self.explain_block_error(session_id, block_id),
             BlockAction::More => {
                 // Focus the block so the palette's block commands act on it.
                 if let Some(term) = self.terminals.get_mut(&session_id) {
@@ -10444,6 +10528,68 @@ impl OrbitApp {
             }
         }
         Task::none()
+    }
+
+    /// CLI de IA local para as ações de bloco (claude, senão gemini).
+    fn block_ai_provider(&mut self) -> Option<(AgentKind, PathBuf)> {
+        let pick = |agents: &[DetectedAgent]| {
+            block_ai::pick_provider(
+                agents
+                    .iter()
+                    .filter_map(|a| a.resolved_path.as_deref().map(|p| (a.kind, p))),
+            )
+        };
+        if pick(&self.detected_agents).is_none() {
+            self.rescan_agents();
+        }
+        pick(&self.detected_agents)
+    }
+
+    /// Pede à CLI local uma explicação curta do erro do bloco.
+    fn explain_block_error(&mut self, session_id: SessionId, block_id: BlockId) -> Task<Message> {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return Task::none();
+        };
+        let Some(block) = term.blocks().block_by_id(block_id).cloned() else {
+            return Task::none();
+        };
+        let output = term.extract_block_output(block_id).unwrap_or_default();
+        let provider = self.block_ai_provider();
+        self.palette.close();
+        let task = self.block_ai.open_explain(
+            provider,
+            session_id,
+            block_id,
+            &block.command,
+            &output,
+            block.exit_code,
+            block.cwd.clone(),
+        );
+        self.sync_terminal_focus();
+        task.map(Message::BlockAi)
+    }
+
+    /// Abre o pedido de comando em linguagem natural para o terminal focado.
+    fn open_generate_command(&mut self) -> Task<Message> {
+        let Some(sid) = self
+            .active_session_id()
+            .filter(|id| self.active_file_id().is_none() && self.terminals.contains_key(id))
+        else {
+            self.block_notice = Some("Abra um terminal para gerar um comando".into());
+            return Task::none();
+        };
+        let cwd = self
+            .terminals
+            .get(&sid)
+            .and_then(|t| t.blocks().blocks().iter().rev().find_map(|b| b.cwd.clone()))
+            .map(PathBuf::from)
+            .or_else(|| self.active_workspace().map(|ws| ws.cwd.clone()));
+        let shell = block_ai::shell_label(self.config.normalized_default_shell());
+        let provider = self.block_ai_provider();
+        self.palette.close();
+        let task = self.block_ai.open_generate(provider, sid, cwd, shell);
+        self.sync_terminal_focus();
+        task.map(Message::BlockAi)
     }
 
     /// Opens an agent session in the block's workspace with the failing command and its output.
@@ -13858,6 +14004,17 @@ fn listen_processes_events(
         }) => Some(Message::ProcessesClose),
         _ => None,
     }
+}
+
+fn listen_block_ai_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    block_ai::key_msg(&event, status).map(Message::BlockAi)
 }
 
 fn listen_history_events(

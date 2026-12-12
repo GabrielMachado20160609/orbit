@@ -2,6 +2,7 @@
 
 mod app;
 mod background;
+mod block_ai;
 mod block_markdown;
 mod browser;
 mod composer;
