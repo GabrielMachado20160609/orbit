@@ -215,6 +215,9 @@ impl Default for TerminalAppearance {
     }
 }
 
+/// Newest lines kept when a session's scrollback is saved for the next launch.
+const SAVED_SCROLLBACK_LINES: usize = 3000;
+
 /// Per-session terminal state combining the `alacritty_terminal` emulator, semantic
 /// OSC 133 [`BlockTracker`], and a cached canvas layer.
 pub struct TerminalSession {
@@ -279,6 +282,17 @@ impl TerminalSession {
         self.blocks.restore_blocks(blocks);
         self.expanded_blocks.clear();
         self.cache.clear();
+    }
+
+    /// Screen and history above the prompt, ready to save (see `restore_scrollback`).
+    pub fn saved_scrollback(&self) -> Option<String> {
+        self.emulator.scrollback_ansi(SAVED_SCROLLBACK_LINES)
+    }
+
+    /// Shows a session's saved screen above the new shell, followed by a dim divider.
+    pub fn restore_scrollback(&mut self, saved: &str, divider: &str) {
+        let _ = self.feed(saved.as_bytes());
+        let _ = self.feed(format!("\x1b[0;2m{divider}\x1b[0m\r\n").as_bytes());
     }
 
     pub fn emulator(&self) -> &TerminalEmulator {

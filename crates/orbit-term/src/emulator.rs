@@ -9,7 +9,9 @@ use alacritty_terminal::term::{
     viewport_to_point, Config as TermConfig, RenderableContent, Term, TermMode, MIN_COLUMNS,
     MIN_SCREEN_LINES,
 };
-use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{
+    ClearMode, Color as AnsiColor, Handler, NamedColor, Processor, Rgb,
+};
 
 use crate::archive::{CompactReport, ScrollbackArchive};
 use crate::palette::TerminalPalette;
@@ -396,6 +398,84 @@ impl TerminalEmulator {
             out.push('\n');
         }
         out
+    }
+
+    /// Saved form of the main screen for restoring a session later: every line above
+    /// the cursor (the current prompt line is left out), the newest `max_lines` only,
+    /// with colors and text styles as SGR escapes. Soft-wrapped lines stay joined so
+    /// they rewrap to the new width. `None` on the alternate screen or when empty.
+    pub fn scrollback_ansi(&self, max_lines: usize) -> Option<String> {
+        if self.is_alt_screen() || max_lines == 0 {
+            return None;
+        }
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let history = grid.history_size() as i64;
+        let end = self.cursor_abs_line();
+        let mut start = (end - max_lines as i64).max(0);
+        // Do not start in the middle of a soft-wrapped line.
+        while start > 0 {
+            let prev = Line((start - 1 - history) as i32);
+            if grid[Point::new(prev, Column(cols - 1))]
+                .flags
+                .contains(CellFlags::WRAPLINE)
+            {
+                start -= 1;
+            } else {
+                break;
+            }
+        }
+        let mut out = String::new();
+        let mut style = SgrStyle::default();
+        let mut has_text = false;
+        for abs in start..end {
+            let line = Line((abs - history) as i32);
+            let wrapped = grid[Point::new(line, Column(cols - 1))]
+                .flags
+                .contains(CellFlags::WRAPLINE);
+            // Last column that holds text or a background color.
+            let mut last = 0;
+            for col in 0..cols {
+                let cell = &grid[Point::new(line, Column(col))];
+                let blank = (cell.c == ' ' || cell.c == '\0')
+                    && is_default_bg(cell.bg)
+                    && !cell.flags.contains(CellFlags::INVERSE);
+                if !blank {
+                    last = col + 1;
+                }
+            }
+            let width = if wrapped { cols } else { last };
+            for col in 0..width {
+                let cell = &grid[Point::new(line, Column(col))];
+                if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let next = SgrStyle::of(cell.fg, cell.bg, cell.flags);
+                if next != style {
+                    next.write(&mut out);
+                    style = next;
+                }
+                let c = if cell.c == '\0' { ' ' } else { cell.c };
+                has_text |= c != ' ';
+                out.push(c);
+                if let Some(extra) = cell.zerowidth() {
+                    out.extend(extra.iter());
+                }
+            }
+            if !wrapped {
+                if style != SgrStyle::default() {
+                    out.push_str("\x1b[0m");
+                    style = SgrStyle::default();
+                }
+                out.push_str("\r\n");
+            }
+        }
+        if style != SgrStyle::default() {
+            out.push_str("\x1b[0m");
+        }
+        has_text.then_some(out)
     }
 
     /// Check whether `abs_line` has any non-space characters at or after `start_col`.
@@ -801,6 +881,104 @@ impl TerminalEmulator {
     }
 }
 
+fn is_default_bg(color: AnsiColor) -> bool {
+    matches!(color, AnsiColor::Named(NamedColor::Background))
+}
+
+/// Text style of one cell, as written to a saved scrollback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct SgrStyle {
+    fg: Option<AnsiColor>,
+    bg: Option<AnsiColor>,
+    bold: bool,
+    dim: bool,
+    italic: bool,
+    underline: bool,
+    inverse: bool,
+    strike: bool,
+}
+
+impl SgrStyle {
+    fn of(fg: AnsiColor, bg: AnsiColor, flags: CellFlags) -> Self {
+        let fg = match fg {
+            AnsiColor::Named(NamedColor::Foreground) => None,
+            other => Some(other),
+        };
+        let bg = (!is_default_bg(bg)).then_some(bg);
+        Self {
+            fg,
+            bg,
+            bold: flags.contains(CellFlags::BOLD),
+            dim: flags.contains(CellFlags::DIM),
+            italic: flags.contains(CellFlags::ITALIC),
+            underline: flags.intersects(CellFlags::ALL_UNDERLINES),
+            inverse: flags.contains(CellFlags::INVERSE),
+            strike: flags.contains(CellFlags::STRIKEOUT),
+        }
+    }
+
+    fn write(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        out.push_str("\x1b[0");
+        for (on, code) in [
+            (self.bold, 1),
+            (self.dim, 2),
+            (self.italic, 3),
+            (self.underline, 4),
+            (self.inverse, 7),
+            (self.strike, 9),
+        ] {
+            if on {
+                let _ = write!(out, ";{code}");
+            }
+        }
+        if let Some(fg) = self.fg {
+            write_color(out, fg, 30, 90, 38);
+        }
+        if let Some(bg) = self.bg {
+            write_color(out, bg, 40, 100, 48);
+        }
+        out.push('m');
+    }
+}
+
+fn write_color(out: &mut String, color: AnsiColor, base: u8, bright: u8, extended: u8) {
+    use std::fmt::Write as _;
+    match color {
+        AnsiColor::Named(named) => {
+            let index = named as usize;
+            if index < 8 {
+                let _ = write!(out, ";{}", base as usize + index);
+            } else if index < 16 {
+                let _ = write!(out, ";{}", bright as usize + index - 8);
+            } else if let Some(dim) = dim_index(named) {
+                let _ = write!(out, ";{}", base as usize + dim);
+            }
+        }
+        AnsiColor::Indexed(n) => {
+            let _ = write!(out, ";{extended};5;{n}");
+        }
+        AnsiColor::Spec(Rgb { r, g, b }) => {
+            let _ = write!(out, ";{extended};2;{r};{g};{b}");
+        }
+    }
+}
+
+/// The normal color behind a `Dim*` named color (the DIM flag carries the dimming).
+fn dim_index(named: NamedColor) -> Option<usize> {
+    let all = [
+        NamedColor::DimBlack,
+        NamedColor::DimRed,
+        NamedColor::DimGreen,
+        NamedColor::DimYellow,
+        NamedColor::DimBlue,
+        NamedColor::DimMagenta,
+        NamedColor::DimCyan,
+        NamedColor::DimWhite,
+    ];
+    all.iter().position(|c| *c == named)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -842,6 +1020,44 @@ mod tests {
             }
         );
         assert!(!emu.resize(132, 40));
+    }
+
+    #[test]
+    fn scrollback_ansi_round_trips_text_colors_and_soft_wraps() {
+        let mut emu = TerminalEmulator::new(20, 4, 100);
+        for i in 1..=6 {
+            emu.feed(format!("\x1b[1;32mok\x1b[0m linha {i}\r\n").as_bytes());
+        }
+        // 30 chars on a 20-column grid: one soft-wrapped line.
+        emu.feed(b"abcdefghijklmnopqrstuvwxyz0123\r\n");
+        emu.feed(b"$ prompt atual");
+
+        let saved = emu.scrollback_ansi(1000).expect("saved");
+        assert!(saved.contains("\x1b[0;1;32mok"));
+        assert!(!saved.contains("prompt atual"));
+
+        // Restore into a wider terminal: the wrapped line rejoins.
+        let mut restored = TerminalEmulator::new(40, 4, 100);
+        restored.feed(saved.as_bytes());
+        let text = restored.scrollback_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.first(), Some(&"ok linha 1"));
+        assert!(lines.contains(&"abcdefghijklmnopqrstuvwxyz0123"));
+        assert_eq!(lines.len(), 7);
+
+        let limited = emu.scrollback_ansi(2).expect("limited");
+        let mut small = TerminalEmulator::new(40, 4, 100);
+        small.feed(limited.as_bytes());
+        assert_eq!(small.scrollback_text(), "abcdefghijklmnopqrstuvwxyz0123\n");
+    }
+
+    #[test]
+    fn scrollback_ansi_is_none_when_empty_or_on_alt_screen() {
+        let mut emu = TerminalEmulator::new(20, 4, 100);
+        emu.feed(b"$ ");
+        assert!(emu.scrollback_ansi(100).is_none());
+        emu.feed(b"x\r\n\x1b[?1049h");
+        assert!(emu.scrollback_ansi(100).is_none());
     }
 
     #[test]

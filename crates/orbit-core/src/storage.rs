@@ -19,6 +19,7 @@ pub const CONFIG_FILE_NAME: &str = "config.toml";
 pub const STATE_FILE_NAME: &str = "state.json";
 pub const REMOTE_FILE_NAME: &str = "remote.json";
 pub const THEMES_DIR_NAME: &str = "themes";
+pub const SCROLLBACK_DIR_NAME: &str = "scrollback";
 
 pub const DEFAULT_FONT_FAMILY: &str = "JetBrains Mono";
 pub const DEFAULT_FONT_SIZE: f32 = 13.5;
@@ -123,6 +124,9 @@ pub struct AppConfig {
     /// Conexões SSH salvas (`[[ssh_hosts]]`), listadas na paleta. Nunca guardam senha.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_hosts: Vec<crate::ssh::SavedSshHost>,
+    /// Save each shell tab's screen and history on exit and show it again on reopen.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub restore_scrollback: bool,
 }
 
 fn default_true() -> bool {
@@ -243,6 +247,7 @@ impl Default for AppConfig {
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
+            restore_scrollback: true,
         }
     }
 }
@@ -882,6 +887,57 @@ impl OrbitStorage {
         atomic_write(&self.state_path(), &serialized)
     }
 
+    pub fn scrollback_dir(&self) -> PathBuf {
+        self.config_dir.join(SCROLLBACK_DIR_NAME)
+    }
+
+    fn scrollback_path(&self, session: uuid::Uuid) -> PathBuf {
+        self.scrollback_dir().join(format!("{session}.ansi"))
+    }
+
+    /// Saved screen and history of a shell session (see [`Self::save_scrollbacks`]).
+    pub fn load_scrollback(&self, session: uuid::Uuid) -> Option<String> {
+        let raw = fs::read(self.scrollback_path(session)).ok()?;
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Writes the `changed` sessions, one file each (owner-only on Unix, since terminal
+    /// output can hold secrets), and removes the files of sessions not in `keep`.
+    pub fn save_scrollbacks(
+        &self,
+        changed: &[(uuid::Uuid, String)],
+        keep: &[uuid::Uuid],
+    ) -> io::Result<()> {
+        for (id, text) in changed {
+            let bytes = cap_scrollback(text, MAX_SCROLLBACK_BYTES);
+            atomic_write_private(&self.scrollback_path(*id), bytes.as_bytes())?;
+        }
+        let keep: std::collections::HashSet<String> =
+            keep.iter().map(|id| format!("{id}.ansi")).collect();
+        self.prune_scrollbacks(|name| keep.contains(name))
+    }
+
+    /// Removes every saved scrollback.
+    pub fn clear_scrollbacks(&self) -> io::Result<()> {
+        self.prune_scrollbacks(|_| false)
+    }
+
+    fn prune_scrollbacks(&self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
+        let entries = match fs::read_dir(self.scrollback_dir()) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".ansi") && !keep(&name) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    }
+
     /// Loads the secret-bearing remote identity/device file, if it exists.
     pub fn load_remote<T: DeserializeOwned>(&self) -> io::Result<Option<T>> {
         let raw = match fs::read(self.remote_path()) {
@@ -900,6 +956,24 @@ impl OrbitStorage {
         let serialized = serde_json::to_vec_pretty(remote)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
         atomic_write_private(&self.remote_path(), &serialized)
+    }
+}
+
+/// Upper bound of one saved scrollback file.
+pub const MAX_SCROLLBACK_BYTES: usize = 1024 * 1024;
+
+/// Keeps the newest part of `text` within `max` bytes, cut at a line start.
+fn cap_scrollback(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    match text[start..].find('\n') {
+        Some(nl) => &text[start + nl + 1..],
+        None => &text[start..],
     }
 }
 
@@ -1208,6 +1282,7 @@ host = "-oProxyCommand=x"
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
             ssh_hosts: Vec::new(),
+            restore_scrollback: true,
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1263,6 +1338,7 @@ host = "-oProxyCommand=x"
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
+            restore_scrollback: true,
         }
         .sanitized();
         assert_eq!(extreme_low.orchestrator_provider, None);
@@ -1358,6 +1434,50 @@ theme = "dark"
         assert_eq!(loaded.background, BackgroundImageConfig::default());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_loads_and_prunes_session_scrollbacks() {
+        let dir = temp_test_dir("scrollback");
+        let store = OrbitStorage::new(&dir);
+        let a = uuid::Uuid::new_v4();
+        let b = uuid::Uuid::new_v4();
+        assert!(store.load_scrollback(a).is_none());
+
+        store
+            .save_scrollbacks(
+                &[(a, "linha a\r\n".into()), (b, "linha b\r\n".into())],
+                &[a, b],
+            )
+            .expect("save");
+        assert_eq!(store.load_scrollback(a).as_deref(), Some("linha a\r\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.scrollback_dir().join(format!("{a}.ansi")))
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+
+        store
+            .save_scrollbacks(&[(b, "nova b\r\n".into())], &[b])
+            .expect("save");
+        assert!(store.load_scrollback(a).is_none());
+        assert_eq!(store.load_scrollback(b).as_deref(), Some("nova b\r\n"));
+
+        store.clear_scrollbacks().expect("clear");
+        assert!(store.load_scrollback(b).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caps_scrollback_at_a_line_start() {
+        let text = "primeira\r\nsegunda\r\nterceira\r\n";
+        assert_eq!(cap_scrollback(text, 100), text);
+        assert_eq!(cap_scrollback(text, 12), "terceira\r\n");
+        assert_eq!(cap_scrollback("ãããã", 3), "ã");
     }
 
     #[test]
