@@ -672,6 +672,71 @@ impl TabManager {
         })
     }
 
+    /// Junta `sessions`, na ordem dada, numa aba nova em grade e a deixa ativa. Cada sessao sai
+    /// do painel onde estava (abas que ficam vazias somem), mas continua viva. Sessoes que nao
+    /// estao em nenhuma aba deste workspace ficam de fora. Precisa de pelo menos duas.
+    pub fn gather_into_grid(
+        &mut self,
+        sessions: &[SessionId],
+        fallback_title: impl Into<String>,
+    ) -> Option<TabId> {
+        let present: Vec<SessionId> = sessions
+            .iter()
+            .copied()
+            .filter(|sid| self.tabs.iter().any(|t| t.contains_session(*sid).is_some()))
+            .collect();
+        if present.len() < 2 {
+            return None;
+        }
+        for &sid in &present {
+            // So desencaixa o painel; quem chama nao encerra as sessoes.
+            let _ = self.close_session(sid);
+        }
+        let panes = pane_grid::State::with_configuration(grid_config(&present));
+        let focused_pane = panes
+            .iter()
+            .find_map(|(&pane, &sid)| (sid == present[0]).then_some(pane))?;
+        let tab = TerminalTab {
+            id: Uuid::new_v4(),
+            content: TabContent::Terminal {
+                panes,
+                focused_pane,
+                fallback_title: fallback_title.into(),
+            },
+        };
+        let id = tab.id;
+        self.tabs.push(tab);
+        self.active_index = Some(self.tabs.len() - 1);
+        Some(id)
+    }
+
+    /// Separa os paineis da aba ativa em abas proprias, no lugar dela e na ordem do layout.
+    /// Devolve quantas abas ficaram (0 se a aba ativa nao tem mais de um painel).
+    pub fn split_active_into_tabs(&mut self, title: impl Fn(SessionId) -> String) -> usize {
+        let Some(idx) = self.active_index else {
+            return 0;
+        };
+        let Some((sessions, focused)) = self.tabs.get(idx).and_then(|tab| {
+            let (sessions, active, _) = tab.export_layout()?;
+            Some((sessions.clone(), sessions.get(active).copied()))
+        }) else {
+            return 0;
+        };
+        if sessions.len() < 2 {
+            return 0;
+        }
+        self.tabs.remove(idx);
+        for (offset, &sid) in sessions.iter().enumerate() {
+            self.tabs
+                .insert(idx + offset, TerminalTab::new(sid, title(sid)));
+        }
+        let focus_offset = focused
+            .and_then(|f| sessions.iter().position(|&s| s == f))
+            .unwrap_or(0);
+        self.active_index = Some(idx + focus_offset);
+        sessions.len()
+    }
+
     fn adjust_active_after_tab_removal(&mut self, removed_idx: usize) {
         if self.tabs.is_empty() {
             self.active_index = None;
@@ -686,6 +751,46 @@ impl TabManager {
         };
         self.active_index = Some(next);
     }
+}
+
+/// Grade equilibrada: `ceil(sqrt(n))` colunas, linhas de cima para baixo; a ultima linha
+/// pode ter menos paineis, que ocupam a largura toda.
+fn grid_config(sessions: &[SessionId]) -> pane_grid::Configuration<SessionId> {
+    let n = sessions.len().max(1);
+    let mut cols = 1;
+    while cols * cols < n {
+        cols += 1;
+    }
+    let rows: Vec<pane_grid::Configuration<SessionId>> = sessions
+        .chunks(cols)
+        .map(|row| {
+            chain(
+                row.iter().map(|&sid| pane_grid::Configuration::Pane(sid)),
+                pane_grid::Axis::Vertical,
+            )
+        })
+        .collect();
+    chain(rows.into_iter(), pane_grid::Axis::Horizontal)
+}
+
+/// Divide `items` em partes iguais ao longo de `axis` (primeiro contra o resto, com razao 1/k).
+fn chain(
+    items: impl ExactSizeIterator<Item = pane_grid::Configuration<SessionId>>,
+    axis: pane_grid::Axis,
+) -> pane_grid::Configuration<SessionId> {
+    let mut items: Vec<_> = items.collect();
+    let mut acc = items.pop().expect("grade com pelo menos um painel");
+    let mut k = 1usize;
+    while let Some(item) = items.pop() {
+        k += 1;
+        acc = pane_grid::Configuration::Split {
+            axis,
+            ratio: 1.0 / k as f32,
+            a: Box::new(item),
+            b: Box::new(acc),
+        };
+    }
+    acc
 }
 
 /// Resolve a clean display title for a tab or pane:
@@ -757,6 +862,72 @@ fn truncate_title(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn gathers_sessions_into_a_grid_tab_and_splits_it_back() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let shell = Uuid::new_v4();
+        let (mut mgr, _) = TabManager::with_initial_tab(a, "a");
+        mgr.open_tab(shell, "shell");
+        mgr.open_tab(b, "b");
+        // c divide a aba do shell.
+        mgr.select_tab_index(1);
+        mgr.split_focused(pane_grid::Axis::Vertical, c);
+        assert_eq!(mgr.len(), 3);
+
+        let unknown = Uuid::new_v4();
+        let grid = mgr
+            .gather_into_grid(&[a, b, c, unknown], "Agentes")
+            .unwrap();
+        // A aba de "a" e a de "b" somem; a do shell fica so com o shell.
+        assert_eq!(mgr.len(), 2);
+        assert_eq!(mgr.tabs()[0].session_ids(), vec![shell]);
+        let tab = mgr.active_tab().unwrap();
+        assert_eq!(tab.id, grid);
+        assert_eq!(tab.pane_count(), 3);
+        assert_eq!(tab.focused_session(), Some(a));
+        let (order, _, _) = tab.export_layout().unwrap();
+        assert_eq!(order, vec![a, b, c]);
+
+        let count = mgr.split_active_into_tabs(|sid| format!("{sid}"));
+        assert_eq!(count, 3);
+        assert_eq!(mgr.len(), 4);
+        let flat: Vec<_> = mgr.tabs().iter().map(|t| t.session_ids()).collect();
+        assert_eq!(flat, vec![vec![shell], vec![a], vec![b], vec![c]]);
+        assert_eq!(mgr.active_session(), Some(a));
+        assert_eq!(mgr.split_active_into_tabs(|_| String::new()), 0);
+    }
+
+    #[test]
+    fn grid_needs_two_sessions_and_balances_columns() {
+        let a = Uuid::new_v4();
+        let (mut mgr, _) = TabManager::with_initial_tab(a, "a");
+        assert!(mgr.gather_into_grid(&[a], "x").is_none());
+        assert_eq!(mgr.len(), 1);
+
+        let ids: Vec<SessionId> = (0..5).map(|_| Uuid::new_v4()).collect();
+        let cfg = grid_config(&ids);
+        // 5 paineis: 3 colunas, 2 linhas.
+        let pane_grid::Configuration::Split {
+            axis,
+            ratio,
+            a: top,
+            b: bottom,
+        } = cfg
+        else {
+            panic!("esperava divisao")
+        };
+        assert_eq!(axis, pane_grid::Axis::Horizontal);
+        assert!((ratio - 0.5).abs() < f32::EPSILON);
+        let pane_grid::Configuration::Split { axis, ratio, .. } = *top else {
+            panic!("esperava linha")
+        };
+        assert_eq!(axis, pane_grid::Axis::Vertical);
+        assert!((ratio - 1.0 / 3.0).abs() < 1e-6);
+        assert!(matches!(*bottom, pane_grid::Configuration::Split { .. }));
+    }
 
     #[test]
     fn opens_navigates_and_selects_tabs_with_wrap_around() {

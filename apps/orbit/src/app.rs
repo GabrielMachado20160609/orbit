@@ -9313,6 +9313,8 @@ impl OrbitApp {
             Command::RescanAgents => self.rescan_agents(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
+            Command::AgentGrid => self.open_agent_grid(),
+            Command::SplitTabIntoTabs => self.split_active_tab_into_tabs(),
             Command::SplitHorizontal => self.split_active_pane(pane_grid::Axis::Horizontal),
             Command::NextTab => {
                 if let Some(tabs) = self.active_tabs_mut() {
@@ -11328,6 +11330,58 @@ impl OrbitApp {
         tabs.open_tab(session_id, fallback_title);
         self.sync_terminal_focus();
         self.persist_state();
+    }
+
+    /// Junta as sessoes de agente do workspace ativo numa aba em grade.
+    fn open_agent_grid(&mut self) {
+        let ws_id = self.active_workspace;
+        let agents: Vec<SessionId> = self
+            .workspace_tabs
+            .get(&ws_id)
+            .map(|tabs| {
+                tabs.tabs()
+                    .iter()
+                    .flat_map(TerminalTab::session_ids)
+                    .filter(|sid| self.is_agent_session(*sid))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if agents.len() < 2 {
+            self.block_notice =
+                Some("Abra pelo menos dois agentes neste workspace para vê-los lado a lado".into());
+            return;
+        }
+        let grid = self
+            .workspace_tabs
+            .entry(ws_id)
+            .or_default()
+            .gather_into_grid(&agents, "Agentes");
+        if grid.is_some() {
+            self.sync_terminal_focus();
+            self.persist_state();
+        }
+    }
+
+    /// Desfaz uma grade (ou qualquer divisao): cada painel da aba ativa vira uma aba.
+    fn split_active_tab_into_tabs(&mut self) {
+        let ws_id = self.active_workspace;
+        let titles: HashMap<SessionId, String> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| w.sessions.iter())
+            .map(|s| (s.id, s.title.clone()))
+            .collect();
+        let Some(tabs) = self.workspace_tabs.get_mut(&ws_id) else {
+            return;
+        };
+        let count =
+            tabs.split_active_into_tabs(|sid| titles.get(&sid).cloned().unwrap_or_default());
+        if count > 0 {
+            self.sync_terminal_focus();
+            self.persist_state();
+        } else {
+            self.block_notice = Some("A aba atual tem um painel só".into());
+        }
     }
 
     fn split_active_pane(&mut self, axis: pane_grid::Axis) {
