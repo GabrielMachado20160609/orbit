@@ -28,7 +28,7 @@ use orbit_core::{
     resolve_active_provider, resolve_existing_dir, save_as_new_theme, save_user_theme,
     suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig, BackgroundScope,
     BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor,
-    LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
+    KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
     OrchestratorMode, ParsedPathLink, PersistedSession, PersistedState, PersistedTab,
     PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
     ResolvedTheme, Session, SessionId, SessionKind, TaskTier, ThemeCatalog, ThemeExportFormat,
@@ -180,6 +180,7 @@ pub enum Message {
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
+    SetKeepAwake(KeepAwakeMode),
     TestNotification,
     SetInheritCwdSplit(bool),
     Noop,
@@ -457,6 +458,7 @@ pub struct OrbitApp {
     processes: ProcessPanel,
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
+    keep_awake: crate::keep_awake::KeepAwake,
     browser: BrowserState,
     native_browser: NativeBrowser,
     active_activity: ActivityItem,
@@ -839,6 +841,7 @@ impl OrbitApp {
             composer: ComposerState::new().with_drafts_dir(drafts_dir),
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
+            keep_awake: crate::keep_awake::KeepAwake::default(),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             active_activity: ActivityItem::Sessions,
@@ -1500,6 +1503,13 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::SetKeepAwake(mode) => {
+                if self.config.keep_awake != mode {
+                    self.config.keep_awake = mode;
+                    self.persist_config();
+                    self.refresh_keep_awake();
+                }
+            }
             Message::TestNotification => {
                 crate::notify::deliver(crate::notify::sample());
             }
@@ -1593,6 +1603,7 @@ impl OrbitApp {
                         term.invalidate_cache();
                     }
                 }
+                self.refresh_keep_awake();
             }
             Message::ConfigWatchTick => {
                 let trigger = self.config_watcher.poll();
@@ -4307,6 +4318,16 @@ impl OrbitApp {
                 .align_y(Alignment::Center),
             );
         }
+        if self.keep_awake.is_active() {
+            right_group = right_group.push(
+                row![
+                    icons::icon(Icon::Zap, 12.0, tokens.text_muted),
+                    status_text("Mantendo ativo".to_string()),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            );
+        }
         // Transmissao de entrada ativa na aba atual: ponto de acento + rotulo,
         // para nunca digitar em varios paineis sem perceber.
         if let Some(tab) = self.active_tab() {
@@ -4381,6 +4402,23 @@ impl OrbitApp {
             return format!("IA · {}", first.name);
         }
         "IA · Local".to_string()
+    }
+
+    /// Re-evaluates the sleep inhibitor from agent activity and long-running commands.
+    fn refresh_keep_awake(&mut self) {
+        let (running_agents, _) = self.status_bar_agent_counts();
+        let running: std::collections::HashSet<SessionId> = self
+            .terminals
+            .iter()
+            .filter(|(_, term)| term.has_running_block())
+            .map(|(sid, _)| *sid)
+            .collect();
+        self.keep_awake.update(
+            self.config.keep_awake,
+            running_agents > 0,
+            &running,
+            Instant::now(),
+        );
     }
 
     fn status_bar_agent_counts(&self) -> (usize, usize) {
@@ -7662,6 +7700,41 @@ impl OrbitApp {
             .padding([4, 9])
             .style(theme::choice_button(false))
             .on_press(Message::TestNotification);
+        let awake_segment = |label: &'static str, value: KeepAwakeMode| {
+            button(
+                container(ui_text(label, tokens).size(12))
+                    .center_x(Length::Shrink)
+                    .padding([0, 4]),
+            )
+            .padding([5, 12])
+            .style(theme::settings_segment_button(
+                self.config.keep_awake == value,
+            ))
+            .on_press(Message::SetKeepAwake(value))
+        };
+        let awake_control = container(
+            row![
+                awake_segment("Na tomada", KeepAwakeMode::OnAc),
+                awake_segment("Sempre", KeepAwakeMode::Always),
+                awake_segment("Nunca", KeepAwakeMode::Never),
+            ]
+            .spacing(2),
+        )
+        .padding(2)
+        .style(theme::settings_segment_track);
+        let awake_block = column![
+            settings_ui::section_title("Energia", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Manter o Windows acordado",
+                "Evita a suspensão ociosa enquanto um agente trabalha ou um comando roda há 10 s ou mais. A tela pode apagar.",
+                awake_control.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title("Notificações", tokens),
             settings_ui::hairline(),
@@ -7889,11 +7962,15 @@ impl OrbitApp {
             ]
             .spacing(26)
             .into(),
-            SettingsSection::Terminal => {
-                column![shell_section, inherit_block, notify_block, storage_section]
-                    .spacing(16)
-                    .into()
-            }
+            SettingsSection::Terminal => column![
+                shell_section,
+                inherit_block,
+                notify_block,
+                awake_block,
+                storage_section
+            ]
+            .spacing(16)
+            .into(),
             SettingsSection::Notes => column![vaults_section].spacing(10).into(),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)

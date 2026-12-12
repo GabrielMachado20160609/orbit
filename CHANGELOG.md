@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Manter o Windows acordado**: enquanto um agente trabalha ou um comando roda ha 10 s ou mais, o Orbit evita a suspensao ociosa (a tela pode apagar). Opcao em Configuracoes > Terminal > Energia: na tomada (padrao), sempre ou nunca; icone discreto na barra de status quando ativo. Sem efeito fora do Windows.
+
 ## [0.28.0] - 2026-12-12
 
 ### Added

@@ -97,6 +97,9 @@ pub struct AppConfig {
     /// Native notification when a terminal agent starts waiting for you or exits.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub notify_agent_events: bool,
+    /// Prevent idle system sleep while an agent or a long command runs.
+    #[serde(default, skip_serializing_if = "KeepAwakeMode::is_default")]
+    pub keep_awake: KeepAwakeMode,
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
@@ -132,6 +135,23 @@ pub enum BlockDensity {
 impl BlockDensity {
     pub fn is_default(&self) -> bool {
         *self == Self::Comfortable
+    }
+}
+
+/// When Orbit may keep the machine awake while work is running (Windows only effect).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepAwakeMode {
+    /// Only while plugged in.
+    #[default]
+    OnAc,
+    Always,
+    Never,
+}
+
+impl KeepAwakeMode {
+    pub fn is_default(&self) -> bool {
+        *self == Self::OnAc
     }
 }
 
@@ -175,6 +195,7 @@ impl Default for AppConfig {
             inherit_cwd_split: true,
             notify_long_commands: true,
             notify_agent_events: true,
+            keep_awake: KeepAwakeMode::OnAc,
             orchestrator_provider: None,
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
@@ -1048,6 +1069,7 @@ mod tests {
             inherit_cwd_split: true,
             notify_long_commands: true,
             notify_agent_events: true,
+            keep_awake: KeepAwakeMode::Always,
             orchestrator_provider: Some("codex".to_string()),
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
@@ -1098,6 +1120,7 @@ mod tests {
             inherit_cwd_split: true,
             notify_long_commands: true,
             notify_agent_events: true,
+            keep_awake: KeepAwakeMode::OnAc,
             orchestrator_provider: Some("  ".to_string()),
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,

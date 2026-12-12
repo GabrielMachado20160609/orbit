@@ -11,6 +11,7 @@ mod editor;
 mod explorer;
 mod git_panel;
 mod icons;
+mod keep_awake;
 mod links;
 mod notes_panel;
 mod notify;

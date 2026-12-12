@@ -51,6 +51,7 @@ pub enum Icon {
     WindowMaximize,
     WindowRestore,
     Smartphone,
+    Zap,
 }
 
 #[cfg(test)]
@@ -99,6 +100,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::WindowMaximize,
     Icon::WindowRestore,
     Icon::Smartphone,
+    Icon::Zap,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -933,6 +935,19 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&body, stroke);
                 frame.stroke(&home, stroke);
             }
+            Icon::Zap => {
+                // Lucide `zap`
+                let bolt = Path::new(|b| {
+                    b.move_to(p(9.2, 1.6));
+                    b.line_to(p(3.4, 9.0));
+                    b.line_to(p(8.0, 9.0));
+                    b.line_to(p(6.8, 14.4));
+                    b.line_to(p(12.6, 7.0));
+                    b.line_to(p(8.0, 7.0));
+                    b.line_to(p(9.2, 1.6));
+                });
+                frame.stroke(&bolt, stroke);
+            }
             Icon::WindowMinimize => {
                 // Lucide `minus`
                 let line = Path::new(|b| {
@@ -1075,7 +1090,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 44);
+        assert_eq!(ALL_ICONS.len(), 45);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
