@@ -64,8 +64,8 @@ use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
-    bracketed_paste_submit, build_fix_prompt, BlockAction, TerminalAppearance, TerminalEvent,
-    TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
+    bracketed_paste_submit, build_fix_prompt, cell_metrics_for_font_size, BlockAction,
+    TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
 use crate::theme::{self, ThemeTokens};
 use crate::theme_editor::{
@@ -457,6 +457,9 @@ pub struct OrbitApp {
     active_activity: ActivityItem,
     sidebar_visible: bool,
     inspector_visible: bool,
+    /// Modo foco (paleta Ctrl+K): esconde sidebar, rail de atividades, inspetor
+    /// e abas, com zoom de fonte no painel focado. Nao persistido.
+    focus_mode: FocusModeState,
     pending_dirty_close: Option<DirtyCloseAction>,
     /// Gerenciadores LSP por raiz de workspace (iniciados sob demanda).
     lsp: HashMap<PathBuf, LspManager>,
@@ -550,6 +553,53 @@ struct PendingSessionRestore {
 /// otherwise (agent tab, no session) a new shell tab is opened first.
 fn needs_new_shell_tab(active_kind: Option<SessionKind>, has_pty: bool) -> bool {
     !(active_kind == Some(SessionKind::Shell) && has_pty)
+}
+
+/// Estado do modo foco: `saved` guarda (sidebar, inspetor) como estavam ao
+/// ligar, para restaurar exatamente ao desligar. `None` = desligado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct FocusModeState {
+    saved: Option<(bool, bool)>,
+}
+
+impl FocusModeState {
+    fn is_on(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    /// Alterna o modo foco mexendo na visibilidade da sidebar e do inspetor:
+    /// ligar guarda o estado atual e esconde os dois; desligar restaura o
+    /// estado guardado (mudancas feitas com o modo ligado sao descartadas).
+    fn toggle(&mut self, sidebar_visible: &mut bool, inspector_visible: &mut bool) {
+        match self.saved.take() {
+            Some((sidebar, inspector)) => {
+                *sidebar_visible = sidebar;
+                *inspector_visible = inspector;
+            }
+            None => {
+                self.saved = Some((*sidebar_visible, *inspector_visible));
+                *sidebar_visible = false;
+                *inspector_visible = false;
+            }
+        }
+    }
+}
+
+/// Escala de fonte do painel focado com o modo foco ligado.
+const FOCUS_ZOOM_SCALE: f32 = 1.2;
+
+/// Aparencia com zoom do modo foco: fonte maior (respeitando o teto da
+/// configuracao) e metricas de celula recalculadas, sem tocar na aparencia
+/// global nem nos outros paineis.
+fn focus_zoom_appearance(appearance: TerminalAppearance) -> TerminalAppearance {
+    let font_size = (appearance.font_size * FOCUS_ZOOM_SCALE).min(MAX_FONT_SIZE);
+    let (cell_width, cell_height) = cell_metrics_for_font_size(font_size);
+    TerminalAppearance {
+        font_size,
+        cell_width,
+        cell_height,
+        ..appearance
+    }
 }
 
 /// Sessoes que recebem uma entrada digitada em `origin`.
@@ -788,6 +838,7 @@ impl OrbitApp {
             active_activity: ActivityItem::Sessions,
             sidebar_visible: false,
             inspector_visible: false,
+            focus_mode: FocusModeState::default(),
             pending_dirty_close: None,
             lsp: HashMap::new(),
             lsp_files: HashMap::new(),
@@ -2947,29 +2998,43 @@ impl OrbitApp {
     }
 
     fn panel_widths(&self) -> PanelWidths {
-        let inspector_width = if self.inspector_visible { 321.0 } else { 0.0 };
+        let focus = self.focus_mode.is_on();
+        let inspector_width = if self.inspector_visible && !focus {
+            321.0
+        } else {
+            0.0
+        };
+        let rail_width = if focus { 0.0 } else { ACTIVITY_BAR_WIDTH };
         let content_width = (self.window_size.width
-            - ACTIVITY_BAR_WIDTH
+            - rail_width
             - theme::dim::PANEL_MARGIN_RIGHT
             - inspector_width)
             .max(0.0);
-        compute_panel_widths_with_sidebar(content_width, self.sidebar_visible, false, false, false)
+        compute_panel_widths_with_sidebar(
+            content_width,
+            self.sidebar_visible && !focus,
+            false,
+            false,
+            false,
+        )
     }
 
     pub fn view(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let activity_bar = self.view_activity_bar();
+        let focus = self.focus_mode.is_on();
         let main_pane = self.view_main_pane();
 
         // Inside the single content panel: hairlines only between columns.
+        // No modo foco, sidebar e inspetor somem mesmo se algo os religar por
+        // atalho enquanto ele esta ligado; sair restaura o estado guardado.
         let mut panel_row = row![].height(Length::Fill).width(Length::Fill);
-        if self.sidebar_visible {
+        if self.sidebar_visible && !focus {
             panel_row = panel_row
                 .push(self.view_activity_sidebar())
                 .push(vertical_rule(1).style(theme::hairline_rule));
         }
         panel_row = panel_row.push(main_pane);
-        if self.inspector_visible {
+        if self.inspector_visible && !focus {
             panel_row = panel_row
                 .push(vertical_rule(1).style(theme::hairline_rule))
                 .push(self.view_inspector());
@@ -2996,16 +3061,14 @@ impl OrbitApp {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        let body_row = row![
-            activity_bar,
-            panel,
-            Space::new(
-                Length::Fixed(theme::dim::PANEL_MARGIN_RIGHT),
-                Length::Shrink
-            ),
-        ]
-        .height(Length::Fill)
-        .width(Length::Fill);
+        let mut body_row = row![].height(Length::Fill).width(Length::Fill);
+        if !focus {
+            body_row = body_row.push(self.view_activity_bar());
+        }
+        let body_row = body_row.push(panel).push(Space::new(
+            Length::Fixed(theme::dim::PANEL_MARGIN_RIGHT),
+            Length::Shrink,
+        ));
 
         let shell_col = column![self.view_topbar(), body_row, self.view_status_bar()]
             .width(Length::Fill)
@@ -4180,6 +4243,18 @@ impl OrbitApp {
                 .on_press(Message::OpenAgentPicker),
             );
         }
+        // Modo foco ligado: ponto de acento + rotulo discreto, para lembrar
+        // por que sidebar e abas sumiram (sai pelo mesmo comando da paleta).
+        if self.focus_mode.is_on() {
+            right_group = right_group.push(
+                row![
+                    status_dot(tokens.accent, 6.0),
+                    status_text("Foco".to_string())
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
         // Transmissao de entrada ativa na aba atual: ponto de acento + rotulo,
         // para nunca digitar em varios paineis sem perceber.
         if let Some(tab) = self.active_tab() {
@@ -4419,27 +4494,29 @@ impl OrbitApp {
         .style(theme::chrome_ghost_button)
         .on_press(Message::PaletteOpen);
 
-        let left = row![
-            logo,
-            workspace_switcher,
-            Space::new(Length::Fixed(6.0), Length::Shrink),
-            separator,
-            Space::new(Length::Fixed(6.0), Length::Shrink),
-            tabs_scroll,
-        ]
-        .align_y(Alignment::Center)
-        .height(bar_h);
+        // No modo foco as abas (e o seletor de workspace e a busca) somem;
+        // ficam o logo, a area de arrastar da barra e os controles da janela.
+        let focus = self.focus_mode.is_on();
+        let mut left = row![logo].align_y(Alignment::Center).height(bar_h);
+        if !focus {
+            left = left
+                .push(workspace_switcher)
+                .push(Space::new(Length::Fixed(6.0), Length::Shrink))
+                .push(separator)
+                .push(Space::new(Length::Fixed(6.0), Length::Shrink))
+                .push(tabs_scroll);
+        }
 
-        let bar = row![
-            left,
-            horizontal_space(),
-            search_pill,
-            Space::new(Length::Fixed(8.0), Length::Shrink),
-            self.view_window_controls(),
-        ]
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .height(bar_h);
+        let mut bar = row![left, horizontal_space()]
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .height(bar_h);
+        if !focus {
+            bar = bar
+                .push(search_pill)
+                .push(Space::new(Length::Fixed(8.0), Length::Shrink));
+        }
+        let bar = bar.push(self.view_window_controls());
 
         mouse_area(
             container(bar)
@@ -5720,6 +5797,7 @@ impl OrbitApp {
         let multi_pane = tab.pane_count() > 1;
         let overlay_open = self.input_overlay_active();
         let appearance = self.appearance;
+        let focus_zoom = self.focus_mode.is_on();
 
         let grid = pane_grid::PaneGrid::new(panes, |pane, &session_id, _is_maximized| {
             let is_focused = pane == focused_pane;
@@ -5732,10 +5810,16 @@ impl OrbitApp {
 
             let body: Element<'a, Message> = if let Some(term) = self.terminals.get(&session_id) {
                 // Block actions float inside the terminal canvas on hover/focus; there is no
-                // fixed toolbar above the grid any more.
+                // fixed toolbar above the grid any more. No modo foco, o painel
+                // focado ganha zoom de fonte; os outros ficam na aparencia global.
+                let pane_appearance = if focus_zoom && is_focused {
+                    focus_zoom_appearance(appearance)
+                } else {
+                    appearance
+                };
                 TerminalWidget::new(
                     term,
-                    appearance,
+                    pane_appearance,
                     accepts_keyboard,
                     blocks_enabled,
                     &self.link_detector,
@@ -8521,6 +8605,7 @@ impl OrbitApp {
             Command::ToggleInspector => {
                 self.inspector_visible = !self.inspector_visible;
             }
+            Command::ToggleFocusMode => self.toggle_focus_mode(),
             Command::ToggleExplorer => {
                 if self.active_activity == ActivityItem::Files {
                     self.sidebar_visible = !self.sidebar_visible;
@@ -10293,6 +10378,20 @@ impl OrbitApp {
             if let Some(pty) = self.ptys.get(&session_id) {
                 let _ = pty.send_interrupt();
             }
+        }
+    }
+
+    /// Liga/desliga o modo foco: esconde sidebar, rail de atividades,
+    /// inspetor e abas (ver view/view_topbar), preservando o estado anterior
+    /// da sidebar e do inspetor, e aplica o zoom de fonte no painel focado.
+    /// Nao persistido: reabrir o app comeca desligado.
+    fn toggle_focus_mode(&mut self) {
+        self.focus_mode
+            .toggle(&mut self.sidebar_visible, &mut self.inspector_visible);
+        // O zoom muda as metricas do painel focado; sem limpar, o canvas
+        // cacheado pode desenhar com a fonte antiga ate a proxima saida.
+        for term in self.terminals.values_mut() {
+            term.invalidate_cache();
         }
     }
 
@@ -14155,6 +14254,54 @@ mod tests {
         assert!(needs_new_shell_tab(Some(SessionKind::Shell), false));
         assert!(needs_new_shell_tab(None, false));
         assert!(needs_new_shell_tab(Some(SessionKind::Agent), true));
+    }
+
+    #[test]
+    fn focus_mode_toggle_saves_hides_and_restores_sidebar_and_inspector() {
+        use super::FocusModeState;
+        for (sidebar0, inspector0) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut state = FocusModeState::default();
+            let (mut sidebar, mut inspector) = (sidebar0, inspector0);
+            assert!(!state.is_on());
+
+            state.toggle(&mut sidebar, &mut inspector);
+            assert!(state.is_on());
+            assert!(!sidebar && !inspector, "ligar esconde os dois");
+
+            // Mexer na visibilidade com o modo ligado nao vaza para a saida.
+            sidebar = true;
+            inspector = true;
+
+            state.toggle(&mut sidebar, &mut inspector);
+            assert!(!state.is_on());
+            assert_eq!(
+                (sidebar, inspector),
+                (sidebar0, inspector0),
+                "desligar restaura o estado anterior"
+            );
+
+            // Alternar de novo volta ao mesmo ciclo.
+            state.toggle(&mut sidebar, &mut inspector);
+            state.toggle(&mut sidebar, &mut inspector);
+            assert_eq!((sidebar, inspector), (sidebar0, inspector0));
+        }
+    }
+
+    #[test]
+    fn focus_zoom_scales_font_and_cell_metrics_up_to_the_cap() {
+        use super::{focus_zoom_appearance, TerminalAppearance, MAX_FONT_SIZE};
+        let base = TerminalAppearance::default();
+        let zoomed = focus_zoom_appearance(base);
+        assert!(zoomed.font_size > base.font_size);
+        assert!(zoomed.cell_width > base.cell_width);
+        assert!(zoomed.cell_height > base.cell_height);
+        // O resto da aparencia nao muda (sem vazar para os outros paineis).
+        assert_eq!(zoomed.tokens, base.tokens);
+        assert_eq!(zoomed.font_family, base.font_family);
+
+        let mut maxed = base;
+        maxed.font_size = MAX_FONT_SIZE;
+        assert_eq!(focus_zoom_appearance(maxed).font_size, MAX_FONT_SIZE);
     }
 
     #[test]

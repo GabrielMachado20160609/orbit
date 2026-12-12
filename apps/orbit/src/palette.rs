@@ -35,6 +35,7 @@ pub enum Command {
     ClearTerminal,
     SendInterrupt,
     ToggleBroadcastInput,
+    ToggleFocusMode,
     NewWorkspace,
     OpenSettings,
     SelectTheme(String),
@@ -303,6 +304,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Layout",
         shortcut: Some("Ctrl+B"),
         keywords: "sidebar barra lateral alternar recolher expandir files explorer",
+    },
+    StaticCommand {
+        command: Command::ToggleFocusMode,
+        title: "Modo foco",
+        category: "Layout",
+        shortcut: None,
+        keywords: "focus foco zen esconder sidebar abas tabs ocultar distracao concentracao",
     },
     StaticCommand {
         command: Command::ToggleInspector,
@@ -1064,6 +1072,18 @@ mod tests {
                     .iter()
                     .any(|d| d.command == Command::ToggleBroadcastInput),
                 "query {query:?} should find the broadcast command"
+            );
+        }
+    }
+
+    #[test]
+    fn focus_mode_command_is_found_by_portuguese_and_english_queries() {
+        let commands = static_commands();
+        for query in ["foco", "focus", "modo foco"] {
+            let found = filter_commands(&commands, query);
+            assert!(
+                found.iter().any(|d| d.command == Command::ToggleFocusMode),
+                "query {query:?} should find the focus mode command"
             );
         }
     }
