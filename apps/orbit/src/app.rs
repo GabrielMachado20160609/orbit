@@ -54,6 +54,7 @@ use crate::editor::{
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::git_panel::{self, GitPanel};
+use crate::global_search;
 use crate::history_search;
 use crate::icons::{self, Icon};
 use crate::links::{
@@ -394,6 +395,7 @@ pub enum Message {
     /// Painel Git (paleta: "Git", Ctrl+Shift+G).
     Git(git_panel::Msg),
     History(history_search::Msg),
+    Global(global_search::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -477,6 +479,7 @@ pub struct OrbitApp {
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
     history: history_search::HistorySearch,
+    global: global_search::GlobalSearch,
     keep_awake: crate::keep_awake::KeepAwake,
     browser: BrowserState,
     native_browser: NativeBrowser,
@@ -869,6 +872,7 @@ impl OrbitApp {
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
             history: history_search::HistorySearch::default(),
+            global: global_search::GlobalSearch::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
@@ -1029,6 +1033,8 @@ impl OrbitApp {
             event::listen_with(listen_git_events)
         } else if self.history.is_open() {
             event::listen_with(listen_history_events)
+        } else if self.global.is_open() {
+            event::listen_with(listen_global_events)
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -2608,6 +2614,32 @@ impl OrbitApp {
                 }
             }
             Message::ClipboardPaste(_, None) => {}
+            Message::Global(msg) => {
+                let (outcome, task) = self.global.update(msg);
+                let task = task.map(Message::Global);
+                match outcome {
+                    global_search::Outcome::None => return task,
+                    global_search::Outcome::Closed => self.sync_terminal_focus(),
+                    global_search::Outcome::OpenFile(path, line) => {
+                        self.sync_terminal_focus();
+                        return self.update(Message::OpenFilePath {
+                            path,
+                            line,
+                            col: None,
+                        });
+                    }
+                    global_search::Outcome::OpenNote(path) => {
+                        return self.update(Message::NotesSelectNote(path));
+                    }
+                    global_search::Outcome::ShowBlock(session, block) => {
+                        self.focus_session_anywhere(session);
+                        if let Some(term) = self.terminals.get_mut(&session) {
+                            term.select_block_by_id(block);
+                        }
+                        self.persist_state();
+                    }
+                }
+            }
             Message::History(msg) => match self.history.update(msg) {
                 history_search::Outcome::Insert(session, command) => {
                     if let Some(term) = self.terminals.get_mut(&session) {
@@ -3370,6 +3402,36 @@ impl OrbitApp {
                     .align_x(Alignment::Center)
                     .padding(Padding {
                         top: 68.0,
+                        right: 24.0,
+                        bottom: 24.0,
+                        left: 24.0,
+                    });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.global.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Global(global_search::Msg::Close));
+            let card = self
+                .global
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::Global);
+            let overlay =
+                container(mouse_area(card).on_press(Message::Global(global_search::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 56.0,
                         right: 24.0,
                         bottom: 24.0,
                         left: 24.0,
@@ -8779,10 +8841,15 @@ impl OrbitApp {
                 }
             }
             AppShortcut::FindInTerminal => {
-                if self.active_editor().is_some() {
-                    Task::none()
-                } else {
+                let alt_screen = self.active_editor().is_none()
+                    && self
+                        .active_session_id()
+                        .and_then(|id| self.terminals.get(&id))
+                        .is_some_and(|t| t.is_alt_screen());
+                if alt_screen {
                     self.open_terminal_search()
+                } else {
+                    self.execute_command(Command::GlobalSearch)
                 }
             }
             AppShortcut::ToggleComposer => {
@@ -8987,6 +9054,9 @@ impl OrbitApp {
             Command::HistorySearch => {
                 task = self.open_history_search();
             }
+            Command::GlobalSearch => {
+                task = self.open_global_search();
+            }
             Command::SaveScrollback => {
                 task = self.save_scrollback();
             }
@@ -9054,6 +9124,47 @@ impl OrbitApp {
                 .is_some_and(|id| self.composer.is_open_for(id))
     }
 
+    /// Abre (ou fecha) a busca global do workspace ativo.
+    fn open_global_search(&mut self) -> Task<Message> {
+        if self.global.is_open() {
+            self.global.close();
+            self.sync_terminal_focus();
+            return Task::none();
+        }
+        let Some(ws) = self.active_workspace() else {
+            return Task::none();
+        };
+        let name = ws.name.clone();
+        let root = Some(ws.cwd.clone()).filter(|p| p.is_dir());
+        let blocks: Vec<global_search::BlockDoc> = ws
+            .sessions
+            .iter()
+            .filter_map(|s| {
+                let term = self.terminals.get(&s.id)?;
+                let tab = self.session_display_title(s.id, &s.title);
+                Some(
+                    term.blocks()
+                        .blocks()
+                        .iter()
+                        .filter(|b| !b.command.trim().is_empty())
+                        .map(|b| global_search::BlockDoc::from_block(s.id, &tab, b))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect();
+        if self.notes.index().notes().is_empty() && !self.config.vaults.is_empty() {
+            self.notes.rescan(&self.config.vaults);
+        }
+        let notes = self.notes.index().clone();
+        self.palette.close();
+        self.history.close();
+        self.agent_picker_open = false;
+        let task = self.global.open(name, root, notes, blocks);
+        self.sync_terminal_focus();
+        task.map(Message::Global)
+    }
+
     /// Abre (ou fecha) o histórico de comandos do workspace para o terminal focado.
     fn open_history_search(&mut self) -> Task<Message> {
         if self.history.is_open() {
@@ -9097,6 +9208,7 @@ impl OrbitApp {
             || self.settings_open
             || self.processes.is_open()
             || self.history.is_open()
+            || self.global.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
     }
@@ -13762,6 +13874,22 @@ fn listen_history_events(
             if match_shortcut(key, modified_key, *modifiers) == Some(AppShortcut::HistorySearch)
     );
     history_search::key_msg(&event, status, toggle).map(Message::History)
+}
+
+fn listen_global_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    let toggle = matches!(
+        &event,
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modified_key, modifiers, .. })
+            if match_shortcut(key, modified_key, *modifiers) == Some(AppShortcut::FindInTerminal)
+    );
+    global_search::key_msg(&event, status, toggle).map(Message::Global)
 }
 
 fn listen_git_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {

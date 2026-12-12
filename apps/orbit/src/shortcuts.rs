@@ -24,7 +24,8 @@ pub enum AppShortcut {
     OpenFileDialog,
     SaveFile,
     FindInFile,
-    /// Ctrl+Shift+F: busca no scrollback do terminal, inclusive na tela alternativa.
+    /// Ctrl+Shift+F: busca global no workspace; na tela alternativa (vim, less) continua
+    /// sendo a busca no scrollback do terminal.
     FindInTerminal,
     ToggleNotes,
     ToggleBrowser,

@@ -51,6 +51,7 @@ pub enum Command {
     ToggleProcesses,
     ToggleGit,
     HistorySearch,
+    GlobalSearch,
     SaveScrollback,
     OpenProjectNote,
     OpenDailyNote,
@@ -355,6 +356,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Sessions",
         shortcut: Some("Ctrl+R"),
         keywords: "historico history comandos anteriores buscar reverse search ctrl+r",
+    },
+    StaticCommand {
+        command: Command::GlobalSearch,
+        title: "Buscar no workspace",
+        category: "Sessions",
+        shortcut: Some("Ctrl+Shift+F"),
+        keywords: "busca global procurar arquivos notas blocos grep find in files workspace",
     },
     StaticCommand {
         command: Command::SaveScrollback,
