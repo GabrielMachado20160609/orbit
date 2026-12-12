@@ -2561,6 +2561,11 @@ impl OrbitApp {
             }
             Message::ComposerPasteText(Some(text)) => self.composer.insert_text(&text),
             Message::ComposerPasteText(None) => {}
+            Message::Git(git_panel::Msg::OpenTerminal(path)) => {
+                self.git.close();
+                self.open_new_tab_in_dir(SessionKind::Shell, path);
+                return Task::none();
+            }
             Message::Git(msg) => {
                 let task = self.git.update(msg).map(Message::Git);
                 if !self.git.is_open() {

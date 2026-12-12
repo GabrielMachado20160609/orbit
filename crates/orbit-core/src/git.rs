@@ -772,6 +772,220 @@ fn commit_failure(output: &Output) -> GitError {
     GitError::Failed(line.to_string())
 }
 
+/// Branch local, como listada em `refs/heads`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBranch {
+    pub name: String,
+    /// Hash curto do ultimo commit.
+    pub oid: String,
+    pub upstream: Option<String>,
+    /// Branch atual desta arvore de trabalho.
+    pub is_head: bool,
+    /// Pasta da worktree onde a branch esta em uso, quando nao e esta.
+    pub worktree: Option<PathBuf>,
+    /// Titulo do ultimo commit.
+    pub subject: String,
+}
+
+/// Arvore de trabalho registrada no repositorio (`git worktree list`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Worktree {
+    pub path: PathBuf,
+    /// Hash curto do HEAD; vazio num repositorio sem commits.
+    pub head: String,
+    /// Branch em uso, sem `refs/heads/`; `None` quando o HEAD esta solto.
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub locked: bool,
+    pub prunable: bool,
+}
+
+/// Separador de campos do `for-each-ref`; nao aparece em nomes de ref nem em caminhos.
+const FIELD_SEP: char = '\u{1f}';
+
+const BRANCH_FORMAT: &str = "%(refname:short)%1f%(objectname:short)%1f%(upstream:short)%1f%(HEAD)%1f%(worktreepath)%1f%(contents:subject)";
+
+/// Le a saida do `for-each-ref` com [`BRANCH_FORMAT`]. `here` e a raiz desta arvore de
+/// trabalho, para nao marcar a propria pasta como "em uso em outra worktree".
+pub fn parse_branches(raw: &str, here: &Path) -> Vec<LocalBranch> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut fields = line.split(FIELD_SEP);
+            let name = fields.next()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let oid = fields.next().unwrap_or("").trim().to_string();
+            let upstream = fields
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let is_head = fields.next().unwrap_or("").trim() == "*";
+            let worktree = fields
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|p| dunce::simplified(Path::new(p)).to_path_buf())
+                .filter(|p| !is_head && !same_path(p, here));
+            let subject = fields.collect::<Vec<_>>().join(" ").trim().to_string();
+            Some(LocalBranch {
+                name: name.to_string(),
+                oid,
+                upstream,
+                is_head,
+                worktree,
+                subject,
+            })
+        })
+        .collect()
+}
+
+/// Le a saida de `git worktree list --porcelain`.
+pub fn parse_worktrees(raw: &str) -> Vec<Worktree> {
+    let mut out = Vec::new();
+    let mut current: Option<Worktree> = None;
+    for line in raw.lines() {
+        if line.is_empty() {
+            out.extend(current.take());
+            continue;
+        }
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key == "worktree" {
+            out.extend(current.take());
+            current = Some(Worktree {
+                path: dunce::simplified(Path::new(value)).to_path_buf(),
+                ..Worktree::default()
+            });
+            continue;
+        }
+        let Some(wt) = current.as_mut() else {
+            continue;
+        };
+        match key {
+            "HEAD" => wt.head = short_oid(value).to_string(),
+            "branch" => {
+                wt.branch = Some(
+                    value
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(value)
+                        .to_string(),
+                )
+            }
+            "bare" => wt.bare = true,
+            "locked" => wt.locked = true,
+            "prunable" => wt.prunable = true,
+            _ => {}
+        }
+    }
+    out.extend(current);
+    out
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Lista as branches locais.
+pub fn list_branches(root: &Path) -> Result<Vec<LocalBranch>, GitError> {
+    let format = format!("--format={BRANCH_FORMAT}");
+    let output = run_checked(
+        root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            &format,
+            "refs/heads",
+        ],
+    )?;
+    Ok(parse_branches(
+        &String::from_utf8_lossy(&output.stdout),
+        root,
+    ))
+}
+
+/// Lista as arvores de trabalho do repositorio, a principal primeiro.
+pub fn list_worktrees(root: &Path) -> Result<Vec<Worktree>, GitError> {
+    let output = run_checked(root, &["worktree", "list", "--porcelain"])?;
+    Ok(parse_worktrees(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Confere se `name` e um nome de branch valido e devolve a forma normalizada pelo git.
+pub fn check_branch_name(root: &Path, name: &str) -> Result<String, GitError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(GitError::Failed("Escreva o nome da branch".into()));
+    }
+    if name.starts_with('-') {
+        return Err(GitError::Failed(format!("Nome de branch inválido: {name}")));
+    }
+    let output = run(root, &["check-ref-format", "--branch", name])?;
+    if !output.status.success() {
+        return Err(GitError::Failed(format!("Nome de branch inválido: {name}")));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Troca para a branch local `name`. O git recusa quando a troca perderia alteracoes.
+pub fn switch_branch(root: &Path, name: &str) -> Result<(), GitError> {
+    let name = check_branch_name(root, name)?;
+    run_checked(root, &["switch", "--no-guess", "--quiet", &name]).map(|_| ())
+}
+
+/// Cria a branch `name` a partir do HEAD atual e troca para ela, levando as alteracoes.
+pub fn create_branch(root: &Path, name: &str) -> Result<String, GitError> {
+    let name = check_branch_name(root, name)?;
+    run_checked(root, &["switch", "--quiet", "-c", &name])?;
+    Ok(name)
+}
+
+/// Pasta sugerida para uma worktree da branch `branch`: ao lado do repositorio, com o nome
+/// `<repo>-<branch>` (barras viram `-`).
+pub fn suggested_worktree_path(root: &Path, branch: &str) -> PathBuf {
+    let repo = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".to_string());
+    let slug: String = branch
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches(|c| c == '-' || c == '.');
+    let name = format!("{repo}-{}", if slug.is_empty() { "worktree" } else { slug });
+    root.parent().unwrap_or(root).join(name)
+}
+
+/// Cria uma worktree nova em `path` com a branch nova `branch`, a partir do HEAD atual.
+pub fn add_worktree(root: &Path, path: &Path, branch: &str) -> Result<(), GitError> {
+    let branch = check_branch_name(root, branch)?;
+    if path.exists() {
+        return Err(GitError::Failed(format!(
+            "A pasta {} já existe",
+            path.display()
+        )));
+    }
+    let path = path.to_string_lossy();
+    run_checked(root, &["worktree", "add", "--quiet", "-b", &branch, &path]).map(|_| ())
+}
+
+/// Remove a worktree em `path`. O git recusa quando ela tem alteracoes nao commitadas.
+pub fn remove_worktree(root: &Path, path: &Path) -> Result<(), GitError> {
+    let path = path.to_string_lossy();
+    run_checked(root, &["worktree", "remove", &path]).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,5 +1331,103 @@ mod tests {
             Ok(_) => {}
             Err(other) => panic!("erro inesperado: {other}"),
         }
+    }
+
+    #[test]
+    fn parses_branches() {
+        let here = Path::new("/repo");
+        let raw = "main\u{1f}abc1234\u{1f}origin/main\u{1f}*\u{1f}/repo\u{1f}fix: titulo\nfeat/x\u{1f}def5678\u{1f}\u{1f} \u{1f}/repo-feat-x\u{1f}feat: outra\u{1f}coisa\nsolta\u{1f}0001111\u{1f}\u{1f} \u{1f}\u{1f}\n";
+        let branches = parse_branches(raw, here);
+        assert_eq!(branches.len(), 3);
+        assert_eq!(branches[0].name, "main");
+        assert!(branches[0].is_head);
+        assert_eq!(branches[0].upstream.as_deref(), Some("origin/main"));
+        assert_eq!(branches[0].worktree, None);
+        assert_eq!(branches[0].subject, "fix: titulo");
+        assert_eq!(branches[1].name, "feat/x");
+        assert!(!branches[1].is_head);
+        assert_eq!(branches[1].upstream, None);
+        assert_eq!(branches[1].worktree, Some(PathBuf::from("/repo-feat-x")));
+        assert_eq!(branches[1].subject, "feat: outra coisa");
+        assert_eq!(branches[2].worktree, None);
+        assert_eq!(branches[2].subject, "");
+    }
+
+    #[test]
+    fn parses_worktrees() {
+        let raw = "worktree /repo\nHEAD 1234567890abcdef\nbranch refs/heads/main\n\nworktree /repo-x\nHEAD fedcba0987654321\ndetached\nlocked motivo\n\nworktree /gone\nHEAD 1111111111111111\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n";
+        let wts = parse_worktrees(raw);
+        assert_eq!(wts.len(), 3);
+        assert_eq!(wts[0].path, PathBuf::from("/repo"));
+        assert_eq!(wts[0].branch.as_deref(), Some("main"));
+        assert_eq!(wts[0].head, "1234567");
+        assert_eq!(wts[1].branch, None);
+        assert!(wts[1].locked);
+        assert!(wts[2].prunable);
+        assert_eq!(wts[2].branch.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn suggests_worktree_path_next_to_repo() {
+        let root = Path::new("/home/ana/orbit");
+        assert_eq!(
+            suggested_worktree_path(root, "feat/painel git"),
+            PathBuf::from("/home/ana/orbit-feat-painel-git")
+        );
+        assert_eq!(
+            suggested_worktree_path(root, "///"),
+            PathBuf::from("/home/ana/orbit-worktree")
+        );
+    }
+
+    #[test]
+    fn branches_and_worktrees_in_real_repository() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        repo.write("a.txt", "a\n");
+        repo.git(&["add", "."]).unwrap();
+        repo.git(&["commit", "-q", "-m", "primeiro"]).unwrap();
+        let root = discover_root(&repo.0).unwrap();
+
+        assert!(check_branch_name(&root, "  ").is_err());
+        assert!(check_branch_name(&root, "-x").is_err());
+        assert!(check_branch_name(&root, "a..b").is_err());
+
+        assert_eq!(create_branch(&root, "feat/um").unwrap(), "feat/um");
+        let branches = list_branches(&root).unwrap();
+        assert!(branches.iter().any(|b| b.name == "feat/um" && b.is_head));
+        assert!(branches.iter().any(|b| b.name == "main" && !b.is_head));
+        assert!(create_branch(&root, "main").is_err());
+
+        switch_branch(&root, "main").unwrap();
+        assert_eq!(
+            read_status(&root).unwrap().branch.head.as_deref(),
+            Some("main")
+        );
+        assert!(switch_branch(&root, "nao-existe").is_err());
+
+        let wt_path = std::env::temp_dir().join(format!("orbit-wt-{}", uuid::Uuid::new_v4()));
+        add_worktree(&root, &wt_path, "feat/dois").unwrap();
+        assert!(add_worktree(&root, &wt_path, "feat/tres").is_err());
+        let wts = list_worktrees(&root).unwrap();
+        assert_eq!(wts.len(), 2);
+        assert!(same_path(&wts[0].path, &root));
+        assert_eq!(wts[1].branch.as_deref(), Some("feat/dois"));
+        let branches = list_branches(&root).unwrap();
+        let dois = branches.iter().find(|b| b.name == "feat/dois").unwrap();
+        assert!(dois
+            .worktree
+            .as_ref()
+            .is_some_and(|p| same_path(p, &wt_path)));
+        assert!(switch_branch(&root, "feat/dois").is_err());
+
+        std::fs::write(wt_path.join("sujo.txt"), "x").unwrap();
+        assert!(remove_worktree(&root, &wt_path).is_err());
+        std::fs::remove_file(wt_path.join("sujo.txt")).unwrap();
+        remove_worktree(&root, &wt_path).unwrap();
+        assert!(!wt_path.exists());
+        assert_eq!(list_worktrees(&root).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&wt_path);
     }
 }

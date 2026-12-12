@@ -1,5 +1,5 @@
 //! Painel Git: status do repositorio da sessao ativa, diff do arquivo selecionado,
-//! preparar/tirar do indice e commit.
+//! preparar/tirar do indice, commit, branches e worktrees.
 //!
 //! Todas as chamadas ao `git` do sistema rodam numa thread propria por pedido; a UI so recebe
 //! o resultado por mensagem. Cada leitura carrega uma geracao, e respostas atrasadas de uma
@@ -12,11 +12,12 @@ use iced::keyboard::Key;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, row, scrollable, text,
-    text_editor, vertical_rule, Column,
+    text_editor, text_input, vertical_rule, Column,
 };
 use iced::{alignment, Alignment, Background, Border, Color, Element, Font, Length, Task, Theme};
 use orbit_core::git::{
-    self, ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, RepoStatus, StatusEntry,
+    self, ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, LocalBranch, RepoStatus,
+    StatusEntry, Worktree,
 };
 
 use crate::icons::{self, Icon};
@@ -144,6 +145,16 @@ pub enum Op {
     Unstage(Vec<String>),
     UnstageAll,
     Commit(String),
+    /// Troca para uma branch local existente.
+    Switch(String),
+    /// Cria uma branch a partir do HEAD e troca para ela.
+    CreateBranch(String),
+    /// Cria uma worktree nova, com branch nova, na pasta indicada.
+    AddWorktree {
+        branch: String,
+        path: PathBuf,
+    },
+    RemoveWorktree(PathBuf),
 }
 
 /// Resultado de uma [`Op`] bem-sucedida.
@@ -151,6 +162,41 @@ pub enum Op {
 pub enum OpOutcome {
     Changed,
     Committed(String),
+    Switched(String),
+    WorktreeAdded(PathBuf),
+    WorktreeRemoved,
+}
+
+impl OpOutcome {
+    /// Texto do aviso verde mostrado depois da operacao, quando ha algo a dizer.
+    pub fn notice(&self) -> Option<String> {
+        match self {
+            OpOutcome::Changed => None,
+            OpOutcome::Committed(oid) => Some(format!("Commit {oid} criado")),
+            OpOutcome::Switched(name) => Some(format!("Agora em {name}")),
+            OpOutcome::WorktreeAdded(path) => {
+                Some(format!("Worktree criada em {}", path.display()))
+            }
+            OpOutcome::WorktreeRemoved => Some("Worktree removida".to_string()),
+        }
+    }
+}
+
+/// O que o corpo do painel mostra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum View {
+    #[default]
+    Changes,
+    Branches,
+}
+
+/// Branches locais e worktrees, lidas juntas.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BranchData {
+    pub branches: Vec<LocalBranch>,
+    pub worktrees: Vec<Worktree>,
+    /// Indice em `worktrees` da arvore aberta no painel.
+    pub here: Option<usize>,
 }
 
 /// Aviso curto mostrado sob o cabecalho.
@@ -187,6 +233,17 @@ pub enum Msg {
     OpDone(Result<OpOutcome, GitError>),
     MessageAction(text_editor::Action),
     Commit,
+    ShowView(View),
+    BranchesLoaded(u64, Result<BranchData, GitError>),
+    NewBranchInput(String),
+    /// Cria a branch digitada e troca para ela.
+    CreateBranch,
+    /// Cria uma worktree com a branch digitada, ao lado do repositorio.
+    CreateWorktree,
+    /// Primeiro clique em "Remover": pede confirmacao.
+    ArmRemove(PathBuf),
+    /// Abre uma aba de terminal na pasta; tratado pelo app.
+    OpenTerminal(PathBuf),
 }
 
 #[derive(Debug, Default)]
@@ -207,6 +264,14 @@ pub struct GitPanel {
     /// Uma operacao de escrita (stage, unstage, commit) esta em andamento.
     busy: bool,
     notice: Option<Notice>,
+    view: View,
+    branches: Option<Result<BranchData, GitError>>,
+    branches_loading: bool,
+    branches_generation: u64,
+    /// Nome digitado para a nova branch ou worktree.
+    new_branch: String,
+    /// Worktree aguardando o segundo clique em "Remover".
+    confirm_remove: Option<PathBuf>,
 }
 
 impl GitPanel {
@@ -222,10 +287,18 @@ impl GitPanel {
             self.selected = None;
             self.diff = None;
             self.notice = None;
+            self.branches = None;
+            self.new_branch.clear();
         }
         self.open = true;
         self.cwd = cwd;
-        self.load_status()
+        self.confirm_remove = None;
+        let status = self.load_status();
+        if self.view == View::Branches {
+            Task::batch([status, self.load_branches()])
+        } else {
+            status
+        }
     }
 
     pub fn close(&mut self) {
@@ -233,8 +306,11 @@ impl GitPanel {
         // Invalida respostas em voo.
         self.status_generation += 1;
         self.diff_generation += 1;
+        self.branches_generation += 1;
         self.status_loading = false;
         self.diff_loading = false;
+        self.branches_loading = false;
+        self.confirm_remove = None;
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Msg> {
@@ -244,14 +320,74 @@ impl GitPanel {
                 Task::none()
             }
             Msg::Noop => Task::none(),
-            Msg::Refresh => self.load_status(),
+            Msg::Refresh => {
+                let status = self.load_status();
+                if self.view == View::Branches {
+                    Task::batch([status, self.load_branches()])
+                } else {
+                    status
+                }
+            }
             Msg::Tick => {
-                if self.open && !self.status_loading && !self.diff_loading && !self.busy {
-                    self.load_status()
+                if !self.open || self.busy {
+                    return Task::none();
+                }
+                let mut tasks = Vec::new();
+                if !self.status_loading && !self.diff_loading {
+                    tasks.push(self.load_status());
+                }
+                if self.view == View::Branches && !self.branches_loading {
+                    tasks.push(self.load_branches());
+                }
+                Task::batch(tasks)
+            }
+            Msg::ShowView(view) => {
+                self.view = view;
+                self.confirm_remove = None;
+                if view == View::Branches && self.open {
+                    self.load_branches()
                 } else {
                     Task::none()
                 }
             }
+            Msg::BranchesLoaded(generation, result) => {
+                if generation != self.branches_generation || !self.open {
+                    return Task::none();
+                }
+                self.branches_loading = false;
+                if self.branches.as_ref() != Some(&result) {
+                    self.branches = Some(result);
+                }
+                Task::none()
+            }
+            Msg::NewBranchInput(value) => {
+                self.new_branch = value;
+                Task::none()
+            }
+            Msg::CreateBranch => {
+                let name = self.new_branch.trim().to_string();
+                if name.is_empty() {
+                    return Task::none();
+                }
+                self.run_op(Op::CreateBranch(name))
+            }
+            Msg::CreateWorktree => {
+                let name = self.new_branch.trim().to_string();
+                let Some(root) = self.root.clone() else {
+                    return Task::none();
+                };
+                if name.is_empty() {
+                    return Task::none();
+                }
+                let path = git::suggested_worktree_path(&root, &name);
+                self.run_op(Op::AddWorktree { branch: name, path })
+            }
+            Msg::ArmRemove(path) => {
+                self.confirm_remove = Some(path);
+                Task::none()
+            }
+            // O app abre a aba antes de chegar aqui.
+            Msg::OpenTerminal(_) => Task::none(),
             Msg::StatusLoaded(generation, result) => {
                 if generation != self.status_generation || !self.open {
                     return Task::none();
@@ -299,15 +435,23 @@ impl GitPanel {
             }
             Msg::OpDone(result) => {
                 self.busy = false;
+                self.confirm_remove = None;
                 match result {
-                    Ok(OpOutcome::Committed(oid)) => {
-                        self.message = text_editor::Content::new();
-                        self.notice = Some(Notice {
-                            text: format!("Commit {oid} criado"),
+                    Ok(outcome) => {
+                        match &outcome {
+                            OpOutcome::Committed(_) => {
+                                self.message = text_editor::Content::new();
+                            }
+                            OpOutcome::Switched(_) | OpOutcome::WorktreeAdded(_) => {
+                                self.new_branch.clear();
+                            }
+                            OpOutcome::Changed | OpOutcome::WorktreeRemoved => {}
+                        }
+                        self.notice = outcome.notice().map(|text| Notice {
+                            text,
                             is_error: false,
                         });
                     }
-                    Ok(OpOutcome::Changed) => self.notice = None,
                     Err(err) => {
                         self.notice = Some(Notice {
                             text: err.to_string(),
@@ -315,10 +459,14 @@ impl GitPanel {
                         });
                     }
                 }
-                if self.open {
-                    self.load_status()
+                if !self.open {
+                    return Task::none();
+                }
+                let status = self.load_status();
+                if self.view == View::Branches {
+                    Task::batch([status, self.load_branches()])
                 } else {
-                    Task::none()
+                    status
                 }
             }
             Msg::DiffLoaded(generation, sel, result) => {
@@ -354,6 +502,16 @@ impl GitPanel {
                 }
                 Op::UnstageAll => git::unstage_all(&root, has_head).map(|_| OpOutcome::Changed),
                 Op::Commit(message) => git::commit(&root, &message).map(OpOutcome::Committed),
+                Op::Switch(name) => {
+                    git::switch_branch(&root, &name).map(|_| OpOutcome::Switched(name))
+                }
+                Op::CreateBranch(name) => git::create_branch(&root, &name).map(OpOutcome::Switched),
+                Op::AddWorktree { branch, path } => {
+                    git::add_worktree(&root, &path, &branch).map(|_| OpOutcome::WorktreeAdded(path))
+                }
+                Op::RemoveWorktree(path) => {
+                    git::remove_worktree(&root, &path).map(|_| OpOutcome::WorktreeRemoved)
+                }
             }),
             |result| {
                 Msg::OpDone(
@@ -379,6 +537,34 @@ impl GitPanel {
             }),
             move |result| {
                 Msg::StatusLoaded(
+                    generation,
+                    result.unwrap_or_else(|| Err(GitError::Failed("Leitura interrompida".into()))),
+                )
+            },
+        )
+    }
+
+    fn load_branches(&mut self) -> Task<Msg> {
+        let Some(cwd) = self.cwd.clone() else {
+            return Task::none();
+        };
+        self.branches_generation += 1;
+        self.branches_loading = true;
+        let generation = self.branches_generation;
+        Task::perform(
+            run_blocking(move || {
+                let root = git::discover_root(&cwd)?;
+                let branches = git::list_branches(&root)?;
+                let worktrees = git::list_worktrees(&root)?;
+                let here = worktrees.iter().position(|wt| same_dir(&wt.path, &root));
+                Ok(BranchData {
+                    branches,
+                    worktrees,
+                    here,
+                })
+            }),
+            move |result| {
+                Msg::BranchesLoaded(
                     generation,
                     result.unwrap_or_else(|| Err(GitError::Failed("Leitura interrompida".into()))),
                 )
@@ -423,6 +609,7 @@ impl GitPanel {
         let body: Element<'_, Msg> = match &self.status {
             None => muted_line("Lendo o repositório...", tokens).into(),
             Some(Err(err)) => self.view_error(err, tokens, mono),
+            Some(Ok(_)) if self.view == View::Branches => self.view_branches(tokens, mono),
             Some(Ok(status)) => row![
                 container(
                     column![
@@ -489,7 +676,17 @@ impl GitPanel {
             }
         }
 
-        let refresh_color = if self.status_loading {
+        if matches!(&self.status, Some(Ok(_))) {
+            title = title.push(horizontal_space().width(6)).push(
+                row![
+                    self.view_tab("Alterações", View::Changes, tokens),
+                    self.view_tab("Branches", View::Branches, tokens),
+                ]
+                .spacing(2),
+            );
+        }
+
+        let refresh_color = if self.status_loading || self.branches_loading {
             tokens.accent
         } else {
             tokens.text_muted
@@ -522,6 +719,307 @@ impl GitPanel {
         .spacing(6)
         .align_y(Alignment::Center)
         .into()
+    }
+
+    fn view_tab<'a>(&self, label: &'a str, view: View, tokens: ThemeTokens) -> Element<'a, Msg> {
+        let active = self.view == view;
+        button(
+            text(label)
+                .font(if active {
+                    tokens.font_medium()
+                } else {
+                    tokens.font_regular()
+                })
+                .size(12),
+        )
+        .padding([3, 10])
+        .style(theme::settings_segment_button(active))
+        .on_press(Msg::ShowView(view))
+        .into()
+    }
+
+    fn view_branches(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        let data = match &self.branches {
+            Some(Ok(data)) => data,
+            Some(Err(err)) => {
+                return container(muted_line(err.to_string(), tokens))
+                    .padding([24, 8])
+                    .height(Length::Fixed(540.0))
+                    .into()
+            }
+            None => {
+                return container(muted_line("Lendo branches...", tokens))
+                    .padding([24, 8])
+                    .height(Length::Fixed(540.0))
+                    .into()
+            }
+        };
+        row![
+            container(self.view_branch_list(&data.branches, tokens, mono))
+                .width(Length::Fixed(320.0))
+                .height(Length::Fill),
+            vertical_rule(1).style(theme::hairline_rule),
+            container(
+                column![
+                    self.view_new_branch(tokens, mono),
+                    horizontal_rule(1).style(theme::hairline_rule),
+                    self.view_worktrees(data, tokens, mono),
+                ]
+                .spacing(14)
+            )
+            .padding([0, 16])
+            .width(Length::Fill)
+            .height(Length::Fill),
+        ]
+        .height(Length::Fixed(540.0))
+        .into()
+    }
+
+    fn view_branch_list<'a>(
+        &self,
+        branches: &'a [LocalBranch],
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let mut list = Column::new().spacing(2).padding([0, 8]);
+        list = list.push(
+            container(
+                row![
+                    text("Branches locais")
+                        .font(tokens.font_medium())
+                        .size(11.5)
+                        .color(tokens.text_muted),
+                    text(branches.len().to_string())
+                        .font(mono)
+                        .size(11.5)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(6),
+            )
+            .padding(iced::Padding {
+                top: 2.0,
+                right: 0.0,
+                bottom: 4.0,
+                left: 6.0,
+            }),
+        );
+        if branches.is_empty() {
+            list = list.push(container(muted_line("Nenhuma branch ainda", tokens)).padding([8, 6]));
+        }
+        for branch in branches {
+            let icon_color = if branch.is_head {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            };
+            let mut info = column![row![
+                icons::icon(Icon::GitBranch, 13.0, icon_color),
+                text(branch.name.clone())
+                    .font(mono)
+                    .size(12.5)
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)]
+            .spacing(2);
+            if !branch.subject.is_empty() {
+                info = info.push(
+                    container(
+                        text(branch.subject.clone())
+                            .font(tokens.font_regular())
+                            .size(11.5)
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding(iced::Padding {
+                        left: 21.0,
+                        ..iced::Padding::ZERO
+                    }),
+                );
+            }
+            let action: Element<'a, Msg> = if branch.is_head {
+                small_label("atual", tokens.accent, tokens)
+            } else if branch.worktree.is_some() {
+                small_label("em worktree", tokens.text_muted, tokens)
+            } else {
+                button(text("Trocar").font(tokens.font_regular()).size(12))
+                    .padding([3, 10])
+                    .style(theme::secondary_button)
+                    .on_press_maybe((!self.busy).then(|| Msg::Run(Op::Switch(branch.name.clone()))))
+                    .into()
+            };
+            list = list.push(
+                container(
+                    row![container(info).width(Length::Fill).clip(true), action]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                )
+                .padding([5, 6]),
+            );
+        }
+        scrollable(list)
+            .style(theme::subtle_scrollbar)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn view_new_branch(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        let name = self.new_branch.trim();
+        let ready = !name.is_empty() && !self.busy;
+        let input = text_input("nome-da-branch", &self.new_branch)
+            .on_input(Msg::NewBranchInput)
+            .on_submit(Msg::CreateBranch)
+            .font(mono)
+            .size(12.5)
+            .padding([6, 8])
+            .style(theme::command_input_style);
+        let hint: Element<'_, Msg> = match (&self.root, name.is_empty()) {
+            (Some(root), false) => text(format!(
+                "Worktree em {}",
+                git::suggested_worktree_path(root, name).display()
+            ))
+            .font(mono)
+            .size(11.5)
+            .color(tokens.text_muted)
+            .wrapping(Wrapping::None)
+            .into(),
+            _ => muted_line("A branch nova parte do commit atual.", tokens)
+                .size(11.5)
+                .into(),
+        };
+        column![
+            text("Nova branch")
+                .font(tokens.font_medium())
+                .size(11.5)
+                .color(tokens.text_muted),
+            row![
+                container(input).width(Length::Fill),
+                button(text("Criar e trocar").font(tokens.font_medium()).size(12.5))
+                    .padding([5, 12])
+                    .style(theme::primary_button)
+                    .on_press_maybe(ready.then_some(Msg::CreateBranch)),
+                button(
+                    text("Criar worktree")
+                        .font(tokens.font_regular())
+                        .size(12.5)
+                )
+                .padding([5, 12])
+                .style(theme::secondary_button)
+                .on_press_maybe(ready.then_some(Msg::CreateWorktree)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            container(hint).clip(true),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    fn view_worktrees<'a>(
+        &self,
+        data: &'a BranchData,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let worktrees = &data.worktrees;
+        let mut list = Column::new().spacing(2);
+        list = list.push(
+            row![
+                text("Worktrees")
+                    .font(tokens.font_medium())
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                text(worktrees.len().to_string())
+                    .font(mono)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(6),
+        );
+        for (index, wt) in worktrees.iter().enumerate() {
+            let is_here = data.here == Some(index);
+            let branch_label = match &wt.branch {
+                Some(branch) => branch.clone(),
+                None if wt.bare => "repositório bare".to_string(),
+                None if wt.head.is_empty() => "sem commits".to_string(),
+                None => format!("HEAD solto em {}", wt.head),
+            };
+            let mut tags = row![text(branch_label)
+                .font(mono)
+                .size(11.5)
+                .color(tokens.text_secondary)
+                .wrapping(Wrapping::None)]
+            .spacing(8);
+            if index == 0 {
+                tags = tags.push(small_label("principal", tokens.text_muted, tokens));
+            }
+            if is_here {
+                tags = tags.push(small_label("esta", tokens.accent, tokens));
+            }
+            if wt.locked {
+                tags = tags.push(small_label("travada", tokens.warning, tokens));
+            }
+            if wt.prunable {
+                tags = tags.push(small_label("pasta sumiu", tokens.warning, tokens));
+            }
+            let info = column![
+                row![
+                    icons::icon(Icon::GitFork, 13.0, tokens.text_muted),
+                    text(wt.path.display().to_string())
+                        .font(mono)
+                        .size(12.5)
+                        .color(tokens.text_primary)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                container(tags.align_y(Alignment::Center)).padding(iced::Padding {
+                    left: 21.0,
+                    ..iced::Padding::ZERO
+                }),
+            ]
+            .spacing(3);
+
+            let mut actions = row![].spacing(6).align_y(Alignment::Center);
+            if !is_here && !wt.bare && !wt.prunable {
+                actions = actions.push(
+                    button(text("Abrir aba").font(tokens.font_regular()).size(12))
+                        .padding([3, 10])
+                        .style(theme::secondary_button)
+                        .on_press(Msg::OpenTerminal(wt.path.clone())),
+                );
+            }
+            if index > 0 && !is_here && !wt.locked {
+                let armed = self.confirm_remove.as_deref() == Some(wt.path.as_path());
+                let remove = if armed {
+                    button(text("Confirmar").font(tokens.font_medium()).size(12))
+                        .padding([3, 10])
+                        .style(theme::danger_button)
+                        .on_press_maybe(
+                            (!self.busy).then(|| Msg::Run(Op::RemoveWorktree(wt.path.clone()))),
+                        )
+                } else {
+                    button(text("Remover").font(tokens.font_regular()).size(12))
+                        .padding([3, 10])
+                        .style(theme::danger_ghost_button)
+                        .on_press_maybe((!self.busy).then(|| Msg::ArmRemove(wt.path.clone())))
+                };
+                actions = actions.push(remove);
+            }
+            list = list.push(
+                container(
+                    row![container(info).width(Length::Fill).clip(true), actions]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                )
+                .padding([6, 0]),
+            );
+        }
+        scrollable(list)
+            .style(theme::subtle_scrollbar)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_error(&self, err: &GitError, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
@@ -955,6 +1453,18 @@ fn tint(base: Color, over: Color, t: f32) -> Color {
     )
 }
 
+fn small_label<'a>(label: &'a str, color: Color, tokens: ThemeTokens) -> Element<'a, Msg> {
+    text(label)
+        .font(tokens.font_regular())
+        .size(11.5)
+        .color(color)
+        .into()
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 fn root_label(root: &Path) -> String {
     root.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1141,5 +1651,75 @@ mod tests {
         let _ = panel.update(Msg::StatusLoaded(1, Ok((PathBuf::from("/r"), sample()))));
         assert!(panel.status.is_none());
         assert!(!panel.is_open());
+    }
+
+    #[test]
+    fn branch_ops_report_and_clear_the_name() {
+        let mut panel = GitPanel {
+            busy: true,
+            new_branch: "feat/x".into(),
+            confirm_remove: Some(PathBuf::from("/r-x")),
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::OpDone(Ok(OpOutcome::Switched("feat/x".into()))));
+        assert!(!panel.busy);
+        assert!(panel.new_branch.is_empty());
+        assert!(panel.confirm_remove.is_none());
+        assert_eq!(panel.notice.as_ref().unwrap().text, "Agora em feat/x");
+
+        panel.new_branch = "nome-ruim".into();
+        let _ = panel.update(Msg::OpDone(Err(GitError::Failed(
+            "Nome de branch inválido: a..b".into(),
+        ))));
+        assert_eq!(panel.new_branch, "nome-ruim", "o nome fica para corrigir");
+        assert!(panel.notice.as_ref().unwrap().is_error);
+
+        assert_eq!(
+            OpOutcome::WorktreeRemoved.notice().as_deref(),
+            Some("Worktree removida")
+        );
+        assert_eq!(OpOutcome::Changed.notice(), None);
+    }
+
+    #[test]
+    fn empty_branch_name_does_nothing() {
+        let mut panel = GitPanel {
+            open: true,
+            root: Some(PathBuf::from("/r")),
+            new_branch: "   ".into(),
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::CreateBranch);
+        let _ = panel.update(Msg::CreateWorktree);
+        assert!(!panel.busy);
+    }
+
+    #[test]
+    fn remove_needs_a_second_click() {
+        let mut panel = GitPanel::default();
+        let _ = panel.update(Msg::ArmRemove(PathBuf::from("/r-x")));
+        assert_eq!(panel.confirm_remove, Some(PathBuf::from("/r-x")));
+        let _ = panel.update(Msg::ShowView(View::Changes));
+        assert!(panel.confirm_remove.is_none());
+    }
+
+    #[test]
+    fn stale_branch_lists_are_ignored() {
+        let mut panel = GitPanel {
+            open: true,
+            view: View::Branches,
+            branches_generation: 3,
+            branches_loading: true,
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::BranchesLoaded(2, Ok(BranchData::default())));
+        assert!(panel.branches.is_none());
+        assert!(panel.branches_loading);
+        let _ = panel.update(Msg::BranchesLoaded(3, Ok(BranchData::default())));
+        assert_eq!(panel.branches, Some(Ok(BranchData::default())));
+        assert!(!panel.branches_loading);
+        panel.close();
+        let _ = panel.update(Msg::BranchesLoaded(3, Err(GitError::NotARepository)));
+        assert_eq!(panel.branches, Some(Ok(BranchData::default())));
     }
 }
