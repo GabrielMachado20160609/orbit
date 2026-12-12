@@ -1,3 +1,5 @@
+mod ssh_settings;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -119,7 +121,9 @@ impl SettingsSection {
     fn subtitle(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Tudo aqui é aplicado na hora.",
-            SettingsSection::Terminal => "Shell padrão, cursor e arquivos de configuração.",
+            SettingsSection::Terminal => {
+                "Shell padrão, cursor, conexões SSH e arquivos de configuração."
+            }
             SettingsSection::Notes => "Vaults Obsidian usados em notas e daily notes.",
             SettingsSection::Remote => "Orbit Remoto: parear e controlar o celular.",
         }
@@ -491,6 +495,7 @@ pub enum Message {
 
     // Notes / Obsidian Vaults
     SettingsVaultInputChanged(String),
+    SshSettings(ssh_settings::SshSettingsMsg),
     SettingsAddVault,
     SettingsPickVaultFolder,
     SettingsVaultFolderPicked(Option<PathBuf>),
@@ -644,6 +649,7 @@ pub struct OrbitApp {
     cursor_blink_visible: bool,
     browser: BrowserState,
     native_browser: NativeBrowser,
+    ssh_form: ssh_settings::SshForm,
     active_activity: ActivityItem,
     sidebar_visible: bool,
     inspector_visible: bool,
@@ -1064,6 +1070,7 @@ impl OrbitApp {
             cursor_blink_visible: true,
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
+            ssh_form: ssh_settings::SshForm::default(),
             active_activity: ActivityItem::Sessions,
             sidebar_visible: false,
             inspector_visible: false,
@@ -2665,6 +2672,7 @@ impl OrbitApp {
             Message::ReloadLinkRules => {
                 self.reload_link_rules_from_disk();
             }
+            Message::SshSettings(msg) => return self.handle_ssh_settings(msg),
             Message::SettingsVaultInputChanged(val) => {
                 self.settings_vault_input = val;
                 self.settings_vault_error = None;
@@ -8919,6 +8927,7 @@ impl OrbitApp {
                 inherit_block,
                 notify_block,
                 awake_block,
+                self.view_ssh_settings(),
                 storage_section
             ]
             .spacing(16)
