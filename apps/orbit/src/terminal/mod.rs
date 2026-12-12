@@ -1,5 +1,6 @@
 pub mod fix_prompt;
 pub mod input;
+pub mod perf;
 pub mod search;
 pub mod widget;
 

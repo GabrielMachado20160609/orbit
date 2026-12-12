@@ -40,3 +40,8 @@ wry = { version = "0.58", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[dev-dependencies]
+# So para o medidor de desempenho do grid (teste ignorado `bench_draw_terminal`).
+iced_tiny_skia = "0.13"
+tiny-skia = "0.11"

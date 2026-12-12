@@ -23,6 +23,7 @@ use orbit_term::{
 };
 
 use super::input::{map_iced_key, KeyAction};
+use super::perf;
 use super::{TerminalAppearance, TerminalSession, TERMINAL_LEFT_PADDING, TERMINAL_PADDING};
 
 const DOUBLE_CLICK_MS: u64 = 400;
@@ -515,7 +516,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         KeyAction::Copy => TerminalEvent::Copy,
                         KeyAction::Paste => TerminalEvent::Paste,
                         KeyAction::Scroll(scroll) => TerminalEvent::Scroll(scroll),
-                        KeyAction::SendBytes(bytes) => TerminalEvent::Input(bytes),
+                        KeyAction::SendBytes(bytes) => {
+                            perf::record_input();
+                            TerminalEvent::Input(bytes)
+                        }
                     };
                     shell.publish((self.on_event)(session_id, term_ev));
                     return event::Status::Captured;
@@ -573,7 +577,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         let hover = (state.hovered_block, state.hovered_action);
         let link_detector = self.link_detector;
         let link_context = self.link_context;
+        let mut rebuilt = None;
         let geometry = self.session.cache().draw(renderer, bounds.size(), |frame| {
+            let started = perf::enabled().then(Instant::now);
             draw_terminal(
                 frame,
                 self.session,
@@ -584,7 +590,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 link_context,
                 hover,
             );
+            rebuilt = started.map(|at| at.elapsed());
         });
+        perf::record_frame(rebuilt);
 
         renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
             renderer.draw_geometry(geometry);
@@ -654,6 +662,8 @@ struct TextRun {
 
 impl TextRun {
     fn flush(&mut self, frame: &mut Frame, appearance: TerminalAppearance) {
+        let trimmed = self.text.trim_end_matches(' ').len();
+        self.text.truncate(trimmed);
         if self.text.is_empty() {
             return;
         }
@@ -931,6 +941,13 @@ fn draw_terminal(
                     shaping: Shaping::Advanced,
                 });
             }
+        } else if let Some(run) = text_run
+            .as_mut()
+            .filter(|run| run.row == row && run.start_col + run.text.len() == col)
+        {
+            // Espaco no meio de uma linha: entra no mesmo texto (a fonte e monoespacada), em
+            // vez de quebrar uma linha em um texto por palavra. Os espacos do fim saem no flush.
+            run.text.push(' ');
         } else if let Some(mut prev) = text_run.take() {
             prev.flush(frame, appearance);
         }
@@ -2450,5 +2467,155 @@ mod tests {
         );
         assert_eq!(compact.row_y(2) - (compact.row_y(1) + 20.0), 22.0);
         assert!(compact.row_y(1) > comfy.row_y(1));
+    }
+}
+
+/// Medidor de desempenho do grid (nao roda no CI). Para medir:
+/// `cargo test --release -p orbit bench_draw_terminal -- --ignored --nocapture`
+#[cfg(test)]
+mod bench {
+    use std::time::{Duration, Instant};
+
+    use orbit_core::{BlockId, LinkDetector, SessionId, WorkspaceLinkContext};
+
+    use super::draw_terminal;
+    use crate::terminal::perf::{mean, percentile};
+    use crate::terminal::{TerminalAppearance, TerminalSession};
+
+    const COLS: u16 = 220;
+    const ROWS: u16 = 64;
+    const ITERATIONS: usize = 40;
+
+    fn dense_colored_screen() -> Vec<u8> {
+        let mut out = String::new();
+        for row in 0..(ROWS as usize * 3) {
+            let mut line = String::new();
+            let mut col = 0usize;
+            let mut word = 0usize;
+            while col + 12 < COLS as usize {
+                let color = 31 + (row + word) % 7;
+                let piece = match word % 9 {
+                    3 => format!("src/mod_{row}.rs:{word}"),
+                    6 => format!("https://example.com/r/{row}/{word}"),
+                    _ => format!("token{}", row * 31 + word),
+                };
+                if (word + row).is_multiple_of(5) {
+                    line.push_str(&format!(
+                        "\x1b[1;{color};4{}m{piece}\x1b[0m ",
+                        (row + word) % 8
+                    ));
+                } else {
+                    line.push_str(&format!("\x1b[{color}m{piece}\x1b[0m "));
+                }
+                col += piece.len() + 1;
+                word += 1;
+            }
+            out.push_str(&line);
+            out.push_str("\r\n");
+        }
+        out.into_bytes()
+    }
+
+    fn plain_screen() -> Vec<u8> {
+        let mut out = String::new();
+        for row in 0..(ROWS as usize * 3) {
+            let words: Vec<String> = (0..30).map(|i| format!("w{}", row * 7 + i)).collect();
+            let mut line = words.join(" ");
+            line.truncate(COLS as usize - 1);
+            out.push_str(&line);
+            out.push_str("\r\n");
+        }
+        out.into_bytes()
+    }
+
+    fn measure(name: &str, bytes: &[u8], blocks_mode: bool) -> Duration {
+        let appearance = TerminalAppearance::default();
+        let mut session = TerminalSession::new(SessionId::nil(), COLS, ROWS, &appearance);
+        session.feed(bytes);
+        let renderer = iced::Renderer::Secondary(iced_tiny_skia::Renderer::new(
+            iced::Font::MONOSPACE,
+            iced::Pixels(14.0),
+        ));
+        let size = iced::Size::new(
+            COLS as f32 * appearance.cell_width + 40.0,
+            ROWS as f32 * appearance.cell_height + 40.0,
+        );
+        let detector = LinkDetector::default();
+        let context = WorkspaceLinkContext::default();
+        let mut renderer = renderer;
+        let (pw, ph) = (size.width as u32, size.height as u32);
+        let mut pixmap = tiny_skia::Pixmap::new(pw, ph).expect("pixmap");
+        let mut mask = tiny_skia::Mask::new(pw, ph).expect("mask");
+        let viewport =
+            iced::advanced::graphics::Viewport::with_physical_size(iced::Size::new(pw, ph), 1.0);
+        let damage = [iced::Rectangle::with_size(size)];
+        let mut times = Vec::with_capacity(ITERATIONS);
+        let mut raster_times = Vec::with_capacity(ITERATIONS);
+        let mut primitives = 0usize;
+        for i in 0..ITERATIONS + 3 {
+            let mut frame = iced::widget::canvas::Frame::new(&renderer, size);
+            let started = Instant::now();
+            draw_terminal(
+                &mut frame,
+                &session,
+                size,
+                blocks_mode,
+                appearance,
+                &detector,
+                &context,
+                (None::<BlockId>, None),
+            );
+            let took = started.elapsed();
+            let geometry = frame.into_geometry();
+            primitives = text_count(&geometry);
+            let raster_started = Instant::now();
+            iced::advanced::graphics::geometry::Renderer::draw_geometry(&mut renderer, geometry);
+            if let iced::Renderer::Secondary(skia) = &mut renderer {
+                skia.draw(
+                    &mut pixmap.as_mut(),
+                    &mut mask,
+                    &viewport,
+                    &damage,
+                    iced::Color::BLACK,
+                    &[] as &[&str],
+                );
+            }
+            let raster = raster_started.elapsed();
+            if i >= 3 {
+                times.push(took);
+                raster_times.push(raster);
+            }
+        }
+        println!(
+            "{name}: rasterizar (tiny-skia) media {:.3} ms, p95 {:.3} ms, textos por quadro {primitives}",
+            mean(&raster_times).unwrap_or_default().as_secs_f64() * 1000.0,
+            percentile(&raster_times, 95).unwrap_or_default().as_secs_f64() * 1000.0,
+        );
+        let avg = mean(&times).unwrap_or_default();
+        println!(
+            "{name}: media {:.3} ms, p95 {:.3} ms ({COLS}x{ROWS}, {ITERATIONS} quadros)",
+            avg.as_secs_f64() * 1000.0,
+            percentile(&times, 95).unwrap_or_default().as_secs_f64() * 1000.0,
+        );
+        avg
+    }
+
+    type FallbackGeometry =
+        <iced::Renderer as iced::advanced::graphics::geometry::Renderer>::Geometry;
+
+    fn text_count(geometry: &FallbackGeometry) -> usize {
+        match geometry {
+            FallbackGeometry::Secondary(iced_tiny_skia::Geometry::Live { text, .. }) => text.len(),
+            FallbackGeometry::Secondary(iced_tiny_skia::Geometry::Cache(cache)) => cache.text.len(),
+            FallbackGeometry::Primary(_) => 0,
+        }
+    }
+
+    #[test]
+    #[ignore = "medidor de desempenho; rode com --ignored --release"]
+    fn bench_draw_terminal() {
+        measure("grade colorida com links", &dense_colored_screen(), false);
+        measure("texto simples", &plain_screen(), false);
+        measure("grade colorida, modo blocos", &dense_colored_screen(), true);
     }
 }
