@@ -4382,6 +4382,7 @@ version = "0.30.0"
 dependencies = [
  "alacritty_terminal",
  "chrono",
+ "miniz_oxide 0.8.9",
  "orbit-core",
  "orbit-pty",
  "regex",

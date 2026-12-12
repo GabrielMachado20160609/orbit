@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 alacritty_terminal.workspace = true
 chrono.workspace = true
+miniz_oxide.workspace = true
 regex.workspace = true
 orbit-core.workspace = true
 orbit-pty.workspace = true

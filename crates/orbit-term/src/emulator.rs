@@ -11,6 +11,7 @@ use alacritty_terminal::term::{
 };
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor, Rgb};
 
+use crate::archive::{CompactReport, ScrollbackArchive};
 use crate::palette::TerminalPalette;
 
 /// Logical grid dimensions (columns x visible rows).
@@ -130,6 +131,10 @@ pub struct TerminalEmulator {
     cell_height: f32,
     palette: TerminalPalette,
     title: Option<String>,
+    /// Limite de linhas do histórico configurado na criação.
+    scrollback_limit: usize,
+    /// Linhas antigas tiradas da grade por [`Self::compact_history`].
+    archive: ScrollbackArchive,
 }
 
 impl TerminalEmulator {
@@ -153,6 +158,8 @@ impl TerminalEmulator {
             cell_height: 19.0,
             palette: TerminalPalette::dark(),
             title: None,
+            scrollback_limit: scrollback,
+            archive: ScrollbackArchive::default(),
         }
     }
 
@@ -580,8 +587,92 @@ impl TerminalEmulator {
         self.term.selection_to_string().filter(|s| !s.is_empty())
     }
 
+    /// Move as linhas mais antigas do histórico para o arquivo comprimido e
+    /// libera a memória delas na grade, mantendo as `keep` linhas mais novas.
+    /// Não faz nada na tela alternativa (vim, less) nem com pouco histórico.
+    ///
+    /// As linhas absolutas restantes caem `lines` posições; quem guarda
+    /// âncoras (blocos, seleção, busca) precisa ajustá-las.
+    pub fn compact_history(&mut self, keep: usize) -> Option<CompactReport> {
+        if self.is_alt_screen() {
+            return None;
+        }
+        let history = self.term.grid().history_size();
+        if history <= keep {
+            return None;
+        }
+        let lines = history - keep;
+        let cols = self.term.grid().columns();
+        let text = self.extract_rows_text(0, lines as i64);
+        let before = self.archive.compressed_bytes();
+        self.archive.push(&text, lines);
+
+        self.term.selection = None;
+        let limit = self.scrollback_limit;
+        let grid = self.term.grid_mut();
+        grid.update_history(keep);
+        grid.update_history(limit);
+        grid.truncate();
+
+        Some(CompactReport {
+            lines,
+            freed_bytes: lines * cols * std::mem::size_of::<alacritty_terminal::term::cell::Cell>(),
+            archived_bytes: self.archive.compressed_bytes() - before,
+        })
+    }
+
+    /// Arquivo comprimido seguido do scrollback e da tela atuais.
+    pub fn full_scrollback_text(&self) -> String {
+        if self.archive.is_empty() {
+            return self.scrollback_text();
+        }
+        let mut out = self.archive.text();
+        out.push_str(&self.scrollback_text());
+        out
+    }
+
+    /// Linhas antigas guardadas no arquivo comprimido.
+    pub fn archive(&self) -> &ScrollbackArchive {
+        &self.archive
+    }
+
+    /// Descarta o arquivo (o histórico foi limpo, por exemplo com `clear`).
+    pub fn clear_archive(&mut self) {
+        self.archive.clear();
+    }
+
+    /// Texto de `[start_abs, end_abs)` com uma linha da grade por linha, sem
+    /// juntar linhas quebradas e sem espaços finais.
+    fn extract_rows_text(&self, start_abs: i64, end_abs: i64) -> String {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let mut out = String::new();
+        for abs in start_abs..end_abs {
+            let Some(line) = self.abs_line_to_grid_line(abs) else {
+                continue;
+            };
+            let mut row = String::with_capacity(cols);
+            for col in 0..cols {
+                let cell = &grid[Point::new(line, Column(col))];
+                if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row.push(if cell.c == '\0' { ' ' } else { cell.c });
+                if let Some(extra) = cell.zerowidth() {
+                    row.extend(extra.iter());
+                }
+            }
+            out.push_str(row.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+
     /// Clear scrollback history and visible screen.
     pub fn clear_screen_and_scrollback(&mut self) {
+        self.archive.clear();
         self.term.selection = None;
         self.term.scroll_display(Scroll::Bottom);
         self.term.clear_screen(ClearMode::Saved);

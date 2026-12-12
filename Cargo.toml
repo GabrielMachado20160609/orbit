@@ -27,6 +27,7 @@ iced = { version = "0.13", features = ["tokio", "canvas", "advanced", "highlight
 image = { version = "0.24", default-features = false, features = ["png", "jpeg", "webp"] }
 dunce = "1"
 ignore = "0.4"
+miniz_oxide = "0.8"
 open = "5"
 portable-pty = "0.8"
 regex = "1"

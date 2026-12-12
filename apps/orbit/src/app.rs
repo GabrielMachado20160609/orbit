@@ -333,6 +333,10 @@ pub enum Message {
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
+    /// Compacta o histórico antigo de sessões paradas fora da aba visível.
+    CompactIdleScrollback,
+    /// Abre o histórico completo (arquivo compactado + scrollback) num buffer.
+    OpenFullScrollback(SessionId),
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
     SetCursorBlink(bool),
@@ -1318,6 +1322,9 @@ impl OrbitApp {
             );
         }
         subs.push(self.remote.subscription().map(Message::Remote));
+        subs.push(
+            iced::time::every(StdDuration::from_secs(60)).map(|_| Message::CompactIdleScrollback),
+        );
         if self.manual_resize.is_some() {
             subs.push(event::listen_with(listen_manual_resize_events));
         }
@@ -1789,6 +1796,8 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::CompactIdleScrollback => self.compact_idle_scrollback(),
+            Message::OpenFullScrollback(sid) => return self.open_full_scrollback(sid),
             Message::SetKeepAwake(mode) => {
                 if self.config.keep_awake != mode {
                     self.config.keep_awake = mode;
@@ -6736,7 +6745,7 @@ impl OrbitApp {
                 } else {
                     appearance
                 };
-                TerminalWidget::new(
+                let widget: Element<'a, Message> = TerminalWidget::new(
                     term,
                     pane_appearance,
                     accepts_keyboard,
@@ -6745,7 +6754,37 @@ impl OrbitApp {
                     &self.active_link_context,
                     Message::Terminal,
                 )
-                .into()
+                .into();
+                let emu = term.emulator();
+                let archived = emu.archive().lines();
+                if archived > 0 && emu.display_offset() == emu.history_size() {
+                    // No topo do histórico vivo: avisa que há linhas mais antigas compactadas.
+                    let strip = container(
+                        row![
+                            text(format!(
+                                "{} linhas mais antigas foram compactadas",
+                                format_thousands(archived)
+                            ))
+                            .size(11)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_secondary)
+                            .wrapping(Wrapping::None),
+                            horizontal_space(),
+                            button(text("Ver histórico completo").size(11))
+                                .padding([3, 10])
+                                .style(theme::secondary_button)
+                                .on_press(Message::OpenFullScrollback(session_id)),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 12])
+                    .width(Length::Fill)
+                    .style(theme::editor_find_bar);
+                    stack![widget, strip].into()
+                } else {
+                    widget
+                }
             } else {
                 container(
                     column![
@@ -13027,6 +13066,34 @@ impl OrbitApp {
         }
     }
 
+    /// Sessões paradas há mais de dez minutos e fora da aba visível têm as
+    /// linhas antigas do histórico comprimidas, liberando a memória da grade.
+    fn compact_idle_scrollback(&mut self) {
+        let visible: HashSet<SessionId> = self
+            .active_tab()
+            .map(|t| t.session_ids().into_iter().collect())
+            .unwrap_or_default();
+        let now = std::time::Instant::now();
+        for (id, term) in self.terminals.iter_mut() {
+            if visible.contains(id) {
+                continue;
+            }
+            term.compact_if_idle(now);
+        }
+    }
+
+    fn open_full_scrollback(&mut self, session_id: SessionId) -> Task<Message> {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return Task::none();
+        };
+        let text = term.emulator().full_scrollback_text();
+        let title = self
+            .session_ref(session_id)
+            .map(|s| self.session_display_title(session_id, &s.title))
+            .unwrap_or_else(|| "terminal".to_string());
+        self.open_virtual_buffer(format!("{title} (histórico completo)"), &text)
+    }
+
     fn save_scrollback(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab() else {
             return Task::none();
@@ -13039,7 +13106,7 @@ impl OrbitApp {
             self.block_notice = Some("Nenhum terminal ativo".to_string());
             return Task::none();
         };
-        let text = term.emulator().scrollback_text();
+        let text = term.emulator().full_scrollback_text();
         if text.trim().is_empty() {
             self.block_notice = Some("Terminal sem saída".to_string());
             return Task::none();
@@ -15247,6 +15314,19 @@ fn listen_dirty_close_events(
     }
 }
 
+/// `12345` -> `12.345`, como se lê em português.
+fn format_thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn listen_link_confirm_events(
     event: Event,
     _status: event::Status,
@@ -16094,6 +16174,13 @@ fn palette_icon(category: &str) -> Icon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thousands_use_dots() {
+        assert_eq!(super::format_thousands(7), "7");
+        assert_eq!(super::format_thousands(1000), "1.000");
+        assert_eq!(super::format_thousands(1234567), "1.234.567");
+    }
+
     #[test]
     fn scrollback_file_name_uses_tab_title() {
         assert_eq!(

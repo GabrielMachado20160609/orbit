@@ -158,8 +158,76 @@ impl BlockTracker {
             result.term_events.extend(emulator.drain_events());
         }
 
+        if cleared && !emulator.is_alt_screen() {
+            // O histórico foi limpo (`clear`, reset): o que estava arquivado some junto.
+            emulator.clear_archive();
+        }
         result.blocks_changed |= cleared;
         result
+    }
+
+    /// Compacta o histórico ocioso de `emulator` (veja
+    /// [`TerminalEmulator::compact_history`]) e corrige as âncoras dos blocos:
+    /// as linhas restantes sobem `lines` posições, e blocos que começavam nas
+    /// linhas arquivadas ficam desligados da grade, com a saída já guardada.
+    pub fn compact_history(
+        &mut self,
+        emulator: &mut TerminalEmulator,
+        keep: usize,
+        min_lines: usize,
+    ) -> Option<crate::archive::CompactReport> {
+        let history = emulator.history_size();
+        let mut keep = keep;
+        // Um comando ainda rodando mantém o começo dele na grade, para que a
+        // saída completa continue extraível quando ele terminar.
+        if let Some(start) = self
+            .active_block_idx
+            .and_then(|idx| self.blocks.get(idx))
+            .filter(|b| b.finished_at.is_none())
+            .and_then(|b| {
+                b.prompt_start_line
+                    .or(b.command_start_line)
+                    .or(b.output_start_line)
+            })
+        {
+            keep = keep.max(history.saturating_sub(start.max(0) as usize));
+        }
+        if history.saturating_sub(keep) < min_lines.max(1) {
+            return None;
+        }
+        let report = emulator.compact_history(keep)?;
+        let shift = report.lines as i64;
+        let moved = |line: Option<i64>| line.map(|l| l - shift);
+        for block in &mut self.blocks {
+            let anchors = [
+                block.prompt_start_line,
+                block.command_start_line,
+                block.output_start_line,
+                block.output_end_line,
+            ];
+            if anchors.iter().flatten().any(|l| *l - shift < 0) {
+                block.prompt_start_line = None;
+                block.command_start_line = None;
+                block.output_start_line = None;
+                block.output_start_col = 0;
+                block.output_end_line = None;
+                continue;
+            }
+            block.prompt_start_line = moved(block.prompt_start_line);
+            block.command_start_line = moved(block.command_start_line);
+            block.output_start_line = moved(block.output_start_line);
+            block.output_end_line = moved(block.output_end_line);
+        }
+        self.pending_prompt_start_line = self
+            .pending_prompt_start_line
+            .map(|l| l - shift)
+            .filter(|l| *l >= 0);
+        self.pending_command_start = self
+            .pending_command_start
+            .map(|(l, c)| (l - shift, c))
+            .filter(|(l, _)| *l >= 0);
+        self.last_history = Some(emulator.history_size());
+        Some(report)
     }
 
     /// End offsets (exclusive, in `bytes`) of every `ESC[3J` (erase saved lines), also when the
@@ -556,6 +624,78 @@ mod tests {
             tracker.extract_block_output(&emu, b0),
             "hello world\nsecond line"
         );
+    }
+
+    #[test]
+    fn compacting_history_archives_old_lines_and_keeps_live_anchors() {
+        let mut emu = TerminalEmulator::new(40, 4, 1000);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let lines: String = (1..=100).map(|i| format!("{i}\r\n")).collect();
+        let cmd1 = format!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07seq 1 100\r\n\x1b]133;C\x07{lines}\x1b]133;D;0\x07"
+        );
+        tracker.feed_at(&mut emu, cmd1.as_bytes(), t0);
+        let cmd2 = concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07missing_bin\r\n",
+            "\x1b]133;C\x07missing_bin: command not found\r\n",
+            "\x1b]133;D;127\x07\x1b]133;A\x07$ ",
+        );
+        tracker.feed_at(&mut emu, cmd2.as_bytes(), t0 + Duration::seconds(1));
+        let history = emu.history_size();
+        assert!(history > 90);
+
+        let report = tracker.compact_history(&mut emu, 3, 1).expect("compacta");
+        assert_eq!(report.lines, history - 3);
+        assert_eq!(emu.history_size(), 3);
+        assert_eq!(emu.archive().lines(), history - 3);
+        assert!(emu.archive().text().starts_with("$ seq 1 100\n1\n2\n"));
+
+        // Bloco antigo: desligado da grade, mas a saída continua disponível.
+        let b0 = &tracker.blocks()[0];
+        assert!(b0.output_start_line.is_none());
+        assert_eq!(tracker.extract_block_output(&emu, b0).lines().count(), 100);
+        // Bloco recente: âncoras deslocadas e extração exata.
+        let b1 = &tracker.blocks()[1];
+        assert!(b1.output_start_line.is_some());
+        assert_eq!(
+            tracker.extract_block_output(&emu, b1),
+            "missing_bin: command not found"
+        );
+
+        // Mais saída não é confundida com um `clear`.
+        tracker.feed_at(&mut emu, b"echo oi\r\noi\r\n", t0 + Duration::seconds(2));
+        assert!(tracker.blocks()[1].output_start_line.is_some());
+        assert!(!emu.archive().is_empty());
+
+        // Pouco histórico: nada a compactar.
+        assert!(tracker.compact_history(&mut emu, 500, 1).is_none());
+        assert!(tracker.compact_history(&mut emu, 0, 1000).is_none());
+
+        // `clear` (ESC[3J) descarta o arquivo junto com o histórico.
+        tracker.feed_at(&mut emu, b"\x1b[H\x1b[2J\x1b[3J", t0 + Duration::seconds(3));
+        assert!(emu.archive().is_empty());
+    }
+
+    #[test]
+    fn compacting_keeps_the_start_of_a_running_command() {
+        let mut emu = TerminalEmulator::new(40, 4, 1000);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let old: String = (1..=50).map(|i| format!("velho {i}\r\n")).collect();
+        tracker.feed_at(&mut emu, old.as_bytes(), t0);
+        let running: String = (1..=50).map(|i| format!("log {i}\r\n")).collect();
+        let cmd = format!("\x1b]133;A\x07$ \x1b]133;B\x07servidor\r\n\x1b]133;C\x07{running}");
+        tracker.feed_at(&mut emu, cmd.as_bytes(), t0);
+        let start = tracker.blocks()[0].prompt_start_line.unwrap();
+
+        let report = tracker.compact_history(&mut emu, 0, 1).expect("compacta");
+        assert_eq!(report.lines as i64, start);
+        assert_eq!(tracker.blocks()[0].prompt_start_line, Some(0));
+        tracker.feed_at(&mut emu, b"fim\r\n\x1b]133;D;0\x07", t0);
+        let out = tracker.extract_block_output(&emu, &tracker.blocks()[0]);
+        assert!(out.starts_with("log 1\n"));
+        assert!(out.ends_with("log 50\nfim"));
     }
 
     #[test]

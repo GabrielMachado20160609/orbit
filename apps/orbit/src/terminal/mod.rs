@@ -5,6 +5,7 @@ pub mod widget;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use iced::font::{Family, Stretch, Style, Weight};
@@ -64,6 +65,25 @@ pub const FONT_SIZE: f32 = 14.0;
 pub const TERMINAL_PADDING: f32 = 40.0;
 pub const TERMINAL_LEFT_PADDING: f32 = 44.0;
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
+/// Sessão sem saída por este tempo, fora da aba visível, tem o histórico antigo compactado.
+pub const COMPACT_IDLE_AFTER: Duration = Duration::from_secs(10 * 60);
+/// Tempo de ociosidade antes de compactar. Em builds de depuração,
+/// `ORBIT_COMPACT_IDLE_SECS` encurta a espera para testes manuais.
+fn compact_idle_after() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(secs) = std::env::var("ORBIT_COMPACT_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        return Duration::from_secs(secs);
+    }
+    COMPACT_IDLE_AFTER
+}
+
+/// Linhas mais recentes que continuam na grade depois da compactação.
+pub const COMPACT_KEEP_LINES: usize = 1_000;
+/// Compacta só quando sobram pelo menos estas linhas para arquivar.
+pub const COMPACT_MIN_LINES: usize = 2_000;
 
 /// Known font family presets shown in Settings and resolved without leaking heap memory.
 pub const FONT_PRESETS: &[&str] = &[
@@ -207,6 +227,8 @@ pub struct TerminalSession {
     focused_block: Option<BlockId>,
     search: Option<TerminalSearch>,
     cache: canvas::Cache,
+    /// Última vez que a sessão recebeu saída do PTY.
+    last_output: Instant,
 }
 
 impl TerminalSession {
@@ -227,7 +249,23 @@ impl TerminalSession {
             focused_block: None,
             search: None,
             cache: canvas::Cache::new(),
+            last_output: Instant::now(),
         }
+    }
+
+    /// Compacta o histórico antigo se a sessão está parada há tempo suficiente.
+    /// A busca aberta guarda posições na grade, então nada é compactado com ela.
+    pub fn compact_if_idle(&mut self, now: Instant) -> Option<orbit_term::CompactReport> {
+        if self.search.is_some() || now.duration_since(self.last_output) < compact_idle_after() {
+            return None;
+        }
+        let report = self.blocks.compact_history(
+            &mut self.emulator,
+            COMPACT_KEEP_LINES,
+            COMPACT_MIN_LINES,
+        )?;
+        self.cache.clear();
+        Some(report)
     }
 
     pub fn apply_appearance(&mut self, appearance: &TerminalAppearance) {
@@ -290,6 +328,7 @@ impl TerminalSession {
             return BlockFeedResult::default();
         }
         let result = self.blocks.feed(&mut self.emulator, bytes);
+        self.last_output = Instant::now();
         self.search_on_output();
         self.cache.clear();
         result
@@ -311,6 +350,7 @@ impl TerminalSession {
                 merged.cwd_changed = r.cwd_changed;
             }
         }
+        self.last_output = Instant::now();
         self.search_on_output();
         self.cache.clear();
         merged
