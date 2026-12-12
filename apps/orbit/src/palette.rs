@@ -15,6 +15,7 @@ pub enum Command {
     NewTab,
     OpenAgentPicker,
     LaunchAgent(AgentKind),
+    ConnectSsh(String),
     RescanAgents,
     ClosePane,
     SplitVertical,
@@ -514,6 +515,21 @@ pub fn theme_command_descriptor(entry: &ThemePaletteEntry) -> CommandDescriptor 
     }
 }
 
+/// Entrada `SSH: <nome>` que abre a conexão numa aba nova.
+pub fn ssh_command_descriptor(target: &orbit_core::ssh::SshTarget) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::ConnectSsh(target.name.clone()),
+        title: Cow::Owned(format!("SSH: {}", target.name)),
+        category: Cow::Borrowed("SSH"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "ssh remoto remote conectar connect sessao {}",
+            target.detail
+        )),
+        task_source: None,
+    }
+}
+
 /// Build the command descriptor for opening a workspace project link (`Link: <nome>`).
 pub fn project_link_command_descriptor(link: &ProjectLink) -> CommandDescriptor {
     CommandDescriptor {
@@ -800,6 +816,7 @@ pub struct CommandPalette {
     project_links: Vec<ProjectLink>,
     project_tasks: Vec<ProjectTask>,
     workspace_root: Option<PathBuf>,
+    ssh_targets: Vec<orbit_core::ssh::SshTarget>,
     commands: Vec<CommandDescriptor>,
 }
 
@@ -821,6 +838,7 @@ impl CommandPalette {
             project_links: Vec::new(),
             project_tasks: Vec::new(),
             workspace_root: None,
+            ssh_targets: Vec::new(),
             commands: static_commands(),
         }
     }
@@ -832,12 +850,26 @@ impl CommandPalette {
             &self.project_links,
             &self.project_tasks,
         );
+        self.commands
+            .extend(self.ssh_targets.iter().map(ssh_command_descriptor));
         let len = self.filtered_commands().len();
         if len == 0 {
             self.selected_index = 0;
         } else if self.selected_index >= len {
             self.selected_index = len - 1;
         }
+    }
+
+    /// Atualiza as conexões SSH listadas (salvas e do `~/.ssh/config`).
+    pub fn set_ssh_targets(&mut self, targets: Vec<orbit_core::ssh::SshTarget>) {
+        if self.ssh_targets != targets {
+            self.ssh_targets = targets;
+            self.rebuild_commands();
+        }
+    }
+
+    pub fn ssh_target(&self, name: &str) -> Option<&orbit_core::ssh::SshTarget> {
+        self.ssh_targets.iter().find(|t| t.name == name)
     }
 
     pub fn set_detected_agents(&mut self, detected_agents: &[DetectedAgent]) {

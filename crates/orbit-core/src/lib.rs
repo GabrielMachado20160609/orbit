@@ -15,6 +15,7 @@ pub mod orchestrator_run;
 pub mod os_theme;
 pub mod project_tasks;
 pub mod remote;
+pub mod ssh;
 pub mod storage;
 pub mod theme;
 pub mod theme_editor;

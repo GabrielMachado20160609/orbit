@@ -116,6 +116,9 @@ pub struct AppConfig {
     /// Saved tier -> provider/model table for MANUAL mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_manual_profile: Option<ManualProfile>,
+    /// Conexões SSH salvas (`[[ssh_hosts]]`), listadas na paleta. Nunca guardam senha.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_hosts: Vec<crate::ssh::SavedSshHost>,
 }
 
 fn default_true() -> bool {
@@ -234,6 +237,7 @@ impl Default for AppConfig {
             orchestrator_provider: None,
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
+            ssh_hosts: Vec::new(),
         }
     }
 }
@@ -287,6 +291,10 @@ impl AppConfig {
             .orchestrator_manual_profile
             .take()
             .map(ManualProfile::sanitized);
+        self.ssh_hosts = std::mem::take(&mut self.ssh_hosts)
+            .into_iter()
+            .filter_map(crate::ssh::SavedSshHost::sanitized)
+            .collect();
 
         self.default_shell = self
             .default_shell
@@ -1032,6 +1040,33 @@ mod tests {
     }
 
     #[test]
+    fn ssh_hosts_round_trip_without_secrets() {
+        let text = r#"
+font_size = 14.0
+
+[[ssh_hosts]]
+name = "prod"
+host = "10.0.0.5"
+user = "deploy"
+port = 2222
+password = "nao-deve-ser-lido"
+
+[[ssh_hosts]]
+host = "-oProxyCommand=x"
+"#;
+        let cfg: AppConfig = toml::from_str(text).expect("parse");
+        let cfg = cfg.sanitized();
+        assert_eq!(cfg.ssh_hosts.len(), 1);
+        assert_eq!(cfg.ssh_hosts[0].user.as_deref(), Some("deploy"));
+        let out = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(out.contains("[[ssh_hosts]]"), "{out}");
+        assert!(!out.contains("password"), "{out}");
+        assert!(!toml::to_string(&AppConfig::default())
+            .expect("serialize")
+            .contains("ssh_hosts"));
+    }
+
+    #[test]
     fn inherit_cwd_defaults_true_and_stays_out_of_file() {
         let old: AppConfig = toml::from_str(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
@@ -1143,6 +1178,7 @@ mod tests {
             orchestrator_provider: Some("codex".to_string()),
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
+            ssh_hosts: Vec::new(),
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1196,6 +1232,7 @@ mod tests {
             orchestrator_provider: Some("  ".to_string()),
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
+            ssh_hosts: Vec::new(),
         }
         .sanitized();
         assert_eq!(extreme_low.orchestrator_provider, None);

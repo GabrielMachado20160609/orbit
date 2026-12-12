@@ -1240,6 +1240,7 @@ impl OrbitApp {
                 return self.execute_command(command);
             }
             Message::PaletteOpen => {
+                self.refresh_ssh_targets();
                 self.agent_picker_open = false;
                 self.close_settings();
                 self.file_finder.close();
@@ -8909,6 +8910,7 @@ impl OrbitApp {
     fn handle_shortcut(&mut self, shortcut: AppShortcut) -> Task<Message> {
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
+                self.refresh_ssh_targets();
                 self.agent_picker_open = false;
                 self.close_settings();
                 self.clear_theme_preview();
@@ -9061,6 +9063,7 @@ impl OrbitApp {
             Command::NewTab => self.open_new_tab(SessionKind::Shell),
             Command::OpenAgentPicker => self.open_agent_picker(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
+            Command::ConnectSsh(name) => self.connect_ssh(&name),
             Command::RescanAgents => self.rescan_agents(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
@@ -10979,6 +10982,48 @@ impl OrbitApp {
         self.persist_state();
     }
 
+    /// Relê as conexões SSH salvas e o `~/.ssh/config` para a paleta.
+    fn refresh_ssh_targets(&mut self) {
+        let ssh_config = orbit_core::ssh::user_ssh_config_path()
+            .and_then(|p| orbit_core::ssh::read_ssh_config(&p));
+        let targets = orbit_core::ssh::targets(&self.config.ssh_hosts, ssh_config.as_deref());
+        self.palette.set_ssh_targets(targets);
+    }
+
+    /// Abre uma aba de shell e digita nela o `ssh` da conexão escolhida. A senha, se pedida,
+    /// é digitada pelo usuário no próprio terminal e não passa pelo Orbit.
+    fn connect_ssh(&mut self, name: &str) {
+        let Some(target) = self.palette.ssh_target(name).cloned() else {
+            self.block_notice = Some(format!("Conexão SSH {name} não encontrada"));
+            return;
+        };
+        let cwd = self.inherited_cwd(false);
+        let Some((session_id, fallback_title)) =
+            self.create_session_in_active_workspace_with_cwd(SessionKind::Shell, cwd)
+        else {
+            return;
+        };
+        let ws_id = self.active_workspace;
+        self.workspace_tabs
+            .entry(ws_id)
+            .or_default()
+            .open_tab(session_id, fallback_title);
+        self.session_titles
+            .insert(session_id, format!("ssh: {}", target.name));
+        let quoting = self
+            .session_shells
+            .get(&session_id)
+            .map(|shell| orbit_core::ssh::Quoting::for_shell(shell))
+            .unwrap_or(orbit_core::ssh::Quoting::Posix);
+        let mut line = orbit_core::ssh::command_line(&target.args, quoting);
+        line.push('\r');
+        // Digitado quando o shell já desenhou o prompt (ver flush_pending_agent_input).
+        self.pending_agent_input
+            .insert(session_id, (line.into_bytes(), Instant::now()));
+        self.sync_terminal_focus();
+        self.persist_state();
+    }
+
     fn open_new_tab_in_dir(&mut self, kind: SessionKind, cwd: PathBuf) {
         let Some((session_id, fallback_title)) =
             self.create_session_in_active_workspace_with_cwd(kind, Some(cwd))
@@ -11827,10 +11872,11 @@ impl OrbitApp {
     }
 
     fn needs_agent_tick(&self) -> bool {
-        self.agent_trackers.values().any(|t| {
-            matches!(t.status(), AgentStatus::Running | AgentStatus::WaitingInput)
-                || t.has_pending_notification()
-        })
+        !self.pending_agent_input.is_empty()
+            || self.agent_trackers.values().any(|t| {
+                matches!(t.status(), AgentStatus::Running | AgentStatus::WaitingInput)
+                    || t.has_pending_notification()
+            })
     }
 
     /// Delivers queued agent input once the agent has started and gone quiet (its prompt is
@@ -15155,7 +15201,7 @@ fn palette_icon(category: &str) -> Icon {
         "Editor" => Icon::Edit,
         "Blocks" => Icon::Blocks,
         "Workspace" => Icon::Folder,
-        "Tasks" => Icon::Terminal,
+        "Tasks" | "SSH" => Icon::Terminal,
         _ => Icon::Command,
     }
 }
