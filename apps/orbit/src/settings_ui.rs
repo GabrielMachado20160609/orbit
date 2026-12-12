@@ -86,3 +86,99 @@ pub fn rows<'a, M: 'a>(items: Vec<Element<'a, M>>) -> Element<'a, M> {
     }
     col.width(Length::Fill).into()
 }
+
+/// Id do campo de busca no topo das configuracoes.
+pub const SEARCH_INPUT_ID: &str = "orbit-settings-search";
+
+/// Uma opcao das configuracoes que a busca encontra.
+#[derive(Debug, Clone, Copy)]
+pub struct SettingEntry<S> {
+    pub section: S,
+    pub label: &'static str,
+    pub description: &'static str,
+    /// Outras palavras que levam a opcao (sinonimos, termos em ingles).
+    pub keywords: &'static str,
+}
+
+/// Minusculas sem acentos, para "notificacao" achar "Notificação".
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+/// Opcoes em que todas as palavras da busca aparecem (rotulo, descricao ou palavras-chave).
+/// Quem casa no rotulo vem antes; dentro disso, a ordem do indice.
+pub fn search<S: Copy>(index: &[SettingEntry<S>], query: &str) -> Vec<SettingEntry<S>> {
+    let words: Vec<String> = fold(query).split_whitespace().map(String::from).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(bool, SettingEntry<S>)> = index
+        .iter()
+        .filter_map(|entry| {
+            let label = fold(entry.label);
+            let all = format!(
+                "{label} {} {}",
+                fold(entry.description),
+                fold(entry.keywords)
+            );
+            words
+                .iter()
+                .all(|w| all.contains(w.as_str()))
+                .then(|| (words.iter().all(|w| label.contains(w.as_str())), *entry))
+        })
+        .collect();
+    hits.sort_by_key(|(in_label, _)| !*in_label);
+    hits.into_iter().map(|(_, e)| e).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INDEX: &[SettingEntry<u8>] = &[
+        SettingEntry {
+            section: 0,
+            label: "Tema",
+            description: "Escuro, claro ou do sistema.",
+            keywords: "theme cores",
+        },
+        SettingEntry {
+            section: 1,
+            label: "Notificar agentes",
+            description: "Aviso quando um agente aguarda você.",
+            keywords: "notificação",
+        },
+        SettingEntry {
+            section: 1,
+            label: "Testar notificação",
+            description: "Dispara uma notificação de exemplo.",
+            keywords: "",
+        },
+    ];
+
+    #[test]
+    fn search_ignores_accents_and_case() {
+        let labels: Vec<_> = search(INDEX, "NOTIFICACAO")
+            .iter()
+            .map(|e| e.label)
+            .collect();
+        // Quem tem a palavra no rotulo vem primeiro.
+        assert_eq!(labels, ["Testar notificação", "Notificar agentes"]);
+        assert_eq!(search(INDEX, "theme")[0].label, "Tema");
+        assert!(search(INDEX, "  ").is_empty());
+        assert!(search(INDEX, "tema inexistente").is_empty());
+        assert_eq!(search(INDEX, "aguarda voce").len(), 1);
+    }
+}

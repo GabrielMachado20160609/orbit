@@ -126,6 +126,141 @@ impl SettingsSection {
     }
 }
 
+/// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
+const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
+    use settings_ui::SettingEntry as E;
+    use SettingsSection::{Appearance as A, Notes as N, Remote as R, Terminal as T};
+    &[
+        E {
+            section: A,
+            label: "Tema",
+            description: "Escuro, claro, do sistema ou outro tema instalado.",
+            keywords:
+                "theme cores modo escuro claro dark light personalizar editor importar exportar",
+        },
+        E {
+            section: A,
+            label: "Cor de destaque",
+            description: "Foco, seleção, item ativo e ação primária.",
+            keywords: "acento accent azul cor",
+        },
+        E {
+            section: A,
+            label: "Fonte do terminal",
+            description: "Fonte monoespaçada do terminal e do editor.",
+            keywords: "font fonte jetbrains mono tamanho",
+        },
+        E {
+            section: A,
+            label: "Densidade dos blocos",
+            description: "Espaçamento vertical de blocos, árvore de arquivos e listas.",
+            keywords: "compacto confortavel espacamento density",
+        },
+        E {
+            section: A,
+            label: "Ações dos blocos sempre visíveis",
+            description: "Barra de ações no bloco mais recente sem passar o mouse.",
+            keywords: "botoes blocos acoes",
+        },
+        E {
+            section: A,
+            label: "Imagem de fundo",
+            description: "Imagem atrás do terminal, com opacidade.",
+            keywords: "background wallpaper papel de parede opacidade",
+        },
+        E {
+            section: T,
+            label: "Shell padrão",
+            description: "Usado em novas abas, splits e workspaces.",
+            keywords: "shell bash zsh pwsh powershell cmd fish",
+        },
+        E {
+            section: T,
+            label: "Nova aba herda a pasta atual",
+            description: "A aba nova abre na pasta da sessão ativa.",
+            keywords: "pasta inicial diretorio cwd",
+        },
+        E {
+            section: T,
+            label: "Novo split herda a pasta atual",
+            description: "O painel dividido abre na pasta do painel em foco.",
+            keywords: "pasta inicial diretorio cwd divisao painel",
+        },
+        E {
+            section: T,
+            label: "Forma do cursor",
+            description: "Bloco, barra ou sublinhado.",
+            keywords: "cursor caret bloco barra sublinhado beam underline",
+        },
+        E {
+            section: T,
+            label: "Cursor piscando",
+            description: "Pisca apenas no painel em foco.",
+            keywords: "cursor piscar blink",
+        },
+        E {
+            section: T,
+            label: "Notificar comandos longos",
+            description: "Aviso do sistema quando um comando de 10 s ou mais termina.",
+            keywords: "notificacao notificacoes alerta aviso",
+        },
+        E {
+            section: T,
+            label: "Notificar agentes",
+            description: "Aviso quando um agente passa a aguardar você ou é encerrado.",
+            keywords: "notificacao notificacoes alerta aviso aguardando",
+        },
+        E {
+            section: T,
+            label: "Testar notificação",
+            description: "Dispara uma notificação de exemplo.",
+            keywords: "notificacao notificacoes",
+        },
+        E {
+            section: T,
+            label: "Manter o computador acordado",
+            description: "Evita a suspensão enquanto um agente trabalha ou um comando longo roda.",
+            keywords: "energia suspensao dormir sleep windows acordado",
+        },
+        E {
+            section: T,
+            label: "Diretório de configuração e temas",
+            description: "config.toml, state.json e themes/*.toml.",
+            keywords: "pasta arquivos config toml",
+        },
+        E {
+            section: N,
+            label: "Vaults de notas (Obsidian)",
+            description: "Pastas com arquivos .md para notas do projeto e daily notes.",
+            keywords: "obsidian vault notas markdown daily",
+        },
+        E {
+            section: R,
+            label: "Acesso remoto",
+            description: "Liga o Orbit Remoto pelo relay.",
+            keywords: "remoto celular mobile relay",
+        },
+        E {
+            section: R,
+            label: "Parear dispositivo",
+            description: "Código QR para parear o celular.",
+            keywords: "qr celular parear pareamento",
+        },
+        E {
+            section: R,
+            label: "Dispositivos pareados",
+            description: "Revogar o acesso de um celular.",
+            keywords: "revogar celular",
+        },
+        E {
+            section: R,
+            label: "Notificações push",
+            description: "Avisos no celular pareado.",
+            keywords: "push celular notificacao notificacoes",
+        },
+    ]
+};
+
 /// Fase do download/instalacao da atualizacao.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum UpdatePhase {
@@ -207,6 +342,8 @@ pub enum Message {
     OpenSettings,
     OpenSettingsNotes,
     SettingsSelectSection(SettingsSection),
+    SettingsQuery(String),
+    SettingsQuerySubmit,
     CloseSettings,
     SettingsEscape,
     SelectTheme(String),
@@ -577,6 +714,8 @@ pub struct OrbitApp {
     orchestrator_menu_open: bool,
     orchestrator: OrchestratorState,
     settings_section: SettingsSection,
+    /// Texto da busca no topo das configuracoes.
+    settings_query: String,
     settings_font_input: String,
     settings_shell_input: String,
     settings_vault_input: String,
@@ -985,6 +1124,7 @@ impl OrbitApp {
                 st
             },
             settings_section: SettingsSection::default(),
+            settings_query: String::new(),
             settings_font_input,
             settings_shell_input,
             settings_vault_input: String::new(),
@@ -1713,20 +1853,33 @@ impl OrbitApp {
             }
             Message::Noop => {}
             Message::OpenSettings => {
-                self.open_settings();
+                return self.open_settings();
             }
             Message::OpenSettingsNotes => {
-                self.open_settings();
+                let task = self.open_settings();
                 self.settings_section = SettingsSection::Notes;
+                return task;
             }
             Message::SettingsSelectSection(section) => {
                 self.settings_section = section;
+                self.settings_query.clear();
+            }
+            Message::SettingsQuery(query) => self.settings_query = query,
+            Message::SettingsQuerySubmit => {
+                if let Some(first) =
+                    settings_ui::search(SETTINGS_INDEX, &self.settings_query).first()
+                {
+                    self.settings_section = first.section;
+                    self.settings_query.clear();
+                }
             }
             Message::CloseSettings => {
                 self.close_settings();
             }
             Message::SettingsEscape => {
-                if !self.theme_editor.handle_escape() {
+                if !self.settings_query.is_empty() {
+                    self.settings_query.clear();
+                } else if !self.theme_editor.handle_escape() {
                     self.close_settings();
                 }
             }
@@ -8760,7 +8913,19 @@ impl OrbitApp {
             .into(),
         };
 
-        let mut section_nav = column![].spacing(2);
+        let search = text_input("Buscar configurações", &self.settings_query)
+            .id(text_input::Id::new(settings_ui::SEARCH_INPUT_ID))
+            .on_input(Message::SettingsQuery)
+            .on_submit(Message::SettingsQuerySubmit)
+            .font(tokens.font_regular())
+            .size(12.5)
+            .padding([6, 10])
+            .style(theme::command_input_style);
+        let mut section_nav = column![container(search).padding(Padding {
+            bottom: 8.0,
+            ..Padding::ZERO
+        })]
+        .spacing(2);
         for section in SettingsSection::ALL {
             let selected = self.settings_section == section;
             section_nav = section_nav.push(
@@ -8787,12 +8952,25 @@ impl OrbitApp {
                 ..Padding::ZERO
             });
 
+        let section_content = if self.settings_query.trim().is_empty() {
+            section_content
+        } else {
+            self.view_settings_results(tokens)
+        };
+        let (page_title, page_subtitle) = if self.settings_query.trim().is_empty() {
+            (
+                self.settings_section.label(),
+                self.settings_section.subtitle(),
+            )
+        } else {
+            ("Resultados", "Clique numa opção para abrir a página dela.")
+        };
         let page_header = column![
-            text(self.settings_section.label())
+            text(page_title)
                 .size(18)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
-            ui_text(self.settings_section.subtitle(), tokens)
+            ui_text(page_subtitle, tokens)
                 .size(12)
                 .color(tokens.text_muted),
         ]
@@ -8859,6 +9037,37 @@ impl OrbitApp {
         .style(theme::palette_card);
 
         mouse_area(card).on_press(Message::Noop).into()
+    }
+
+    /// Resultados da busca das configuracoes: cada opcao leva para a pagina dela.
+    fn view_settings_results(&self, tokens: ThemeTokens) -> Element<'_, Message> {
+        let hits = settings_ui::search(SETTINGS_INDEX, &self.settings_query);
+        if hits.is_empty() {
+            return ui_text("Nenhuma opção encontrada", tokens)
+                .size(12.5)
+                .color(tokens.text_muted)
+                .into();
+        }
+        let mut list = column![].spacing(2);
+        for (idx, hit) in hits.into_iter().enumerate() {
+            let line = row![
+                settings_ui::row_label(hit.label, hit.description, tokens),
+                ui_text(hit.section.label(), tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center);
+            list = list.push(
+                button(line)
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .style(theme::palette_row_button(idx == 0))
+                    .on_press(Message::SettingsSelectSection(hit.section)),
+            );
+        }
+        list.into()
     }
 
     /// Theme thumbnail (112x72): real preview of the theme (background, sidebar, accent and two
@@ -9295,10 +9504,10 @@ impl OrbitApp {
             AppShortcut::ToggleSettings => {
                 if self.settings_open {
                     self.close_settings();
+                    Task::none()
                 } else {
-                    self.open_settings();
+                    self.open_settings()
                 }
-                Task::none()
             }
             AppShortcut::ToggleSidebar => {
                 self.sidebar_visible = !self.sidebar_visible;
@@ -9539,7 +9748,7 @@ impl OrbitApp {
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }
-            Command::OpenSettings => self.open_settings(),
+            Command::OpenSettings => task = self.open_settings(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
             Command::QuickOpenFile => task = self.toggle_file_finder(),
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
@@ -9770,7 +9979,7 @@ impl OrbitApp {
             || self.block_ai.is_open()
     }
 
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self) -> Task<Message> {
         self.settings_section = SettingsSection::Appearance;
         if self.palette.is_open() {
             self.palette.close();
@@ -9788,8 +9997,10 @@ impl OrbitApp {
         self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
         self.settings_vault_input.clear();
         self.settings_vault_error = None;
+        self.settings_query.clear();
         self.settings_open = true;
         self.sync_terminal_focus();
+        text_input::focus(text_input::Id::new(settings_ui::SEARCH_INPUT_ID))
     }
 
     fn close_settings(&mut self) {
