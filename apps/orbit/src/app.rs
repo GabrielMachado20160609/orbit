@@ -20,6 +20,7 @@ use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
     Task, Theme,
 };
+use orbit_core::agent_resume::{self, LaunchMode};
 use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
 use orbit_core::{
@@ -9888,7 +9889,7 @@ impl OrbitApp {
         };
         self.session_display_modes
             .insert(session_id, DisplayMode::Raw);
-        self.init_agent_runtime(session_id, kind, binary_path, cwd);
+        self.init_agent_runtime(session_id, kind, binary_path, cwd, LaunchMode::New);
         if !self.ptys.contains_key(&session_id) {
             self.agent_trackers.remove(&session_id);
             self.notifier.forget(session_id);
@@ -11260,7 +11261,7 @@ impl OrbitApp {
 
         self.session_display_modes
             .insert(session_id, DisplayMode::Raw);
-        self.init_agent_runtime(session_id, kind, binary_path, cwd);
+        self.init_agent_runtime(session_id, kind, binary_path, cwd, LaunchMode::New);
 
         let ws_id = self.active_workspace;
         let tabs = self.workspace_tabs.entry(ws_id).or_default();
@@ -11283,7 +11284,7 @@ impl OrbitApp {
                 .find(|a| a.kind == kind)
                 .and_then(|a| a.resolved_path.clone())
             {
-                self.init_agent_runtime(session_id, kind, binary_path, cwd);
+                self.init_agent_runtime(session_id, kind, binary_path, cwd, LaunchMode::Restore);
                 return;
             }
             let size = self.last_grid_size;
@@ -11312,6 +11313,7 @@ impl OrbitApp {
         kind: AgentKind,
         binary_path: PathBuf,
         cwd: PathBuf,
+        mode: LaunchMode,
     ) {
         let size = self.last_grid_size;
         let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
@@ -11321,7 +11323,9 @@ impl OrbitApp {
         let mut tracker = AgentStateMachine::new(kind, now);
 
         let program_str = binary_path.to_string_lossy().into_owned();
-        let config = ShellConfig::for_agent(program_str, cwd).with_size(size.cols, size.rows);
+        let args = agent_resume::launch_args(kind, session_id, mode);
+        let config = ShellConfig::for_agent_with_args(program_str, args, cwd)
+            .with_size(size.cols, size.rows);
         let waker = self.make_pty_waker();
 
         match LocalPtySession::spawn_with_waker(config, Some(waker)) {

@@ -120,10 +120,19 @@ impl ShellConfig {
     /// agent CLI receives clean arguments and environment. On Windows, `.cmd`/`.bat`
     /// shims (such as global npm CLIs) are wrapped via `cmd.exe /C`.
     pub fn for_agent(program: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
+        Self::for_agent_with_args(program, Vec::new(), cwd)
+    }
+
+    /// Like [`Self::for_agent`], passing `args` to the agent CLI.
+    pub fn for_agent_with_args(
+        program: impl Into<String>,
+        args: Vec<String>,
+        cwd: impl Into<PathBuf>,
+    ) -> Self {
         let raw_program = program.into();
         let comspec = std::env::var("COMSPEC").ok();
         let (resolved_program, args) =
-            resolve_agent_launch(&raw_program, &[], cfg!(windows), comspec.as_deref());
+            resolve_agent_launch(&raw_program, &args, cfg!(windows), comspec.as_deref());
         Self {
             program: resolved_program,
             args,
