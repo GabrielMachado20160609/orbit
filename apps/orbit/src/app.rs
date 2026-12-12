@@ -4317,7 +4317,12 @@ impl OrbitApp {
                         };
 
                         let top_row = row![
-                            icons::icon(Icon::Agent, 14.0, status_color),
+                            icons::icon(
+                                self.session_active_agent(session.id)
+                                    .map_or(Icon::Agent, icons::agent_icon),
+                                14.0,
+                                status_color
+                            ),
                             text(title)
                                 .size(13)
                                 .font(if active || is_waiting {
@@ -5409,6 +5414,17 @@ impl OrbitApp {
             };
             label = label.push(status_dot(color, 5.0));
         }
+        if let Some(agent) = self.tab_active_agent(tab) {
+            label = label.push(icons::icon(
+                icons::agent_icon(agent),
+                12.0,
+                if is_active {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_muted
+                },
+            ));
+        }
         label = label.push(
             text(truncate_single_line(&title, 28))
                 .size(theme::type_scale::BODY)
@@ -6376,9 +6392,10 @@ impl OrbitApp {
         let (session_icon, header_title_raw) = match (active_session_id, session) {
             (Some(sid), Some(s)) => {
                 let title = self.session_display_title(sid, &s.title);
-                let kind_icon = match s.kind {
-                    SessionKind::Agent => Icon::Agent,
-                    SessionKind::Shell => Icon::Terminal,
+                let kind_icon = match (self.session_active_agent(sid), s.kind) {
+                    (Some(agent), _) => icons::agent_icon(agent),
+                    (None, SessionKind::Agent) => Icon::Agent,
+                    (None, SessionKind::Shell) => Icon::Terminal,
                 };
                 (kind_icon, format!("{ws_name} / {title}"))
             }
@@ -6763,8 +6780,12 @@ impl OrbitApp {
                 let session_ref = self.session_ref(session_id);
                 let fallback = session_ref.map(|s| s.title.as_str()).unwrap_or("Terminal");
                 let title = self.session_display_title(session_id, fallback);
-                let kind_icon = match session_ref.map(|s| s.kind) {
-                    Some(SessionKind::Agent) => Icon::Agent,
+                let kind_icon = match (
+                    self.session_active_agent(session_id),
+                    session_ref.map(|s| s.kind),
+                ) {
+                    (Some(agent), _) => icons::agent_icon(agent),
+                    (None, Some(SessionKind::Agent)) => Icon::Agent,
                     _ => Icon::Terminal,
                 };
 
@@ -12567,6 +12588,31 @@ impl OrbitApp {
             || self
                 .session_ref(session_id)
                 .is_some_and(|s| s.kind == SessionKind::Agent)
+    }
+
+    /// Agent CLI running in the session: the agent of an agent session, or one
+    /// started by hand in a shell (its block is still running).
+    fn session_active_agent(&self, session_id: SessionId) -> Option<AgentKind> {
+        let session = self.session_ref(session_id)?;
+        if let Some(kind) = session.agent_kind {
+            return Some(kind);
+        }
+        let block = self.terminals.get(&session_id)?.blocks().blocks().last()?;
+        if block.status != orbit_core::BlockStatus::Running {
+            return None;
+        }
+        AgentKind::from_command_line(&block.command)
+    }
+
+    /// Agent shown on a tab: the focused pane's, else any split pane's.
+    fn tab_active_agent(&self, tab: &TerminalTab) -> Option<AgentKind> {
+        tab.focused_session()
+            .and_then(|sid| self.session_active_agent(sid))
+            .or_else(|| {
+                tab.session_ids()
+                    .into_iter()
+                    .find_map(|sid| self.session_active_agent(sid))
+            })
     }
 
     fn agent_status(&self, session_id: SessionId) -> AgentStatus {

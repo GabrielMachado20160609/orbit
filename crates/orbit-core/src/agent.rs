@@ -17,6 +17,12 @@ pub enum AgentKind {
     Agy,
 }
 
+fn is_env_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 impl AgentKind {
     /// Ordered catalog of all known local agent CLIs.
     pub const ALL: &'static [AgentKind] = &[
@@ -54,6 +60,24 @@ impl AgentKind {
     /// Short title used for agent tabs and sidebar entries (e.g. `claude`, `codex`).
     pub fn tab_title(self) -> &'static str {
         self.id()
+    }
+
+    /// Agent CLI started by a shell command line (`claude`, `FOO=1 codex --x`,
+    /// `/usr/bin/gemini`, `agy.cmd`), or `None` for any other program.
+    pub fn from_command_line(command: &str) -> Option<Self> {
+        let program = command
+            .split_whitespace()
+            .find(|word| !is_env_assignment(word))?;
+        let name = program
+            .trim_matches(|c| c == '"' || c == '\'')
+            .rsplit(['/', '\\'])
+            .next()?;
+        let lower = name.to_ascii_lowercase();
+        let stem = [".exe", ".cmd", ".ps1", ".bat"]
+            .iter()
+            .find_map(|ext| lower.strip_suffix(ext))
+            .unwrap_or(&lower);
+        Self::from_id(stem)
     }
 
     /// Resolve an [`AgentKind`] from its lowercase id/binary name.
@@ -552,6 +576,35 @@ pub fn is_meaningful_agent_output(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn command_line_resolves_agent_clis_and_ignores_other_programs() {
+        assert_eq!(
+            AgentKind::from_command_line("claude"),
+            Some(AgentKind::Claude)
+        );
+        assert_eq!(
+            AgentKind::from_command_line("  ANTHROPIC_LOG=debug claude --resume"),
+            Some(AgentKind::Claude)
+        );
+        assert_eq!(
+            AgentKind::from_command_line("/usr/local/bin/codex exec x"),
+            Some(AgentKind::Codex)
+        );
+        assert_eq!(
+            AgentKind::from_command_line(r"C:\Tools\Gemini.EXE"),
+            Some(AgentKind::Gemini)
+        );
+        assert_eq!(
+            AgentKind::from_command_line("agy.cmd"),
+            Some(AgentKind::Agy)
+        );
+        assert_eq!(AgentKind::from_command_line("git commit"), None);
+        assert_eq!(AgentKind::from_command_line("cat claude.md"), None);
+        assert_eq!(AgentKind::from_command_line("claudette"), None);
+        assert_eq!(AgentKind::from_command_line("A=1 B=2"), None);
+        assert_eq!(AgentKind::from_command_line(""), None);
+    }
     use super::*;
     use std::fs;
     use uuid::Uuid;

@@ -53,6 +53,20 @@ pub enum Icon {
     Smartphone,
     Zap,
     Container,
+    AgentClaude,
+    AgentCodex,
+    AgentGemini,
+    AgentAgy,
+}
+
+/// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
+pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
+    match kind {
+        orbit_core::AgentKind::Claude => Icon::AgentClaude,
+        orbit_core::AgentKind::Codex => Icon::AgentCodex,
+        orbit_core::AgentKind::Gemini => Icon::AgentGemini,
+        orbit_core::AgentKind::Agy => Icon::AgentAgy,
+    }
 }
 
 #[cfg(test)]
@@ -103,6 +117,10 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Smartphone,
     Icon::Zap,
     Icon::Container,
+    Icon::AgentClaude,
+    Icon::AgentCodex,
+    Icon::AgentGemini,
+    Icon::AgentAgy,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -958,6 +976,61 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&outline, stroke);
                 frame.stroke(&inner, stroke);
             }
+            Icon::AgentClaude => {
+                // Lucide `asterisk`
+                let star = Path::new(|b| {
+                    b.move_to(p(8.0, 3.0));
+                    b.line_to(p(8.0, 13.0));
+                    b.move_to(p(12.33, 5.5));
+                    b.line_to(p(3.67, 10.5));
+                    b.move_to(p(3.67, 5.5));
+                    b.line_to(p(12.33, 10.5));
+                });
+                frame.stroke(&star, stroke);
+            }
+            Icon::AgentCodex => {
+                // Lucide `code-xml`
+                let code = Path::new(|b| {
+                    b.move_to(p(11.6, 11.0));
+                    b.line_to(p(14.6, 8.0));
+                    b.line_to(p(11.6, 5.0));
+                    b.move_to(p(4.4, 5.0));
+                    b.line_to(p(1.4, 8.0));
+                    b.line_to(p(4.4, 11.0));
+                    b.move_to(p(9.6, 2.8));
+                    b.line_to(p(6.4, 13.2));
+                });
+                frame.stroke(&code, stroke);
+            }
+            Icon::AgentGemini => {
+                // Lucide `sparkles`: large four-point star + small cross
+                let star = Path::new(|b| {
+                    b.move_to(p(6.8, 2.6));
+                    b.quadratic_curve_to(p(6.8, 9.2), p(13.0, 9.2));
+                    b.quadratic_curve_to(p(6.8, 9.2), p(6.8, 15.0));
+                    b.quadratic_curve_to(p(6.8, 9.2), p(0.6, 9.2));
+                    b.quadratic_curve_to(p(6.8, 9.2), p(6.8, 2.6));
+                    b.close();
+                    b.move_to(p(13.2, 1.4));
+                    b.line_to(p(13.2, 4.6));
+                    b.move_to(p(11.6, 3.0));
+                    b.line_to(p(14.8, 3.0));
+                });
+                frame.stroke(&star, stroke);
+            }
+            Icon::AgentAgy => {
+                // Arrow rising off a ground line (anti-gravity)
+                let rise = Path::new(|b| {
+                    b.move_to(p(8.0, 11.0));
+                    b.line_to(p(8.0, 2.6));
+                    b.move_to(p(4.8, 5.8));
+                    b.line_to(p(8.0, 2.6));
+                    b.line_to(p(11.2, 5.8));
+                    b.move_to(p(3.0, 13.6));
+                    b.line_to(p(13.0, 13.6));
+                });
+                frame.stroke(&rise, stroke);
+            }
             Icon::Zap => {
                 // Lucide `zap`
                 let bolt = Path::new(|b| {
@@ -1113,7 +1186,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 46);
+        assert_eq!(ALL_ICONS.len(), 50);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
