@@ -69,9 +69,9 @@ pub use orchestrator_plan::{
     PlanSubtask, TaskTier,
 };
 pub use orchestrator_run::{
-    consolidate_results, dependency_levels, display_output_line, format_duration,
+    can_rerun, consolidate_results, dependency_levels, display_output_line, format_duration,
     headless_result_text, initial_runs, is_finished, mark_skips, overall_status, ready_batch,
-    tail_lines, worktree_plan, PlanStatus, SubtaskRun, SubtaskState, WorktreePlan,
+    reset_for_rerun, tail_lines, worktree_plan, PlanStatus, SubtaskRun, SubtaskState, WorktreePlan,
     MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 pub use os_theme::system_prefers_dark;

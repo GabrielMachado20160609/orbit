@@ -249,6 +249,8 @@ pub enum Message {
     OrchestratorGraphView(crate::orchestrator_ui::GraphView),
     OrchestratorStop,
     OrchestratorRerun,
+    OrchestratorStopNode(String),
+    OrchestratorRerunNode(String),
     OrchestratorOpenRun(String),
     OrchestratorNew,
     OrchestratorSummaryAction(text_editor::Action),
@@ -1549,6 +1551,12 @@ impl OrbitApp {
                 if !self.orchestrator.is_active() {
                     self.orchestrator.rerun();
                 }
+            }
+            Message::OrchestratorStopNode(id) => {
+                self.orchestrator.stop_node(&id);
+            }
+            Message::OrchestratorRerunNode(id) => {
+                self.orchestrator.rerun_node(&id);
             }
             Message::OrchestratorOpenRun(id) => {
                 if let Some(rec) = self
@@ -3118,6 +3126,10 @@ impl OrbitApp {
             list = list.push(horizontal_rule(1).style(theme::hairline_rule));
         }
         for rec in &orch.history {
+            if orch.is_live_record(&rec.id) {
+                // A rerun step: the run is already listed on top as live.
+                continue;
+            }
             let (done, total) = rec.progress();
             let dot = match rec.outcome() {
                 RunOutcome::Ok => tokens.success,
@@ -5824,6 +5836,14 @@ impl OrbitApp {
         details = details
             .push(kv("Tier", sub.tier.display_name().to_string(), false))
             .push(kv("Duração", duration, false));
+        let deps = orch.dependency_titles(&sub.id);
+        if !deps.is_empty() {
+            details = details.push(kv("Depende de", deps.join(", "), false));
+        }
+        let attempts = orch.attempt_count(&sub.id);
+        if attempts > 1 {
+            details = details.push(kv("Tentativas", attempts.to_string(), false));
+        }
         let mut col = column![
             row![
                 container(Space::new(7, 7))
@@ -5892,7 +5912,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                        ui_text("Parar", tokens).size(12),
+                        ui_text("Parar tudo", tokens).size(12),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -5903,7 +5923,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
-                        ui_text("Reexecutar", tokens).size(12),
+                        ui_text("Reexecutar tudo", tokens).size(12),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -5914,6 +5934,40 @@ impl OrbitApp {
             ]
             .spacing(8)
         };
+        if let Some(hint) = orch.skipped_hint(&sub.id) {
+            col = col.push(ui_text(hint, tokens).size(11.5).color(tokens.text_muted));
+        }
+        let node_action: Option<(Icon, &'static str, Message)> = if orch.can_stop_node(&sub.id) {
+            Some((
+                Icon::Interrupt,
+                "Parar etapa",
+                Message::OrchestratorStopNode(sub.id.clone()),
+            ))
+        } else if orch.can_rerun_node(&sub.id) {
+            Some((
+                Icon::Refresh,
+                "Reexecutar etapa",
+                Message::OrchestratorRerunNode(sub.id.clone()),
+            ))
+        } else {
+            None
+        };
+        if let Some((icon, label, msg)) = node_action {
+            col = col.push(
+                button(
+                    row![
+                        icons::icon(icon, 12.0, tokens.text_primary),
+                        ui_text(label, tokens).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .width(Length::Fill)
+                .style(theme::secondary_button)
+                .on_press(msg),
+            );
+        }
         col = col.push(footer);
         Some(
             container(col.height(Length::Fill))

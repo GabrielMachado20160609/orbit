@@ -23,11 +23,12 @@ use orbit_core::orchestrator_history::{
     history_dir, prune_runs_in, save_run_in, OrchestratorRunRecord, SubtaskRecord,
 };
 use orbit_core::{
-    consolidate_results, dependency_levels, display_output_line, format_duration, headless_command,
-    headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
-    planning_prompt, ready_batch, resolve_subtask_model, worktree_plan, AgentKind, ManualEntry,
-    ManualProfile, ModelChoice, OrchestratorMode, OrchestratorProvider, Plan, PlanSubtask,
-    SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+    can_rerun, consolidate_results, dependency_levels, display_output_line, format_duration,
+    headless_command, headless_result_text, initial_runs, is_finished, mark_skips, model_for,
+    parse_plan, planning_prompt, ready_batch, reset_for_rerun, resolve_subtask_model,
+    worktree_plan, AgentKind, ManualEntry, ManualProfile, ModelChoice, OrchestratorMode,
+    OrchestratorProvider, Plan, PlanSubtask, SubtaskRun, SubtaskState, TaskTier,
+    MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 
 use crate::theme::ThemeTokens;
@@ -64,14 +65,17 @@ pub enum OrchEvent {
         generation: u64,
         result: Result<Plan, String>,
     },
+    /// `attempt` tells apart a node rerun from the attempt it replaced.
     Output {
         generation: u64,
         id: String,
+        attempt: u64,
         line: String,
     },
     Exited {
         generation: u64,
         id: String,
+        attempt: u64,
         code: Option<i32>,
     },
 }
@@ -378,6 +382,15 @@ fn prepare_cwd(
         notice("aviso: fora de um repositorio git; executando no diretorio atual".into());
         return cfg.cwd.clone();
     }
+    if plan.path.join(".git").exists() {
+        // Rerun of the same subtask: keep working in the worktree it already has.
+        notice(format!(
+            "reaproveitando a worktree {} em {}",
+            plan.branch,
+            plan.path.display()
+        ));
+        return plan.path;
+    }
     if let Some(parent) = plan.path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -469,6 +482,7 @@ fn spawn_subtask(
     run_id: String,
     t: PlanSubtask,
     generation: u64,
+    attempt: u64,
     queue: Queue,
     cancel: Arc<AtomicBool>,
 ) {
@@ -483,6 +497,7 @@ fn spawn_subtask(
                     OrchEvent::Output {
                         generation,
                         id: line_id.clone(),
+                        attempt,
                         line: text,
                     },
                 );
@@ -502,6 +517,7 @@ fn spawn_subtask(
             OrchEvent::Exited {
                 generation,
                 id,
+                attempt,
                 code,
             },
         );
@@ -550,6 +566,12 @@ pub struct OrchestratorState {
     generation: u64,
     queue: Queue,
     cancel: Arc<AtomicBool>,
+    /// Latest attempt per subtask; events from older attempts are ignored.
+    attempts: HashMap<String, u64>,
+    /// Cancel flag of each subtask's latest attempt.
+    node_cancels: HashMap<String, Arc<AtomicBool>>,
+    /// How many times each subtask was started in this run.
+    starts: HashMap<String, u64>,
 }
 
 /// Runs kept on disk.
@@ -587,6 +609,9 @@ impl Default for OrchestratorState {
             generation: 0,
             queue: Arc::new(Mutex::new(Vec::new())),
             cancel: Arc::new(AtomicBool::new(false)),
+            attempts: HashMap::new(),
+            node_cancels: HashMap::new(),
+            starts: HashMap::new(),
         }
     }
 }
@@ -840,6 +865,9 @@ impl OrchestratorState {
     }
 
     fn new_generation(&mut self) {
+        self.cancel_all_nodes();
+        self.attempts.clear();
+        self.starts.clear();
         self.cancel.store(true, Ordering::SeqCst);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
@@ -905,6 +933,7 @@ impl OrchestratorState {
             return;
         }
         self.cancel.store(true, Ordering::SeqCst);
+        self.cancel_all_nodes();
         self.generation += 1;
         let now = Instant::now();
         for r in &mut self.runs {
@@ -927,6 +956,132 @@ impl OrchestratorState {
         }
     }
 
+    fn cancel_all_nodes(&mut self) {
+        for flag in self.node_cancels.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.node_cancels.clear();
+    }
+
+    fn is_current(&self, id: &str, attempt: u64) -> bool {
+        self.attempts.get(id) == Some(&attempt)
+    }
+
+    /// True for the history entry of the run that is live again after a
+    /// step rerun, so the sidebar lists it once.
+    pub fn is_live_record(&self, id: &str) -> bool {
+        self.is_active() && self.viewing.is_none() && self.run_id == id
+    }
+
+    /// Whether the inspector can offer "Parar etapa" for `id`.
+    pub fn can_stop_node(&self, id: &str) -> bool {
+        self.phase == Phase::Running
+            && self
+                .runs
+                .iter()
+                .any(|r| r.id == id && r.state == SubtaskState::Running)
+    }
+
+    /// Whether the inspector can offer "Reexecutar etapa" for `id`: a live
+    /// run (not one reopened from history) whose subtask finished and whose
+    /// dependencies all succeeded.
+    pub fn can_rerun_node(&self, id: &str) -> bool {
+        self.viewing.is_none()
+            && self.cfg.is_some()
+            && matches!(
+                self.phase,
+                Phase::Running | Phase::Finished | Phase::Stopped
+            )
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|plan| can_rerun(plan, &self.runs, id))
+    }
+
+    /// Titles of the subtasks `id` depends on, in plan order.
+    pub fn dependency_titles(&self, id: &str) -> Vec<String> {
+        let Some(plan) = self.plan.as_ref() else {
+            return Vec::new();
+        };
+        let Some(t) = plan.subtasks.iter().find(|t| t.id == id) else {
+            return Vec::new();
+        };
+        t.depends_on
+            .iter()
+            .map(|d| {
+                self.runs
+                    .iter()
+                    .find(|r| &r.id == d)
+                    .map_or_else(|| d.clone(), |r| r.title.clone())
+            })
+            .collect()
+    }
+
+    /// How many times `id` was started in this run (reruns included).
+    pub fn attempt_count(&self, id: &str) -> u64 {
+        self.starts.get(id).copied().unwrap_or(0)
+    }
+
+    /// Why a skipped subtask cannot be rerun by itself, when that is the case.
+    pub fn skipped_hint(&self, id: &str) -> Option<String> {
+        let run = self.runs.iter().find(|r| r.id == id)?;
+        if run.state != SubtaskState::Skipped || self.can_rerun_node(id) || self.viewing.is_some() {
+            return None;
+        }
+        let plan = self.plan.as_ref()?;
+        let t = plan.subtasks.iter().find(|t| t.id == id)?;
+        let blocker = t.depends_on.iter().find_map(|d| {
+            self.runs
+                .iter()
+                .find(|r| &r.id == d && r.state != SubtaskState::Done)
+        })?;
+        Some(format!(
+            "Ignorada porque \"{}\" não concluiu. Reexecute essa etapa para continuar daqui.",
+            blocker.title
+        ))
+    }
+
+    /// Stop one running subtask. It becomes Failed, the subtasks that depend
+    /// on it are Skipped and the rest of the run goes on.
+    pub fn stop_node(&mut self, id: &str) {
+        if !self.can_stop_node(id) {
+            return;
+        }
+        if let Some(flag) = self.node_cancels.remove(id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        // Late output and the exit of the killed process belong to an old attempt.
+        *self.attempts.entry(id.to_string()).or_insert(0) += 1;
+        let now = Instant::now();
+        if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
+            r.finish(None, now);
+            r.push_output("etapa interrompida pelo usuario", OUTPUT_TAIL_LINES);
+        }
+        self.dispatch(now);
+    }
+
+    /// Run one finished subtask again, plus the subtasks that were skipped
+    /// because of it. A finished or stopped run becomes active again and is
+    /// saved over the same history entry when it ends.
+    pub fn rerun_node(&mut self, id: &str) {
+        if !self.can_rerun_node(id) {
+            return;
+        }
+        let Some(plan) = self.plan.clone() else {
+            return;
+        };
+        if reset_for_rerun(&plan, &mut self.runs, id).is_empty() {
+            return;
+        }
+        if self.phase != Phase::Running {
+            self.phase = Phase::Running;
+            self.stopped = false;
+            self.finished_at = None;
+            self.set_summary(None);
+        }
+        self.dispatch(Instant::now());
+    }
+
     fn set_summary(&mut self, md: Option<String>) {
         self.summary_content = text_editor::Content::with_text(md.as_deref().unwrap_or(""));
         self.summary = md;
@@ -945,13 +1100,22 @@ impl OrchestratorState {
             if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
                 r.start(now);
             }
+            let attempt = {
+                let n = self.attempts.entry(id.clone()).or_insert(0);
+                *n += 1;
+                *n
+            };
+            *self.starts.entry(id.clone()).or_insert(0) += 1;
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.node_cancels.insert(id.clone(), cancel.clone());
             spawn_subtask(
                 cfg.clone(),
                 self.run_id.clone(),
                 t,
                 self.generation,
+                attempt,
                 self.queue.clone(),
-                self.cancel.clone(),
+                cancel,
             );
         }
         if is_finished(&self.runs) {
@@ -995,8 +1159,9 @@ impl OrchestratorState {
                 OrchEvent::Output {
                     generation,
                     id,
+                    attempt,
                     line,
-                } if generation == self.generation => {
+                } if generation == self.generation && self.is_current(&id, attempt) => {
                     if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
                         for l in line.lines() {
                             r.push_output(l, OUTPUT_TAIL_LINES);
@@ -1006,8 +1171,9 @@ impl OrchestratorState {
                 OrchEvent::Exited {
                     generation,
                     id,
+                    attempt,
                     code,
-                } if generation == self.generation => {
+                } if generation == self.generation && self.is_current(&id, attempt) => {
                     if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
                         r.finish(code, now);
                     }
@@ -2305,9 +2471,20 @@ mod tests {
             ..t.clone()
         };
         assert_eq!(prepare_cwd(&cfg, "run1", &t2, &|_| {}), repo);
-        // Branch already exists: falls back with a notice.
+        // Rerun of the same subtask: reuses its worktree instead of falling back
+        // to the user's own checkout.
         let again = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
-        assert_eq!(again, repo);
+        assert_eq!(again, cwd);
+        assert!(notes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains("reaproveitando")));
+        // Branch exists but its worktree is gone: falls back with a notice.
+        let _ = std::fs::remove_dir_all(&cwd);
+        git(&["worktree", "prune"]);
+        let fallback = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        assert_eq!(fallback, repo);
         assert!(notes.lock().unwrap().iter().any(|n| n.contains("aviso")));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2390,5 +2567,87 @@ mod tests {
             "claude-sonnet-4-5"
         );
         assert!(!short_model("modelo-com-nome-extremamente-longo (high)").contains('('));
+    }
+    #[test]
+    fn rerun_node_retries_failure_and_resumes_skipped_dependents() {
+        let plan = write_plan(
+            "rerun-node",
+            r#"{"subtasks":[
+                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Dois","prompt":"p2","tier":"light","depends_on":["1"]}
+            ]}"#,
+        );
+        let marker = std::env::temp_dir().join(format!("orbit-orch-marker-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!(
+            r#"if [ "$ORBIT_SUBTASK_ID" = 1 ] && [ ! -f '{}' ]; then echo falhou; exit 1; fi; echo ok"#,
+            marker.display()
+        );
+        let dir = std::env::temp_dir().join(format!("orbit-orch-rerun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = state_in(dir);
+        st.start(fake_cfg(&script, &plan), "tarefa".into(), Vec::new());
+        wait_until(&mut st, |s| s.phase == Phase::Finished);
+        assert_eq!(st.runs[0].state, SubtaskState::Failed);
+        assert_eq!(st.runs[1].state, SubtaskState::Skipped);
+        assert!(st.can_rerun_node("1"));
+        assert!(!st.can_rerun_node("2"));
+        assert!(st.skipped_hint("2").unwrap().contains("Um"));
+        let run_id = st.run_id.clone();
+
+        std::fs::write(&marker, "").unwrap();
+        st.rerun_node("1");
+        assert_eq!(st.phase, Phase::Running);
+        assert!(st.is_live_record(&run_id));
+        assert!(st.summary.is_none());
+        wait_until(&mut st, |s| s.phase == Phase::Finished);
+        assert!(st.runs.iter().all(|r| r.state == SubtaskState::Done));
+        assert_eq!(st.attempt_count("1"), 2);
+        assert_eq!(st.attempt_count("2"), 1);
+        // The same history entry is updated, not a new one.
+        assert!(!st.is_live_record(&run_id));
+        assert_eq!(st.history.iter().filter(|r| r.id == run_id).count(), 1);
+        assert_eq!(st.history[0].id, run_id);
+        assert_eq!(st.progress(), (2, 2));
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn stop_node_fails_only_that_branch_and_ignores_its_late_exit() {
+        let plan = write_plan(
+            "stop-node",
+            r#"{"subtasks":[
+                {"id":"1","title":"Lenta","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Rapida","prompt":"p2","tier":"light"},
+                {"id":"3","title":"Depois","prompt":"p3","tier":"light","depends_on":["1"]}
+            ]}"#,
+        );
+        let script = r#"if [ "$ORBIT_SUBTASK_ID" = 1 ]; then sleep 30; fi; echo ok"#;
+        let dir = std::env::temp_dir().join(format!("orbit-orch-stopn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = state_in(dir);
+        st.start(fake_cfg(script, &plan), "tarefa".into(), Vec::new());
+        wait_until(&mut st, |s| {
+            s.runs.len() == 3
+                && s.runs[0].state == SubtaskState::Running
+                && s.runs[1].state == SubtaskState::Done
+        });
+        assert!(st.can_stop_node("1"));
+        assert!(!st.can_stop_node("2"));
+        let t0 = Instant::now();
+        st.stop_node("1");
+        assert_eq!(st.runs[0].state, SubtaskState::Failed);
+        assert_eq!(st.runs[2].state, SubtaskState::Skipped);
+        assert_eq!(st.phase, Phase::Finished);
+        assert!(st.runs[0].output_tail.contains("etapa interrompida"));
+        // The killed process reports back; that old attempt must not change anything.
+        std::thread::sleep(Duration::from_millis(400));
+        st.poll(Instant::now());
+        assert_eq!(st.runs[0].state, SubtaskState::Failed);
+        assert!(!st.runs[0].output_tail.ends_with("interrompido"));
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        // A stopped node can be run again; stopping is not an extra attempt.
+        assert!(st.can_rerun_node("1"));
+        assert_eq!(st.attempt_count("1"), 1);
     }
 }

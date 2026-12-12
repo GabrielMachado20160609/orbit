@@ -222,6 +222,55 @@ pub fn mark_skips(plan: &Plan, runs: &mut [SubtaskRun]) -> Vec<String> {
     }
 }
 
+/// Whether `id` can run again on its own: it must be in a terminal state and
+/// every dependency must be Done. That covers a subtask that finished and one
+/// left Skipped when the run was stopped; one Skipped because a dependency
+/// failed waits for that dependency to be rerun.
+pub fn can_rerun(plan: &Plan, runs: &[SubtaskRun], id: &str) -> bool {
+    let states = state_map(runs);
+    let Some(t) = plan.subtasks.iter().find(|t| t.id == id) else {
+        return false;
+    };
+    states.get(id).is_some_and(|s| s.is_terminal())
+        && t.depends_on
+            .iter()
+            .all(|d| states.get(d.as_str()) == Some(&SubtaskState::Done))
+}
+
+/// Put `id` back to Pending for a new attempt, together with every subtask
+/// that was Skipped only because of it (transitively), so the run continues
+/// from there. Dependents that already finished keep their result. Returns
+/// the ids reset, `id` first; empty when [`can_rerun`] is false.
+pub fn reset_for_rerun(plan: &Plan, runs: &mut [SubtaskRun], id: &str) -> Vec<String> {
+    if !can_rerun(plan, runs, id) {
+        return Vec::new();
+    }
+    let mut reset = vec![id.to_string()];
+    loop {
+        let more: Vec<String> = plan
+            .subtasks
+            .iter()
+            .filter(|t| !reset.contains(&t.id))
+            .filter(|t| {
+                runs.iter()
+                    .any(|r| r.id == t.id && r.state == SubtaskState::Skipped)
+            })
+            .filter(|t| t.depends_on.iter().any(|d| reset.contains(d)))
+            .map(|t| t.id.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        reset.extend(more);
+    }
+    for t in plan.subtasks.iter().filter(|t| reset.contains(&t.id)) {
+        if let Some(r) = runs.iter_mut().find(|r| r.id == t.id) {
+            *r = SubtaskRun::from_subtask(t);
+        }
+    }
+    reset
+}
+
 /// True when every subtask is in a terminal state.
 pub fn is_finished(runs: &[SubtaskRun]) -> bool {
     runs.iter().all(|r| r.state.is_terminal())
@@ -755,5 +804,55 @@ mod tests {
     fn levels_follow_dependencies() {
         let p = plan(&[("1", &[]), ("2", &["1"]), ("3", &["1"]), ("4", &["2", "3"])]);
         assert_eq!(dependency_levels(&p), [0, 1, 1, 2]);
+    }
+    #[test]
+    fn rerun_resets_node_and_skipped_dependents_only() {
+        // 1 -> 2 -> 3 and 1 -> 4; 5 is independent and keeps its result.
+        let p = plan(&[
+            ("1", &[]),
+            ("2", &["1"]),
+            ("3", &["2"]),
+            ("4", &["1"]),
+            ("5", &[]),
+        ]);
+        let mut runs = initial_runs(&p);
+        set(&mut runs, "1", SubtaskState::Failed);
+        set(&mut runs, "5", SubtaskState::Done);
+        mark_skips(&p, &mut runs);
+        assert!(can_rerun(&p, &runs, "1"));
+        assert!(!can_rerun(&p, &runs, "2"), "skipped: rerun the failure");
+        assert!(!can_rerun(&p, &runs, "nope"));
+        let reset = reset_for_rerun(&p, &mut runs, "1");
+        assert_eq!(reset[0], "1");
+        let mut sorted = reset.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec!["1", "2", "3", "4"]);
+        assert!(runs[..4].iter().all(|r| r.state == SubtaskState::Pending));
+        assert_eq!(runs[4].state, SubtaskState::Done);
+        assert_eq!(ready_batch(&p, &runs, 3), vec!["1"]);
+    }
+
+    #[test]
+    fn subtask_skipped_by_a_stop_can_be_resumed() {
+        let p = plan(&[("1", &[]), ("2", &["1"])]);
+        let mut runs = initial_runs(&p);
+        set(&mut runs, "1", SubtaskState::Done);
+        set(&mut runs, "2", SubtaskState::Skipped);
+        assert!(can_rerun(&p, &runs, "2"));
+        assert_eq!(reset_for_rerun(&p, &mut runs, "2"), vec!["2"]);
+        assert_eq!(runs[0].state, SubtaskState::Done);
+    }
+
+    #[test]
+    fn rerun_of_done_node_keeps_finished_dependents() {
+        let p = plan(&[("1", &[]), ("2", &["1"])]);
+        let mut runs = initial_runs(&p);
+        set(&mut runs, "1", SubtaskState::Done);
+        set(&mut runs, "2", SubtaskState::Done);
+        assert_eq!(reset_for_rerun(&p, &mut runs, "1"), vec!["1"]);
+        assert_eq!(runs[1].state, SubtaskState::Done);
+        // A running or pending node cannot be rerun.
+        set(&mut runs, "1", SubtaskState::Running);
+        assert!(reset_for_rerun(&p, &mut runs, "1").is_empty());
     }
 }
