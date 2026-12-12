@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-12
+
+### Added
+- **Notificacao nativa (fatia 44)**: o Orbit avisa pelo sistema quando um comando longo termina e quando um agente fica aguardando ou encerra.
+- **Transmitir entrada para os paineis da aba (Muse)**: o que voce digita pode ser enviado a todos os paineis da aba de uma vez.
+
+### Fixed
+- **Token em URL sem dois-pontos**: ao copiar bloco como Markdown, `https://TOKEN@host` tambem tem o token mascarado.
+
 ## [0.27.1] - 2026-12-12
 
 ### Fixed
