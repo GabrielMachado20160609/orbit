@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-13
+
+### Added
+- **Notas (Obsidian)**: visualizacao do vault em estrutura de pastas expansivel (no estilo do explorador), vinculo e filtro rapido de multiplos vaults direto na sidebar, e mapeamento opcional de vaults por projeto/workspace para alimentar Orquestrador, agentes CLI (`ORBIT_PROJECT_VAULTS`, `--add-dir` e `--append-system-prompt` no Claude), Block AI e "Corrigir com agente".
+- **Terminal**: clicar no prompt ativo (via OSC 133) move o cursor do shell para o ponto clicado, com guardas para tela alternativa, scrollback, comando em execucao e modo mouse.
+- **Projeto**: politica de privacidade dedicada publicada em `PRIVACY.md` (cobertura exigida pelo Winget e SignPath).
+
 ## [0.33.0] - 2026-12-13
 
 ### Added
