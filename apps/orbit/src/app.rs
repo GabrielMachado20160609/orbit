@@ -5720,18 +5720,23 @@ impl OrbitApp {
                 .push(horizontal_rule(1).style(theme::subtle_rule));
         }
 
+        // Avisos de agente e de bloco flutuam sobre o painel em vez de entrar no fluxo da
+        // coluna: assim aparecer ou sumir um aviso (o que acontece ao digitar) nao muda a
+        // altura do terminal, nao redimensiona o PTY e nao faz o shell ou o agente redesenhar
+        // a tela inteira. A arvore de widgets fica estavel (sempre `stack`), entao o estado do
+        // terminal tambem nao e recriado quando um aviso surge.
+        let mut overlay = column![].width(Length::Fill).height(Length::Fill);
         if let Some(notifications) = self.view_agent_notifications() {
-            pane_col = pane_col.push(notifications);
+            overlay =
+                overlay.push(mouse_area(notifications).interaction(iced::mouse::Interaction::Idle));
         }
-
-        pane_col = pane_col.push(container(body).height(Length::Fill).width(Length::Fill));
-
+        overlay = overlay.push(vertical_space());
         if self.active_file_id().is_none() {
             if let Some(notice) = self.block_notice.as_deref() {
                 let tokens = self.active_tokens;
-                pane_col = pane_col
-                    .push(horizontal_rule(1).style(theme::subtle_rule))
-                    .push(
+                overlay = overlay.push(
+                    row![
+                        horizontal_space(),
                         mouse_area(
                             container(
                                 ui_text(notice, tokens)
@@ -5740,12 +5745,24 @@ impl OrbitApp {
                                     .wrapping(Wrapping::None),
                             )
                             .padding([6, 14])
-                            .width(Length::Fill),
+                            .style(theme::editor_find_bar),
                         )
+                        .interaction(iced::mouse::Interaction::Pointer)
                         .on_press(Message::NoticeDismiss),
-                    );
+                    ]
+                    .width(Length::Fill),
+                );
             }
         }
+
+        pane_col = pane_col.push(
+            stack![
+                container(body).height(Length::Fill).width(Length::Fill),
+                overlay
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
+        );
 
         pane_col.into()
     }
@@ -10173,8 +10190,17 @@ impl OrbitApp {
     fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
         let mut pending: Vec<(SessionId, String, Option<String>)> = Vec::new();
+        // O painel em foco ja esta diante do usuario: avisar que ele "aguarda entrada" a cada
+        // pausa na digitacao so faria o aviso aparecer e sumir enquanto se digita.
+        let in_view = self
+            .window_focused
+            .then(|| self.active_session_id())
+            .flatten();
         for ws in &self.workspaces {
             for session in &ws.sessions {
+                if Some(session.id) == in_view {
+                    continue;
+                }
                 if let Some(tracker) = self.agent_trackers.get(&session.id) {
                     if tracker.has_pending_notification() {
                         let ws_label = (ws.id != self.active_workspace).then(|| ws.name.clone());
