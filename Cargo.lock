@@ -4560,6 +4560,7 @@ dependencies = [
  "portable-pty",
  "thiserror 2.0.21",
  "vte 0.13.1",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -35,9 +35,33 @@ pub fn detect_shell_kind(program: &str) -> ShellKind {
     match stem.as_str() {
         "bash" => ShellKind::Bash,
         "zsh" => ShellKind::Zsh,
-        "pwsh" | "powershell" => ShellKind::PowerShell,
+        "pwsh" | "pwsh-preview" | "powershell" => ShellKind::PowerShell,
         _ => ShellKind::Other,
     }
+}
+
+/// Windows default shell: PowerShell 7 on `PATH` first, then a PowerShell 7 found
+/// outside `PATH` (Store/MSIX alias, `Program Files`, `App Paths`), then Windows
+/// PowerShell 5.1, then `COMSPEC`.
+pub fn resolve_windows_default_shell(
+    path_has_pwsh: bool,
+    discovered_pwsh: Option<&str>,
+    path_has_powershell: bool,
+    comspec: Option<&str>,
+) -> (String, Vec<String>) {
+    if !path_has_pwsh {
+        if let Some(program) = discovered_pwsh.map(str::trim).filter(|s| !s.is_empty()) {
+            return (program.to_string(), vec!["-NoLogo".to_string()]);
+        }
+    }
+    resolve_default_shell_from(
+        true,
+        None,
+        path_has_pwsh,
+        path_has_powershell,
+        comspec,
+        false,
+    )
 }
 
 /// Pure, testable default-shell resolver for both Windows and Unix environments.
@@ -87,13 +111,12 @@ pub fn default_shell() -> (String, Vec<String>) {
                 .unwrap_or(false)
         };
         let comspec = std::env::var("COMSPEC").ok();
-        resolve_default_shell_from(
-            true,
-            None,
+        let discovered = crate::powershell::preferred_pwsh().map(|c| c.program());
+        resolve_windows_default_shell(
             has_in_path("pwsh.exe"),
+            discovered.as_deref(),
             has_in_path("powershell.exe"),
             comspec.as_deref(),
-            false,
         )
     }
 
@@ -387,6 +410,34 @@ mod tests {
         assert_eq!(detect_shell_kind("cmd.exe"), ShellKind::Other);
         assert_eq!(detect_shell_kind("/bin/sh"), ShellKind::Other);
         assert_eq!(detect_shell_kind(""), ShellKind::Other);
+    }
+
+    #[test]
+    fn windows_default_shell_uses_pwsh_found_outside_path() {
+        let store = r"C:\Users\a\AppData\Local\Microsoft\WindowsApps\pwsh.exe";
+        // Store PowerShell 7 beats Windows PowerShell 5.1 on PATH.
+        assert_eq!(
+            resolve_windows_default_shell(false, Some(store), true, Some("cmd.exe")),
+            (store.to_string(), vec!["-NoLogo".to_string()])
+        );
+        // pwsh on PATH keeps the bare name, as before.
+        assert_eq!(
+            resolve_windows_default_shell(true, Some(store), true, None),
+            ("pwsh.exe".to_string(), vec!["-NoLogo".to_string()])
+        );
+        // Nothing discovered: unchanged fallbacks.
+        assert_eq!(
+            resolve_windows_default_shell(false, None, true, None),
+            ("powershell.exe".to_string(), vec!["-NoLogo".to_string()])
+        );
+        assert_eq!(
+            resolve_windows_default_shell(false, Some("  "), false, Some("cmd.exe")),
+            ("cmd.exe".to_string(), Vec::new())
+        );
+        assert_eq!(
+            detect_shell_kind(r"C:\Program Files\PowerShell\7-preview\pwsh-preview.exe"),
+            ShellKind::PowerShell
+        );
     }
 
     #[test]

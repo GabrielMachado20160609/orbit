@@ -9936,13 +9936,13 @@ impl OrbitApp {
             .on_press(Message::SelectShellPreset(None)),]
         .spacing(6);
 
-        for &(label, value) in os_shell_presets() {
-            let selected = current_shell.is_some_and(|s| s.eq_ignore_ascii_case(value));
+        for (label, value) in os_shell_presets() {
+            let selected = current_shell.is_some_and(|s| s.eq_ignore_ascii_case(&value));
             shell_presets_row = shell_presets_row.push(
                 button(ui_text(label, tokens).size(11))
                     .padding([4, 9])
                     .style(theme::choice_button(selected))
-                    .on_press(Message::SelectShellPreset(Some(value.to_string()))),
+                    .on_press(Message::SelectShellPreset(Some(value))),
             );
         }
 
@@ -18485,24 +18485,33 @@ fn listen_settings_events(
     }
 }
 
-fn os_shell_presets() -> &'static [(&'static str, &'static str)] {
+fn os_shell_presets() -> Vec<(&'static str, String)> {
     #[cfg(windows)]
     {
-        &[
-            ("pwsh.exe", "pwsh.exe"),
-            ("powershell.exe", "powershell.exe"),
-            ("cmd.exe", "cmd.exe"),
-            ("wsl.exe", "wsl.exe"),
+        // PowerShell 7 from the Store or Program Files may be missing from PATH:
+        // point the preset at the binary that discovery found in that case.
+        let pwsh = orbit_pty::preferred_pwsh()
+            .filter(|c| c.edition == orbit_pty::PowerShellEdition::Core)
+            .map(|c| c.program())
+            .unwrap_or_else(|| "pwsh.exe".to_string());
+        vec![
+            ("pwsh.exe", pwsh),
+            ("powershell.exe", "powershell.exe".to_string()),
+            ("cmd.exe", "cmd.exe".to_string()),
+            ("wsl.exe", "wsl.exe".to_string()),
         ]
     }
     #[cfg(not(windows))]
     {
-        &[
+        [
             ("bash", "/bin/bash"),
             ("zsh", "/bin/zsh"),
             ("sh", "/bin/sh"),
             ("fish", "fish"),
         ]
+        .into_iter()
+        .map(|(label, value)| (label, value.to_string()))
+        .collect()
     }
 }
 
