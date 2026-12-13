@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-13
+
+### Added
+- **Editor**: localizar e substituir na barra de busca (`Ctrl+F`) com linha recolhivel de substituicao, acoes "Substituir" (ocorrencia atual, avancando para a proxima) e "Substituir tudo" com contagem, respeito a maiusculas/minusculas e desfazer em um unico passo com `Ctrl+Z` (enquanto nada for editado depois).
+- **Editor / Git**: Git Blame sob demanda via paleta (`Ctrl+K` > "Alternar Git Blame", desligado por padrao), executando `git blame --line-porcelain` em thread propria com cache por caminho + mtime e descarte de geracoes antigas; exibe autor, data relativa, hash curto e resumo do commit da linha do cursor no cabecalho do editor (clique copia o hash completo), mostra "Nao commitado" para linhas ainda sem commit e nao polui arquivos fora de repositorio Git.
+
 ## [0.39.0] - 2026-12-13
 
 ### Added

@@ -41,7 +41,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 - Lazy-loaded file explorer (`Ctrl+B`) with CRUD, OS trash, per-file Git status, and inline create/rename.
 - Integrated Git panel (`Ctrl+Shift+G`) with status, staged/unstaged diffs, staging, commits, branches, worktrees, agent diff review, and a pre-commit secret guard that scans staged added lines for PATs, tokens, passwords, and URL credentials with inline masked warnings ("Review" / "Commit anyway").
-- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find (`Ctrl+F`), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
+- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find and replace (`Ctrl+F`, with a collapsible replace row, case sensitivity, Replace / Replace all with match count, and single-step `Ctrl+Z` undo), on-demand Git Blame (`Ctrl+K` > "Alternar Git Blame", off by default; displays cursor-line author, relative age, short hash, and commit summary in the editor header with click-to-copy full hash), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
 
 ### Command palette and search
@@ -82,7 +82,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally
 - `Ctrl+K` command palette, `Ctrl+,` settings
 - `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy, `Ctrl+Shift+Space` quick select
-- `Ctrl+F` find (terminal or editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
+- `Ctrl+F` find (terminal) / find and replace (editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
 - `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
 - `Ctrl+B` explorer, `Ctrl+Shift+G` Git panel, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
 - `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
