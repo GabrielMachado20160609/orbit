@@ -8,6 +8,7 @@ use std::time::Instant;
 
 mod detached;
 mod floating;
+mod vertical_tabs;
 
 use chrono::{DateTime, Timelike as _, Utc};
 use iced::event::{self, Event};
@@ -207,6 +208,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             keywords: "background wallpaper papel de parede opacidade",
         },
         E {
+            section: A,
+            label: "Barra de abas vertical",
+            description: "Abas numa coluna à esquerda em vez da barra superior.",
+            keywords: "abas tabs vertical lateral coluna esquerda",
+        },
+        E {
             section: T,
             label: "Shell padrão",
             description: "Usado em novas abas, splits e workspaces.",
@@ -389,6 +396,7 @@ pub enum Message {
     SetAccent(Option<String>),
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
+    SetVerticalTabs(bool),
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
@@ -2087,6 +2095,12 @@ impl OrbitApp {
             Message::SetInheritCwdSplit(on) => {
                 if self.config.inherit_cwd_split != on {
                     self.config.inherit_cwd_split = on;
+                    self.persist_config();
+                }
+            }
+            Message::SetVerticalTabs(on) => {
+                if self.config.vertical_tabs != on {
+                    self.config.vertical_tabs = on;
                     self.persist_config();
                 }
             }
@@ -3858,6 +3872,11 @@ impl OrbitApp {
         if self.sidebar_visible && !focus {
             panel_row = panel_row
                 .push(self.view_activity_sidebar())
+                .push(vertical_rule(1).style(theme::hairline_rule));
+        }
+        if self.config.vertical_tabs && !focus {
+            panel_row = panel_row
+                .push(self.view_vertical_tabs())
                 .push(vertical_rule(1).style(theme::hairline_rule));
         }
         panel_row = panel_row.push(main_pane);
@@ -6032,12 +6051,15 @@ impl OrbitApp {
         let focus = self.focus_mode.is_on();
         let mut left = row![logo].align_y(Alignment::Center).height(bar_h);
         if !focus {
-            left = left
-                .push(workspace_switcher)
-                .push(Space::new(Length::Fixed(6.0), Length::Shrink))
-                .push(separator)
-                .push(Space::new(Length::Fixed(6.0), Length::Shrink))
-                .push(tabs_scroll);
+            left = left.push(workspace_switcher);
+            // Com a barra vertical as abas ficam na coluna a esquerda.
+            if !self.config.vertical_tabs {
+                left = left
+                    .push(Space::new(Length::Fixed(6.0), Length::Shrink))
+                    .push(separator)
+                    .push(Space::new(Length::Fixed(6.0), Length::Shrink))
+                    .push(tabs_scroll);
+            }
         }
 
         let mut bar = row![left, horizontal_space()]
@@ -6061,15 +6083,17 @@ impl OrbitApp {
         .into()
     }
 
-    /// Text-only tab: inactive transparent `fg-3`, active `sel`/`fg`, optional 5px state dot,
-    /// close button only on hover or when active.
-    fn view_topbar_tab<'a>(
+    /// Ponto de estado, titulo, numero de paineis e fechar (no hover ou na aba ativa):
+    /// o mesmo rotulo na barra superior e na barra vertical.
+    fn tab_label<'a>(
         &'a self,
         tab: &'a TerminalTab,
         is_active: bool,
-    ) -> Element<'a, Message> {
+        hovered: bool,
+        max_chars: usize,
+        fill_title: bool,
+    ) -> iced::widget::Row<'a, Message> {
         let tokens = self.active_tokens;
-        let hovered = self.hovered_tab == Some(tab.id);
         let title = self.tab_display_title(tab);
         let agent_status = self.tab_agent_status(tab);
         let is_dirty = tab
@@ -6107,7 +6131,7 @@ impl OrbitApp {
             ));
         }
         label = label.push(
-            text(truncate_single_line(&title, 28))
+            text(truncate_single_line(&title, max_chars))
                 .size(theme::type_scale::BODY)
                 .font(tokens.font_regular())
                 .color(if is_active {
@@ -6117,7 +6141,12 @@ impl OrbitApp {
                 } else {
                     tokens.text_muted
                 })
-                .wrapping(Wrapping::None),
+                .wrapping(Wrapping::None)
+                .width(if fill_title {
+                    Length::Fill
+                } else {
+                    Length::Shrink
+                }),
         );
         if let Some(chip) = self.view_agent_options_chip(tab, is_active || hovered) {
             label = label.push(chip);
@@ -6154,6 +6183,19 @@ impl OrbitApp {
             Space::new(Length::Fixed(16.0), Length::Fixed(16.0)).into()
         };
         label = label.push(close);
+        label
+    }
+
+    /// Text-only tab: inactive transparent `fg-3`, active `sel`/`fg`, optional 5px state dot,
+    /// close button only on hover or when active.
+    fn view_topbar_tab<'a>(
+        &'a self,
+        tab: &'a TerminalTab,
+        is_active: bool,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let hovered = self.hovered_tab == Some(tab.id);
+        let label = self.tab_label(tab, is_active, hovered, 28, false);
 
         let tab_body = container(label)
             .height(Length::Fixed(theme::dim::TAB_HEIGHT))
@@ -9526,6 +9568,21 @@ impl OrbitApp {
         let actions_toggle = toggler(self.config.always_show_block_actions)
             .size(18)
             .on_toggle(Message::SetAlwaysShowBlockActions);
+        let vertical_tabs_toggle = toggler(self.config.vertical_tabs)
+            .size(18)
+            .on_toggle(Message::SetVerticalTabs);
+        let tabs_block = column![
+            settings_ui::section_title("Abas", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Barra de abas vertical",
+                "Mostra as abas numa coluna à esquerda em vez da barra superior.",
+                vertical_tabs_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
         let density_block = column![
             settings_ui::section_title("Densidade", tokens),
             settings_ui::hairline(),
@@ -9978,6 +10035,7 @@ impl OrbitApp {
                 theme_block,
                 accent_block,
                 font_block,
+                tabs_block,
                 density_block,
                 background_block
             ]

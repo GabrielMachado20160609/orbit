@@ -140,6 +140,9 @@ pub struct AppConfig {
     /// User shortcut overrides: action ID (`git`, `new_tab`, ...) to chord (`Ctrl+Shift+H`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keybindings: std::collections::BTreeMap<String, String>,
+    /// Abas numa coluna a esquerda em vez da barra superior (Configurações > Aparência).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vertical_tabs: bool,
 }
 
 fn default_true() -> bool {
@@ -265,6 +268,7 @@ impl Default for AppConfig {
             custom_agents: Vec::new(),
             orchestrator_advisor: None,
             keybindings: Default::default(),
+            vertical_tabs: false,
         }
     }
 }
@@ -1197,10 +1201,12 @@ host = "-oProxyCommand=x"
         .expect("old config without the new fields");
         assert_eq!(old.block_density, BlockDensity::Comfortable);
         assert!(!old.always_show_block_actions);
+        assert!(!old.vertical_tabs);
 
         let text = toml::to_string(&AppConfig::default()).expect("serialize default");
         assert!(!text.contains("block_density"), "{text}");
         assert!(!text.contains("always_show_block_actions"), "{text}");
+        assert!(!text.contains("vertical_tabs"), "{text}");
 
         let compact = AppConfig {
             block_density: BlockDensity::Compact,
@@ -1312,6 +1318,7 @@ host = "-oProxyCommand=x"
                 ..AdvisorSettings::default_for(AgentKind::Codex)
             }),
             keybindings: Default::default(),
+            vertical_tabs: true,
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1323,6 +1330,7 @@ host = "-oProxyCommand=x"
         assert_eq!(loaded.accent.as_deref(), Some("teal"));
         assert_eq!(loaded.block_density, BlockDensity::Compact);
         assert!(loaded.always_show_block_actions);
+        assert!(loaded.vertical_tabs);
         assert_eq!(loaded.orchestrator_provider.as_deref(), Some("codex"));
         assert_eq!(loaded.orchestrator_mode, OrchestratorMode::Manual);
         assert_eq!(
@@ -1376,6 +1384,7 @@ host = "-oProxyCommand=x"
                 ..AdvisorSettings::default_for(AgentKind::Claude)
             }),
             keybindings: Default::default(),
+            vertical_tabs: false,
         }
         .sanitized();
         assert_eq!(
