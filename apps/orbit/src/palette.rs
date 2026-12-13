@@ -54,6 +54,7 @@ pub enum Command {
     OpenFileDialog,
     SaveFile,
     FindInFile,
+    ToggleGitBlame,
     ToggleSidebar,
     ToggleInspector,
     ToggleExplorer,
@@ -391,6 +392,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Editor",
         shortcut: Some("Ctrl+F"),
         keywords: "find search buscar procurar texto arquivo editor",
+    },
+    StaticCommand {
+        command: Command::ToggleGitBlame,
+        title: "Alternar Git Blame",
+        category: "Editor",
+        shortcut: None,
+        keywords: "git blame autor autoria commit linha anotar annotate editor",
     },
     StaticCommand {
         command: Command::ToggleSidebar,

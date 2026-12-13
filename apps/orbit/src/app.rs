@@ -70,6 +70,7 @@ use crate::editor::{
     WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
 use crate::global_search;
 use crate::history_search;
@@ -559,6 +560,13 @@ pub enum Message {
     UpdateDownloadFailed(String),
     UpdateNoticeClear(u64),
     EditorToggleFind,
+    /// Periodic check that keeps the Git Blame cache in step with the active file.
+    GitBlameTick,
+    GitBlameLoaded(
+        git_blame::BlameRequest,
+        Option<Vec<orbit_core::git::BlameLine>>,
+    ),
+    CopyBlameHash(String),
     /// Liga ou desliga a prévia (Markdown, JSON, CSV) do arquivo ativo.
     EditorTogglePreview,
     EditorPreview(FileId, crate::file_preview::Msg),
@@ -792,6 +800,7 @@ pub struct OrbitApp {
     active_workspace: WorkspaceId,
     workspace_tabs: HashMap<WorkspaceId, TabManager>,
     editors: HashMap<FileId, EditorDocument>,
+    git_blame: git_blame::GitBlame,
     /// Prévias ligadas por arquivo (o editor de texto volta quando sai daqui).
     previews: HashMap<FileId, crate::file_preview::FilePreview>,
     /// Abas de arquivo que mostram uma imagem em vez do editor de texto.
@@ -1284,6 +1293,7 @@ impl OrbitApp {
             active_workspace: active_workspace_id,
             workspace_tabs,
             editors,
+            git_blame: git_blame::GitBlame::default(),
             previews: HashMap::new(),
             image_viewers,
             pdf_viewers,
@@ -1597,6 +1607,11 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(docker_panel::REFRESH_INTERVAL)
                     .map(|_| Message::Docker(docker_panel::Msg::Tick)),
+            );
+        }
+        if self.git_blame.enabled() && self.active_editor().is_some() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(500)).map(|_| Message::GitBlameTick),
             );
         }
         if !self.lsp_files.is_empty() {
@@ -2873,6 +2888,16 @@ impl OrbitApp {
                 return self.open_find_in_active_editor();
             }
             Message::EditorTogglePreview => self.toggle_editor_preview(),
+            Message::GitBlameTick => return self.refresh_git_blame(),
+            Message::GitBlameLoaded(request, lines) => {
+                self.git_blame.finish(request, lines);
+            }
+            Message::CopyBlameHash(hash) => {
+                if let Some(doc) = self.active_editor_mut() {
+                    doc.status_notice = Some("Hash copiado".to_string());
+                }
+                return iced::clipboard::write(hash);
+            }
             Message::ImageView(file_id, msg) => {
                 if let Some(viewer) = self.image_viewers.get_mut(&file_id) {
                     viewer.update(msg);
@@ -7635,6 +7660,30 @@ impl OrbitApp {
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None)
             };
+            if main_pane >= 560.0 {
+                if let Some(blame) = self.git_blame.line(&doc.path, line0) {
+                    let label = truncate_single_line(
+                        &git_blame::blame_label(blame, git_blame::now_unix()),
+                        if main_pane >= 900.0 { 64 } else { 36 },
+                    );
+                    let label = meta_text(label);
+                    bar_row = bar_row.push(if blame.is_uncommitted() {
+                        Element::from(label)
+                    } else {
+                        tooltip(
+                            button(label)
+                                .padding([2, 6])
+                                .style(theme::status_bar_button)
+                                .on_press(Message::CopyBlameHash(blame.hash.clone())),
+                            container(ui_text("Clique para copiar o hash", tokens).size(11))
+                                .padding([4, 8])
+                                .style(theme::tooltip_box),
+                            tooltip::Position::Bottom,
+                        )
+                        .into()
+                    });
+                }
+            }
             bar_row = bar_row.push(meta_text(doc.language_label.to_string()));
 
             if show_cursor_pos {
@@ -11611,6 +11660,18 @@ impl OrbitApp {
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
             Command::SaveFile => task = self.save_active_editor(),
             Command::FindInFile => task = self.open_find_in_active_editor(),
+            Command::ToggleGitBlame => {
+                let on = self.git_blame.toggle();
+                self.block_notice = Some(
+                    if on {
+                        "Git Blame ligado"
+                    } else {
+                        "Git Blame desligado"
+                    }
+                    .to_string(),
+                );
+                task = self.refresh_git_blame();
+            }
             Command::ToggleSidebar => {
                 self.sidebar_visible = !self.sidebar_visible;
             }
@@ -15396,6 +15457,29 @@ impl OrbitApp {
     fn active_editor_mut(&mut self) -> Option<&mut EditorDocument> {
         let id = self.active_file_id()?;
         self.editors.get_mut(&id)
+    }
+
+    /// Pede um novo `git blame` do arquivo ativo quando o cache dele está velho.
+    fn refresh_git_blame(&mut self) -> Task<Message> {
+        if !self.git_blame.enabled() {
+            return Task::none();
+        }
+        let Some(path) = self
+            .active_editor()
+            .filter(|doc| !doc.is_virtual())
+            .map(|doc| doc.path.clone())
+        else {
+            return Task::none();
+        };
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let Some(request) = self.git_blame.request(&path, mtime) else {
+            return Task::none();
+        };
+        let path = request.path.clone();
+        Task::perform(
+            git_panel::run_blocking(move || orbit_core::git::blame_file(&path).ok()),
+            move |lines| Message::GitBlameLoaded(request.clone(), lines.flatten()),
+        )
     }
 
     /// Absolute line height (px) shared by the editor widget and its line-number gutter.

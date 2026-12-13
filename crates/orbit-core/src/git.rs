@@ -1017,6 +1017,105 @@ pub fn remove_worktree(root: &Path, path: &Path) -> Result<(), GitError> {
     run_checked(root, &["worktree", "remove", &path]).map(|_| ())
 }
 
+/// Limite de linhas anotadas lidas de `git blame`; arquivos maiores param aqui.
+pub const MAX_BLAME_LINES: usize = 200_000;
+
+/// Autoria de uma linha segundo `git blame --line-porcelain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    /// Hash completo do commit; so zeros quando a linha ainda nao foi commitada.
+    pub hash: String,
+    pub author: String,
+    /// Segundos Unix de `author-time`.
+    pub author_time: i64,
+    pub summary: String,
+}
+
+impl BlameLine {
+    /// `true` para linhas alteradas na arvore de trabalho e ainda sem commit.
+    pub fn is_uncommitted(&self) -> bool {
+        !self.hash.is_empty() && self.hash.bytes().all(|b| b == b'0')
+    }
+
+    /// Os 7 primeiros caracteres do hash.
+    pub fn short_hash(&self) -> &str {
+        self.hash.get(..7).unwrap_or(&self.hash)
+    }
+}
+
+fn is_blame_header(line: &str) -> Option<&str> {
+    let hash = line.split(' ').next()?;
+    let valid = matches!(hash.len(), 40 | 64) && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    (valid && line.len() > hash.len()).then_some(hash)
+}
+
+/// Interpreta a saida de `git blame --line-porcelain`: uma entrada por linha do arquivo,
+/// na ordem do arquivo. Registros incompletos ou cortados sao ignorados.
+pub fn parse_blame_porcelain(raw: &[u8]) -> Vec<BlameLine> {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = Vec::new();
+    let mut current: Option<BlameLine> = None;
+    for line in text.split('\n') {
+        if line.starts_with('\t') {
+            // A linha de conteudo fecha o registro.
+            if let Some(entry) = current.take() {
+                out.push(entry);
+                if out.len() >= MAX_BLAME_LINES {
+                    break;
+                }
+            }
+            continue;
+        }
+        if let Some(hash) = is_blame_header(line) {
+            current = Some(BlameLine {
+                hash: hash.to_ascii_lowercase(),
+                author: String::new(),
+                author_time: 0,
+                summary: String::new(),
+            });
+            continue;
+        }
+        let Some(entry) = current.as_mut() else {
+            continue;
+        };
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        match key {
+            "author" => entry.author = value.trim().to_string(),
+            "author-time" => entry.author_time = value.trim().parse().unwrap_or(0),
+            "summary" => entry.summary = value.trim().to_string(),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Executa `git blame --line-porcelain` para `file` a partir da pasta dele. Fora de um
+/// repositorio, ou para um arquivo nao rastreado, devolve erro.
+pub fn blame_file(file: &Path) -> Result<Vec<BlameLine>, GitError> {
+    let dir = file
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .ok_or(GitError::NotARepository)?;
+    let name = file
+        .file_name()
+        .ok_or_else(|| GitError::Failed("caminho sem nome de arquivo".to_string()))?;
+    let output = git_command(dir)
+        .args(["blame", "--line-porcelain", "--"])
+        .arg(name)
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitError::NotInstalled
+            } else {
+                GitError::Failed(e.to_string())
+            }
+        })?;
+    if !output.status.success() {
+        return Err(failure(&output));
+    }
+    Ok(parse_blame_porcelain(&output.stdout))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1522,5 +1621,72 @@ mod tests {
             .find("a.txt")
             .is_some_and(|e| e.is_staged() && !e.is_unstaged()));
         assert!(status.find("b.txt").is_none());
+    }
+
+    #[test]
+    fn parses_blame_porcelain_records() {
+        let committed = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+        let zero = "0".repeat(40);
+        let raw = format!(
+            "{committed} 1 1 2\nauthor Caio\nauthor-mail <c@x>\nauthor-time 1700000000\nauthor-tz -0300\nsummary feat: título\nfilename a.rs\n\tfn main() {{\n\
+             {committed} 2 2\nauthor Caio\nauthor-time 1700000000\nsummary feat: título\nfilename a.rs\n\t}}\n\
+             {zero} 3 3 1\nauthor Not Committed Yet\nauthor-time 1700000500\nsummary Version of a.rs from a.rs\nfilename a.rs\n\t\n"
+        );
+        let lines = parse_blame_porcelain(raw.as_bytes());
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].author, "Caio");
+        assert_eq!(lines[0].author_time, 1_700_000_000);
+        assert_eq!(lines[0].summary, "feat: título");
+        assert_eq!(lines[0].short_hash(), "a1b2c3d");
+        assert!(!lines[1].is_uncommitted());
+        assert!(lines[2].is_uncommitted());
+    }
+
+    #[test]
+    fn blame_parser_ignores_noise_and_cut_records() {
+        // Sem cabecalho valido, campos soltos nao viram linhas.
+        assert!(parse_blame_porcelain(b"author X\n\tsolto\n").is_empty());
+        assert!(parse_blame_porcelain(b"").is_empty());
+        // Registro cortado antes do conteudo e descartado.
+        let hash = "f".repeat(40);
+        let raw = format!("{hash} 1 1 1\nauthor A\nsummary s\n");
+        assert!(parse_blame_porcelain(raw.as_bytes()).is_empty());
+        // Hash curto demais nao e cabecalho; conteudo com tab no meio nao confunde.
+        let raw = format!("abc 1 1\n{hash} 1 1 1\nauthor A\n\tx\ty\n");
+        let lines = parse_blame_porcelain(raw.as_bytes());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].author, "A");
+        assert_eq!(lines[0].author_time, 0);
+        // UTF-8 invalido nao derruba o parser.
+        let mut bytes = format!("{hash} 1 1 1\nauthor ").into_bytes();
+        bytes.extend_from_slice(&[0xff, b'\n', b'\t', b'x', b'\n']);
+        assert_eq!(parse_blame_porcelain(&bytes).len(), 1);
+    }
+
+    #[test]
+    fn blame_in_real_repository() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        repo.write("src/a.txt", "um\ndois\n");
+        repo.git(&["add", "."]).unwrap();
+        repo.git(&["commit", "-q", "-m", "primeiro commit"])
+            .unwrap();
+        repo.write("src/a.txt", "um\nmudou\ntres\n");
+        let lines = blame_file(&repo.0.join("src/a.txt")).unwrap();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].author, "Orbit Test");
+        assert_eq!(lines[0].summary, "primeiro commit");
+        assert!(!lines[0].is_uncommitted());
+        assert!(lines[1].is_uncommitted());
+        assert!(lines[2].is_uncommitted());
+        // Arquivo nao rastreado e fora de repositorio falham sem panico.
+        repo.write("novo.txt", "x\n");
+        assert!(blame_file(&repo.0.join("novo.txt")).is_err());
+        let outside = std::env::temp_dir().join(format!("orbit-blame-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("f.txt"), "x\n").unwrap();
+        assert!(blame_file(&outside.join("f.txt")).is_err());
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }
