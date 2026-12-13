@@ -32,6 +32,7 @@ import {
   runProgress,
   runStatusInfo,
   safetyLine,
+  cleanDesktopName,
   statusInfo,
   subtaskStateInfo,
   tierLabel,
@@ -77,6 +78,7 @@ const state = {
   revoked: false,
   forgetPending: null,
   safetyOpen: null,
+  renamePending: null,
 };
 
 const ORCHESTRATOR_POLL_MS = 5000;
@@ -459,6 +461,16 @@ function desktopSafetyNumber(desktop) {
   } catch {
     return "";
   }
+}
+
+async function renameDesktop(id, value) {
+  state.renamePending = null;
+  const name = cleanDesktopName(value);
+  const record = (await dbGet(`desktop:${id}`))?.value;
+  if (!record || !name || name === record.name) return;
+  await dbPut({ key: `desktop:${id}`, value: { ...record, name } });
+  if (state.desktop?.id === id) state.desktop = { ...state.desktop, name };
+  await refreshDesktops();
 }
 
 async function markSafetyChecked(id) {
@@ -909,7 +921,11 @@ function renderDesktopRow(desktop) {
   const safetyButton = safety.text
     ? `<button class="safety-line mono${safety.verified ? " ok" : ""}" data-safety="${escapeHtml(desktop.id)}" aria-expanded="${state.safetyOpen === desktop.id}">${escapeHtml(safety.text)}</button>`
     : "";
-  const row = `<div class="setting-row">${icon("monitor")}<span class="session-copy"><strong>${escapeHtml(desktop.name)}</strong><small>${escapeHtml(status)}</small>${safetyButton}</span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
+  const nameButton = `<button class="name-button" data-rename="${escapeHtml(desktop.id)}" aria-label="Renomear ${escapeHtml(desktop.name)}">${escapeHtml(desktop.name)}</button>`;
+  const row = `<div class="setting-row">${icon("monitor")}<span class="session-copy">${nameButton}<small>${escapeHtml(status)}</small>${safetyButton}</span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
+  if (state.renamePending === desktop.id) {
+    return `${row}<form class="rename-form" data-rename-form="${escapeHtml(desktop.id)}"><input class="field" name="name" maxlength="40" autocomplete="off" enterkeyhint="done" aria-label="Nome do computador" value="${escapeHtml(desktop.name)}"><div class="safety-actions"><button type="button" class="text-button" data-rename-cancel>Cancelar</button><button class="text-button accent">Salvar</button></div></form>`;
+  }
   if (state.safetyOpen !== desktop.id || !safety.text) return row;
   return `${row}<div class="safety-check"><p>Abra Configurações &gt; Remoto no computador. O número de segurança deste celular precisa ser igual a este.</p><div class="safety-actions"><button class="text-button" data-safety-mismatch="${escapeHtml(desktop.id)}">Não confere</button><button class="text-button accent" data-safety-ok="${escapeHtml(desktop.id)}">Confere</button></div></div>`;
 }
@@ -1029,8 +1045,18 @@ function render() {
     ? `<div class="approval-overlay" role="dialog" aria-modal="true" aria-label="Aprovação pendente">${renderApprovals()}</div>`
     : "";
   const graphScroll = $("#graph-scroll")?.scrollLeft ?? 0;
+  // Status updates re-render the whole screen: keep a half-typed name.
+  const renameInput = $(".rename-form input");
+  const renameDraft = renameInput
+    ? { id: renameInput.form.dataset.renameForm, value: renameInput.value, focused: document.activeElement === renameInput }
+    : null;
   app.innerHTML = content + approvalOverlay;
   bindEvents();
+  const restored = $(".rename-form input");
+  if (restored && renameDraft && restored.form.dataset.renameForm === renameDraft.id) {
+    restored.value = renameDraft.value;
+    if (renameDraft.focused) restored.focus();
+  }
   attachScan();
   const output = $("#terminal-output");
   if (output) output.scrollTop = output.scrollHeight;
@@ -1154,6 +1180,26 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-forget]").forEach((button) => {
     button.addEventListener("click", () => { state.forgetPending = button.dataset.forget; render(); });
+  });
+  app.querySelectorAll("[data-rename]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.renamePending = button.dataset.rename;
+      state.safetyOpen = null;
+      render();
+      const input = app.querySelector(".rename-form input");
+      input?.focus();
+      input?.select();
+    });
+  });
+  app.querySelectorAll("[data-rename-cancel]").forEach((button) => {
+    button.addEventListener("click", () => { state.renamePending = null; render(); });
+  });
+  app.querySelectorAll("[data-rename-form]").forEach((form) => {
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const value = new FormData(form).get("name");
+      renameDesktop(form.dataset.renameForm, value).then(render, (error) => setError(error.message));
+    });
   });
   app.querySelectorAll("[data-safety]").forEach((button) => {
     button.addEventListener("click", () => {

@@ -41,6 +41,8 @@ pub const REMOTE_FILE_NAME: &str = "remote.json";
 const DESKTOP_HELLO_NAME: &str = "Orbit Desktop";
 const MAX_BACKOFF_SECS: u64 = 30;
 const MAX_ERROR_CHARS: usize = 90;
+/// Longest label accepted when renaming a paired device.
+pub const MAX_DEVICE_NAME_CHARS: usize = 40;
 const MAX_TERMINAL_QUEUE: usize = 256;
 const MAX_TERMINAL_CHUNK: usize = 8 * 1024;
 /// Runs returned by `ListOrchestratorRuns` when the phone sends no limit.
@@ -225,6 +227,10 @@ pub enum RemoteMsg {
     CancelPairing,
     Tick,
     Revoke(String),
+    RenameStart(String),
+    RenameInput(String),
+    RenameSave,
+    RenameCancel,
     SetPushNotifications(bool),
     RevokeDone(String, Result<(), String>),
     Sent(Result<(), String>),
@@ -242,6 +248,8 @@ pub struct RemoteState {
     generation: u64,
     pub(crate) connected: BTreeSet<String>,
     pub(crate) pairing: PairingUi,
+    /// Device being renamed: (device id, text typed so far).
+    pub(crate) renaming: Option<(String, String)>,
     pub(crate) now: DateTime<Utc>,
     output_windows: HashMap<(String, String), CreditWindow>,
     reported_agent_status: HashMap<String, RemoteAgentStatus>,
@@ -292,6 +300,7 @@ impl RemoteState {
             generation: 0,
             connected: BTreeSet::new(),
             pairing: PairingUi::Idle,
+            renaming: None,
             now: Utc::now(),
             output_windows: HashMap::new(),
             reported_agent_status: HashMap::new(),
@@ -558,6 +567,26 @@ impl RemoteState {
                 }
             }
             RemoteMsg::Revoke(device_id) => return self.revoke(device_id),
+            RemoteMsg::RenameStart(device_id) => {
+                self.renaming = self
+                    .settings
+                    .devices
+                    .iter()
+                    .find(|d| d.device_id == device_id)
+                    .map(|d| (device_id, d.name.clone()));
+                if self.renaming.is_some() {
+                    return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
+                        crate::remote_settings::RENAME_INPUT_ID,
+                    ));
+                }
+            }
+            RemoteMsg::RenameInput(value) => {
+                if let Some((_, typed)) = self.renaming.as_mut() {
+                    *typed = value.chars().take(MAX_DEVICE_NAME_CHARS).collect();
+                }
+            }
+            RemoteMsg::RenameSave => self.save_rename(),
+            RemoteMsg::RenameCancel => self.renaming = None,
             RemoteMsg::SetPushNotifications(enabled) => {
                 self.settings.push_notifications = enabled;
                 self.persist();
@@ -613,11 +642,44 @@ impl RemoteState {
         self.pairing = PairingUi::Idle;
     }
 
+    /// Applies the typed name (trimmed, never empty) to the device being
+    /// renamed. Names are local labels: the relay only knows device ids.
+    fn save_rename(&mut self) {
+        let Some((device_id, typed)) = self.renaming.take() else {
+            return;
+        };
+        let name = typed.trim();
+        if name.is_empty() {
+            return;
+        }
+        let Some(device) = self
+            .settings
+            .devices
+            .iter_mut()
+            .find(|d| d.device_id == device_id)
+        else {
+            return;
+        };
+        if device.name == name {
+            return;
+        }
+        device.name = name.to_string();
+        self.sync_shared_devices();
+        self.persist();
+    }
+
     fn revoke(&mut self, device_id: String) -> Task<RemoteMsg> {
         let before = self.settings.devices.len();
         self.settings.devices.retain(|d| d.device_id != device_id);
         if self.settings.devices.len() == before {
             return Task::none();
+        }
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|(id, _)| id == &device_id)
+        {
+            self.renaming = None;
         }
         self.connected.remove(&device_id);
         self.output_windows
@@ -1266,6 +1328,49 @@ mod tests {
 
         paired.public_key_b64 = "nao-e-chave".to_string();
         assert_eq!(state.safety_number(&paired), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn renaming_a_device_trims_caps_and_persists_only_real_changes() {
+        let dir = temp_dir("rename");
+        let mut state = RemoteState::load(&dir);
+        state.settings.devices = vec![device("d1", "iPhone"), device("d2", "Tablet")];
+
+        let _ = state.update(RemoteMsg::RenameStart("nope".into()), Vec::new);
+        assert_eq!(state.renaming, None);
+
+        let _ = state.update(RemoteMsg::RenameStart("d1".into()), Vec::new);
+        assert_eq!(state.renaming, Some(("d1".into(), "iPhone".into())));
+        let _ = state.update(RemoteMsg::RenameInput("x".repeat(60)), Vec::new);
+        assert_eq!(
+            state.renaming.as_ref().unwrap().1.chars().count(),
+            MAX_DEVICE_NAME_CHARS
+        );
+
+        let _ = state.update(RemoteMsg::RenameInput("   ".into()), Vec::new);
+        let _ = state.update(RemoteMsg::RenameSave, Vec::new);
+        assert_eq!(state.renaming, None);
+        assert_eq!(state.devices()[0].name, "iPhone");
+
+        let _ = state.update(RemoteMsg::RenameStart("d1".into()), Vec::new);
+        let _ = state.update(
+            RemoteMsg::RenameInput("  Celular do Caio ".into()),
+            Vec::new,
+        );
+        let _ = state.update(RemoteMsg::RenameSave, Vec::new);
+        assert_eq!(state.devices()[0].name, "Celular do Caio");
+        assert_eq!(state.devices()[1].name, "Tablet");
+        assert_eq!(RemoteState::load(&dir).devices()[0].name, "Celular do Caio");
+        assert_eq!(
+            state.shared_devices.lock().unwrap()[0].name,
+            "Celular do Caio"
+        );
+
+        let _ = state.update(RemoteMsg::RenameStart("d2".into()), Vec::new);
+        let _ = state.update(RemoteMsg::RenameCancel, Vec::new);
+        assert_eq!(state.renaming, None);
+        assert_eq!(state.devices()[1].name, "Tablet");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -143,6 +143,16 @@ públicos/URLs dos desktops pareados.
   confirmação). Esquecer não revoga o aparelho no desktop; para isso use
   **Revogar** em Configurações > Remoto.
 
+### Nomes dos dispositivos
+
+Os nomes são rótulos locais; o relay só conhece os ids.
+
+- No desktop, **Renomear** em Configurações > Remoto troca o nome de um
+  dispositivo pareado (até 40 caracteres; Enter salva).
+- No celular, tocar no nome de um computador em **Ajustes > Computadores** abre
+  o campo para renomear. O nome inicial é o endereço do relay, o que ajuda pouco
+  quando dois computadores usam o mesmo relay.
+
 ### Número de segurança
 
 Cada par computador + celular tem um número de segurança de 16 dígitos
@@ -356,5 +366,4 @@ identidade do desktop (chave privada), dispositivos pareados e a preferência
 ## Pendências
 
 - Persistência opcional das inscrições push (hoje só em memória).
-- Renomeação de dispositivos.
 - TLS nativo opcional no relay e métricas.

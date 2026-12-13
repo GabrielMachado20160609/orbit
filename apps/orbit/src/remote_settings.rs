@@ -11,6 +11,9 @@ use iced::{Alignment, Color, Element, Font, Length, Point, Rectangle, Renderer, 
 use orbit_remote_client::PairedDevice;
 
 use crate::icons::{self, Icon};
+
+/// Widget id of the inline rename field, focused when renaming starts.
+pub const RENAME_INPUT_ID: &str = "orbit-settings-remote-rename";
 use crate::remote::{ConnectionStatus, PairingUi, QrMatrix, RemoteMsg, RemoteState};
 use crate::theme::{self, ThemeTokens};
 
@@ -402,10 +405,7 @@ fn device_row<'a>(
         ),
         {
             let mut info = column![
-                text(device.name.as_str())
-                    .size(12)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_primary),
+                device_name(state, device, tokens),
                 label(subtitle, tokens).size(10).color(tokens.text_muted),
             ]
             .spacing(1)
@@ -429,6 +429,24 @@ fn device_row<'a>(
         },
         button(
             row![
+                icons::icon(Icon::Edit, 11.0, tokens.text_secondary),
+                label("Renomear", tokens)
+                    .size(11)
+                    .color(tokens.text_secondary),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(theme::chrome_ghost_button)
+        .on_press_maybe(
+            state
+                .renaming
+                .is_none()
+                .then(|| RemoteMsg::RenameStart(device.device_id.clone()))
+        ),
+        button(
+            row![
                 icons::icon(Icon::Trash, 11.0, tokens.danger),
                 label("Revogar", tokens).size(11).color(tokens.danger),
             ]
@@ -442,6 +460,47 @@ fn device_row<'a>(
     .spacing(10)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Device name, or the inline rename field while this device is being renamed.
+fn device_name<'a>(
+    state: &'a RemoteState,
+    device: &'a PairedDevice,
+    tokens: ThemeTokens,
+) -> Element<'a, RemoteMsg> {
+    match &state.renaming {
+        Some((id, typed)) if id == &device.device_id => row![
+            text_input("Nome do dispositivo", typed)
+                .id(text_input::Id::new(RENAME_INPUT_ID))
+                .on_input(RemoteMsg::RenameInput)
+                .on_submit(RemoteMsg::RenameSave)
+                .font(tokens.font_regular())
+                .padding([4, 8])
+                .size(12)
+                .width(Length::Fixed(200.0))
+                .style(theme::command_input_style),
+            button(label("Salvar", tokens).size(11))
+                .padding([4, 10])
+                .style(theme::secondary_button)
+                .on_press_maybe((!typed.trim().is_empty()).then_some(RemoteMsg::RenameSave)),
+            button(
+                label("Cancelar", tokens)
+                    .size(11)
+                    .color(tokens.text_secondary)
+            )
+            .padding([4, 8])
+            .style(theme::chrome_ghost_button)
+            .on_press(RemoteMsg::RenameCancel),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+        _ => text(device.name.as_str())
+            .size(12)
+            .font(tokens.font_medium())
+            .color(tokens.text_primary)
+            .into(),
+    }
 }
 
 fn qr_view(qr: &QrMatrix) -> Element<'_, RemoteMsg> {

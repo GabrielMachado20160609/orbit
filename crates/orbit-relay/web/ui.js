@@ -237,3 +237,13 @@ export function safetyLine(number, verifiedNumber) {
   const verified = Boolean(verifiedNumber) && verifiedNumber === number;
   return { text: verified ? `${number} · conferido` : number, verified };
 }
+
+export const MAX_DESKTOP_NAME = 40;
+
+// Name typed for a saved computer: spaces collapsed, at most 40 characters,
+// null when nothing is left (the old name stays).
+export function cleanDesktopName(value) {
+  const name = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (!name) return null;
+  return Array.from(name).slice(0, MAX_DESKTOP_NAME).join("").trim();
+}

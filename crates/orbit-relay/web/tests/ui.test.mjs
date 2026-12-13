@@ -12,6 +12,7 @@ import {
   pickAutoDesktop,
   reconnectDelay,
   safetyLine,
+  cleanDesktopName,
   relativeTime,
   runProgress,
   runStatusInfo,
@@ -188,4 +189,11 @@ test("safetyLine marks only the number that was compared", () => {
     verified: true,
   });
   assert.equal(safetyLine("1111-2222-3333-4444", "9999-2222-3333-4444").verified, false);
+});
+
+test("cleanDesktopName trims, collapses spaces and caps the length", () => {
+  assert.equal(cleanDesktopName("  Mesa   do   escritório "), "Mesa do escritório");
+  assert.equal(cleanDesktopName("   "), null);
+  assert.equal(cleanDesktopName(undefined), null);
+  assert.equal(cleanDesktopName("x".repeat(60)).length, 40);
 });
