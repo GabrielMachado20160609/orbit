@@ -657,6 +657,8 @@ pub enum Message {
     SnippetRunner(crate::snippet_runner::Msg),
     /// Previa de PDF numa aba de arquivo.
     Pdf(FileId, pdf_viewer::Msg),
+    /// Painel do Azure DevOps (paleta: "Azure DevOps: itens do sprint").
+    Azure(crate::azure_panel::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -753,6 +755,7 @@ pub struct OrbitApp {
     peek: link_peek::LinkPeek,
     snippets: Vec<orbit_core::snippets::Snippet>,
     snippet_runner: crate::snippet_runner::SnippetRunner,
+    azure: crate::azure_panel::AzurePanel,
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
@@ -1220,6 +1223,7 @@ impl OrbitApp {
             peek: link_peek::LinkPeek::default(),
             snippets: Vec::new(),
             snippet_runner: Default::default(),
+            azure: crate::azure_panel::AzurePanel::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
             browser: BrowserState::new(),
@@ -1436,6 +1440,8 @@ impl OrbitApp {
             event::listen_with(listen_docker_events)
         } else if self.agent_options.is_open() {
             event::listen_with(listen_agent_options_events)
+        } else if self.azure.is_open() {
+            event::listen_with(listen_azure_events)
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -3377,6 +3383,20 @@ impl OrbitApp {
                         .map(move |msg| Message::Pdf(file_id, msg));
                 }
             }
+            Message::Azure(msg) => {
+                let (outcome, task) = self.azure.update(msg);
+                match outcome {
+                    crate::azure_panel::Outcome::None => {}
+                    crate::azure_panel::Outcome::Closed => self.sync_terminal_focus(),
+                    crate::azure_panel::Outcome::OpenUrl(url) => {
+                        self.open_web_url(&url, self.modifiers.shift());
+                    }
+                    crate::azure_panel::Outcome::OpenProjectLinks => {
+                        self.open_project_links_modal();
+                    }
+                }
+                return task.map(Message::Azure);
+            }
             Message::Git(msg) => {
                 let task = self.git.update(msg).map(Message::Git);
                 if !self.git.is_open() {
@@ -4308,6 +4328,36 @@ impl OrbitApp {
                 .map(Message::Global);
             let overlay =
                 container(mouse_area(card).on_press(Message::Global(global_search::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 56.0,
+                        right: 24.0,
+                        bottom: 24.0,
+                        left: 24.0,
+                    });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.azure.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Azure(crate::azure_panel::Msg::Close));
+            let card = self
+                .azure
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::Azure);
+            let overlay =
+                container(mouse_area(card).on_press(Message::Azure(crate::azure_panel::Msg::Noop)))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::Center)
@@ -11125,6 +11175,13 @@ impl OrbitApp {
             Command::OpenProjectLinks => {
                 self.open_project_links_modal();
             }
+            Command::AzureBoards => {
+                let (org, project) = self
+                    .active_workspace()
+                    .map(|w| (w.azure_devops.org.clone(), w.azure_devops.project.clone()))
+                    .unwrap_or_default();
+                task = self.azure.open(&org, &project).map(Message::Azure);
+            }
             Command::ReloadLinkRules => {
                 self.reload_link_rules_from_disk();
             }
@@ -11295,6 +11352,7 @@ impl OrbitApp {
             || self.history.is_open()
             || self.global.is_open()
             || self.docker.is_open()
+            || self.azure.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
             || self.block_ai.is_open()
@@ -16945,6 +17003,13 @@ fn listen_snippet_events(
         }) => Some(Message::SnippetRunner(snippet_runner::Msg::Close)),
         _ => None,
     }
+}
+
+fn listen_azure_events(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    crate::azure_panel::key_msg(&event, status).map(Message::Azure)
 }
 
 fn listen_git_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {

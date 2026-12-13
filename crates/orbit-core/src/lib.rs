@@ -3,6 +3,7 @@ pub mod agent_options;
 pub mod agent_resume;
 pub mod agent_usage;
 pub mod agent_worktree;
+pub mod azure_boards;
 pub mod background;
 pub mod codex_usage;
 pub mod command_history;

@@ -70,6 +70,7 @@ pub enum Command {
     OpenDailyNote,
     CreateNote,
     OpenProjectLinks,
+    AzureBoards,
     ReloadLinkRules,
     CheckForUpdates,
     OpenProjectLink {
@@ -509,6 +510,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Snippets",
         shortcut: None,
         keywords: "snippet snippets workflow modelo comando salvo variaveis",
+    },
+    StaticCommand {
+        command: Command::AzureBoards,
+        title: "Azure DevOps: itens do sprint",
+        category: "Links",
+        shortcut: None,
+        keywords: "azure devops boards sprint work items itens tarefas bugs backlog iteracao",
     },
     StaticCommand {
         command: Command::ReloadLinkRules,

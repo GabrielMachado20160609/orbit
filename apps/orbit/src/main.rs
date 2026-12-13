@@ -5,6 +5,7 @@ mod agent_inbox;
 mod agent_options;
 mod agents_settings;
 mod app;
+mod azure_panel;
 mod background;
 mod block_ai;
 mod block_markdown;
