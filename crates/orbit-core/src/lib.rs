@@ -22,6 +22,7 @@ pub mod orchestrator_plan;
 pub mod orchestrator_run;
 pub mod os_theme;
 pub mod project_tasks;
+pub mod quick_select;
 pub mod remote;
 pub mod snippets;
 pub mod ssh;

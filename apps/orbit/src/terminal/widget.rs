@@ -906,6 +906,14 @@ fn draw_terminal(
             })
         });
 
+    // Seleção rápida: as letras do rótulo trocam o começo do alvo, no acento do tema.
+    let quick_select = session.quick_select();
+    let quick_label_bg = Rgb {
+        r: (appearance.tokens.accent.r * 255.0).round() as u8,
+        g: (appearance.tokens.accent.g * 255.0).round() as u8,
+        b: (appearance.tokens.accent.b * 255.0).round() as u8,
+    };
+
     let mut bg_run: Option<BgRun> = None;
     let mut text_run: Option<TextRun> = None;
     let mut cursor_cell_char: Option<(char, bool, bool)> = None;
@@ -944,6 +952,14 @@ fn draw_terminal(
         if current_hit.is_some_and(|(r, start, end)| r == row && col >= start && col < end) {
             fg = palette.default_bg;
         }
+        let quick_label = quick_select.and_then(|qs| {
+            qs.plan
+                .label_char_at(emu.viewport_row_to_abs_line(row), col, &qs.typed)
+        });
+        if quick_label.is_some() {
+            bg = quick_label_bg;
+            fg = palette.default_bg;
+        }
 
         // Batch adjacent non-default background cells on the same row.
         // When a background image is active, cells with the default terminal background remain
@@ -951,11 +967,12 @@ fn draw_terminal(
         let is_default_bg = !is_selected
             && !flags.contains(CellFlags::INVERSE)
             && matches!(cell.bg, AnsiColor::Named(NamedColor::Background));
-        let paint_cell_bg = if transparent_bg {
-            !is_default_bg
-        } else {
-            bg != palette.default_bg
-        };
+        let paint_cell_bg = quick_label.is_some()
+            || if transparent_bg {
+                !is_default_bg
+            } else {
+                bg != palette.default_bg
+            };
 
         if paint_cell_bg {
             match bg_run.as_mut() {
@@ -991,7 +1008,7 @@ fn draw_terminal(
             continue;
         }
 
-        let bold = flags.contains(CellFlags::BOLD);
+        let bold = flags.contains(CellFlags::BOLD) || quick_label.is_some();
         let italic = flags.contains(CellFlags::ITALIC);
         let c = cell.c;
 
@@ -1020,6 +1037,8 @@ fn draw_terminal(
         }
 
         // Draw cell text: batch printable ASCII runs; draw non-ASCII/wide/combining cells individually.
+        let c = quick_label.unwrap_or(c);
+        let has_zerowidth = has_zerowidth && quick_label.is_none();
         if c != ' ' || has_zerowidth {
             let is_simple_ascii = c.is_ascii_graphic() && !is_wide && !has_zerowidth;
             let style = RunStyle { fg, bold, italic };
@@ -1657,6 +1676,23 @@ struct BlockRowLayout {
     /// "Mostrar menos" rows of expanded long outputs: block and canvas y of the extra row
     /// inserted right after the last output line.
     collapse_labels: Vec<(BlockId, f32)>,
+}
+
+/// Linhas do viewport que não aparecem (saída recolhida no modo blocos), para a seleção
+/// rápida não gastar rótulos com elas.
+pub fn quick_select_hidden_rows(
+    session: &TerminalSession,
+    appearance: &TerminalAppearance,
+    blocks_mode: bool,
+) -> Vec<bool> {
+    let rows = usize::from(session.emulator().size().rows);
+    if !blocks_mode || session.is_alt_screen() {
+        return vec![false; rows];
+    }
+    let layout = BlockRowLayout::for_session(session, appearance);
+    (0..rows)
+        .map(|row| layout.is_hidden_row(row) || layout.disclosure_block_for_row(row).is_some())
+        .collect()
 }
 
 impl BlockRowLayout {

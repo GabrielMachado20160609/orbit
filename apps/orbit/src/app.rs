@@ -94,7 +94,8 @@ use crate::snippet_runner;
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
     bracketed_paste_submit, build_fix_prompt, cell_metrics_for_font_size, BlockAction,
-    TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
+    QuickSelectStep, TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget,
+    FONT_PRESETS, FONT_REGULAR,
 };
 use crate::theme::{self, ThemeTokens};
 use crate::theme_editor::{
@@ -581,6 +582,10 @@ pub enum Message {
     TermSearchPrev,
     TermSearchToggleRegex,
     TermSearchClose,
+    /// Letra digitada na seleção rápida (`true` com Shift: cola no prompt em vez de copiar).
+    QuickSelectKey(char, bool),
+    QuickSelectBackspace,
+    QuickSelectClose,
     ModifiersChanged(keyboard::Modifiers),
 
     // File Explorer
@@ -1531,6 +1536,8 @@ impl OrbitApp {
             event::listen_with(listen_explorer_inline_events)
         } else if self.active_editor().is_some_and(|d| d.find_open) {
             event::listen_with(listen_editor_find_events)
+        } else if self.quick_select_open() {
+            event::listen_with(listen_quick_select_events)
         } else if self.terminal_search_open() {
             event::listen_with(listen_terminal_search_events)
         } else if self.welcome_visible() {
@@ -3005,6 +3012,18 @@ impl OrbitApp {
             Message::TermSearchClose => {
                 if let Some(term) = self.active_terminal_mut() {
                     term.close_search();
+                }
+                self.sync_terminal_focus();
+            }
+            Message::QuickSelectKey(c, paste) => return self.quick_select_key(c, paste),
+            Message::QuickSelectBackspace => {
+                if let Some(term) = self.active_terminal_mut() {
+                    term.quick_select_backspace();
+                }
+            }
+            Message::QuickSelectClose => {
+                if let Some(term) = self.active_terminal_mut() {
+                    term.close_quick_select();
                 }
                 self.sync_terminal_focus();
             }
@@ -8095,7 +8114,7 @@ impl OrbitApp {
             let search_open = self
                 .terminals
                 .get(&session_id)
-                .is_some_and(|t| t.search().is_some());
+                .is_some_and(|t| t.search().is_some() || t.quick_select().is_some());
             let accepts_keyboard = is_focused && !keyboard_blocked && !search_open;
             let blocks_enabled = self.session_blocks_enabled(session_id);
 
@@ -11347,6 +11366,10 @@ impl OrbitApp {
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
             AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
+            AppShortcut::QuickSelect => {
+                self.toggle_quick_select();
+                Task::none()
+            }
             AppShortcut::HistorySearch => {
                 if self.active_effective_blocks_mode() {
                     return self.execute_command(Command::HistorySearch);
@@ -15196,6 +15219,62 @@ impl OrbitApp {
         self.terminals.get_mut(&id)
     }
 
+    /// `true` quando o terminal ativo mostra os rótulos da seleção rápida.
+    fn quick_select_open(&self) -> bool {
+        self.active_file_id().is_none()
+            && self
+                .active_session_id()
+                .and_then(|id| self.terminals.get(&id))
+                .is_some_and(|t| t.quick_select().is_some())
+    }
+
+    /// Ctrl+Shift+Space: mostra (ou esconde) os rótulos sobre os alvos do terminal ativo.
+    fn toggle_quick_select(&mut self) {
+        if self.active_file_id().is_some() {
+            return;
+        }
+        let Some(session_id) = self.active_session_id() else {
+            return;
+        };
+        let blocks_mode = self.session_blocks_enabled(session_id);
+        let appearance = self.appearance;
+        let Some(term) = self.terminals.get_mut(&session_id) else {
+            return;
+        };
+        if term.quick_select().is_some() {
+            term.close_quick_select();
+        } else {
+            term.close_search();
+            let hidden =
+                crate::terminal::widget::quick_select_hidden_rows(term, &appearance, blocks_mode);
+            if !term.open_quick_select(&self.link_detector, &hidden) {
+                self.block_notice = Some("Nada para selecionar na tela".to_string());
+            }
+        }
+        self.sync_terminal_focus();
+    }
+
+    /// Letra de um rótulo: ao completar, copia o texto (ou cola no prompt com Shift).
+    fn quick_select_key(&mut self, c: char, paste: bool) -> Task<Message> {
+        let Some(session_id) = self.active_session_id() else {
+            return Task::none();
+        };
+        let Some(term) = self.terminals.get_mut(&session_id) else {
+            return Task::none();
+        };
+        let QuickSelectStep::Picked(text) = term.quick_select_type(c) else {
+            return Task::none();
+        };
+        self.sync_terminal_focus();
+        if paste {
+            self.paste_into_terminal(session_id, &text);
+            Task::none()
+        } else {
+            self.block_notice = Some("Copiado".to_string());
+            iced::clipboard::write(text)
+        }
+    }
+
     /// `true` quando o terminal ativo tem a barra de busca no scrollback aberta.
     fn terminal_search_open(&self) -> bool {
         self.active_file_id().is_none()
@@ -18482,6 +18561,53 @@ fn listen_editor_find_events(
     }
 }
 
+fn listen_quick_select_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if let Some(sc) = match_shortcut(&key, &modified_key, modifiers) {
+                return Some(match sc {
+                    AppShortcut::QuickSelect => Message::QuickSelectClose,
+                    other => Message::Shortcut(other),
+                });
+            }
+            quick_select_key_message(&key, modifiers)
+        }
+        Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => Some(Message::QuickSelectClose),
+        _ => None,
+    }
+}
+
+/// Tecla durante a seleção rápida: letra do rótulo, apagar ou sair.
+fn quick_select_key_message(key: &Key, modifiers: keyboard::Modifiers) -> Option<Message> {
+    match key {
+        Key::Named(Named::Escape) => Some(Message::QuickSelectClose),
+        Key::Named(Named::Backspace) => Some(Message::QuickSelectBackspace),
+        Key::Character(s) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
+            let mut chars = s.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_ascii_alphabetic() => Some(Message::QuickSelectKey(
+                    c.to_ascii_lowercase(),
+                    modifiers.shift() || c.is_ascii_uppercase(),
+                )),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn listen_terminal_search_events(
     event: Event,
     _status: event::Status,
@@ -19302,6 +19428,31 @@ struct UsageJob {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quick_select_keys_map_to_labels_backspace_and_escape() {
+        use super::{quick_select_key_message, Key, Message, Named};
+        use iced::keyboard::Modifiers;
+        let ch = |s: &str| Key::Character(s.into());
+        assert!(matches!(
+            quick_select_key_message(&ch("a"), Modifiers::empty()),
+            Some(Message::QuickSelectKey('a', false))
+        ));
+        assert!(matches!(
+            quick_select_key_message(&ch("A"), Modifiers::SHIFT),
+            Some(Message::QuickSelectKey('a', true))
+        ));
+        assert!(quick_select_key_message(&ch("a"), Modifiers::CTRL).is_none());
+        assert!(quick_select_key_message(&ch("1"), Modifiers::empty()).is_none());
+        assert!(matches!(
+            quick_select_key_message(&Key::Named(Named::Escape), Modifiers::empty()),
+            Some(Message::QuickSelectClose)
+        ));
+        assert!(matches!(
+            quick_select_key_message(&Key::Named(Named::Backspace), Modifiers::empty()),
+            Some(Message::QuickSelectBackspace)
+        ));
+    }
+
     #[test]
     fn thousands_use_dots() {
         assert_eq!(super::format_thousands(7), "7");

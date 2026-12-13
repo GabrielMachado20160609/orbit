@@ -13,6 +13,8 @@ use chrono::{DateTime, Utc};
 use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::{Color, Font};
+use orbit_core::quick_select::{QuickMatch, QuickSelectPlan};
+use orbit_core::LinkDetector;
 use orbit_core::{
     AppConfig, BlockId, CommandBlock, SessionId, TerminalCursorStyle, DEFAULT_FONT_FAMILY,
 };
@@ -261,6 +263,26 @@ pub struct TerminalSession {
     last_output: Instant,
     apc: kitty::ApcFilter,
     graphics: kitty::KittyGraphics,
+    /// Seleção rápida por teclado aberta (Ctrl+Shift+Space): rótulos sobre os alvos visíveis.
+    quick_select: Option<QuickSelectState>,
+}
+
+/// Rótulos da seleção rápida e as letras já digitadas.
+#[derive(Debug, Clone, Default)]
+pub struct QuickSelectState {
+    pub plan: QuickSelectPlan,
+    pub typed: String,
+}
+
+/// O que uma letra digitada na seleção rápida decidiu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickSelectStep {
+    /// Rótulo completo: texto escolhido (a seleção já fechou).
+    Picked(String),
+    /// Começo de um rótulo de duas letras: espera a próxima.
+    Pending,
+    /// Nenhum rótulo começa assim: a letra é ignorada.
+    Ignored,
 }
 
 /// Linhas de historico (nao vazias) usadas para medir quanto o grid rolou com o historico cheio.
@@ -288,6 +310,7 @@ impl TerminalSession {
             last_output: Instant::now(),
             apc: kitty::ApcFilter::default(),
             graphics: kitty::KittyGraphics::default(),
+            quick_select: None,
         }
     }
 
@@ -567,6 +590,74 @@ impl TerminalSession {
         })
     }
 
+    // --- Seleção rápida por teclado -------------------------------------------------------
+
+    pub fn quick_select(&self) -> Option<&QuickSelectState> {
+        self.quick_select.as_ref()
+    }
+
+    /// Abre a seleção rápida com os alvos das linhas visíveis (`hidden[row]` marca linhas que
+    /// não aparecem, como saídas recolhidas no modo blocos). Devolve `false` sem alvos.
+    pub fn open_quick_select(&mut self, detector: &LinkDetector, hidden: &[bool]) -> bool {
+        let rows: Vec<(i64, String)> = (0..usize::from(self.emulator.size().rows))
+            .filter(|row| !hidden.get(*row).copied().unwrap_or(false))
+            .map(|row| {
+                let text = self.emulator.visible_line_text(row).replace('\0', " ");
+                (self.emulator.viewport_row_to_abs_line(row), text)
+            })
+            .collect();
+        let plan = QuickSelectPlan::build(&rows, detector);
+        if plan.is_empty() {
+            return false;
+        }
+        self.quick_select = Some(QuickSelectState {
+            plan,
+            typed: String::new(),
+        });
+        self.cache.clear();
+        true
+    }
+
+    pub fn close_quick_select(&mut self) {
+        if self.quick_select.take().is_some() {
+            self.cache.clear();
+        }
+    }
+
+    /// Recebe uma letra do rótulo. Fecha a seleção quando um rótulo é completado.
+    pub fn quick_select_type(&mut self, c: char) -> QuickSelectStep {
+        let Some(state) = self.quick_select.as_mut() else {
+            return QuickSelectStep::Ignored;
+        };
+        let mut typed = state.typed.clone();
+        typed.push(c.to_ascii_lowercase());
+        match state.plan.resolve(&typed) {
+            QuickMatch::Exact(i) => {
+                let text = state.plan.entries[i].text.clone();
+                self.close_quick_select();
+                QuickSelectStep::Picked(text)
+            }
+            QuickMatch::Prefix => {
+                state.typed = typed;
+                self.cache.clear();
+                QuickSelectStep::Pending
+            }
+            QuickMatch::None => QuickSelectStep::Ignored,
+        }
+    }
+
+    /// Apaga a última letra digitada; devolve `false` se não havia nenhuma.
+    pub fn quick_select_backspace(&mut self) -> bool {
+        let Some(state) = self.quick_select.as_mut() else {
+            return false;
+        };
+        if state.typed.pop().is_none() {
+            return false;
+        }
+        self.cache.clear();
+        true
+    }
+
     // --- Busca no scrollback -------------------------------------------------------------
 
     pub fn search(&self) -> Option<&TerminalSearch> {
@@ -653,6 +744,8 @@ impl TerminalSession {
     /// Resize the emulator grid and invalidate cache only when size actually changed.
     pub fn resize(&mut self, cols: u16, rows: u16) -> bool {
         if self.emulator.resize(cols, rows) {
+            // As colunas mudam com o reflow; os rótulos deixariam de cair nos alvos.
+            self.quick_select = None;
             self.cache.clear();
             true
         } else {
@@ -1134,5 +1227,75 @@ mod kitty_session_tests {
         let after = s.graphics().placements()[0].abs_line;
         assert_eq!(placed - after, report.lines as i64);
         assert_eq!(after, s.emulator().cursor_abs_line());
+    }
+}
+
+#[cfg(test)]
+mod quick_select_session_tests {
+    use super::*;
+
+    fn session_with(text: &str) -> TerminalSession {
+        let mut s = TerminalSession::new(SessionId::nil(), 80, 10, &TerminalAppearance::default());
+        s.feed(text.as_bytes());
+        s
+    }
+
+    #[test]
+    fn picking_a_label_returns_the_hash_and_closes() {
+        let mut s = session_with("e06d611 primeiro\r\ne1f2d72 segundo\r\n$ ");
+        assert!(s.open_quick_select(&LinkDetector::default(), &[]));
+        let plan = s.quick_select().expect("aberta").plan.clone();
+        // O alvo mais perto do prompt ganha o primeiro rótulo.
+        assert_eq!(plan.entries[0].text, "e1f2d72");
+        assert_eq!(s.quick_select_type('x'), QuickSelectStep::Ignored);
+        assert!(s.quick_select().is_some());
+        assert_eq!(
+            s.quick_select_type('A'),
+            QuickSelectStep::Picked("e1f2d72".to_string())
+        );
+        assert!(s.quick_select().is_none());
+        assert_eq!(s.quick_select_type('a'), QuickSelectStep::Ignored);
+    }
+
+    #[test]
+    fn nothing_to_select_keeps_it_closed_and_hidden_rows_are_skipped() {
+        let mut s = session_with("so texto comum\r\n$ ");
+        assert!(!s.open_quick_select(&LinkDetector::default(), &[]));
+        assert!(s.quick_select().is_none());
+
+        let mut s = session_with("e06d611 escondido\r\n$ ");
+        assert!(!s.open_quick_select(&LinkDetector::default(), &[true]));
+        assert!(s.open_quick_select(&LinkDetector::default(), &[false]));
+    }
+
+    #[test]
+    fn two_letter_labels_wait_and_backspace_undoes() {
+        // 30 hashes diferentes: mais alvos que letras, então alguns rótulos têm duas.
+        let lines: String = (0..30)
+            .map(|i| format!("{:07x}a {i}\r\n", 0x100_0000 + i))
+            .collect();
+        let mut s = TerminalSession::new(SessionId::nil(), 80, 40, &TerminalAppearance::default());
+        s.feed(lines.as_bytes());
+        assert!(s.open_quick_select(&LinkDetector::default(), &[]));
+        let plan = s.quick_select().unwrap().plan.clone();
+        let long = plan.entries.iter().find(|e| e.label.len() == 2).unwrap();
+        let mut letters = long.label.chars();
+        let first = letters.next().unwrap();
+        assert_eq!(s.quick_select_type(first), QuickSelectStep::Pending);
+        assert!(s.quick_select_backspace());
+        assert!(!s.quick_select_backspace());
+        assert_eq!(s.quick_select_type(first), QuickSelectStep::Pending);
+        assert_eq!(
+            s.quick_select_type(letters.next().unwrap()),
+            QuickSelectStep::Picked(long.text.clone())
+        );
+    }
+
+    #[test]
+    fn resize_drops_the_labels() {
+        let mut s = session_with("e06d611 x\r\n");
+        assert!(s.open_quick_select(&LinkDetector::default(), &[]));
+        assert!(s.resize(60, 12));
+        assert!(s.quick_select().is_none());
     }
 }

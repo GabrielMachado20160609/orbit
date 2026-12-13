@@ -37,6 +37,8 @@ pub enum AppShortcut {
     ToggleGit,
     /// Ctrl+R: historico de comandos do workspace (so com blocos; sem eles vai ao shell).
     HistorySearch,
+    /// Ctrl+Shift+Space: rotulos sobre hashes, caminhos, URLs e IDs visiveis no terminal.
+    QuickSelect,
 }
 
 impl AppShortcut {
@@ -132,6 +134,9 @@ fn match_default_shortcut(
         if is_char_key(key, modified_key, 'g') {
             return Some(AppShortcut::ToggleGit);
         }
+        if is_space_key(key, modified_key) {
+            return Some(AppShortcut::QuickSelect);
+        }
         return None;
     }
 
@@ -191,6 +196,14 @@ fn is_named_key(key: &Key, modified_key: &Key, target: Named) -> bool {
         || matches!(modified_key, Key::Named(n) if *n == target)
 }
 
+fn is_space_key(key: &Key, modified_key: &Key) -> bool {
+    [key, modified_key].into_iter().any(|k| match k {
+        Key::Named(Named::Space) => true,
+        Key::Character(s) => s.as_str() == " ",
+        _ => false,
+    })
+}
+
 fn is_char_key(key: &Key, modified_key: &Key, target: char) -> bool {
     let matches_key = |k: &Key| match k {
         Key::Character(s) => {
@@ -231,6 +244,7 @@ pub enum ChordKey {
     Down,
     Left,
     Right,
+    Space,
 }
 
 /// A `Ctrl[+Shift]+key` chord.
@@ -275,6 +289,8 @@ impl Chord {
                 Key::Named(Named::ArrowDown) => Some(ChordKey::Down),
                 Key::Named(Named::ArrowLeft) => Some(ChordKey::Left),
                 Key::Named(Named::ArrowRight) => Some(ChordKey::Right),
+                Key::Named(Named::Space) => Some(ChordKey::Space),
+                Key::Character(s) if s.as_str() == " " => Some(ChordKey::Space),
                 Key::Character(s) => {
                     let mut chars = s.chars();
                     match (chars.next(), chars.next()) {
@@ -306,6 +322,7 @@ impl Chord {
             "down" => ChordKey::Down,
             "left" => ChordKey::Left,
             "right" => ChordKey::Right,
+            "space" => ChordKey::Space,
             other => {
                 let mut chars = other.chars();
                 match (chars.next(), chars.next()) {
@@ -324,6 +341,8 @@ impl Chord {
                 "cdzlaeurvxhjmnqgy".contains(c) || c.is_ascii_digit()
             }
             ChordKey::Char(c) => matches!(c, 'c' | 'v'),
+            // Ctrl+Space manda NUL ao shell (marca no Emacs, completar no zsh).
+            ChordKey::Space => !self.shift,
             _ => false,
         }
     }
@@ -342,6 +361,7 @@ impl std::fmt::Display for Chord {
             ChordKey::Down => f.write_str("Down"),
             ChordKey::Left => f.write_str("Left"),
             ChordKey::Right => f.write_str("Right"),
+            ChordKey::Space => f.write_str("Space"),
         }
     }
 }
@@ -442,6 +462,12 @@ pub const REMAPPABLE: &[Remappable] = &[
         "find_in_terminal",
         "Buscar no terminal",
         Chord::ctrl_shift('f'),
+    ),
+    entry(
+        AppShortcut::QuickSelect,
+        "quick_select",
+        "Seleção rápida no terminal",
+        Chord::named(true, ChordKey::Space),
     ),
     entry(
         AppShortcut::ToggleComposer,
@@ -893,6 +919,26 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_shift_space_opens_quick_select_with_named_or_text_space() {
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let space = Key::Named(Named::Space);
+        assert_eq!(
+            match_shortcut(&space, &space, ctrl_shift),
+            Some(AppShortcut::QuickSelect)
+        );
+        assert_eq!(
+            match_shortcut(&char_key(" "), &char_key(" "), ctrl_shift),
+            Some(AppShortcut::QuickSelect)
+        );
+        // Ctrl+Space sem Shift continua indo ao terminal (NUL).
+        assert_eq!(match_shortcut(&space, &space, Modifiers::CTRL), None);
+        assert_eq!(
+            Chord::from_event(&space, &space, ctrl_shift),
+            Chord::parse("Ctrl+Shift+Space")
+        );
+    }
+
+    #[test]
     fn chord_parse_and_display_round_trip() {
         for text in [
             "Ctrl+Shift+G",
@@ -901,6 +947,7 @@ mod tests {
             "Ctrl+Shift+Tab",
             "Ctrl+Up",
             "Ctrl+,",
+            "Ctrl+Shift+Space",
         ] {
             let chord = Chord::parse(text).expect(text);
             assert_eq!(chord.to_string(), text);
@@ -913,6 +960,8 @@ mod tests {
         assert!(Chord::parse("Ctrl+3").unwrap().is_reserved());
         assert!(Chord::parse("Ctrl+Shift+V").unwrap().is_reserved());
         assert!(!Chord::parse("Ctrl+Shift+H").unwrap().is_reserved());
+        assert!(Chord::parse("Ctrl+Space").unwrap().is_reserved());
+        assert!(!Chord::parse("Ctrl+Shift+Space").unwrap().is_reserved());
         assert_eq!(
             Chord::from_event(
                 &char_key("g"),
@@ -957,6 +1006,7 @@ mod tests {
             ChordKey::Down => Key::Named(Named::ArrowDown),
             ChordKey::Left => Key::Named(Named::ArrowLeft),
             ChordKey::Right => Key::Named(Named::ArrowRight),
+            ChordKey::Space => Key::Named(Named::Space),
         };
         let mods = if chord.shift {
             Modifiers::CTRL | Modifiers::SHIFT
