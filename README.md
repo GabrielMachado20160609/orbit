@@ -17,6 +17,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Safety guards for everyday terminal work: multiline/escape paste confirmation (with single-line paste option and control-sequence sanitization) and close confirmation before closing a tab, pane, or window with a running command or live agent, both configurable in Settings > Terminal.
 - Blocks and raw mode toggle per session (`Ctrl+Shift+B`); pagers and other alt-screen programs take over the terminal automatically.
 - Copy a block as Markdown with secrets masked (Azure DevOps PATs, `ghp_`/`sk-`/`AIza` tokens, `Bearer`, `password=`, URL credentials), ready to paste into Azure DevOps or Teams.
+- Keyboard Quick Select (`Ctrl+Shift+Space`): overlays short 1-2 letter labels over visible git hashes, `path:line` references, URLs, IPs, GUIDs, and work items; typing a label copies the match, `Shift+label` pastes it directly into the prompt, and `Esc` cancels.
 - Progress reported through OSC 9;4 is drawn as a thin line under the tab and block.
 - Multiline prompt composer (`Ctrl+Shift+I`) with `@` file autocomplete, image paste, and per-session drafts.
 - Open terminal output or a selection in the editor, or save the scrollback to a file, from the palette.
@@ -39,6 +40,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Editor and explorer
 
 - Lazy-loaded file explorer (`Ctrl+B`) with CRUD, OS trash, per-file Git status, and inline create/rename.
+- Integrated Git panel (`Ctrl+Shift+G`) with status, staged/unstaged diffs, staging, commits, branches, worktrees, agent diff review, and a pre-commit secret guard that scans staged added lines for PATs, tokens, passwords, and URL credentials with inline masked warnings ("Review" / "Commit anyway").
 - Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find (`Ctrl+F`), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
 
@@ -79,10 +81,10 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` next/previous tab, `Ctrl+1..9` select tab
 - `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally
 - `Ctrl+K` command palette, `Ctrl+,` settings
-- `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy
+- `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy, `Ctrl+Shift+Space` quick select
 - `Ctrl+F` find (terminal or editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
 - `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
-- `Ctrl+B` explorer, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
+- `Ctrl+B` explorer, `Ctrl+Shift+G` Git panel, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
 - `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
 
 ## Known limitations

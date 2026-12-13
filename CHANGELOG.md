@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-13
+
+### Added
+- **Terminal**: selecao rapida por teclado (`Ctrl+Shift+Space`, remapeavel em Configuracoes > Atalhos), sobrepondo rotulos curtos de 1 a 2 letras sobre hashes git, caminhos `path:linha`, URLs, IPs, GUIDs e work items (`#1234` / `AB#1234`) visiveis na tela; digitar o rotulo copia o alvo para a area de transferencia, `Shift+rotulo` cola direto no prompt e `Esc` cancela.
+- **Git**: alerta de segredos nas linhas preparadas (`git diff --cached`) antes do commit no painel Git (`orbit-core::secrets` compartilhado com o mascaramento de blocos), cobrindo PATs do Azure DevOps (52/84 chars), tokens `gh*_`/`sk-`/`AIza`, `Bearer`, `password=` e credenciais em URL; commits limpos seguem diretos, enquanto suspeitas exibem um aviso inline com `arquivo:linha` e trecho ja mascarado (clicavel para abrir o diff preparado) e as acoes "Revisar" e "Commitar mesmo assim".
+
 ## [0.38.0] - 2026-12-13
 
 ### Added
