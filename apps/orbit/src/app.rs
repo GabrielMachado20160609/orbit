@@ -8248,6 +8248,7 @@ impl OrbitApp {
         .padding([10, 18]);
 
         let card = container(column![
+            self.view_palette_context_line(),
             search_row,
             horizontal_rule(1).style(theme::subtle_rule),
             container(
@@ -8265,6 +8266,63 @@ impl OrbitApp {
 
         // Absorb clicks on empty card padding so they don't hit the close backdrop behind it.
         mouse_area(card).on_press(Message::Noop).into()
+    }
+
+    /// Linha discreta acima da busca da paleta: projeto, branch e estado (agentes e arquivos
+    /// não salvos), numa linha só.
+    fn view_palette_context_line(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let ws = self.active_workspace();
+        let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
+        let branch = ws
+            .and_then(|w| self.workspace_git_branches.get(&w.id))
+            .and_then(|b| b.as_deref());
+        let (running, waiting) = self.status_bar_agent_counts();
+        let unsaved = self.editors.values().filter(|d| d.is_dirty()).count();
+        let (state, attention) = palette_context_state(running, waiting, unsaved);
+        let muted = |label: String| {
+            text(label)
+                .size(11.5)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None)
+        };
+        let mut line = row![
+            icons::icon(Icon::Folder, 12.0, tokens.text_muted),
+            muted(truncate_single_line(ws_name, 32)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if let Some(branch) = branch {
+            line = line
+                .push(Space::with_width(6))
+                .push(icons::icon(Icon::GitBranch, 12.0, tokens.text_muted))
+                .push(muted(truncate_single_line(branch, 32)));
+        }
+        line = line.push(horizontal_space()).push(
+            row![
+                status_dot(
+                    if attention {
+                        tokens.warning
+                    } else {
+                        tokens.text_muted
+                    },
+                    6.0
+                ),
+                text(state)
+                    .size(11.5)
+                    .font(tokens.font_regular())
+                    .color(if attention {
+                        tokens.text_secondary
+                    } else {
+                        tokens.text_muted
+                    })
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        container(line).padding([8, 18]).into()
     }
 
     fn view_settings_modal(&self) -> Element<'_, Message> {
@@ -16159,6 +16217,31 @@ fn compute_panel_widths_with_sidebar(
 
 /// Detect the active Git branch (or short detached commit hash) by reading `.git/HEAD`
 /// from `start_dir` or its ancestors, supporting standard repos and worktrees.
+/// Estado da linha de contexto da paleta e se ele pede atenção (agente esperando entrada).
+fn palette_context_state(running: usize, waiting: usize, unsaved: usize) -> (String, bool) {
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    let mut parts = Vec::new();
+    if waiting > 0 {
+        parts.push(plural(waiting, "agente aguardando", "agentes aguardando"));
+    }
+    if running > 0 {
+        parts.push(plural(running, "agente rodando", "agentes rodando"));
+    }
+    if unsaved > 0 {
+        parts.push(plural(unsaved, "arquivo não salvo", "arquivos não salvos"));
+    }
+    if parts.is_empty() {
+        return ("Tudo salvo, sem agentes ativos".to_string(), false);
+    }
+    (parts.join(" · "), waiting > 0)
+}
+
 fn detect_git_branch_in_dir(start_dir: &std::path::Path) -> Option<String> {
     let mut current = Some(start_dir);
     while let Some(dir) = current {
@@ -16863,6 +16946,25 @@ mod tests {
             compute_panel_widths_with_sidebar(content_width, false, false, false, false);
         assert_eq!(collapsed.sidebar, 0.0);
         assert_eq!(collapsed.main_pane, content_width);
+    }
+
+    #[test]
+    fn palette_context_state_lists_agents_and_unsaved_files() {
+        assert_eq!(
+            palette_context_state(0, 0, 0),
+            ("Tudo salvo, sem agentes ativos".to_string(), false)
+        );
+        assert_eq!(
+            palette_context_state(2, 1, 0),
+            ("1 agente aguardando · 2 agentes rodando".to_string(), true)
+        );
+        assert_eq!(
+            palette_context_state(1, 0, 3),
+            (
+                "1 agente rodando · 3 arquivos não salvos".to_string(),
+                false
+            )
+        );
     }
 
     #[test]
