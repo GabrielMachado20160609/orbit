@@ -225,6 +225,98 @@ impl BrowserState {
     }
 }
 
+/// Whether the WebView2 runtime the integrated browser needs is present on this machine.
+#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebViewRuntime {
+    Installed,
+    Missing,
+    /// Build without the integrated browser (Linux, macOS, or Windows without `browser`).
+    NotApplicable,
+}
+
+/// Where a link should open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserRoute {
+    /// The integrated WebView2 window.
+    Integrated,
+    /// The system browser, which is the normal path for builds without WebView2.
+    System,
+    /// The integrated browser was expected but can't be used here. Open in the system
+    /// browser; `notify` is `true` only the first time, so the notice stays discreet.
+    SystemFallback { notify: bool },
+}
+
+/// Discreet notice shown once when WebView2 is not installed.
+pub const WEBVIEW2_MISSING_NOTICE: &str =
+    "WebView2 não está instalado. Os links abrem no navegador do sistema.";
+
+/// Pure routing decision, kept separate from the Windows backend so it is tested everywhere.
+pub fn choose_browser_route(
+    native_backend: bool,
+    runtime: WebViewRuntime,
+    integrated_failed: bool,
+    fallback_notified: bool,
+) -> BrowserRoute {
+    if !native_backend || runtime == WebViewRuntime::NotApplicable {
+        return BrowserRoute::System;
+    }
+    if integrated_failed || runtime == WebViewRuntime::Missing {
+        return BrowserRoute::SystemFallback {
+            notify: !fallback_notified,
+        };
+    }
+    BrowserRoute::Integrated
+}
+
+/// Session memory for the fallback: the runtime probe runs once, and once the integrated
+/// window fails to start, later links go straight to the system browser instead of waiting
+/// for WebView2 again.
+#[derive(Debug, Clone, Default)]
+pub struct BrowserFallback {
+    runtime: Option<WebViewRuntime>,
+    integrated_failed: bool,
+    notified: bool,
+}
+
+impl BrowserFallback {
+    pub fn route(
+        &mut self,
+        native_backend: bool,
+        probe: impl FnOnce() -> WebViewRuntime,
+    ) -> BrowserRoute {
+        let runtime = *self.runtime.get_or_insert_with(probe);
+        let route = choose_browser_route(
+            native_backend,
+            runtime,
+            self.integrated_failed,
+            self.notified,
+        );
+        if let BrowserRoute::SystemFallback { notify: true } = route {
+            self.notified = true;
+        }
+        route
+    }
+
+    /// The integrated window failed to start. The caller shows its own message for this
+    /// failure, so no second notice follows.
+    pub fn mark_integrated_failed(&mut self) {
+        self.integrated_failed = true;
+        self.notified = true;
+    }
+
+    /// `true` while the integrated browser is still the expected path (before the probe runs
+    /// it is assumed to be available).
+    pub fn integrated_enabled(&self, native_backend: bool) -> bool {
+        native_backend
+            && !self.integrated_failed
+            && !matches!(
+                self.runtime,
+                Some(WebViewRuntime::Missing | WebViewRuntime::NotApplicable)
+            )
+    }
+}
+
 /// Native WebView controller (Windows `tao` + `wry` WebView2 when `feature = "browser"` is active;
 /// no-op fallback stub on other targets or builds without the feature).
 pub struct NativeBrowser {
@@ -232,6 +324,7 @@ pub struct NativeBrowser {
     inner: native_windows::WindowsBrowser,
     #[cfg(not(all(feature = "browser", target_os = "windows")))]
     _stub: (),
+    fallback: BrowserFallback,
 }
 
 impl Default for NativeBrowser {
@@ -247,7 +340,40 @@ impl NativeBrowser {
             inner: native_windows::WindowsBrowser::new(),
             #[cfg(not(all(feature = "browser", target_os = "windows")))]
             _stub: (),
+            fallback: BrowserFallback::default(),
         }
+    }
+
+    /// Checks once whether the WebView2 runtime is installed.
+    fn probe_runtime() -> WebViewRuntime {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            match wry::webview_version() {
+                Ok(_) => WebViewRuntime::Installed,
+                Err(_) => WebViewRuntime::Missing,
+            }
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            WebViewRuntime::NotApplicable
+        }
+    }
+
+    /// Decides where the next link opens (integrated window or system browser).
+    pub fn route(&mut self) -> BrowserRoute {
+        self.fallback
+            .route(BrowserState::has_native_backend(), Self::probe_runtime)
+    }
+
+    /// Remembers that the integrated window failed to start, for the rest of the session.
+    pub fn mark_integrated_failed(&mut self) {
+        self.fallback.mark_integrated_failed();
+    }
+
+    /// `true` while links are expected to open in the integrated window.
+    pub fn integrated_enabled(&self) -> bool {
+        self.fallback
+            .integrated_enabled(BrowserState::has_native_backend())
     }
 
     /// Open (or focus) the native WebView window and load `url`.
@@ -726,5 +852,92 @@ mod tests {
 
         state.apply_event(BrowserEvent::WindowHidden);
         assert!(!state.is_native_window_visible());
+    }
+
+    #[test]
+    fn route_uses_system_browser_when_build_has_no_webview() {
+        for runtime in [
+            WebViewRuntime::Installed,
+            WebViewRuntime::Missing,
+            WebViewRuntime::NotApplicable,
+        ] {
+            assert_eq!(
+                choose_browser_route(false, runtime, false, false),
+                BrowserRoute::System
+            );
+        }
+        assert_eq!(
+            choose_browser_route(true, WebViewRuntime::NotApplicable, false, false),
+            BrowserRoute::System
+        );
+    }
+
+    #[test]
+    fn route_prefers_integrated_window_when_runtime_is_installed() {
+        assert_eq!(
+            choose_browser_route(true, WebViewRuntime::Installed, false, false),
+            BrowserRoute::Integrated
+        );
+    }
+
+    #[test]
+    fn route_falls_back_when_runtime_missing_or_window_failed() {
+        assert_eq!(
+            choose_browser_route(true, WebViewRuntime::Missing, false, false),
+            BrowserRoute::SystemFallback { notify: true }
+        );
+        assert_eq!(
+            choose_browser_route(true, WebViewRuntime::Installed, true, false),
+            BrowserRoute::SystemFallback { notify: true }
+        );
+        assert_eq!(
+            choose_browser_route(true, WebViewRuntime::Missing, false, true),
+            BrowserRoute::SystemFallback { notify: false }
+        );
+    }
+
+    #[test]
+    fn fallback_probes_once_and_notifies_once() {
+        let mut fallback = BrowserFallback::default();
+        let mut probes = 0;
+        let mut probe = || {
+            probes += 1;
+            WebViewRuntime::Missing
+        };
+        assert_eq!(
+            fallback.route(true, &mut probe),
+            BrowserRoute::SystemFallback { notify: true }
+        );
+        assert_eq!(
+            fallback.route(true, &mut probe),
+            BrowserRoute::SystemFallback { notify: false }
+        );
+        assert_eq!(probes, 1);
+        assert!(!fallback.integrated_enabled(true));
+    }
+
+    #[test]
+    fn failed_window_switches_session_to_system_browser_without_second_notice() {
+        let mut fallback = BrowserFallback::default();
+        assert!(fallback.integrated_enabled(true));
+        assert_eq!(
+            fallback.route(true, || WebViewRuntime::Installed),
+            BrowserRoute::Integrated
+        );
+        fallback.mark_integrated_failed();
+        assert!(!fallback.integrated_enabled(true));
+        assert_eq!(
+            fallback.route(true, || unreachable!("probe runs once")),
+            BrowserRoute::SystemFallback { notify: false }
+        );
+    }
+
+    #[test]
+    fn native_browser_without_webview_build_routes_to_system() {
+        let mut native = NativeBrowser::new();
+        if !BrowserState::has_native_backend() {
+            assert_eq!(native.route(), BrowserRoute::System);
+            assert!(!native.integrated_enabled());
+        }
     }
 }

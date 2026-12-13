@@ -50,7 +50,7 @@ use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
 use crate::block_ai::{self, BlockAi};
-use crate::browser::{BrowserState, NativeBrowser};
+use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING_NOTICE};
 use crate::composer::{self, ComposerState};
 use crate::density::DensityMetrics;
 use crate::docker_panel::{self, DockerPanel};
@@ -2897,7 +2897,7 @@ impl OrbitApp {
             }
             Message::BrowserReload => {
                 if let Some(url) = self.browser.current_url().map(str::to_string) {
-                    if BrowserState::has_native_backend() {
+                    if self.native_browser.integrated_enabled() {
                         if let Err(err) = self.native_browser.reload() {
                             // If the native window hasn't been created yet, open it on current URL.
                             if let Err(open_err) = self.native_browser.open_or_navigate(&url) {
@@ -13803,34 +13803,49 @@ impl OrbitApp {
     }
 
     fn dispatch_browser_url(&mut self, normalized_url: &str) {
-        if BrowserState::has_native_backend() {
-            match self.native_browser.open_or_navigate(normalized_url) {
-                Ok(()) => {
-                    self.browser.set_native_window_visible(true);
-                    self.browser.error = None;
-                    let msg = format!("Abrindo no navegador integrado: {normalized_url}");
-                    self.browser.notice = Some(msg.clone());
-                    self.block_notice = Some(msg);
-                }
-                Err(err) => {
-                    // Fallback to system browser if WebView2 runtime is missing or failed.
-                    let _ = open_url(normalized_url, true);
-                    self.browser.error = Some(err.clone());
-                    self.block_notice = Some(err);
+        match self.native_browser.route() {
+            BrowserRoute::Integrated => {
+                match self.native_browser.open_or_navigate(normalized_url) {
+                    Ok(()) => {
+                        self.browser.set_native_window_visible(true);
+                        self.browser.error = None;
+                        let msg = format!("Abrindo no navegador integrado: {normalized_url}");
+                        self.browser.notice = Some(msg.clone());
+                        self.block_notice = Some(msg);
+                    }
+                    Err(err) => {
+                        // WebView2 falhou ao iniciar: o resto da sessao vai direto para o
+                        // navegador do sistema, sem esperar o WebView2 de novo.
+                        self.native_browser.mark_integrated_failed();
+                        self.browser.set_native_window_visible(false);
+                        let lead = format!(
+                        "O navegador integrado não abriu ({err}). Abrindo no navegador do sistema."
+                    );
+                        self.open_in_system_browser(normalized_url, Some(lead));
+                    }
                 }
             }
-        } else {
-            match open_url(normalized_url, true) {
-                Ok(()) => {
-                    let msg = format!("Abrindo no navegador do sistema: {normalized_url}");
-                    self.browser.notice = Some(msg.clone());
-                    self.browser.error = None;
-                    self.block_notice = Some(msg);
-                }
-                Err(err) => {
-                    self.browser.error = Some(err.clone());
-                    self.block_notice = Some(err);
-                }
+            BrowserRoute::SystemFallback { notify } => {
+                let lead = notify.then(|| WEBVIEW2_MISSING_NOTICE.to_string());
+                self.open_in_system_browser(normalized_url, lead);
+            }
+            BrowserRoute::System => self.open_in_system_browser(normalized_url, None),
+        }
+    }
+
+    fn open_in_system_browser(&mut self, normalized_url: &str, lead: Option<String>) {
+        match open_url(normalized_url, true) {
+            Ok(()) => {
+                let msg = lead.unwrap_or_else(|| {
+                    format!("Abrindo no navegador do sistema: {normalized_url}")
+                });
+                self.browser.notice = Some(msg.clone());
+                self.browser.error = None;
+                self.block_notice = Some(msg);
+            }
+            Err(err) => {
+                self.browser.error = Some(err.clone());
+                self.block_notice = Some(err);
             }
         }
     }
@@ -14818,7 +14833,7 @@ impl OrbitApp {
 
     fn view_browser_panel(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let has_native = BrowserState::has_native_backend();
+        let has_native = self.native_browser.integrated_enabled();
 
         let mode_badge = container(
             ui_text(if has_native { "WebView2" } else { "Externo" }, tokens)
