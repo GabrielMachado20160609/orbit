@@ -84,6 +84,7 @@ use crate::process_panel::{self, EndAction, ProcessPanel, ProcessSort};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
+use crate::snippet_runner;
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
     bracketed_paste_submit, build_fix_prompt, cell_metrics_for_font_size, BlockAction,
@@ -623,6 +624,7 @@ pub enum Message {
     OpenAgentOptions(SessionId),
     /// Prévia rápida de link (Shift+clique num link do terminal).
     Peek(link_peek::Msg),
+    SnippetRunner(crate::snippet_runner::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -715,6 +717,8 @@ pub struct OrbitApp {
     docker: DockerPanel,
     agent_options: agent_options::AgentOptionsDialog,
     peek: link_peek::LinkPeek,
+    snippets: Vec<orbit_core::snippets::Snippet>,
+    snippet_runner: crate::snippet_runner::SnippetRunner,
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
@@ -1166,6 +1170,8 @@ impl OrbitApp {
             docker: DockerPanel::default(),
             agent_options: agent_options::AgentOptionsDialog::default(),
             peek: link_peek::LinkPeek::default(),
+            snippets: Vec::new(),
+            snippet_runner: Default::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
             browser: BrowserState::new(),
@@ -1268,6 +1274,7 @@ impl OrbitApp {
         app.config.custom_agents =
             orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
         app.refresh_custom_agents();
+        app.reload_snippets(false);
 
         for item in pending_restores {
             match item.kind {
@@ -1355,6 +1362,8 @@ impl OrbitApp {
             event::listen_with(listen_settings_events)
         } else if self.processes.is_open() {
             event::listen_with(listen_processes_events)
+        } else if self.snippet_runner.is_open() {
+            event::listen_with(listen_snippet_events)
         } else if self.git.is_open() {
             event::listen_with(listen_git_events)
         } else if self.history.is_open() {
@@ -1609,8 +1618,13 @@ impl OrbitApp {
             Message::ExecuteCommand(command) => {
                 return self.execute_command(command);
             }
+            Message::SnippetRunner(msg) => {
+                let outcome = self.snippet_runner.update(msg);
+                return self.apply_snippet_outcome(outcome);
+            }
             Message::PaletteOpen => {
                 self.refresh_ssh_targets();
+                self.reload_snippets(true);
                 self.agent_picker_open = false;
                 self.close_settings();
                 self.file_finder.close();
@@ -4018,6 +4032,37 @@ impl OrbitApp {
                         bottom: 40.0,
                         left: 24.0,
                     });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.snippet_runner.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::SnippetRunner(snippet_runner::Msg::Close));
+            let panel = self
+                .snippet_runner
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::SnippetRunner);
+            let overlay = container(
+                mouse_area(panel).on_press(Message::SnippetRunner(snippet_runner::Msg::Noop)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding {
+                top: 56.0,
+                right: 24.0,
+                bottom: 40.0,
+                left: 24.0,
+            });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -10407,6 +10452,9 @@ impl OrbitApp {
                 self.agent_picker_open = false;
                 self.close_settings();
                 self.clear_theme_preview();
+                if !self.palette.is_open() {
+                    self.reload_snippets(true);
+                }
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
                     return text_input::focus(self.palette.input_id());
@@ -10767,6 +10815,19 @@ impl OrbitApp {
                 let external = self.modifiers.shift();
                 self.open_web_url(&url, external);
             }
+            Command::RunSnippet { name } => {
+                task = self.start_snippet(&name);
+            }
+            Command::EditSnippets => {
+                let path = self.snippets_path();
+                match orbit_core::snippets::ensure_file(&path) {
+                    Ok(()) => task = self.open_file_in_active_workspace(path, None, None),
+                    Err(err) => {
+                        self.block_notice =
+                            Some(format!("Não foi possível criar snippets.toml: {err}"));
+                    }
+                }
+            }
             Command::RunProjectTask { name, command } => {
                 self.run_project_task(&name, &command);
             }
@@ -10900,6 +10961,7 @@ impl OrbitApp {
             || self.project_links_open
             || self.new_workspace_form_open
             || self.block_ai.is_open()
+            || self.snippet_runner.is_open()
     }
 
     fn open_settings(&mut self) -> Task<Message> {
@@ -12388,6 +12450,96 @@ impl OrbitApp {
 
     /// Run a detected project task in the focused shell, opening a new shell tab in
     /// the workspace cwd when the active session is not a shell.
+    fn snippets_path(&self) -> PathBuf {
+        self.storage
+            .config_dir()
+            .join(orbit_core::snippets::SNIPPETS_FILE_NAME)
+    }
+
+    /// Re-reads `snippets.toml` into the palette. Parse errors show as a notice when asked.
+    fn reload_snippets(&mut self, show_errors: bool) {
+        match orbit_core::snippets::load(&self.snippets_path()) {
+            Ok(list) => {
+                self.palette.set_snippets(&list);
+                self.snippets = list;
+            }
+            Err(err) => {
+                if show_errors {
+                    self.block_notice = Some(err);
+                }
+            }
+        }
+    }
+
+    fn start_snippet(&mut self, name: &str) -> Task<Message> {
+        let Some(snippet) = self.snippets.iter().find(|s| s.name == name).cloned() else {
+            self.block_notice = Some(format!("Snippet não encontrado: {name}"));
+            return Task::none();
+        };
+        let outcome = self.snippet_runner.start(snippet);
+        self.apply_snippet_outcome(outcome)
+    }
+
+    fn apply_snippet_outcome(&mut self, outcome: snippet_runner::Outcome) -> Task<Message> {
+        use snippet_runner::Outcome;
+        match outcome {
+            Outcome::None => Task::none(),
+            Outcome::Focus(index) => text_input::focus(snippet_runner::input_id(index)),
+            Outcome::Close => {
+                self.sync_terminal_focus();
+                Task::none()
+            }
+            Outcome::Run { name, command } => {
+                self.send_to_active_shell(&command, true, &format!("Snippet: {name}"));
+                self.sync_terminal_focus();
+                Task::none()
+            }
+            Outcome::Insert { name, command } => {
+                self.send_to_active_shell(&command, false, &format!("Snippet: {name}"));
+                self.sync_terminal_focus();
+                Task::none()
+            }
+        }
+    }
+
+    /// Sends `text` to the focused shell (a new shell tab when the focus is not a shell),
+    /// followed by Enter when `run` is set.
+    fn send_to_active_shell(&mut self, text: &str, run: bool, notice: &str) {
+        let active = self.active_session_id();
+        let kind = active.and_then(|sid| self.session_ref(sid).map(|s| s.kind));
+        let has_pty = active.is_some_and(|sid| self.ptys.contains_key(&sid));
+        if needs_new_shell_tab(kind, has_pty) {
+            let cwd = self.active_workspace().map(|w| w.cwd.clone());
+            match cwd {
+                Some(cwd) => self.open_new_tab_in_dir(SessionKind::Shell, cwd),
+                None => self.open_new_tab(SessionKind::Shell),
+            }
+        }
+        let Some(sid) = self.active_session_id() else {
+            return;
+        };
+        if let Some(term) = self.terminals.get_mut(&sid) {
+            term.scroll_to_bottom();
+            term.clear_selection();
+        }
+        let Some(pty) = self.ptys.get(&sid) else {
+            return;
+        };
+        let result = if run {
+            pty.send_command(text)
+        } else {
+            pty.write_bytes(text.as_bytes())
+        };
+        match result {
+            Ok(()) => self.block_notice = Some(notice.to_string()),
+            Err(err) => {
+                if let Some(term) = self.terminals.get_mut(&sid) {
+                    let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
+                }
+            }
+        }
+    }
+
     fn run_project_task(&mut self, name: &str, command: &str) {
         let active = self.active_session_id();
         let kind = active.and_then(|sid| self.session_ref(sid).map(|s| s.kind));
@@ -16329,6 +16481,23 @@ fn listen_global_events(
     global_search::key_msg(&event, status, toggle).map(Message::Global)
 }
 
+fn listen_snippet_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::SnippetRunner(snippet_runner::Msg::Close)),
+        _ => None,
+    }
+}
+
 fn listen_git_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
@@ -17442,6 +17611,7 @@ fn palette_icon(category: &str) -> Icon {
         "Blocks" => Icon::Blocks,
         "Workspace" => Icon::Folder,
         "Tasks" | "SSH" => Icon::Terminal,
+        "Snippets" => Icon::Zap,
         _ => Icon::Command,
     }
 }

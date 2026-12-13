@@ -79,6 +79,11 @@ pub enum Command {
         name: String,
         command: String,
     },
+    /// Run a saved snippet from `snippets.toml` (asks its `{{variables}}` first).
+    RunSnippet {
+        name: String,
+    },
+    EditSnippets,
     OpenWorkspaceFile {
         path: PathBuf,
         line: Option<usize>,
@@ -491,6 +496,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "links projeto repo pipeline board devops docs bookmarks url azure github",
     },
     StaticCommand {
+        command: Command::EditSnippets,
+        title: "Editar snippets (snippets.toml)",
+        category: "Snippets",
+        shortcut: None,
+        keywords: "snippet snippets workflow modelo comando salvo variaveis",
+    },
+    StaticCommand {
         command: Command::ReloadLinkRules,
         title: "Recarregar regras de links (links.toml)",
         category: "Links",
@@ -610,6 +622,22 @@ pub fn project_link_command_descriptor(link: &ProjectLink) -> CommandDescriptor 
         keywords: Cow::Owned(format!(
             "link projeto url abrir browser {} {}",
             link.name, link.url
+        )),
+        task_source: None,
+    }
+}
+
+fn snippet_descriptor(snippet: &orbit_core::snippets::Snippet) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::RunSnippet {
+            name: snippet.name.clone(),
+        },
+        title: Cow::Owned(snippet.name.clone()),
+        category: Cow::Borrowed("Snippets"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "snippet workflow {} {}",
+            snippet.description, snippet.command
         )),
         task_source: None,
     }
@@ -935,6 +963,8 @@ pub struct CommandPalette {
     themes: Vec<ThemePaletteEntry>,
     project_links: Vec<ProjectLink>,
     project_tasks: Vec<ProjectTask>,
+    /// One entry per saved snippet, listed after the built-in commands.
+    snippet_commands: Vec<CommandDescriptor>,
     workspace_root: Option<PathBuf>,
     ssh_targets: Vec<orbit_core::ssh::SshTarget>,
     commands: Vec<CommandDescriptor>,
@@ -958,6 +988,7 @@ impl CommandPalette {
             themes: Vec::new(),
             project_links: Vec::new(),
             project_tasks: Vec::new(),
+            snippet_commands: Vec::new(),
             workspace_root: None,
             ssh_targets: Vec::new(),
             commands: static_commands(),
@@ -988,6 +1019,7 @@ impl CommandPalette {
             self.commands
                 .insert(at + offset, custom_agent_descriptor(id, name));
         }
+        self.commands.extend(self.snippet_commands.iter().cloned());
         let len = self.filtered_commands().len();
         if len == 0 {
             self.selected_index = 0;
@@ -1029,6 +1061,15 @@ impl CommandPalette {
     pub fn set_project_links(&mut self, links: &[ProjectLink]) {
         self.project_links = links.to_vec();
         self.rebuild_commands();
+    }
+
+    /// Lists saved snippets as `Snippets` commands.
+    pub fn set_snippets(&mut self, snippets: &[orbit_core::snippets::Snippet]) {
+        let commands: Vec<CommandDescriptor> = snippets.iter().map(snippet_descriptor).collect();
+        if commands != self.snippet_commands {
+            self.snippet_commands = commands;
+            self.rebuild_commands();
+        }
     }
 
     pub fn set_project_tasks(&mut self, tasks: &[ProjectTask]) {
