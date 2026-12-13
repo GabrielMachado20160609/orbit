@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Orbit
+Comment=Terminal workspace with command blocks, agent control and remote access
+Exec=orbit
+Icon=orbit
+Terminal=false
+Categories=Development;System;TerminalEmulator;
+Keywords=terminal;shell;agent;rust;

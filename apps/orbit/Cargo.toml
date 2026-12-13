@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Terminal workspace with command blocks, agent control and remote access"
 
 [features]
 default = []
@@ -46,3 +47,38 @@ winresource = "0.1"
 # So para o medidor de desempenho do grid (teste ignorado `bench_draw_terminal`).
 iced_tiny_skia = "0.13"
 tiny-skia = "0.11"
+
+[package.metadata.deb]
+name = "orbit"
+maintainer = "Caio Pracideli <cpracideli@users.noreply.github.com>"
+section = "devel"
+priority = "optional"
+extended-description = "Orbit is a terminal workspace written in Rust: command blocks, AI agent control, editor and remote access."
+depends = "$auto, libxkbcommon0, libwayland-client0, libx11-6, libxcursor1, libxrandr2, libxi6, libfontconfig1, libvulkan1 | libgl1"
+assets = [
+    ["../../target/release/orbit", "usr/bin/orbit", "755"],
+    ["../../packaging/orbit.desktop", "usr/share/applications/orbit.desktop", "644"],
+    ["../../assets/icons/orbit.svg", "usr/share/icons/hicolor/scalable/apps/orbit.svg", "644"],
+    ["../../LICENSE", "usr/share/doc/orbit/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "orbit"
+license = "MIT"
+summary = "Terminal workspace with command blocks, agent control and remote access"
+assets = [
+    { source = "../../target/release/orbit", dest = "/usr/bin/orbit", mode = "755" },
+    { source = "../../packaging/orbit.desktop", dest = "/usr/share/applications/orbit.desktop", mode = "644" },
+    { source = "../../assets/icons/orbit.svg", dest = "/usr/share/icons/hicolor/scalable/apps/orbit.svg", mode = "644" },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/orbit/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+libxkbcommon = "*"
+wayland-devel = "*"
+libX11 = "*"
+libXcursor = "*"
+libXrandr = "*"
+libXi = "*"
+fontconfig = "*"
+vulkan-loader = "*"
