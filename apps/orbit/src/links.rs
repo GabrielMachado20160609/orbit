@@ -38,6 +38,9 @@ pub enum SuspiciousLink {
     /// Host estranho: punycode (`xn--`), caracteres nao-ASCII (homografo),
     /// `%` ou `\` na autoridade, ou host vazio.
     StrangeHost,
+    /// Hyperlink do terminal (OSC 8) cujo texto mostra um endereco e cujo
+    /// destino real e outro site.
+    MisleadingText,
 }
 
 impl SuspiciousLink {
@@ -51,6 +54,9 @@ impl SuspiciousLink {
             }
             SuspiciousLink::StrangeHost => {
                 "O host do link é incomum (punycode, caracteres não-ASCII ou codificados) e pode imitar um site conhecido."
+            }
+            SuspiciousLink::MisleadingText => {
+                "O texto do link mostra um endereço, mas o destino real é outro site."
             }
         }
     }
@@ -122,6 +128,94 @@ pub fn suspicious_link(url: &str) -> Option<SuspiciousLink> {
         return Some(SuspiciousLink::StrangeHost);
     }
     None
+}
+
+/// TLDs que, sem esquema, fazem o texto parecer um site (`github.com`).
+const COMMON_TLDS: &[&str] = &[
+    "com", "net", "org", "io", "dev", "app", "co", "br", "ai", "gov", "edu", "info", "me", "us",
+    "uk", "de", "pt", "eu", "cloud", "site", "online", "xyz", "ru", "cn",
+];
+
+/// Host de um endereco web (`https://Host:443/x` ou `host.com/x`), em
+/// minusculas, sem porta e sem `www.`. `None` quando o texto nao parece um
+/// endereco web.
+fn web_host(text: &str) -> Option<String> {
+    let trimmed = text
+        .trim()
+        .trim_end_matches(['.', ',', ';', ':', ')', ']', '>', '"', '\''])
+        .trim_start_matches(['(', '[', '<', '"', '\'']);
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return None;
+    }
+    let has_scheme = link_scheme(trimmed).is_some();
+    let rest = match link_scheme(trimmed).as_deref() {
+        Some("http" | "https") => trimmed.split_once("://")?.1,
+        Some(_) => return None,
+        None => trimmed,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let host = authority
+        .strip_prefix('[')
+        .and_then(|r| r.split(']').next())
+        .unwrap_or_else(|| authority.split(':').next().unwrap_or(authority))
+        .to_ascii_lowercase();
+    let labels: Vec<&str> = host.split('.').collect();
+    let valid_chars = host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    let ipv4 = labels.len() == 4
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit()));
+    // Dominio precisa terminar num TLD de letras: `v1.2` nao e endereco.
+    let domain = labels.len() >= 2
+        && labels.iter().all(|l| !l.is_empty())
+        && labels
+            .last()
+            .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()));
+    // Sem esquema, `README.md` ou `main.rs` sao nomes de arquivo: so conta como
+    // endereco com `www.` ou um TLD comum de sites.
+    let bare_ok = has_scheme
+        || host.starts_with("www.")
+        || labels.last().is_some_and(|tld| COMMON_TLDS.contains(tld));
+    let looks_like_host = valid_chars && (host == "localhost" || ipv4 || (domain && bare_ok));
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    looks_like_host.then_some(host)
+}
+
+/// Verifica um hyperlink explicito do terminal (OSC 8): alem das regras de
+/// [`suspicious_link`] para o destino, o texto visivel nao pode mostrar um
+/// endereco de outro site (ex.: texto `github.com`, destino `evil.example`).
+pub fn suspicious_hyperlink(text: &str, uri: &str) -> Option<SuspiciousLink> {
+    if let Some(reason) = suspicious_link(uri) {
+        return Some(reason);
+    }
+    match (web_host(text), web_host(uri)) {
+        (Some(shown), Some(real)) if shown != real => Some(SuspiciousLink::MisleadingText),
+        _ => None,
+    }
+}
+
+/// Caminho local de um link `file://` (host vazio, `localhost` ou o nome da
+/// maquina), com `%xx` decodificado e `/C:/x` normalizado para `C:/x`.
+pub fn file_uri_path(uri: &str) -> Option<std::path::PathBuf> {
+    let trimmed = uri.trim();
+    if link_scheme(trimmed).as_deref() != Some("file") {
+        return None;
+    }
+    orbit_pty::parse_osc7_cwd(trimmed.as_bytes()).map(std::path::PathBuf::from)
+}
+
+/// Arquivo existente dentro do workspace, ja canonicalizado. Links que saem
+/// do workspace (inclusive por `..` ou atalho simbolico) ficam de fora.
+pub fn file_in_workspace(
+    path: &std::path::Path,
+    root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let file = dunce::canonicalize(path).ok()?;
+    let root = dunce::canonicalize(root).ok()?;
+    (file.is_file() && file.starts_with(&root)).then_some(file)
 }
 
 /// Abre um link nao-http depois da confirmacao do usuario, entregando o
@@ -238,5 +332,90 @@ mod tests {
         assert_eq!(suspicious_link("http://127.0.0.1:8080/health"), None);
         assert_eq!(suspicious_link("https://example.com/@usuario"), None);
         assert_eq!(suspicious_link(""), None);
+    }
+
+    #[test]
+    fn hyperlink_text_cannot_show_another_site() {
+        // Texto que mostra outro host: confirmacao.
+        assert_eq!(
+            suspicious_hyperlink("github.com", "https://evil.example/login"),
+            Some(SuspiciousLink::MisleadingText)
+        );
+        assert_eq!(
+            suspicious_hyperlink(
+                "https://dev.azure.com/org",
+                "https://dev.azure.com.evil.example/"
+            ),
+            Some(SuspiciousLink::MisleadingText)
+        );
+        // Mesmo host (maiusculas, www., porta, caminho diferente) passa.
+        assert_eq!(
+            suspicious_hyperlink("WWW.GitHub.com", "https://github.com/cpracideli/orbit"),
+            None
+        );
+        assert_eq!(
+            suspicious_hyperlink("(localhost:3000/docs)", "http://localhost:3000/"),
+            None
+        );
+        // Texto comum (nao e endereco) nao compara hosts.
+        assert_eq!(suspicious_hyperlink("Azure", "https://dev.azure.com"), None);
+        assert_eq!(
+            suspicious_hyperlink("ver detalhes", "https://example.com"),
+            None
+        );
+        assert_eq!(suspicious_hyperlink("v1.2", "https://example.com"), None);
+        assert_eq!(
+            suspicious_hyperlink("README.md", "https://github.com/cpracideli/orbit"),
+            None
+        );
+        assert_eq!(
+            suspicious_hyperlink("https://docs.rs/iced", "https://evil.example/"),
+            Some(SuspiciousLink::MisleadingText)
+        );
+        // As regras do destino continuam valendo.
+        assert_eq!(
+            suspicious_hyperlink("Azure", "https://dev.azure.com@evil.example/"),
+            Some(SuspiciousLink::Userinfo)
+        );
+        assert_eq!(
+            suspicious_hyperlink("relatorio.txt", "file:///tmp/relatorio.txt"),
+            Some(SuspiciousLink::NonHttpScheme)
+        );
+    }
+
+    #[test]
+    fn parses_file_uris_and_keeps_them_inside_the_workspace() {
+        assert_eq!(
+            file_uri_path("file:///home/caio/my%20repo/a.rs"),
+            Some(std::path::PathBuf::from("/home/caio/my repo/a.rs"))
+        );
+        assert_eq!(
+            file_uri_path("file://localhost/C:/Users/Caio/a.rs"),
+            Some(std::path::PathBuf::from("C:/Users/Caio/a.rs"))
+        );
+        assert_eq!(file_uri_path("https://example.com/a.rs"), None);
+        assert_eq!(file_uri_path("/home/caio/a.rs"), None);
+
+        let root = std::env::temp_dir().join(format!("orbit-osc8-{}", uuid::Uuid::new_v4()));
+        let inside = root.join("src").join("main.rs");
+        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        std::fs::write(&inside, "fn main() {}").unwrap();
+        let outside =
+            std::env::temp_dir().join(format!("orbit-osc8-out-{}.rs", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, "").unwrap();
+
+        assert!(file_in_workspace(&inside, &root).is_some());
+        // `..` que sai do workspace, pasta e arquivo inexistente ficam de fora.
+        assert!(file_in_workspace(
+            &root.join("src/../../").join(outside.file_name().unwrap()),
+            &root
+        )
+        .is_none());
+        assert!(file_in_workspace(&outside, &root).is_none());
+        assert!(file_in_workspace(&root.join("src"), &root).is_none());
+        assert!(file_in_workspace(&root.join("nao-existe.rs"), &root).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
     }
 }

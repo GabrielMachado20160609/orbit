@@ -75,8 +75,8 @@ use crate::history_search;
 use crate::icons::{self, Icon};
 use crate::link_peek;
 use crate::links::{
-    is_blocked_link_scheme, normalize_web_url, open_url, open_url_after_confirmation,
-    suspicious_link, SuspiciousLink,
+    file_in_workspace, file_uri_path, is_blocked_link_scheme, normalize_web_url, open_url,
+    open_url_after_confirmation, suspicious_hyperlink, suspicious_link, SuspiciousLink,
 };
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
@@ -15563,6 +15563,14 @@ impl OrbitApp {
         row: usize,
         external: bool,
     ) -> Task<Message> {
+        // Hyperlink explícito (OSC 8) vence o texto detectado na linha.
+        if let Some(link) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.emulator().hyperlink_at(col, row))
+        {
+            return self.open_terminal_hyperlink(&link, external);
+        }
         let Some((line_text, char_col)) = self
             .terminals
             .get(&session_id)
@@ -15598,6 +15606,47 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Ctrl+clique num hyperlink OSC 8. `file://` só abre arquivo existente
+    /// dentro do workspace, no editor; o resto passa pela checagem de link
+    /// suspeito (incluindo texto que mostra outro site) antes de abrir.
+    fn open_terminal_hyperlink(
+        &mut self,
+        link: &orbit_term::TerminalHyperlink,
+        external: bool,
+    ) -> Task<Message> {
+        let uri = link.uri.trim();
+        if let Some(path) = file_uri_path(uri) {
+            let inside = self
+                .active_workspace_root()
+                .and_then(|root| file_in_workspace(&path, &root));
+            return match inside {
+                Some(file) => self.open_file_in_active_workspace(file, None, None),
+                None => {
+                    self.block_notice = Some(format!(
+                        "Link de arquivo fora do workspace não é aberto: {}",
+                        path.display()
+                    ));
+                    Task::none()
+                }
+            };
+        }
+        if is_blocked_link_scheme(uri) {
+            self.open_web_url(uri, external);
+            return Task::none();
+        }
+        if let Some(suspicious) = suspicious_hyperlink(&link.text, uri) {
+            self.pending_link_open = Some(PendingLinkOpen {
+                url: uri.to_string(),
+                external,
+                suspicious,
+            });
+            self.sync_terminal_focus();
+            return Task::none();
+        }
+        self.open_web_url_confirmed(uri, external);
+        Task::none()
+    }
+
     /// Shift+clique num link web do terminal: abre a prévia rápida (Peek).
     /// Sem link web sob o cursor, o clique segue como seleção normal.
     fn peek_link_from_terminal(
@@ -15606,6 +15655,25 @@ impl OrbitApp {
         col: usize,
         row: usize,
     ) -> Task<Message> {
+        if let Some(link) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.emulator().hyperlink_at(col, row))
+        {
+            let uri = link.uri.trim().to_string();
+            if !peek_supports_url(&uri) {
+                self.block_notice =
+                    Some("A prévia rápida funciona só com links http e https".to_string());
+                return Task::none();
+            }
+            if let Some(term) = self.terminals.get_mut(&session_id) {
+                term.clear_selection();
+            }
+            let suspicious = suspicious_hyperlink(&link.text, &uri).map(|s| s.reason().to_string());
+            let task = self.peek.open(&uri, suspicious).map(Message::Peek);
+            self.sync_terminal_focus();
+            return task;
+        }
         let Some((line_text, char_col)) = self
             .terminals
             .get(&session_id)

@@ -20,6 +20,7 @@ use orbit_core::{
 use orbit_term::{
     block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, AnsiColor, CellFlags,
     CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side, TermMode,
+    TerminalHyperlink,
 };
 
 use super::input::{map_iced_key, KeyAction};
@@ -90,6 +91,8 @@ struct WidgetState {
     modifiers: keyboard::Modifiers,
     hovered_block: Option<BlockId>,
     hovered_action: Option<BlockAction>,
+    /// Hyperlink OSC 8 sob o mouse: sublinhado forte e dica com o destino real.
+    hovered_hyperlink: Option<TerminalHyperlink>,
 }
 
 /// Custom Iced widget rendering a real `alacritty_terminal` grid via cached canvas geometry.
@@ -186,6 +189,20 @@ impl<'a, Message> TerminalWidget<'a, Message> {
             self.session.session_id,
             TerminalEvent::HoverChanged,
         ));
+    }
+
+    /// Atualiza o hyperlink OSC 8 sob o mouse e pede um novo quadro quando muda.
+    /// A dica é desenhada fora do cache, então o terminal não é redesenhado inteiro.
+    fn set_hovered_hyperlink(
+        &self,
+        state: &mut WidgetState,
+        link: Option<TerminalHyperlink>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if state.hovered_hyperlink != link {
+            state.hovered_hyperlink = link;
+            shell.request_redraw(window::RedrawRequest::NextFrame);
+        }
     }
 
     /// Action button under `pos` (window coordinates) for the hovered or focused block.
@@ -302,6 +319,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
                 self.set_hover(state, None, None, shell);
+                self.set_hovered_hyperlink(state, None, shell);
                 event::Status::Ignored
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -447,6 +465,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     .and_then(|pos| self.action_at(hovered_block, bounds, pos))
                     .map(|(_, action)| action);
                 self.set_hover(state, hovered_block, hovered_action, shell);
+                let hovered_link = cursor.position_over(bounds).and_then(|pos| {
+                    let (col, row, _) = self.position_to_cell(bounds, pos);
+                    self.session.emulator().hyperlink_at(col, row)
+                });
+                self.set_hovered_hyperlink(state, hovered_link, shell);
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
@@ -626,8 +649,29 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         });
         perf::record_frame(rebuilt);
 
+        let hyperlink_overlay = state.hovered_hyperlink.as_ref().map(|link| {
+            let mut frame = Frame::new(renderer, bounds.size());
+            let row_layout = if effective_blocks {
+                BlockRowLayout::for_session(self.session, &appearance)
+            } else {
+                BlockRowLayout::linear(self.session, appearance.cell_height)
+            };
+            draw_hyperlink_hover(&mut frame, appearance, &row_layout, bounds.size(), link);
+            frame.into_geometry()
+        });
+
         renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
             renderer.draw_geometry(geometry);
+        });
+        // Camada própria: o texto do terminal não pode vazar por cima da dica.
+        // A camada existe sempre (vazia sem hover) para o número de camadas não
+        // mudar entre quadros, o que confunde o cálculo de dano do tiny-skia.
+        renderer.with_layer(bounds, |renderer| {
+            if let Some(overlay) = hyperlink_overlay {
+                renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+                    renderer.draw_geometry(overlay);
+                });
+            }
         });
     }
 }
@@ -1064,6 +1108,27 @@ fn draw_terminal(
             frame.fill_rectangle(
                 Point::new(x, y + cell_h - 1.5),
                 Size::new(span_cols as f32 * cell_w, 1.0),
+                link_underline_color,
+            );
+        }
+    }
+
+    // Hyperlinks explícitos (OSC 8): mesmo sublinhado discreto dos links inteligentes.
+    for row in 0..grid_rows {
+        if row_layout.is_hidden_row(row) || row_layout.disclosure_block_for_row(row).is_some() {
+            continue;
+        }
+        for link in emu.row_hyperlinks(row) {
+            let span = link.cols.end.saturating_sub(link.cols.start);
+            if span == 0 {
+                continue;
+            }
+            frame.fill_rectangle(
+                Point::new(
+                    TERMINAL_LEFT_PADDING + link.cols.start as f32 * cell_w,
+                    TERMINAL_PADDING + row_layout.row_y(row) + cell_h - 1.5,
+                ),
+                Size::new(span as f32 * cell_w, 1.0),
                 link_underline_color,
             );
         }
@@ -1993,6 +2058,80 @@ fn draw_action_bar(
     }
 }
 
+/// Maior número de caracteres do destino mostrado na dica do hyperlink.
+const HYPERLINK_TIP_MAX_CHARS: usize = 96;
+
+/// Destino do hyperlink para a dica: longo demais vira início…fim, para o
+/// host (no começo) e o arquivo final continuarem visíveis.
+fn hyperlink_tip_label(uri: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = uri.chars().filter(|c| !c.is_control()).collect();
+    if chars.len() <= max_chars || max_chars < 8 {
+        return chars.into_iter().collect();
+    }
+    let head = (max_chars - 1) * 2 / 3;
+    let tail = max_chars - 1 - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
+/// Sublinhado forte no hyperlink sob o mouse e dica com o destino real, para o
+/// texto do link não esconder para onde ele leva.
+fn draw_hyperlink_hover(
+    frame: &mut Frame,
+    appearance: TerminalAppearance,
+    row_layout: &BlockRowLayout,
+    size: Size,
+    link: &TerminalHyperlink,
+) {
+    let tokens = &appearance.tokens;
+    let cell_w = appearance.cell_width;
+    let cell_h = appearance.cell_height;
+    if row_layout.is_hidden_row(link.row) || link.cols.is_empty() {
+        return;
+    }
+    let link_x = TERMINAL_LEFT_PADDING + link.cols.start as f32 * cell_w;
+    let row_y = TERMINAL_PADDING + row_layout.row_y(link.row);
+    frame.fill_rectangle(
+        Point::new(link_x, row_y + cell_h - 1.5),
+        Size::new(link.cols.len() as f32 * cell_w, 1.0),
+        tokens.accent,
+    );
+
+    let font_size = 11.5;
+    let label = hyperlink_tip_label(&link.uri, HYPERLINK_TIP_MAX_CHARS);
+    let width = (label.chars().count() as f32 * font_size * 0.6 + 16.0).min(size.width - 8.0);
+    let height = 24.0;
+    let x = link_x.min(size.width - width - 4.0).max(4.0);
+    // Abaixo da linha do link; sem espaço, acima dela.
+    let below = row_y + cell_h + 4.0;
+    let y = if below + height <= size.height {
+        below
+    } else {
+        (row_y - height - 4.0).max(0.0)
+    };
+    let tip = Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 6.0.into());
+    frame.fill(&tip, tokens.raised);
+    frame.stroke(
+        &tip,
+        Stroke::default()
+            .with_color(over(tokens.raised, tokens.line2))
+            .with_width(1.0),
+    );
+    frame.fill_text(CanvasText {
+        content: label,
+        position: Point::new(x + 8.0, y + height / 2.0),
+        color: tokens.text_secondary,
+        size: Pixels(font_size),
+        line_height: LineHeight::Absolute(Pixels(height)),
+        font: appearance.font_for_style(false, false),
+        horizontal_alignment: alignment::Horizontal::Left,
+        vertical_alignment: alignment::Vertical::Center,
+        shaping: Shaping::Advanced,
+    });
+}
+
 /// Lucide-style stroke icons drawn on a 24-unit grid scaled to `size`.
 fn draw_action_icon(
     frame: &mut Frame,
@@ -2188,6 +2327,25 @@ fn draw_spinner(frame: &mut Frame, center: Point, radius: f32, millis: u32, colo
 mod tests {
     use super::*;
     use crate::terminal::{cell_metrics_for_font_size, FONT_SIZE};
+
+    #[test]
+    fn hyperlink_tip_keeps_host_and_end_of_long_uris() {
+        assert_eq!(
+            hyperlink_tip_label("https://dev.azure.com", 96),
+            "https://dev.azure.com"
+        );
+        let long = format!("https://dev.azure.com/{}/final.rs", "a".repeat(200));
+        let tip = hyperlink_tip_label(&long, 40);
+        assert_eq!(tip.chars().count(), 40);
+        assert!(tip.starts_with("https://dev.azure.com/"));
+        assert!(tip.ends_with("final.rs"));
+        assert!(tip.contains('…'));
+        // Controles no destino nunca chegam a tela.
+        assert_eq!(
+            hyperlink_tip_label("https://a.example/\x1b[2J", 96),
+            "https://a.example/[2J"
+        );
+    }
 
     #[test]
     fn cursor_preference_replaces_default_block_but_program_shape_wins() {
