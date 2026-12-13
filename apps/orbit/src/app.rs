@@ -25,6 +25,7 @@ use iced::{
 use orbit_core::agent_resume::{self, LaunchMode};
 use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart};
+use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
 use orbit_core::{
@@ -419,7 +420,7 @@ pub enum Message {
     LaunchAgent(AgentKind),
     AgentStatusTick,
     AgentUsageTick,
-    AgentUsageLoaded(Vec<(SessionId, ClaudeUsageReader, Option<SessionUsage>)>),
+    AgentUsageLoaded(Vec<(SessionId, UsageReader, Option<SessionUsage>)>),
     FocusAgentNotification(SessionId),
     DismissAgentNotification(SessionId),
 
@@ -691,7 +692,9 @@ pub struct OrbitApp {
     pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
     /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
     agent_usage: HashMap<SessionId, SessionUsage>,
-    usage_readers: HashMap<SessionId, ClaudeUsageReader>,
+    usage_readers: HashMap<SessionId, UsageReader>,
+    /// Quando cada agente foi iniciado; liga a aba do Codex ao rollout criado depois disso.
+    agent_launched_at: HashMap<SessionId, DateTime<Utc>>,
     usage_polling: bool,
     session_titles: HashMap<SessionId, String>,
     session_shells: HashMap<SessionId, String>,
@@ -1111,6 +1114,7 @@ impl OrbitApp {
             pending_agent_input: HashMap::new(),
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
+            agent_launched_at: HashMap::new(),
             usage_polling: false,
             session_titles: HashMap::new(),
             session_shells: HashMap::new(),
@@ -1296,7 +1300,7 @@ impl OrbitApp {
                 iced::time::every(StdDuration::from_secs(3)).map(|_| Message::SystemThemeTick),
             );
         }
-        if self.has_claude_agent_session() {
+        if self.has_usage_tracked_session() {
             subs.push(iced::time::every(AGENT_USAGE_INTERVAL).map(|_| Message::AgentUsageTick));
         }
         if self.needs_agent_tick() {
@@ -5146,9 +5150,12 @@ impl OrbitApp {
             line("Entrada", usage.totals.input),
             line("Saída", usage.totals.output),
             line("Cache lido", usage.totals.cache_read),
-            line("Cache gravado", usage.totals.cache_creation),
         ]
         .spacing(3);
+        // O Codex não informa cache gravado; a linha só aparece quando há valor.
+        if usage.totals.cache_creation > 0 {
+            detail = detail.push(line("Cache gravado", usage.totals.cache_creation));
+        }
         let mut footer = format!(
             "{} {}",
             usage.responses,
@@ -5179,36 +5186,72 @@ impl OrbitApp {
         )
     }
 
-    fn has_claude_agent_session(&self) -> bool {
+    fn has_usage_tracked_session(&self) -> bool {
         self.workspaces
             .iter()
             .flat_map(|w| w.sessions.iter())
-            .any(|s| s.agent_kind == Some(AgentKind::Claude))
+            .any(|s| matches!(s.agent_kind, Some(AgentKind::Claude | AgentKind::Codex)))
     }
 
-    /// Le, numa thread, as linhas novas dos transcripts do Claude Code das abas abertas.
+    /// Le, numa thread, as linhas novas dos logs locais do Claude Code e do Codex das abas
+    /// abertas.
     fn poll_agent_usage(&mut self) -> Task<Message> {
         if self.usage_polling {
             return Task::none();
         }
-        let Some(config_dir) = agent_resume::claude_config_dir() else {
-            return Task::none();
-        };
-        let sessions: Vec<SessionId> = self
+        let claude_dir = agent_resume::claude_config_dir();
+        let codex_home = codex_usage::codex_home();
+        let mut sessions: Vec<(SessionId, AgentKind, PathBuf, DateTime<Utc>)> = self
             .workspaces
             .iter()
             .flat_map(|w| w.sessions.iter())
-            .filter(|s| s.agent_kind == Some(AgentKind::Claude))
-            .map(|s| s.id)
+            .filter_map(|s| {
+                let kind = s.agent_kind?;
+                let ready = match kind {
+                    AgentKind::Claude => claude_dir.is_some(),
+                    AgentKind::Codex => codex_home.is_some(),
+                    _ => false,
+                };
+                let launched = self
+                    .agent_launched_at
+                    .get(&s.id)
+                    .copied()
+                    .unwrap_or(s.created_at);
+                ready.then(|| (s.id, kind, s.cwd.clone(), launched))
+            })
             .collect();
-        self.usage_readers.retain(|sid, _| sessions.contains(sid));
-        self.agent_usage.retain(|sid, _| sessions.contains(sid));
+        let alive: HashSet<SessionId> = sessions.iter().map(|(sid, ..)| *sid).collect();
+        self.usage_readers.retain(|sid, _| alive.contains(sid));
+        self.agent_usage.retain(|sid, _| alive.contains(sid));
+        self.agent_launched_at.retain(|sid, _| alive.contains(sid));
         if sessions.is_empty() {
             return Task::none();
         }
-        let jobs: Vec<(SessionId, ClaudeUsageReader)> = sessions
+        // Abas mais antigas escolhem o rollout primeiro.
+        sessions.sort_by_key(|(_, _, _, launched)| *launched);
+        let mut claimed: HashSet<PathBuf> = HashSet::new();
+        let jobs: Vec<UsageJob> = sessions
             .into_iter()
-            .map(|sid| (sid, self.usage_readers.remove(&sid).unwrap_or_default()))
+            .map(|(sid, kind, cwd, launched_at)| {
+                let reader = match self.usage_readers.remove(&sid) {
+                    Some(reader) => reader,
+                    None if kind == AgentKind::Codex => {
+                        UsageReader::Codex(CodexUsageReader::default())
+                    }
+                    None => UsageReader::Claude(ClaudeUsageReader::default()),
+                };
+                if let UsageReader::Codex(codex) = &reader {
+                    if let Some(path) = codex.path() {
+                        claimed.insert(path.to_path_buf());
+                    }
+                }
+                UsageJob {
+                    sid,
+                    reader,
+                    cwd,
+                    launched_at,
+                }
+            })
             .collect();
         self.usage_polling = true;
         Task::perform(
@@ -5217,9 +5260,18 @@ impl OrbitApp {
                 std::thread::spawn(move || {
                     let results: Vec<_> = jobs
                         .into_iter()
-                        .map(|(sid, mut reader)| {
-                            let usage = reader.poll(&config_dir, sid);
-                            (sid, reader, usage)
+                        .map(|mut job| {
+                            let usage = match &mut job.reader {
+                                UsageReader::Claude(reader) => claude_dir
+                                    .as_deref()
+                                    .and_then(|dir| reader.poll(dir, job.sid)),
+                                UsageReader::Codex(reader) => {
+                                    codex_home.as_deref().and_then(|home| {
+                                        reader.poll(home, &job.cwd, job.launched_at, &mut claimed)
+                                    })
+                                }
+                            };
+                            (job.sid, job.reader, usage)
                         })
                         .collect();
                     let _ = tx.send(results);
@@ -12885,6 +12937,7 @@ impl OrbitApp {
         self.terminals.insert(session_id, term);
 
         let now = Utc::now();
+        self.agent_launched_at.insert(session_id, now);
         let mut tracker = AgentStateMachine::new(kind, now);
 
         let program_str = binary_path.to_string_lossy().into_owned();
@@ -16538,6 +16591,20 @@ fn palette_icon(category: &str) -> Icon {
         "Tasks" | "SSH" => Icon::Terminal,
         _ => Icon::Command,
     }
+}
+
+/// Leitor de consumo de tokens de uma aba de agente, conforme a CLI.
+#[derive(Debug, Clone)]
+pub enum UsageReader {
+    Claude(ClaudeUsageReader),
+    Codex(CodexUsageReader),
+}
+
+struct UsageJob {
+    sid: SessionId,
+    reader: UsageReader,
+    cwd: PathBuf,
+    launched_at: DateTime<Utc>,
 }
 
 #[cfg(test)]

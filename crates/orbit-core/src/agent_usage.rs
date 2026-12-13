@@ -56,6 +56,8 @@ pub struct SessionUsage {
     pub model: Option<String>,
     /// Contexto da resposta mais recente (entrada + cache), base para avisos de contexto.
     pub last_prompt: u64,
+    /// Janela de contexto informada pela CLI (o Codex informa; o Claude Code não).
+    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +195,7 @@ impl ClaudeUsageReader {
             responses: self.order.len(),
             model: self.model.clone(),
             last_prompt: self.last_prompt,
+            context_window: None,
         }
     }
 }
