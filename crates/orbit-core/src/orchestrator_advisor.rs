@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentKind;
 use crate::orchestrator_manual::ManualEntry;
 use crate::orchestrator_plan::{model_for, parse_plan, Plan, PlanSubtask, TaskTier};
+use crate::orchestrator_run::dependency_levels;
 
 /// Advisor calls allowed per run when the user has not chosen a limit.
 pub const DEFAULT_ADVISOR_CALLS: u32 = 4;
@@ -77,6 +78,15 @@ impl AdvisorPoint {
             Self::Plan => "Revisão do plano",
             Self::Failure => "Falha repetida",
             Self::Consolidate => "Consolidação",
+        }
+    }
+
+    /// One word for the graph node ("plano", "falha", "resultado").
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::Plan => "plano",
+            Self::Failure => "falha",
+            Self::Consolidate => "resultado",
         }
     }
 }
@@ -296,9 +306,103 @@ Saidas das subtarefas:\n{results_md}"
     )
 }
 
+/// Graph of a run with its advisor calls as extra nodes. Node indices:
+/// subtasks first (plan order), then advisor calls (call order).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdvisorGraph {
+    /// Column of every node, subtasks then advisor calls.
+    pub levels: Vec<usize>,
+    /// Extra (from, to) edges that link advisor nodes to subtasks.
+    pub edges: Vec<(usize, usize)>,
+}
+
+/// Place advisor calls on the dependency graph:
+/// - plan review: first column, feeding the subtasks with no dependency;
+/// - repeated failure: the column before the subtask it helped, feeding it;
+/// - consolidation: last column, fed by the subtasks nothing depends on.
+///
+/// Subtasks move one column right when a plan or failure node needs the
+/// column before them.
+pub fn advisor_graph(plan: &Plan, calls: &[(AdvisorPoint, Option<String>)]) -> AdvisorGraph {
+    let n = plan.subtasks.len();
+    let base = dependency_levels(plan);
+    let shift = usize::from(
+        calls
+            .iter()
+            .any(|(p, _)| matches!(p, AdvisorPoint::Plan | AdvisorPoint::Failure)),
+    );
+    let mut levels: Vec<usize> = base.iter().map(|l| l + shift).collect();
+    let last = levels.iter().copied().max().map_or(shift, |m| m + 1);
+    let index = |id: &str| plan.subtasks.iter().position(|t| t.id == id);
+    let roots: Vec<usize> = (0..n)
+        .filter(|&i| {
+            plan.subtasks[i]
+                .depends_on
+                .iter()
+                .all(|d| index(d).is_none())
+        })
+        .collect();
+    let sinks: Vec<usize> = (0..n)
+        .filter(|&i| {
+            let id = &plan.subtasks[i].id;
+            !plan.subtasks.iter().any(|t| t.depends_on.contains(id))
+        })
+        .collect();
+    let mut edges = Vec::new();
+    for (k, (point, subtask)) in calls.iter().enumerate() {
+        let node = n + k;
+        match point {
+            AdvisorPoint::Plan => {
+                levels.push(0);
+                edges.extend(roots.iter().map(|&r| (node, r)));
+            }
+            AdvisorPoint::Failure => match subtask.as_deref().and_then(index) {
+                Some(i) => {
+                    levels.push(levels[i].saturating_sub(1));
+                    edges.push((node, i));
+                }
+                None => levels.push(0),
+            },
+            AdvisorPoint::Consolidate => {
+                levels.push(last);
+                edges.extend(sinks.iter().map(|&s| (s, node)));
+            }
+        }
+    }
+    AdvisorGraph { levels, edges }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisor_nodes_sit_before_and_after_the_subtasks() {
+        let plan = parse_plan(
+            r#"{"subtasks":[
+                {"id":"a","title":"A","prompt":"p","tier":"light"},
+                {"id":"b","title":"B","prompt":"p","tier":"light","depends_on":["a"]},
+                {"id":"c","title":"C","prompt":"p","tier":"light"}
+            ]}"#,
+        )
+        .unwrap();
+        let g = advisor_graph(
+            &plan,
+            &[
+                (AdvisorPoint::Plan, None),
+                (AdvisorPoint::Failure, Some("b".into())),
+                (AdvisorPoint::Consolidate, None),
+            ],
+        );
+        // a, b, c, plan, failure(b), consolidate
+        assert_eq!(g.levels, [1, 2, 1, 0, 1, 3]);
+        assert_eq!(g.edges, [(3, 0), (3, 2), (4, 1), (1, 5), (2, 5)]);
+
+        // Consolidation only: nothing shifts.
+        let g = advisor_graph(&plan, &[(AdvisorPoint::Consolidate, None)]);
+        assert_eq!(g.levels, [0, 1, 0, 2]);
+        assert!(advisor_graph(&plan, &[]).edges.is_empty());
+    }
 
     #[test]
     fn defaults_use_light_executor_and_heavy_advisor() {

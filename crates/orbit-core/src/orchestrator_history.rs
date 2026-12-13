@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
+use crate::orchestrator_advisor::{AdvisorPoint, Usage};
 use crate::orchestrator_plan::TaskTier;
 use crate::orchestrator_run::SubtaskState;
 use crate::storage::resolve_config_dir;
@@ -45,6 +46,46 @@ pub struct SubtaskRecord {
     /// Provider id that ran this subtask (differs from the run's provider in MANUAL mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Tokens and cost reported by the CLI (ADVISOR mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
+/// One persisted advisor call (ADVISOR mode).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdvisorCallRecord {
+    pub point: AdvisorPoint,
+    /// Subtask id, for a repeated failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtask: Option<String>,
+    pub state: SubtaskState,
+    /// Provider id and model label used.
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+}
+
+/// ADVISOR part of a persisted run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdvisorRunRecord {
+    /// Call limit of the run.
+    pub limit: u32,
+    #[serde(default)]
+    pub calls: Vec<AdvisorCallRecord>,
+    /// Totals per role (the planner counts as executor).
+    #[serde(default)]
+    pub executor_usage: Usage,
+    #[serde(default)]
+    pub advisor_usage: Usage,
 }
 
 /// One persisted orchestrator run.
@@ -64,6 +105,9 @@ pub struct OrchestratorRunRecord {
     /// True when the user stopped the run.
     #[serde(default)]
     pub stopped: bool,
+    /// Present for runs made in ADVISOR mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<AdvisorRunRecord>,
 }
 
 /// Overall result of a stored run.
@@ -255,6 +299,7 @@ mod tests {
             depends_on: vec![],
             reason: String::new(),
             provider: None,
+            usage: None,
         }
     }
 
@@ -272,7 +317,47 @@ mod tests {
                 .map(|(i, s)| sub(&i.to_string(), *s))
                 .collect(),
             stopped: false,
+            advisor: None,
         }
+    }
+
+    #[test]
+    fn advisor_part_round_trips_and_old_files_still_load() {
+        let d = tmp("advisor");
+        let mut r = rec("adv-1", "2026-12-01T10:00:00-03:00", &[SubtaskState::Done]);
+        r.subtasks[0].usage = Some(Usage {
+            input_tokens: 1200,
+            output_tokens: 300,
+            cost_usd: None,
+        });
+        r.advisor = Some(AdvisorRunRecord {
+            limit: 4,
+            calls: vec![AdvisorCallRecord {
+                point: AdvisorPoint::Plan,
+                subtask: None,
+                state: SubtaskState::Done,
+                provider: "claude".into(),
+                model: "opus".into(),
+                start_ms: Some(0),
+                duration_ms: Some(900),
+                output_tail: None,
+                outcome: Some("Plano revisado pelo conselheiro.".into()),
+                usage: None,
+            }],
+            executor_usage: Usage::default(),
+            advisor_usage: Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cost_usd: Some(0.25),
+            },
+        });
+        save_run_in(&d, &r).unwrap();
+        assert_eq!(load_run_in(&d, "adv-1"), Some(r));
+        // A run saved before ADVISOR mode has no such part.
+        let old = rec("old-1", "2026-12-01T09:00:00-03:00", &[SubtaskState::Done]);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("advisor") && !json.contains("usage"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

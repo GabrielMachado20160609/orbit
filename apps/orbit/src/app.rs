@@ -31,7 +31,7 @@ use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
-use orbit_core::orchestrator_advisor::AdvisorSettings;
+use orbit_core::orchestrator_advisor::{AdvisorSettings, Role, Usage};
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
     duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
@@ -6656,9 +6656,197 @@ impl OrbitApp {
         container(col).max_width(480).into()
     }
 
+    /// Footer of the orchestrator inspector: Review actions or Parar/Reexecutar tudo.
+    fn view_orchestrator_footer(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        let busy = orch.is_active();
+        let footer = if orch.phase == Phase::Review {
+            row![
+                button(ui_text("Descartar", tokens).size(12))
+                    .padding([7, 12])
+                    .style(theme::secondary_button)
+                    .on_press(Message::OrchestratorStop),
+                button(ui_text("Executar", tokens).size(12))
+                    .padding([7, 12])
+                    .style(theme::primary_button)
+                    .on_press(Message::OrchestratorConfirm),
+            ]
+            .spacing(8)
+        } else {
+            row![
+                button(
+                    row![
+                        icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
+                        ui_text("Parar tudo", tokens).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press_maybe(busy.then_some(Message::OrchestratorStop)),
+                button(
+                    row![
+                        icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
+                        ui_text("Reexecutar tudo", tokens).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press_maybe((!busy).then_some(Message::OrchestratorRerun)),
+            ]
+            .spacing(8)
+        };
+        footer.into()
+    }
+
+    /// Label/value row of the orchestrator inspector.
+    fn orchestrator_kv(&self, k: &'static str, v: String, mono: bool) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let value = text(v).size(12.5).color(tokens.text_primary).font(if mono {
+            crate::terminal::FONT_REGULAR
+        } else {
+            tokens.font_regular()
+        });
+        row![
+            ui_text(k, tokens)
+                .size(12)
+                .color(tokens.text_muted)
+                .width(Length::Fixed(84.0)),
+            value,
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// "Consumo por papel" block (ADVISOR mode).
+    fn view_orchestrator_usage(&self) -> Option<Element<'_, Message>> {
+        let orch = &self.orchestrator;
+        if !orch.is_advisor() {
+            return None;
+        }
+        let tokens = self.active_tokens;
+        let (used, limit) = orch.advisor_budget();
+        let mut col = column![ui_text("Consumo por papel", tokens)
+            .size(11.5)
+            .color(tokens.text_muted)]
+        .spacing(8);
+        for role in [Role::Executor, Role::Advisor] {
+            col = col.push(self.orchestrator_kv(
+                role.display_name(),
+                usage_label(orch.usage_for(role)),
+                false,
+            ));
+        }
+        col = col.push(self.orchestrator_kv("Chamadas", format!("{used} de {limit}"), false));
+        Some(col.into())
+    }
+
+    /// Inspector of an advisor node.
+    fn view_advisor_inspector(&self, id: &str) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        let call = orch.advisor_call(id)?;
+        let now = Instant::now();
+        let mut details = column![
+            self.orchestrator_kv("Status", call.state.display_name().to_string(), false),
+            self.orchestrator_kv("Momento", call.point.display_name().to_string(), false),
+        ]
+        .spacing(10);
+        if let Some(title) = call.subtask.as_deref().and_then(|sid| {
+            orch.runs
+                .iter()
+                .find(|r| r.id == sid)
+                .map(|r| r.title.clone())
+        }) {
+            details = details.push(self.orchestrator_kv("Etapa", title, false));
+        }
+        details = details
+            .push(self.orchestrator_kv("Provider", call.kind.display_name().to_string(), false))
+            .push(self.orchestrator_kv("Modelo", call.model.clone(), true))
+            .push(
+                self.orchestrator_kv(
+                    "Duração",
+                    call.elapsed(now)
+                        .map_or("-".to_string(), orbit_core::format_duration),
+                    false,
+                ),
+            )
+            .push(self.orchestrator_kv("Consumo", usage_label(orch.usage_of(id)), false));
+        let mut col = column![
+            row![
+                container(Space::new(7, 7))
+                    .style(theme::status_dot(state_color(call.state, &tokens), 7.0)),
+                text("Conselheiro")
+                    .size(14)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            details,
+        ]
+        .spacing(18);
+        if let Some(outcome) = &call.outcome {
+            col = col.push(
+                column![
+                    ui_text("Resultado", tokens)
+                        .size(11.5)
+                        .color(tokens.text_muted),
+                    ui_text(outcome.clone(), tokens)
+                        .size(12.5)
+                        .color(tokens.text_secondary),
+                ]
+                .spacing(6),
+            );
+        }
+        if let Some(usage) = self.view_orchestrator_usage() {
+            col = col.push(usage);
+        }
+        let tail = orbit_core::tail_lines(&call.output_tail, 14);
+        col = col.push(
+            column![
+                ui_text("Última saída", tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                scrollable(
+                    text(if tail.is_empty() {
+                        "(sem saída ainda)".to_string()
+                    } else {
+                        tail
+                    })
+                    .size(11.5)
+                    .font(crate::terminal::FONT_REGULAR)
+                    .color(tokens.text_secondary),
+                )
+                .height(Length::Fill),
+            ]
+            .spacing(6)
+            .height(Length::Fill),
+        );
+        col = col.push(self.view_orchestrator_footer());
+        Some(
+            container(col.height(Length::Fill))
+                .width(Length::Fixed(300.0))
+                .height(Length::Fill)
+                .padding([20, 22])
+                .into(),
+        )
+    }
+
     fn view_orchestrator_inspector(&self) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
         let orch = &self.orchestrator;
+        if let Some(id) = orch
+            .selected
+            .as_deref()
+            .filter(|id| orch.advisor_call(id).is_some())
+        {
+            return self.view_advisor_inspector(id);
+        }
         let run = orch.selected_run()?;
         let sub = orch.selected_subtask()?;
         let now = Instant::now();
@@ -6757,6 +6945,9 @@ impl OrbitApp {
         details = details
             .push(kv("Tier", sub.tier.display_name().to_string(), false))
             .push(kv("Duração", duration, false));
+        if orch.is_advisor() {
+            details = details.push(kv("Consumo", usage_label(orch.usage_of(&sub.id)), false));
+        }
         let deps = orch.dependency_titles(&sub.id);
         if !deps.is_empty() {
             details = details.push(kv("Depende de", deps.join(", "), false));
@@ -6788,6 +6979,9 @@ impl OrbitApp {
             .spacing(6),
         ]
         .spacing(18);
+        if let Some(usage) = self.view_orchestrator_usage() {
+            col = col.push(usage);
+        }
         if sub.changes_code {
             col = col.push(
                 ui_text("Altera código: executa em git worktree isolado", tokens)
@@ -6815,46 +7009,7 @@ impl OrbitApp {
             .spacing(6)
             .height(Length::Fill),
         );
-        let busy = orch.is_active();
-        let footer = if orch.phase == Phase::Review {
-            row![
-                button(ui_text("Descartar", tokens).size(12))
-                    .padding([7, 12])
-                    .style(theme::secondary_button)
-                    .on_press(Message::OrchestratorStop),
-                button(ui_text("Executar", tokens).size(12))
-                    .padding([7, 12])
-                    .style(theme::primary_button)
-                    .on_press(Message::OrchestratorConfirm),
-            ]
-            .spacing(8)
-        } else {
-            row![
-                button(
-                    row![
-                        icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                        ui_text("Parar tudo", tokens).size(12),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([7, 12])
-                .style(theme::secondary_button)
-                .on_press_maybe(busy.then_some(Message::OrchestratorStop)),
-                button(
-                    row![
-                        icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
-                        ui_text("Reexecutar tudo", tokens).size(12),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([7, 12])
-                .style(theme::secondary_button)
-                .on_press_maybe((!busy).then_some(Message::OrchestratorRerun)),
-            ]
-            .spacing(8)
-        };
+        let footer = self.view_orchestrator_footer();
         if let Some(hint) = orch.skipped_hint(&sub.id) {
             col = col.push(ui_text(hint, tokens).size(11.5).color(tokens.text_muted));
         }
@@ -17198,6 +17353,15 @@ fn agent_status_color(status: AgentStatus, tokens: &theme::ThemeTokens) -> Color
         AgentStatus::Idle => tokens.success,
         AgentStatus::WaitingInput => tokens.warning,
         AgentStatus::Exited => tokens.text_muted,
+    }
+}
+
+/// Tokens and cost of a node or role, or "sem dados" when the CLI reported none.
+fn usage_label(u: Usage) -> String {
+    if u.is_empty() {
+        "sem dados".to_string()
+    } else {
+        u.to_string()
     }
 }
 

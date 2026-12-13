@@ -20,20 +20,20 @@ use iced::{
     alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 use orbit_core::orchestrator_advisor::{
-    after_failure, consolidate_prompt, failure_prompt, parse_usage_line, plan_review_prompt,
-    reviewed_plan, with_advice, AdvisorBudget, AdvisorPoint, AdvisorSettings, FailureStep, Role,
-    Usage,
+    advisor_graph, after_failure, consolidate_prompt, failure_prompt, parse_usage_line,
+    plan_review_prompt, reviewed_plan, with_advice, AdvisorBudget, AdvisorPoint, AdvisorSettings,
+    FailureStep, Role, Usage,
 };
 use orbit_core::orchestrator_history::{
-    history_dir, prune_runs_in, save_run_in, OrchestratorRunRecord, SubtaskRecord,
+    history_dir, prune_runs_in, save_run_in, AdvisorCallRecord, AdvisorRunRecord,
+    OrchestratorRunRecord, SubtaskRecord,
 };
 use orbit_core::{
-    can_rerun, consolidate_results, dependency_levels, display_output_line, format_duration,
-    headless_command, headless_result_text, initial_runs, is_finished, mark_skips, model_for,
-    parse_plan, planning_prompt, ready_batch, reset_for_rerun, resolve_subtask_model,
-    worktree_plan, AgentKind, ManualEntry, ManualProfile, ModelChoice, OrchestratorMode,
-    OrchestratorProvider, Plan, PlanSubtask, SubtaskRun, SubtaskState, TaskTier,
-    MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+    can_rerun, consolidate_results, display_output_line, format_duration, headless_command,
+    headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
+    planning_prompt, ready_batch, reset_for_rerun, resolve_subtask_model, worktree_plan, AgentKind,
+    ManualEntry, ManualProfile, ModelChoice, OrchestratorMode, OrchestratorProvider, Plan,
+    PlanSubtask, SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 
 use crate::theme::ThemeTokens;
@@ -90,6 +90,8 @@ pub enum OrchEvent {
     Usage {
         generation: u64,
         role: Role,
+        /// Subtask id or advisor node id; `None` for the planner.
+        node: Option<String>,
         usage: Usage,
     },
     /// Output line of an advisor call (`call` indexes `advisor_calls`).
@@ -586,6 +588,7 @@ fn spawn_planner(
                     OrchEvent::Usage {
                         generation,
                         role: Role::Executor,
+                        node: None,
                         usage,
                     },
                 );
@@ -627,6 +630,7 @@ fn spawn_advisor(
                         OrchEvent::Usage {
                             generation,
                             role: Role::Advisor,
+                            node: Some(advisor_node_id(call)),
                             usage,
                         },
                     );
@@ -695,6 +699,7 @@ fn spawn_subtask(
                     OrchEvent::Usage {
                         generation,
                         role: Role::Executor,
+                        node: Some(line_id.clone()),
                         usage,
                     },
                 );
@@ -773,6 +778,36 @@ pub struct AdvisorCall {
     pub output_tail: String,
     /// What the run did with the answer, in Portuguese.
     pub outcome: Option<String>,
+    /// Provider and model that answered.
+    pub kind: AgentKind,
+    pub model: String,
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+impl AdvisorCall {
+    /// Duration so far (running) or final duration.
+    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
+        match self.state {
+            SubtaskState::Running => Some(now.saturating_duration_since(self.started_at)),
+            _ => self.duration,
+        }
+    }
+}
+
+/// Prefix of advisor node ids on the graph and in the selection.
+pub const ADVISOR_NODE_PREFIX: &str = "conselheiro:";
+
+/// Graph/selection id of advisor call `call`.
+pub fn advisor_node_id(call: usize) -> String {
+    format!("{ADVISOR_NODE_PREFIX}{call}")
+}
+
+/// Call index of an advisor node id.
+pub fn advisor_call_index(id: &str) -> Option<usize> {
+    id.strip_prefix(ADVISOR_NODE_PREFIX)?.parse().ok()
 }
 
 /// All orchestrator state owned by the app.
@@ -815,6 +850,10 @@ pub struct OrchestratorState {
     pub advisor_calls: Vec<AdvisorCall>,
     /// Tokens and cost per role in this run.
     pub usage: HashMap<Role, Usage>,
+    /// Tokens and cost per graph node (subtask or advisor call).
+    pub node_usage: HashMap<String, Usage>,
+    /// Call limit of the ADVISOR run opened from history.
+    view_advisor_limit: Option<u32>,
     budget: AdvisorBudget,
     /// Executor failures per subtask (ADVISOR mode).
     failures: HashMap<String, u32>,
@@ -866,6 +905,8 @@ impl Default for OrchestratorState {
             starts: HashMap::new(),
             advisor_calls: Vec::new(),
             usage: HashMap::new(),
+            node_usage: HashMap::new(),
+            view_advisor_limit: None,
             budget: AdvisorBudget::new(0),
             failures: HashMap::new(),
             advice: HashMap::new(),
@@ -1059,6 +1100,53 @@ impl OrchestratorState {
         self.started_at = Some(run_start);
         self.viewing = Some(rec.id.clone());
         self.graph_view = GraphView::FIT;
+        if let Some(a) = &rec.advisor {
+            self.restore_advisor(rec, a, run_start);
+        }
+    }
+
+    /// Rebuild the ADVISOR part (nodes, consumption) of a stored run.
+    fn restore_advisor(
+        &mut self,
+        rec: &OrchestratorRunRecord,
+        a: &AdvisorRunRecord,
+        base: Instant,
+    ) {
+        self.view_advisor_limit = Some(a.limit);
+        self.budget = AdvisorBudget {
+            limit: a.limit,
+            used: u32::try_from(a.calls.len()).unwrap_or(u32::MAX),
+        };
+        self.usage = HashMap::from([
+            (Role::Executor, a.executor_usage),
+            (Role::Advisor, a.advisor_usage),
+        ]);
+        for s in &rec.subtasks {
+            if let Some(u) = s.usage {
+                self.node_usage.insert(s.id.clone(), u);
+            }
+        }
+        self.advisor_calls = a
+            .calls
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if let Some(u) = c.usage {
+                    self.node_usage.insert(advisor_node_id(i), u);
+                }
+                AdvisorCall {
+                    point: c.point,
+                    subtask: c.subtask.clone(),
+                    state: c.state,
+                    started_at: base + Duration::from_millis(c.start_ms.unwrap_or(0)),
+                    duration: c.duration_ms.map(Duration::from_millis),
+                    output_tail: c.output_tail.clone().unwrap_or_default(),
+                    outcome: c.outcome.clone(),
+                    kind: AgentKind::from_id(&c.provider).unwrap_or(AgentKind::Claude),
+                    model: c.model.clone(),
+                }
+            })
+            .collect();
     }
 
     /// Snapshot of the current run for persistence.
@@ -1092,9 +1180,35 @@ impl OrchestratorState {
                     }),
                     depends_on: t.depends_on.clone(),
                     reason: t.reason.clone(),
+                    usage: Some(self.usage_of(&t.id))
+                        .filter(|u| self.is_advisor() && !u.is_empty()),
                 }
             })
             .collect();
+        let advisor = cfg.advisor.as_ref().map(|a| AdvisorRunRecord {
+            limit: a.settings.call_limit(),
+            calls: self
+                .advisor_calls
+                .iter()
+                .enumerate()
+                .map(|(i, c)| AdvisorCallRecord {
+                    point: c.point,
+                    subtask: c.subtask.clone(),
+                    state: c.state,
+                    provider: c.kind.id().to_string(),
+                    model: c.model.clone(),
+                    start_ms: self
+                        .started_at
+                        .map(|base| millis(c.started_at.saturating_duration_since(base))),
+                    duration_ms: c.duration.map(millis),
+                    output_tail: Some(c.output_tail.clone()).filter(|o| !o.is_empty()),
+                    outcome: c.outcome.clone(),
+                    usage: Some(self.usage_of(&advisor_node_id(i))).filter(|u| !u.is_empty()),
+                })
+                .collect(),
+            executor_usage: self.usage_for(Role::Executor),
+            advisor_usage: self.usage_for(Role::Advisor),
+        });
         Some(OrchestratorRunRecord {
             id: self.run_id.clone(),
             task: self.task.clone(),
@@ -1104,6 +1218,7 @@ impl OrchestratorState {
             summary: self.summary.clone(),
             subtasks,
             stopped: self.stopped,
+            advisor,
         })
     }
 
@@ -1133,6 +1248,8 @@ impl OrchestratorState {
         self.advice.clear();
         self.pending_plan = None;
         self.consolidating = false;
+        self.node_usage.clear();
+        self.view_advisor_limit = None;
         self.reset_budget();
         self.cancel.store(true, Ordering::SeqCst);
         self.cancel = Arc::new(AtomicBool::new(false));
@@ -1243,7 +1360,17 @@ impl OrchestratorState {
 
     /// True when the live run is in ADVISOR mode.
     pub fn is_advisor(&self) -> bool {
-        self.cfg.as_ref().is_some_and(|c| c.advisor.is_some())
+        self.cfg.as_ref().is_some_and(|c| c.advisor.is_some()) || self.view_advisor_limit.is_some()
+    }
+
+    /// Advisor call shown by a graph node id.
+    pub fn advisor_call(&self, id: &str) -> Option<&AdvisorCall> {
+        self.advisor_calls.get(advisor_call_index(id)?)
+    }
+
+    /// Tokens and cost of one graph node.
+    pub fn usage_of(&self, id: &str) -> Usage {
+        self.node_usage.get(id).copied().unwrap_or_default()
     }
 
     /// The advisor is reviewing the planner's plan.
@@ -1273,6 +1400,9 @@ impl OrchestratorState {
             return;
         };
         let call = self.advisor_calls.len();
+        let (kind, model) = cfg
+            .advisor_model()
+            .unwrap_or_else(|| (cfg.kind, model_for(cfg.kind, TaskTier::Heavy)));
         self.advisor_calls.push(AdvisorCall {
             point,
             subtask,
@@ -1281,6 +1411,8 @@ impl OrchestratorState {
             duration: None,
             output_tail: String::new(),
             outcome: None,
+            kind,
+            model: model.to_string(),
         });
         spawn_advisor(
             cfg,
@@ -1694,9 +1826,13 @@ impl OrchestratorState {
                 OrchEvent::Usage {
                     generation,
                     role,
+                    node,
                     usage,
                 } if generation == self.generation => {
                     self.usage.entry(role).or_default().add(usage);
+                    if let Some(node) = node {
+                        self.node_usage.entry(node).or_default().add(usage);
+                    }
                 }
                 OrchEvent::AdvisorOutput {
                     generation,
@@ -1783,6 +1919,8 @@ pub struct GraphNode {
     /// Formatted duration, drawn right-aligned on the title line.
     pub duration: Option<String>,
     pub state: SubtaskState,
+    /// Advisor call (ADVISOR mode), drawn with an accent outline.
+    pub advisor: bool,
 }
 
 /// Zoom/pan of the graph canvas. `scale == 1.0` with a zero offset is the
@@ -1971,10 +2109,25 @@ impl<Message> GraphCanvas<Message> {
                     model: short_model(&st.model_label(&t.id, t.tier)),
                     duration: run.and_then(|r| r.elapsed(now)).map(format_duration),
                     state,
+                    advisor: false,
                 }
             })
+            .chain(st.advisor_calls.iter().enumerate().map(|(i, c)| GraphNode {
+                id: advisor_node_id(i),
+                title: "Conselheiro".to_string(),
+                model: format!("{} · {}", c.point.short_name(), short_model(&c.model)),
+                duration: c.elapsed(now).map(format_duration),
+                state: c.state,
+                advisor: true,
+            }))
             .collect();
-        let edges = plan
+        let calls: Vec<(AdvisorPoint, Option<String>)> = st
+            .advisor_calls
+            .iter()
+            .map(|c| (c.point, c.subtask.clone()))
+            .collect();
+        let advisor = advisor_graph(plan, &calls);
+        let edges: Vec<(usize, usize)> = plan
             .subtasks
             .iter()
             .enumerate()
@@ -1984,11 +2137,14 @@ impl<Message> GraphCanvas<Message> {
                     .filter_map(|d| index.get(d.as_str()).map(|&j| (j, i)))
                     .collect::<Vec<_>>()
             })
+            .chain(advisor.edges)
             .collect();
-        let selected = st
-            .selected
-            .as_ref()
-            .and_then(|id| index.get(id.as_str()).copied());
+        let selected = st.selected.as_ref().and_then(|id| {
+            index
+                .get(id.as_str())
+                .copied()
+                .or_else(|| advisor_call_index(id).map(|c| plan.subtasks.len() + c))
+        });
         let dash_offset = (now_millis() / 80) % 8;
         let mut bars = Vec::new();
         if let Some(base) = st.started_at {
@@ -2006,11 +2162,28 @@ impl<Message> GraphCanvas<Message> {
                     end: start + d,
                 });
             }
+            for (k, c) in st.advisor_calls.iter().enumerate() {
+                let Some(d) = c.elapsed(now) else {
+                    continue;
+                };
+                let start = c.started_at.saturating_duration_since(base);
+                let bar = WfBar {
+                    node: plan.subtasks.len() + k,
+                    start,
+                    end: start + d,
+                };
+                // The plan review comes before every subtask.
+                if c.point == AdvisorPoint::Plan {
+                    bars.insert(0, bar);
+                } else {
+                    bars.push(bar);
+                }
+            }
         }
         let total = bars.iter().map(|b| b.end).max().unwrap_or_default();
         Some(Self {
             nodes,
-            levels: dependency_levels(plan),
+            levels: advisor.levels,
             edges,
             selected,
             tokens,
@@ -2367,6 +2540,8 @@ impl<Message> GraphCanvas<Message> {
             frame.fill(&shape, fade(t.raised, alpha));
             let (ring, width) = if selected {
                 (t.accent, 1.5)
+            } else if node.advisor {
+                (fade(t.accent, 0.3 * alpha), 1.0)
             } else {
                 (fade(t.line2, alpha), 1.0)
             };
@@ -3216,7 +3391,7 @@ mod tests {
             ]}"#,
         );
         // Subtask 1 only succeeds once the advisor's guidance is in its prompt.
-        let script = r#"case "$ORBIT_SUBTASK_PROMPT" in *"Orientacao do conselheiro"*) echo ok;; *) if [ "$ORBIT_SUBTASK_ID" = 1 ]; then echo erro; exit 1; fi; echo ok;; esac"#;
+        let script = r#"case "$ORBIT_SUBTASK_PROMPT" in *"Orientacao do conselheiro"*) echo ok;; *) if [ "$ORBIT_SUBTASK_ID" = 1 ]; then echo erro; exit 1; fi; echo '{"type":"result","usage":{"input_tokens":100,"output_tokens":20},"total_cost_usd":0.01}';; esac"#;
         let dir = std::env::temp_dir().join(format!("orbit-orch-adv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = state_in(dir);
@@ -3246,6 +3421,47 @@ mod tests {
         assert!(summary.contains("Consumo por papel"));
         assert!(summary.contains("3 de 4"));
         assert!(st.runs[0].output_tail.contains("nova tentativa"));
+        assert_eq!(st.usage_of("2").output_tokens, 20);
+        assert_eq!(st.usage_for(Role::Executor).input_tokens, 100);
+
+        // Graph: plan review and the failure node before the subtasks,
+        // consolidation after them.
+        let graph = GraphCanvas::<()>::from_state(
+            &st,
+            crate::theme::tokens_from_theme(&Theme::Dark),
+            Font::DEFAULT,
+            Font::DEFAULT,
+            Instant::now(),
+            |_| (),
+            |_| (),
+        )
+        .unwrap();
+        assert_eq!(graph.nodes.len(), 5);
+        assert_eq!(graph.levels, [1, 2, 0, 0, 3]);
+        assert!(graph.nodes[2..].iter().all(|n| n.advisor));
+        assert_eq!(graph.nodes[3].model, "falha · opus");
+        assert!(graph.edges.contains(&(1, 4)) && graph.edges.contains(&(3, 0)));
+        let wf = graph.waterfall().unwrap();
+        assert_eq!(wf.rows[0].id, advisor_node_id(0));
+
+        // History keeps the advisor nodes and the consumption.
+        let rec = st.to_record().unwrap();
+        let mut fresh = state_in(std::env::temp_dir().join("orbit-orch-adv-view"));
+        fresh.open_record(&rec, Instant::now());
+        assert!(fresh.is_advisor());
+        assert_eq!(fresh.advisor_calls.len(), 3);
+        assert_eq!(fresh.advisor_budget(), (3, 4));
+        assert_eq!(fresh.usage_of("2").output_tokens, 20);
+        assert_eq!(
+            fresh
+                .advisor_call(&advisor_node_id(1))
+                .unwrap()
+                .subtask
+                .as_deref(),
+            Some("1")
+        );
+        fresh.reset();
+        assert!(!fresh.is_advisor());
     }
 
     #[test]

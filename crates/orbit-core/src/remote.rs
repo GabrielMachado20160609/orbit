@@ -670,6 +670,7 @@ mod tests {
             depends_on: deps.iter().map(|d| d.to_string()).collect(),
             reason: String::new(),
             provider: None,
+            usage: None,
         };
         let mut rec = OrchestratorRunRecord {
             id: "run-9".to_string(),
@@ -683,6 +684,7 @@ mod tests {
                 sub("b", SubtaskState::Done, &["a"]),
             ],
             stopped: false,
+            advisor: None,
         };
         let run = RemoteOrchestratorRun::from(&rec);
         assert_eq!(run.status, "ok");

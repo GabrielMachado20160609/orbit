@@ -64,8 +64,8 @@ pub use notes::{
 };
 pub use orchestrator::{orchestrator_providers, resolve_active_provider, OrchestratorProvider};
 pub use orchestrator_history::{
-    history_dir, load_run, load_runs, prune_runs, relative_time, save_run, OrchestratorRunRecord,
-    RunOutcome, SubtaskRecord,
+    history_dir, load_run, load_runs, prune_runs, relative_time, save_run, AdvisorCallRecord,
+    AdvisorRunRecord, OrchestratorRunRecord, RunOutcome, SubtaskRecord,
 };
 pub use orchestrator_manual::{
     model_options, resolve_subtask_model, ManualEntry, ManualProfile, OrchestratorMode,
