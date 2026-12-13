@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-13
+
+### Added
+- **Orquestrador**: modo Advisor (executor barato e conselheiro em 3 pontos), no do conselheiro no grafo e consumo por papel.
+- **Paleta**: snippets com variaveis executados pela paleta; painel flutuante sobre o layout.
+- **Configuracoes**: editor visual de atalhos; barra de abas vertical opcional.
+- **Remoto**: renomear dispositivos pareados e computadores salvos.
+- **Navegador** dentro do Orbit.
+
 ## [0.31.1] - 2026-12-12
 
 ### Added
