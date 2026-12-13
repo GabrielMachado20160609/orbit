@@ -15,6 +15,8 @@ pub enum OrchestratorMode {
     #[default]
     Auto,
     Manual,
+    /// Cheap executor for every step, strong advisor at three points.
+    Advisor,
 }
 
 impl OrchestratorMode {
@@ -26,6 +28,7 @@ impl OrchestratorMode {
         match self {
             Self::Auto => "Auto",
             Self::Manual => "Manual",
+            Self::Advisor => "Advisor",
         }
     }
 }

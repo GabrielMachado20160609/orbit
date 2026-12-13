@@ -30,6 +30,7 @@ use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
+use orbit_core::orchestrator_advisor::AdvisorSettings;
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
     duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
@@ -108,16 +109,18 @@ pub enum SettingsSection {
     Appearance,
     Terminal,
     Notes,
+    Orchestrator,
     Remote,
     Agents,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 5] = [
+    const ALL: [SettingsSection; 6] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Agents,
         SettingsSection::Notes,
+        SettingsSection::Orchestrator,
         SettingsSection::Remote,
     ];
 
@@ -126,6 +129,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Aparência",
             SettingsSection::Terminal => "Terminal",
             SettingsSection::Notes => "Notas",
+            SettingsSection::Orchestrator => "Orquestrador",
             SettingsSection::Remote => "Remoto",
             SettingsSection::Agents => "Agentes",
         }
@@ -138,6 +142,7 @@ impl SettingsSection {
                 "Shell padrão, cursor, conexões SSH e arquivos de configuração."
             }
             SettingsSection::Notes => "Vaults Obsidian usados em notas e daily notes.",
+            SettingsSection::Orchestrator => "Modelos do modo Advisor e limite de chamadas.",
             SettingsSection::Remote => "Orbit Remoto: parear e controlar o celular.",
             SettingsSection::Agents => "CLIs de agente detectados e cadastrados por você.",
         }
@@ -147,7 +152,9 @@ impl SettingsSection {
 /// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
-    use SettingsSection::{Agents as G, Appearance as A, Notes as N, Remote as R, Terminal as T};
+    use SettingsSection::{
+        Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R, Terminal as T,
+    };
     &[
         E {
             section: A,
@@ -288,6 +295,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             description: "Cadastrar um CLI próprio que aparece no iniciador de agentes.",
             keywords: "agente personalizado custom cadastrar adicionar comando cli aider",
         },
+        E {
+            section: O,
+            label: "Modo Advisor",
+            description: "Executor barato, conselheiro forte e limite de chamadas do orquestrador.",
+            keywords: "orquestrador orchestrator advisor conselheiro executor modelo barato limite chamadas",
+        },
     ]
 };
 
@@ -422,6 +435,8 @@ pub enum Message {
     ToggleOrchestratorMenu,
     OrchestratorProviderSelected(String),
     OrchestratorSetMode(OrchestratorMode),
+    OrchestratorAdvisorEdit(crate::advisor_settings::AdvisorEdit),
+    OrchestratorOpenSettings,
     OrchestratorProfileProvider(TaskTier, ProviderPick),
     OrchestratorProfileModel(TaskTier, ModelChoice),
     OrchestratorOverrideProvider(String, ProviderPick),
@@ -1780,6 +1795,17 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::OrchestratorAdvisorEdit(edit) => {
+                let mut settings = self.advisor_settings();
+                crate::advisor_settings::apply(&mut settings, edit);
+                self.config.orchestrator_advisor = Some(settings);
+                self.persist_config();
+            }
+            Message::OrchestratorOpenSettings => {
+                self.settings_open = true;
+                self.settings_section = SettingsSection::Orchestrator;
+                self.sync_terminal_focus();
+            }
             Message::OrchestratorProfileProvider(tier, pick) => {
                 let mut profile = self.manual_profile();
                 profile.set(
@@ -1856,6 +1882,13 @@ impl OrbitApp {
                             .clone()
                             .unwrap_or_else(|| ManualProfile::default_for(cfg.kind));
                         cfg = cfg.with_manual(profile, &providers);
+                    } else if self.config.orchestrator_mode == OrchestratorMode::Advisor {
+                        let settings = self
+                            .config
+                            .orchestrator_advisor
+                            .clone()
+                            .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
+                        cfg = cfg.with_advisor(settings, &providers);
                     }
                     self.orchestrator.start(cfg, task, providers);
                 }
@@ -6130,6 +6163,18 @@ impl OrbitApp {
                 Some(p) if self.config.orchestrator_mode == OrchestratorMode::Manual => {
                     (tokens.fg4, format!("Modo manual · planeja com {}", p.name))
                 }
+                Some(_) if self.config.orchestrator_mode == OrchestratorMode::Advisor => {
+                    let s = self.advisor_settings();
+                    (
+                        tokens.fg4,
+                        format!(
+                            "Modo Advisor · executor {} · conselheiro {} · até {} chamadas",
+                            crate::advisor_settings::entry_label(&s.executor),
+                            crate::advisor_settings::entry_label(&s.advisor),
+                            s.call_limit()
+                        ),
+                    )
+                }
                 Some(p) => (tokens.fg4, format!("Pronto para executar com {}", p.name)),
                 None if can_run => (tokens.fg4, "Modo de simulacao (plano fixo)".to_string()),
                 None => (
@@ -6137,6 +6182,9 @@ impl OrbitApp {
                     "Instale um agente CLI para iniciar tarefas".to_string(),
                 ),
             },
+            Phase::Planning if orch.advisor_reviewing_plan() => {
+                (tokens.accent, "Conselheiro revisando o plano".to_string())
+            }
             Phase::Planning => (
                 tokens.accent,
                 format!(
@@ -6176,6 +6224,10 @@ impl OrbitApp {
                     _ => tokens.danger,
                 };
                 let mut line = format!("{label} · {done} de {total} etapas concluídas");
+                if orch.is_advisor() {
+                    let (used, limit) = orch.advisor_budget();
+                    line.push_str(&format!(" · conselheiro {used} de {limit}"));
+                }
                 if let Some(d) = orch.elapsed(now) {
                     line.push_str(&format!(" · {}", orbit_core::format_duration(d)));
                 }
@@ -6239,12 +6291,35 @@ impl OrbitApp {
             .on_press_maybe((!busy_now).then_some(Message::OrchestratorSetMode(m)))
             .into()
         };
-        let segmented = row![seg(OrchestratorMode::Auto), seg(OrchestratorMode::Manual)]
-            .spacing(2)
-            .align_y(Alignment::Center);
+        let segmented = row![
+            seg(OrchestratorMode::Auto),
+            seg(OrchestratorMode::Manual),
+            seg(OrchestratorMode::Advisor)
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+        // ADVISOR: models live in Configurações > Orquestrador.
+        let advisor_link: Element<'_, Message> = if mode == OrchestratorMode::Advisor {
+            button(
+                row![
+                    icons::icon(Icon::Settings, 12.0, tokens.text_muted),
+                    ui_text("Modelos do Advisor", tokens)
+                        .size(12)
+                        .color(tokens.text_secondary),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 6])
+            .style(theme::chrome_ghost_button)
+            .on_press(Message::OrchestratorOpenSettings)
+            .into()
+        } else {
+            Space::new(0, 0).into()
+        };
         let header = row![
             title_col,
-            column![segmented, selector]
+            column![segmented, selector, advisor_link]
                 .spacing(6)
                 .align_x(Alignment::End)
         ]
@@ -6527,7 +6602,9 @@ impl OrbitApp {
         let duration = run
             .elapsed(now)
             .map_or("-".to_string(), orbit_core::format_duration);
-        let reason = if sub.reason.trim().is_empty() {
+        let reason = if orch.is_advisor() {
+            "Modo Advisor: toda etapa roda no executor.".to_string()
+        } else if sub.reason.trim().is_empty() {
             format!("Tier {} definido pelo planejador.", sub.tier.display_name())
         } else {
             sub.reason.clone()
@@ -9667,6 +9744,14 @@ impl OrbitApp {
                 self.appearance.font_for_style(false, false),
             )
             .map(Message::AgentsSettings),
+            SettingsSection::Orchestrator => crate::advisor_settings::view(
+                &self.advisor_settings(),
+                self.manual_provider_picks(),
+                narrow,
+                density,
+                tokens,
+                Message::OrchestratorAdvisorEdit,
+            ),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
             )
@@ -11738,6 +11823,17 @@ impl OrbitApp {
                 .map_or(AgentKind::Claude, |p| p.kind);
                 ManualProfile::default_for(kind)
             })
+    }
+
+    /// Saved ADVISOR settings, or the defaults of the active provider.
+    fn advisor_settings(&self) -> AdvisorSettings {
+        self.config.orchestrator_advisor.clone().unwrap_or_else(|| {
+            let providers = orchestrator_providers(&self.detected_agents);
+            let kind =
+                resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
+                    .map_or(AgentKind::Claude, |p| p.kind);
+            AdvisorSettings::default_for(kind)
+        })
     }
 
     /// Providers offered in MANUAL pick lists (all of them in fake/dev mode).

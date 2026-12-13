@@ -159,7 +159,7 @@ cada prompt deve ser autossuficiente; \
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanSubtask {
     pub id: String,
     #[serde(default)]
@@ -175,7 +175,7 @@ pub struct PlanSubtask {
     pub changes_code: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub subtasks: Vec<PlanSubtask>,
 }

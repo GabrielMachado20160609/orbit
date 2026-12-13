@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use directories::{BaseDirs, ProjectDirs, UserDirs};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+use crate::orchestrator_advisor::AdvisorSettings;
 use crate::{
     AgentKind, AzureDevOpsConfig, BackgroundImageConfig, BlockId, BlockStatus, CommandBlock,
     ManualProfile, OrchestratorMode, ProjectLink, SessionId, SessionKind, ThemeSelection,
@@ -133,6 +134,9 @@ pub struct AppConfig {
     /// Agentes CLI cadastrados em Configurações > Agentes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_agents: Vec<crate::custom_agents::CustomAgent>,
+    /// Executor, advisor and call limit of ADVISOR mode. `None` = defaults of the active provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_advisor: Option<AdvisorSettings>,
 }
 
 fn default_true() -> bool {
@@ -256,6 +260,7 @@ impl Default for AppConfig {
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            orchestrator_advisor: None,
         }
     }
 }
@@ -313,6 +318,9 @@ impl AppConfig {
             .into_iter()
             .filter_map(crate::ssh::SavedSshHost::sanitized)
             .collect();
+        if let Some(a) = self.orchestrator_advisor.as_mut() {
+            a.max_calls = a.call_limit();
+        }
 
         self.default_shell = self
             .default_shell
@@ -1295,6 +1303,10 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            orchestrator_advisor: Some(AdvisorSettings {
+                max_calls: 7,
+                ..AdvisorSettings::default_for(AgentKind::Codex)
+            }),
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1312,6 +1324,7 @@ host = "-oProxyCommand=x"
             loaded.orchestrator_manual_profile,
             Some(ManualProfile::default_for(AgentKind::Codex))
         );
+        assert_eq!(loaded.orchestrator_advisor.as_ref().unwrap().max_calls, 7);
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -1353,8 +1366,16 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            orchestrator_advisor: Some(AdvisorSettings {
+                max_calls: 0,
+                ..AdvisorSettings::default_for(AgentKind::Claude)
+            }),
         }
         .sanitized();
+        assert_eq!(
+            extreme_low.orchestrator_advisor.as_ref().unwrap().max_calls,
+            1
+        );
         assert_eq!(extreme_low.orchestrator_provider, None);
         assert_eq!(extreme_low.accent, None);
         assert_eq!(

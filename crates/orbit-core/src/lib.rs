@@ -14,6 +14,7 @@ pub mod links;
 pub mod lsp;
 pub mod notes;
 pub mod orchestrator;
+pub mod orchestrator_advisor;
 pub mod orchestrator_history;
 pub mod orchestrator_manual;
 pub mod orchestrator_plan;

@@ -19,6 +19,11 @@ use iced::widget::text_editor;
 use iced::{
     alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
+use orbit_core::orchestrator_advisor::{
+    after_failure, consolidate_prompt, failure_prompt, parse_usage_line, plan_review_prompt,
+    reviewed_plan, with_advice, AdvisorBudget, AdvisorPoint, AdvisorSettings, FailureStep, Role,
+    Usage,
+};
 use orbit_core::orchestrator_history::{
     history_dir, prune_runs_in, save_run_in, OrchestratorRunRecord, SubtaskRecord,
 };
@@ -52,6 +57,9 @@ pub const FAKE_PLAN_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_PLAN";
 /// provider CLI. Receives `ORBIT_SUBTASK_ID`, `ORBIT_SUBTASK_TIER` and
 /// `ORBIT_SUBTASK_PROMPT`. Defaults to a harmless `printf` in fake-plan mode.
 pub const FAKE_CMD_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_CMD";
+/// Env var: shell command run for each advisor call in fake mode. Receives
+/// `ORBIT_ADVISOR_POINT` (plan, failure, consolidate) and `ORBIT_ADVISOR_PROMPT`.
+pub const FAKE_ADVISOR_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_ADVISOR";
 
 /// Generous per-process timeout.
 pub const PROCESS_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -78,6 +86,24 @@ pub enum OrchEvent {
         attempt: u64,
         code: Option<i32>,
     },
+    /// Tokens/cost reported by a CLI run.
+    Usage {
+        generation: u64,
+        role: Role,
+        usage: Usage,
+    },
+    /// Output line of an advisor call (`call` indexes `advisor_calls`).
+    AdvisorOutput {
+        generation: u64,
+        call: usize,
+        line: String,
+    },
+    /// Answer of an advisor call: the result text, or why it failed.
+    Advised {
+        generation: u64,
+        call: usize,
+        result: Result<String, String>,
+    },
 }
 
 /// How subtasks (and the planner) are executed.
@@ -91,6 +117,16 @@ pub struct RunnerConfig {
     pub fake_cmd: Option<String>,
     /// MANUAL mode: tier table + per-subtask overrides. `None` = AUTO.
     pub manual: Option<ManualSetup>,
+    /// ADVISOR mode: executor and advisor models. `None` = not in ADVISOR.
+    pub advisor: Option<AdvisorSetup>,
+}
+
+/// ADVISOR-mode selection carried by a run.
+#[derive(Debug, Clone)]
+pub struct AdvisorSetup {
+    pub settings: AdvisorSettings,
+    /// Usable providers and the program that runs each.
+    pub programs: HashMap<AgentKind, PathBuf>,
 }
 
 /// MANUAL-mode selection data carried by a run.
@@ -111,6 +147,29 @@ impl RunnerConfig {
         profile: ManualProfile,
         providers: &[OrchestratorProvider],
     ) -> Self {
+        let programs = self.usable_programs(providers);
+        self.manual = Some(ManualSetup {
+            profile,
+            overrides: HashMap::new(),
+            programs,
+        });
+        self
+    }
+
+    /// Switch this run to ADVISOR mode.
+    pub fn with_advisor(
+        mut self,
+        settings: AdvisorSettings,
+        providers: &[OrchestratorProvider],
+    ) -> Self {
+        let programs = self.usable_programs(providers);
+        self.advisor = Some(AdvisorSetup { settings, programs });
+        self
+    }
+
+    /// Program of every usable provider. In fake mode every provider counts as
+    /// available so the tables can be exercised without installed CLIs.
+    fn usable_programs(&self, providers: &[OrchestratorProvider]) -> HashMap<AgentKind, PathBuf> {
         let mut programs: HashMap<AgentKind, PathBuf> = providers
             .iter()
             .filter(|p| p.available)
@@ -133,12 +192,7 @@ impl RunnerConfig {
         programs
             .entry(self.kind)
             .or_insert_with(|| self.program.clone());
-        self.manual = Some(ManualSetup {
-            profile,
-            overrides: HashMap::new(),
-            programs,
-        });
-        self
+        programs
     }
 
     /// Build from the active provider (or fake mode from the environment).
@@ -160,6 +214,7 @@ impl RunnerConfig {
                 fake_plan,
                 fake_cmd,
                 manual: None,
+                advisor: None,
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -169,6 +224,7 @@ impl RunnerConfig {
                 fake_plan: Some(fp),
                 fake_cmd,
                 manual: None,
+                advisor: None,
             }),
         }
     }
@@ -180,6 +236,9 @@ impl RunnerConfig {
     /// Provider and model of a subtask: AUTO tier default, or in MANUAL the
     /// override / profile entry.
     pub fn resolve_model(&self, id: &str, tier: TaskTier) -> (AgentKind, ModelChoice) {
+        if let Some(a) = &self.advisor {
+            return self.advisor_entry(&a.settings.executor, &a.programs, TaskTier::Light);
+        }
         match &self.manual {
             Some(m) => {
                 let available: Vec<AgentKind> = m.programs.keys().copied().collect();
@@ -194,6 +253,73 @@ impl RunnerConfig {
             }
             None => (self.kind, model_for(self.kind, tier)),
         }
+    }
+
+    /// Entry of the ADVISOR settings, or the active provider's tier default
+    /// when the entry points at a provider that is not available.
+    fn advisor_entry(
+        &self,
+        entry: &ManualEntry,
+        programs: &HashMap<AgentKind, PathBuf>,
+        fallback: TaskTier,
+    ) -> (AgentKind, ModelChoice) {
+        entry
+            .resolved()
+            .filter(|(k, _)| programs.contains_key(k))
+            .unwrap_or_else(|| (self.kind, model_for(self.kind, fallback)))
+    }
+
+    /// Provider and model of the advisor (ADVISOR mode only).
+    pub fn advisor_model(&self) -> Option<(AgentKind, ModelChoice)> {
+        let a = self.advisor.as_ref()?;
+        Some(self.advisor_entry(&a.settings.advisor, &a.programs, TaskTier::Heavy))
+    }
+
+    /// Provider and model of the planner: the executor in ADVISOR mode.
+    fn planner_model(&self) -> (AgentKind, ModelChoice) {
+        match &self.advisor {
+            Some(a) => self.advisor_entry(&a.settings.executor, &a.programs, TaskTier::Light),
+            None => (self.kind, model_for(self.kind, TaskTier::Standard)),
+        }
+    }
+
+    /// Program that runs `kind`.
+    fn program_for(&self, kind: AgentKind) -> PathBuf {
+        self.manual
+            .as_ref()
+            .and_then(|m| m.programs.get(&kind))
+            .or_else(|| self.advisor.as_ref().and_then(|a| a.programs.get(&kind)))
+            .cloned()
+            .unwrap_or_else(|| {
+                if kind == self.kind {
+                    self.program.clone()
+                } else {
+                    PathBuf::from(kind.binary())
+                }
+            })
+    }
+
+    /// Command for one advisor call.
+    fn advisor_command(&self, point: AdvisorPoint, prompt: &str) -> Command {
+        if self.is_fake() {
+            let script = std::env::var(FAKE_ADVISOR_ENV)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "printf 'conselho: %s\\n' \"$ORBIT_ADVISOR_POINT\"".to_string());
+            let mut c = Command::new("sh");
+            c.arg("-c")
+                .arg(script)
+                .env("ORBIT_ADVISOR_POINT", point.id())
+                .env("ORBIT_ADVISOR_PROMPT", prompt);
+            return c;
+        }
+        let (kind, model) = self
+            .advisor_model()
+            .unwrap_or_else(|| (self.kind, model_for(self.kind, TaskTier::Heavy)));
+        let (_, args) = headless_command(kind, &model, prompt);
+        let mut c = Command::new(self.program_for(kind));
+        c.args(args);
+        c
     }
 
     /// Model label for a subtask (shown in nodes and the inspector).
@@ -221,18 +347,7 @@ impl RunnerConfig {
         } else {
             let (kind, model) = self.resolve_model(&t.id, t.tier);
             let (_, args) = headless_command(kind, &model, &t.prompt);
-            let program = self
-                .manual
-                .as_ref()
-                .and_then(|m| m.programs.get(&kind).cloned())
-                .unwrap_or_else(|| {
-                    if kind == self.kind {
-                        self.program.clone()
-                    } else {
-                        PathBuf::from(kind.binary())
-                    }
-                });
-            let mut c = Command::new(program);
+            let mut c = Command::new(self.program_for(kind));
             c.args(args);
             c
         }
@@ -444,9 +559,9 @@ fn spawn_planner(
                 .and_then(|raw| parse_plan(&raw).map_err(|e| e.to_string()))
         } else {
             let prompt = planning_prompt(&task, &providers);
-            let (_, args) =
-                headless_command(cfg.kind, &model_for(cfg.kind, TaskTier::Standard), &prompt);
-            let mut cmd = Command::new(&cfg.program);
+            let (kind, model) = cfg.planner_model();
+            let (_, args) = headless_command(kind, &model, &prompt);
+            let mut cmd = Command::new(cfg.program_for(kind));
             cmd.args(args);
             let stdout = Arc::new(Mutex::new(String::new()));
             let stderr = Arc::new(Mutex::new(String::new()));
@@ -465,6 +580,16 @@ fn spawn_planner(
                 }),
             );
             let out = stdout.lock().map(|s| s.clone()).unwrap_or_default();
+            for usage in out.lines().filter_map(parse_usage_line) {
+                push(
+                    &queue,
+                    OrchEvent::Usage {
+                        generation,
+                        role: Role::Executor,
+                        usage,
+                    },
+                );
+            }
             if code != Some(0) && out.trim().is_empty() {
                 let err = stderr.lock().map(|s| s.clone()).unwrap_or_default();
                 let last = err.lines().last().unwrap_or("sem saida").to_string();
@@ -474,6 +599,79 @@ fn spawn_planner(
             }
         };
         push(&queue, OrchEvent::Planned { generation, result });
+    });
+}
+
+fn spawn_advisor(
+    cfg: RunnerConfig,
+    point: AdvisorPoint,
+    prompt: String,
+    call: usize,
+    generation: u64,
+    queue: Queue,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let stdout = Arc::new(Mutex::new(String::new()));
+        let last_err = Arc::new(Mutex::new(String::new()));
+        let (o, e, q) = (stdout.clone(), last_err.clone(), queue.clone());
+        let code = run_process(
+            cfg.advisor_command(point, &prompt),
+            &cfg.cwd,
+            PROCESS_TIMEOUT,
+            &cancel,
+            Arc::new(move |is_err, line| {
+                if let Some(usage) = parse_usage_line(&line) {
+                    push(
+                        &q,
+                        OrchEvent::Usage {
+                            generation,
+                            role: Role::Advisor,
+                            usage,
+                        },
+                    );
+                }
+                if let Some(text) = display_output_line(&line) {
+                    push(
+                        &q,
+                        OrchEvent::AdvisorOutput {
+                            generation,
+                            call,
+                            line: text,
+                        },
+                    );
+                }
+                if is_err {
+                    if let Ok(mut b) = e.lock() {
+                        *b = line;
+                    }
+                } else if let Ok(mut b) = o.lock() {
+                    b.push_str(&line);
+                    b.push('\n');
+                }
+            }),
+        );
+        let out = stdout.lock().map(|s| s.clone()).unwrap_or_default();
+        let text = headless_result_text(&out);
+        let result = if code == Some(0) && !text.trim().is_empty() {
+            Ok(text)
+        } else {
+            let err = last_err.lock().map(|s| s.clone()).unwrap_or_default();
+            let why = if err.trim().is_empty() {
+                "sem resposta".to_string()
+            } else {
+                err
+            };
+            Err(format!("o conselheiro falhou ({why})"))
+        };
+        push(
+            &queue,
+            OrchEvent::Advised {
+                generation,
+                call,
+                result,
+            },
+        );
     });
 }
 
@@ -491,6 +689,16 @@ fn spawn_subtask(
         let q = queue.clone();
         let line_id = id.clone();
         let on_line: Arc<dyn Fn(bool, String) + Send + Sync> = Arc::new(move |_is_err, line| {
+            if let Some(usage) = parse_usage_line(&line) {
+                push(
+                    &q,
+                    OrchEvent::Usage {
+                        generation,
+                        role: Role::Executor,
+                        usage,
+                    },
+                );
+            }
             if let Some(text) = display_output_line(&line) {
                 push(
                     &q,
@@ -536,6 +744,37 @@ pub enum Phase {
     Error(String),
 }
 
+/// Append `line` to an output tail, keeping its last `max_lines` lines.
+fn push_tail(tail: &mut String, line: &str, max_lines: usize) {
+    if !tail.is_empty() {
+        tail.push('\n');
+    }
+    tail.push_str(line.trim_end_matches(['\r', '\n']));
+    let count = tail.lines().count();
+    if count > max_lines {
+        *tail = tail
+            .lines()
+            .skip(count - max_lines)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+}
+
+/// One advisor call of an ADVISOR-mode run.
+#[derive(Debug, Clone)]
+pub struct AdvisorCall {
+    pub point: AdvisorPoint,
+    /// Subtask the call is about (repeated failure only).
+    pub subtask: Option<String>,
+    /// Running, then Done or Failed.
+    pub state: SubtaskState,
+    pub started_at: Instant,
+    pub duration: Option<Duration>,
+    pub output_tail: String,
+    /// What the run did with the answer, in Portuguese.
+    pub outcome: Option<String>,
+}
+
 /// All orchestrator state owned by the app.
 pub struct OrchestratorState {
     pub task_input: String,
@@ -572,6 +811,19 @@ pub struct OrchestratorState {
     node_cancels: HashMap<String, Arc<AtomicBool>>,
     /// How many times each subtask was started in this run.
     starts: HashMap<String, u64>,
+    /// ADVISOR mode: calls made in this run, in order.
+    pub advisor_calls: Vec<AdvisorCall>,
+    /// Tokens and cost per role in this run.
+    pub usage: HashMap<Role, Usage>,
+    budget: AdvisorBudget,
+    /// Executor failures per subtask (ADVISOR mode).
+    failures: HashMap<String, u32>,
+    /// Advisor guidance per subtask, added to its next prompt.
+    advice: HashMap<String, String>,
+    /// Plan waiting for the advisor's review.
+    pending_plan: Option<Plan>,
+    /// The advisor is writing the final result.
+    consolidating: bool,
 }
 
 /// Runs kept on disk.
@@ -612,6 +864,13 @@ impl Default for OrchestratorState {
             attempts: HashMap::new(),
             node_cancels: HashMap::new(),
             starts: HashMap::new(),
+            advisor_calls: Vec::new(),
+            usage: HashMap::new(),
+            budget: AdvisorBudget::new(0),
+            failures: HashMap::new(),
+            advice: HashMap::new(),
+            pending_plan: None,
+            consolidating: false,
         }
     }
 }
@@ -868,6 +1127,13 @@ impl OrchestratorState {
         self.cancel_all_nodes();
         self.attempts.clear();
         self.starts.clear();
+        self.advisor_calls.clear();
+        self.usage.clear();
+        self.failures.clear();
+        self.advice.clear();
+        self.pending_plan = None;
+        self.consolidating = false;
+        self.reset_budget();
         self.cancel.store(true, Ordering::SeqCst);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
@@ -896,6 +1162,7 @@ impl OrchestratorState {
         self.started_at = Some(Instant::now());
         self.finished_at = None;
         self.cfg = Some(cfg.clone());
+        self.reset_budget();
         spawn_planner(
             cfg,
             task,
@@ -946,14 +1213,215 @@ impl OrchestratorState {
                 _ => {}
             }
         }
+        for c in &mut self.advisor_calls {
+            if c.state == SubtaskState::Running {
+                c.state = SubtaskState::Failed;
+                c.duration = Some(now.saturating_duration_since(c.started_at));
+                c.outcome = Some("Interrompido pelo usuário.".to_string());
+            }
+        }
+        self.pending_plan = None;
+        self.consolidating = false;
         self.phase = Phase::Stopped;
         self.stopped = true;
         self.finished_at = Some(now);
         if !self.runs.is_empty() {
-            let md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
+            let md = self.summary_markdown(None);
             self.set_summary(Some(md));
             self.finalize();
         }
+    }
+
+    fn reset_budget(&mut self) {
+        self.budget = AdvisorBudget::new(
+            self.cfg
+                .as_ref()
+                .and_then(|c| c.advisor.as_ref())
+                .map_or(0, |a| a.settings.call_limit()),
+        );
+    }
+
+    /// True when the live run is in ADVISOR mode.
+    pub fn is_advisor(&self) -> bool {
+        self.cfg.as_ref().is_some_and(|c| c.advisor.is_some())
+    }
+
+    /// The advisor is reviewing the planner's plan.
+    pub fn advisor_reviewing_plan(&self) -> bool {
+        self.pending_plan.is_some()
+    }
+
+    /// Advisor calls used and allowed in this run.
+    pub fn advisor_budget(&self) -> (u32, u32) {
+        (self.budget.used, self.budget.limit)
+    }
+
+    /// Tokens and cost spent by `role` in this run.
+    pub fn usage_for(&self, role: Role) -> Usage {
+        self.usage.get(&role).copied().unwrap_or_default()
+    }
+
+    /// Start an advisor call; its answer arrives as [`OrchEvent::Advised`].
+    fn call_advisor(
+        &mut self,
+        point: AdvisorPoint,
+        subtask: Option<String>,
+        prompt: String,
+        now: Instant,
+    ) {
+        let Some(cfg) = self.cfg.clone() else {
+            return;
+        };
+        let call = self.advisor_calls.len();
+        self.advisor_calls.push(AdvisorCall {
+            point,
+            subtask,
+            state: SubtaskState::Running,
+            started_at: now,
+            duration: None,
+            output_tail: String::new(),
+            outcome: None,
+        });
+        spawn_advisor(
+            cfg,
+            point,
+            prompt,
+            call,
+            self.generation,
+            self.queue.clone(),
+            self.cancel.clone(),
+        );
+    }
+
+    /// Take a plan (from the planner or the advisor's review) and get ready to
+    /// run it. Returns true when execution should start now.
+    fn accept_plan(&mut self, plan: Plan) -> bool {
+        self.runs = initial_runs(&plan);
+        self.selected = plan.subtasks.first().map(|t| t.id.clone());
+        self.plan = Some(plan);
+        if self.cfg.as_ref().is_some_and(|c| c.manual.is_some()) {
+            self.phase = Phase::Review;
+            false
+        } else {
+            self.phase = Phase::Running;
+            true
+        }
+    }
+
+    /// Summary of the run: the advisor's text first (when there is one), the
+    /// table of subtasks and, in ADVISOR mode, tokens and cost per role.
+    fn summary_markdown(&self, advisor_text: Option<&str>) -> String {
+        let mut md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
+        if let Some(text) = advisor_text.map(str::trim).filter(|t| !t.is_empty()) {
+            md = format!("{text}\n\n---\n\n{md}");
+        }
+        if self.is_advisor() {
+            let (used, limit) = self.advisor_budget();
+            md.push_str(&format!(
+                "\n\n**Consumo por papel** (conselheiro chamado {used} de {limit} vezes)\n\n\
+                 | Papel | Consumo |\n|---|---|\n"
+            ));
+            for role in [Role::Executor, Role::Advisor] {
+                let u = self.usage_for(role);
+                let value = if u.is_empty() {
+                    "sem dados".to_string()
+                } else {
+                    u.to_string()
+                };
+                md.push_str(&format!("| {} | {value} |\n", role.display_name()));
+            }
+        }
+        md
+    }
+
+    fn finish_run(&mut self, now: Instant, advisor_text: Option<&str>) {
+        self.phase = Phase::Finished;
+        self.finished_at = Some(now);
+        let md = self.summary_markdown(advisor_text);
+        self.set_summary(Some(md));
+        self.finalize();
+    }
+
+    /// Apply an advisor answer. Returns true when the schedule should advance.
+    fn on_advised(&mut self, call: usize, result: Result<String, String>, now: Instant) -> bool {
+        let Some(c) = self.advisor_calls.get_mut(call) else {
+            return false;
+        };
+        if c.state != SubtaskState::Running {
+            return false;
+        }
+        c.state = if result.is_ok() {
+            SubtaskState::Done
+        } else {
+            SubtaskState::Failed
+        };
+        c.duration = Some(now.saturating_duration_since(c.started_at));
+        if let Err(e) = &result {
+            push_tail(&mut c.output_tail, e, OUTPUT_TAIL_LINES);
+        }
+        let point = c.point;
+        let subtask = c.subtask.clone();
+        let (outcome, advance) = match point {
+            AdvisorPoint::Plan => {
+                let Some(original) = self.pending_plan.take() else {
+                    return false;
+                };
+                let (plan, used) = match &result {
+                    Ok(text) => reviewed_plan(original, text),
+                    Err(_) => (original, false),
+                };
+                let outcome = if used {
+                    "Plano revisado pelo conselheiro."
+                } else {
+                    "Mantido o plano do executor."
+                };
+                (outcome.to_string(), self.accept_plan(plan))
+            }
+            AdvisorPoint::Failure => {
+                let Some(id) = subtask else {
+                    return false;
+                };
+                let Some(r) = self
+                    .runs
+                    .iter_mut()
+                    .find(|r| r.id == id && r.state == SubtaskState::Running)
+                else {
+                    return false;
+                };
+                match result {
+                    Ok(text) => {
+                        r.state = SubtaskState::Pending;
+                        r.push_output(
+                            "nova tentativa com a orientacao do conselheiro",
+                            OUTPUT_TAIL_LINES,
+                        );
+                        self.advice.insert(id, text);
+                        ("Orientação enviada ao executor.".to_string(), true)
+                    }
+                    Err(e) => {
+                        r.state = SubtaskState::Failed;
+                        r.push_output(&e, OUTPUT_TAIL_LINES);
+                        ("Etapa encerrada sem orientação.".to_string(), true)
+                    }
+                }
+            }
+            AdvisorPoint::Consolidate => {
+                self.consolidating = false;
+                if self.phase == Phase::Running && is_finished(&self.runs) {
+                    self.finish_run(now, result.as_deref().ok());
+                }
+                let outcome = if result.is_ok() {
+                    "Resultado consolidado pelo conselheiro."
+                } else {
+                    "Resultado consolidado sem o conselheiro."
+                };
+                (outcome.to_string(), false)
+            }
+        };
+        if let Some(c) = self.advisor_calls.get_mut(call) {
+            c.outcome = Some(outcome);
+        }
+        advance
     }
 
     fn cancel_all_nodes(&mut self) {
@@ -988,6 +1456,7 @@ impl OrchestratorState {
     pub fn can_rerun_node(&self, id: &str) -> bool {
         self.viewing.is_none()
             && self.cfg.is_some()
+            && !self.consolidating
             && matches!(
                 self.phase,
                 Phase::Running | Phase::Finished | Phase::Stopped
@@ -1070,8 +1539,17 @@ impl OrchestratorState {
         let Some(plan) = self.plan.clone() else {
             return;
         };
-        if reset_for_rerun(&plan, &mut self.runs, id).is_empty() {
+        let reset = reset_for_rerun(&plan, &mut self.runs, id);
+        if reset.is_empty() {
             return;
+        }
+        for r in &reset {
+            self.failures.remove(r);
+            self.advice.remove(r);
+        }
+        if self.phase == Phase::Stopped {
+            // Stop cancelled the shared flag; calls from now on need a fresh one.
+            self.cancel = Arc::new(AtomicBool::new(false));
         }
         if self.phase != Phase::Running {
             self.phase = Phase::Running;
@@ -1094,9 +1572,12 @@ impl OrchestratorState {
         };
         mark_skips(&plan, &mut self.runs);
         for id in ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS) {
-            let Some(t) = plan.subtasks.iter().find(|t| t.id == id).cloned() else {
+            let Some(mut t) = plan.subtasks.iter().find(|t| t.id == id).cloned() else {
                 continue;
             };
+            if let Some(advice) = self.advice.get(&id) {
+                t.prompt = with_advice(&t.prompt, advice);
+            }
             if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
                 r.start(now);
             }
@@ -1118,12 +1599,16 @@ impl OrchestratorState {
                 cancel,
             );
         }
-        if is_finished(&self.runs) {
-            self.phase = Phase::Finished;
-            self.finished_at = Some(now);
-            let md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
-            self.set_summary(Some(md));
-            self.finalize();
+        if is_finished(&self.runs) && !self.consolidating {
+            if self.is_advisor() && self.budget.take() {
+                // The advisor writes the final result; the run ends when it answers.
+                self.consolidating = true;
+                let results = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
+                let prompt = consolidate_prompt(&self.task, &results);
+                self.call_advisor(AdvisorPoint::Consolidate, None, prompt, now);
+            } else {
+                self.finish_run(now, None);
+            }
         }
     }
 
@@ -1140,14 +1625,12 @@ impl OrchestratorState {
                 OrchEvent::Planned { generation, result } if generation == self.generation => {
                     match result {
                         Ok(plan) => {
-                            self.runs = initial_runs(&plan);
-                            self.selected = plan.subtasks.first().map(|t| t.id.clone());
-                            self.plan = Some(plan);
-                            if self.cfg.as_ref().is_some_and(|c| c.manual.is_some()) {
-                                self.phase = Phase::Review;
+                            if self.is_advisor() && self.budget.take() {
+                                let prompt = plan_review_prompt(&self.task, &plan);
+                                self.pending_plan = Some(plan);
+                                self.call_advisor(AdvisorPoint::Plan, None, prompt, now);
                             } else {
-                                self.phase = Phase::Running;
-                                advance = true;
+                                advance |= self.accept_plan(plan);
                             }
                         }
                         Err(e) => {
@@ -1174,10 +1657,64 @@ impl OrchestratorState {
                     attempt,
                     code,
                 } if generation == self.generation && self.is_current(&id, attempt) => {
+                    let step = (self.is_advisor() && code != Some(0)).then(|| {
+                        let n = self.failures.entry(id.clone()).or_insert(0);
+                        *n += 1;
+                        after_failure(*n, self.budget.remaining())
+                    });
+                    let mut ask = None;
                     if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
                         r.finish(code, now);
+                        match step {
+                            Some(FailureStep::Retry) => {
+                                r.state = SubtaskState::Pending;
+                                r.push_output("nova tentativa no executor", OUTPUT_TAIL_LINES);
+                            }
+                            Some(FailureStep::AskAdvisor) => {
+                                // Held as running while the advisor answers.
+                                r.state = SubtaskState::Running;
+                                r.push_output("consultando o conselheiro", OUTPUT_TAIL_LINES);
+                                ask = Some(orbit_core::tail_lines(&r.output_tail, 40));
+                            }
+                            Some(FailureStep::GiveUp) | None => {}
+                        }
+                    }
+                    if let Some(tail) = ask {
+                        let sub = self
+                            .plan
+                            .as_ref()
+                            .and_then(|p| p.subtasks.iter().find(|t| t.id == id).cloned());
+                        if let (Some(sub), true) = (sub, self.budget.take()) {
+                            let prompt = failure_prompt(&self.task, &sub, &tail);
+                            self.call_advisor(AdvisorPoint::Failure, Some(id), prompt, now);
+                        }
                     }
                     advance = true;
+                }
+                OrchEvent::Usage {
+                    generation,
+                    role,
+                    usage,
+                } if generation == self.generation => {
+                    self.usage.entry(role).or_default().add(usage);
+                }
+                OrchEvent::AdvisorOutput {
+                    generation,
+                    call,
+                    line,
+                } if generation == self.generation => {
+                    if let Some(c) = self.advisor_calls.get_mut(call) {
+                        for l in line.lines() {
+                            push_tail(&mut c.output_tail, l, OUTPUT_TAIL_LINES);
+                        }
+                    }
+                }
+                OrchEvent::Advised {
+                    generation,
+                    call,
+                    result,
+                } if generation == self.generation => {
+                    advance |= self.on_advised(call, result, now);
                 }
                 _ => {}
             }
@@ -1994,7 +2531,16 @@ mod tests {
             fake_plan: Some(plan.to_path_buf()),
             fake_cmd: Some(cmd.to_string()),
             manual: None,
+            advisor: None,
         }
+    }
+
+    fn advisor_cfg(cmd: &str, plan: &Path, max_calls: u32) -> RunnerConfig {
+        let settings = AdvisorSettings {
+            max_calls,
+            ..AdvisorSettings::default_for(AgentKind::Claude)
+        };
+        fake_cfg(cmd, plan).with_advisor(settings, &[])
     }
 
     fn wait_until(st: &mut OrchestratorState, done: impl Fn(&OrchestratorState) -> bool) {
@@ -2167,6 +2713,7 @@ mod tests {
             fake_plan: None,
             fake_cmd: None,
             manual: None,
+            advisor: None,
         };
         let providers = orbit_core::orchestrator_providers(&[
             orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
@@ -2219,6 +2766,53 @@ mod tests {
         );
         // gemini not installed -> falls back to the profile entry (codex).
         assert_eq!(cfg.subtask_command(&t).get_program(), "/opt/codex");
+    }
+
+    #[test]
+    fn advisor_commands_use_the_executor_and_advisor_models() {
+        let providers = orbit_core::orchestrator_providers(&[
+            orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
+            orbit_core::DetectedAgent::new(AgentKind::Codex, Some("/opt/codex".into())),
+        ]);
+        let settings = AdvisorSettings {
+            executor: ManualEntry::new(
+                AgentKind::Codex,
+                &model_for(AgentKind::Codex, TaskTier::Light),
+            ),
+            advisor: ManualEntry::new(
+                AgentKind::Claude,
+                &model_for(AgentKind::Claude, TaskTier::Heavy),
+            ),
+            max_calls: 2,
+        };
+        let cfg = RunnerConfig {
+            kind: AgentKind::Claude,
+            provider_name: "Claude Code".into(),
+            program: PathBuf::from("/usr/bin/claude"),
+            cwd: std::env::temp_dir(),
+            fake_plan: None,
+            fake_cmd: None,
+            manual: None,
+            advisor: None,
+        }
+        .with_advisor(settings, &providers);
+        let t = PlanSubtask {
+            id: "1".into(),
+            title: "t".into(),
+            prompt: "faca".into(),
+            tier: TaskTier::Heavy,
+            reason: String::new(),
+            depends_on: vec![],
+            changes_code: false,
+        };
+        // Every subtask runs on the executor, whatever its tier.
+        let c = cfg.subtask_command(&t);
+        assert_eq!(c.get_program(), "/opt/codex");
+        assert!(c.get_args().any(|a| a == "gpt-5-mini"));
+        assert_eq!(cfg.planner_model().0, AgentKind::Codex);
+        let c = cfg.advisor_command(AdvisorPoint::Plan, "revise");
+        assert_eq!(c.get_program(), "/usr/bin/claude");
+        assert!(c.get_args().any(|a| a == "opus"));
     }
 
     #[test]
@@ -2610,6 +3204,74 @@ mod tests {
         assert_eq!(st.history[0].id, run_id);
         assert_eq!(st.progress(), (2, 2));
         let _ = std::fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn advisor_mode_reviews_plan_advises_repeated_failure_and_consolidates() {
+        let plan = write_plan(
+            "advisor",
+            r#"{"subtasks":[
+                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Dois","prompt":"p2","tier":"light","depends_on":["1"]}
+            ]}"#,
+        );
+        // Subtask 1 only succeeds once the advisor's guidance is in its prompt.
+        let script = r#"case "$ORBIT_SUBTASK_PROMPT" in *"Orientacao do conselheiro"*) echo ok;; *) if [ "$ORBIT_SUBTASK_ID" = 1 ]; then echo erro; exit 1; fi; echo ok;; esac"#;
+        let dir = std::env::temp_dir().join(format!("orbit-orch-adv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = state_in(dir);
+        st.start(advisor_cfg(script, &plan, 4), "tarefa".into(), Vec::new());
+        assert!(st.is_advisor());
+        wait_until(&mut st, |s| s.phase == Phase::Finished);
+        assert!(st.runs.iter().all(|r| r.state == SubtaskState::Done));
+        assert_eq!(st.attempt_count("1"), 3);
+        assert_eq!(st.attempt_count("2"), 1);
+        let points: Vec<_> = st.advisor_calls.iter().map(|c| c.point).collect();
+        assert_eq!(
+            points,
+            [
+                AdvisorPoint::Plan,
+                AdvisorPoint::Failure,
+                AdvisorPoint::Consolidate
+            ]
+        );
+        assert!(st
+            .advisor_calls
+            .iter()
+            .all(|c| c.state == SubtaskState::Done));
+        assert_eq!(st.advisor_calls[1].subtask.as_deref(), Some("1"));
+        assert_eq!(st.advisor_budget(), (3, 4));
+        let summary = st.summary.clone().unwrap_or_default();
+        assert!(summary.starts_with("conselho: consolidate"), "{summary}");
+        assert!(summary.contains("Consumo por papel"));
+        assert!(summary.contains("3 de 4"));
+        assert!(st.runs[0].output_tail.contains("nova tentativa"));
+    }
+
+    #[test]
+    fn advisor_mode_without_calls_left_gives_up_after_two_failures() {
+        let plan = write_plan(
+            "advisor-budget",
+            r#"{"subtasks":[{"id":"1","title":"Um","prompt":"p1","tier":"light"}]}"#,
+        );
+        let dir = std::env::temp_dir().join(format!("orbit-orch-advb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = state_in(dir);
+        // One call: it goes to the plan review, none is left for the failure
+        // or the consolidation.
+        st.start(
+            advisor_cfg("echo erro; exit 1", &plan, 1),
+            "tarefa".into(),
+            Vec::new(),
+        );
+        wait_until(&mut st, |s| s.phase == Phase::Finished);
+        assert_eq!(st.runs[0].state, SubtaskState::Failed);
+        assert_eq!(st.attempt_count("1"), 2);
+        assert_eq!(st.advisor_calls.len(), 1);
+        assert_eq!(st.advisor_budget(), (1, 1));
+        let summary = st.summary.clone().unwrap_or_default();
+        assert!(!summary.starts_with("conselho"));
+        assert!(summary.contains("1 de 1"));
     }
 
     #[test]
