@@ -733,6 +733,25 @@ pub fn normalize_commit_message(message: &str) -> Option<String> {
     Some(out)
 }
 
+/// Linhas preparadas (`git diff --cached`) que parecem conter segredos. So olha as linhas
+/// adicionadas; arquivos binarios ficam de fora.
+pub fn staged_secrets(root: &Path) -> Result<Vec<crate::secrets::StagedSecret>, GitError> {
+    let output = run_checked(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            "-U0",
+        ],
+    )?;
+    Ok(crate::secrets::scan_added_lines(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
 /// Faz o commit do que esta preparado e devolve o hash curto do novo commit.
 ///
 /// A mensagem vai pelo stdin (`-F -`), sem editor. Hooks do repositorio rodam normalmente.
@@ -1281,6 +1300,28 @@ mod tests {
             normalize_commit_message("\n feat: x  \n\n  body  \n\n"),
             Some("feat: x\n\n  body".to_string())
         );
+    }
+
+    #[test]
+    fn staged_secrets_reads_only_staged_added_lines() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        let token = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+        repo.write("old.txt", &format!("antigo {token}\nfica\n"));
+        repo.git(&["add", "."]).unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).unwrap();
+        assert!(staged_secrets(&repo.0).unwrap().is_empty());
+
+        // Tirar o segredo e renomear sem mudar nao conta; so o que entra no commit.
+        repo.write("old.txt", "fica\n");
+        repo.write("cfg/app.toml", &format!("nome = 1\ntoken = \"{token}\"\n"));
+        repo.write("solto.txt", &format!("{token}\n"));
+        repo.git(&["add", "old.txt", "cfg/app.toml"]).unwrap();
+        let found = staged_secrets(&repo.0).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].path.as_str(), found[0].line), ("cfg/app.toml", 2));
+        assert!(!found[0].preview.contains(&token));
     }
 
     #[test]

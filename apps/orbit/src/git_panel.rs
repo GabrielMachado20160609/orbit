@@ -19,6 +19,7 @@ use orbit_core::git::{
     self, ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, LocalBranch, RepoStatus,
     StatusEntry, Worktree,
 };
+use orbit_core::secrets::{StagedSecret, MAX_STAGED_SECRETS};
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -144,7 +145,10 @@ pub enum Op {
     StageTracked,
     Unstage(Vec<String>),
     UnstageAll,
+    /// Confere as linhas preparadas atrás de segredos e, se nada aparecer, faz o commit.
     Commit(String),
+    /// Commit depois do aviso de segredo, sem conferir de novo.
+    CommitAnyway(String),
     /// Troca para uma branch local existente.
     Switch(String),
     /// Cria uma branch a partir do HEAD e troca para ela.
@@ -168,6 +172,8 @@ pub enum Op {
 pub enum OpOutcome {
     Changed,
     Committed(String),
+    /// O commit não foi feito: estas linhas preparadas parecem ter segredos.
+    SecretsFound(Vec<StagedSecret>),
     Switched(String),
     WorktreeAdded(PathBuf),
     WorktreeRemoved,
@@ -178,7 +184,7 @@ impl OpOutcome {
     /// Texto do aviso verde mostrado depois da operacao, quando ha algo a dizer.
     pub fn notice(&self) -> Option<String> {
         match self {
-            OpOutcome::Changed => None,
+            OpOutcome::Changed | OpOutcome::SecretsFound(_) => None,
             OpOutcome::Committed(oid) => Some(format!("Commit {oid} criado")),
             OpOutcome::Switched(name) => Some(format!("Agora em {name}")),
             OpOutcome::WorktreeAdded(path) => {
@@ -243,6 +249,10 @@ pub enum Msg {
     OpDone(Result<OpOutcome, GitError>),
     MessageAction(text_editor::Action),
     Commit,
+    /// "Commitar mesmo assim" no aviso de segredo.
+    CommitAnyway,
+    /// "Revisar" no aviso de segredo: abre o diff preparado do arquivo e fecha o aviso.
+    ReviewSecrets,
     ShowView(View),
     BranchesLoaded(u64, Result<BranchData, GitError>),
     NewBranchInput(String),
@@ -294,6 +304,8 @@ pub struct GitPanel {
     confirm_discard: Option<Selection>,
     /// Proximo arquivo a selecionar depois de aprovar ou descartar o atual.
     pending_next: Option<Selection>,
+    /// Linhas preparadas com cara de segredo encontradas no ultimo Commit.
+    secret_warning: Option<Vec<StagedSecret>>,
 }
 
 impl GitPanel {
@@ -504,6 +516,29 @@ impl GitPanel {
                     Task::none()
                 }
             }
+            Msg::CommitAnyway => {
+                let ready = self.secret_warning.is_some()
+                    && matches!(
+                        &self.status,
+                        Some(Ok(status)) if can_commit(status, &self.message.text(), self.busy)
+                    );
+                if ready {
+                    self.run_op(Op::CommitAnyway(self.message.text()))
+                } else {
+                    Task::none()
+                }
+            }
+            Msg::ReviewSecrets => {
+                let Some(first) = self
+                    .secret_warning
+                    .take()
+                    .and_then(|w| w.into_iter().next())
+                else {
+                    return Task::none();
+                };
+                self.confirm_discard = None;
+                self.load_diff(secret_selection(&first))
+            }
             Msg::MessageAction(action) => {
                 self.message.perform(action);
                 Task::none()
@@ -515,7 +550,13 @@ impl GitPanel {
                 if result.is_err() {
                     self.pending_next = None;
                 }
+                if !matches!(result, Ok(OpOutcome::SecretsFound(_))) {
+                    self.secret_warning = None;
+                }
                 match result {
+                    Ok(OpOutcome::SecretsFound(found)) => {
+                        self.secret_warning = Some(found);
+                    }
                     Ok(outcome) => {
                         match &outcome {
                             OpOutcome::Committed(_) => {
@@ -525,6 +566,7 @@ impl GitPanel {
                                 self.new_branch.clear();
                             }
                             OpOutcome::Changed
+                            | OpOutcome::SecretsFound(_)
                             | OpOutcome::WorktreeRemoved
                             | OpOutcome::Discarded(_) => {}
                         }
@@ -582,7 +624,12 @@ impl GitPanel {
                     git::unstage(&root, &paths, has_head).map(|_| OpOutcome::Changed)
                 }
                 Op::UnstageAll => git::unstage_all(&root, has_head).map(|_| OpOutcome::Changed),
-                Op::Commit(message) => git::commit(&root, &message).map(OpOutcome::Committed),
+                Op::Commit(message) => match git::staged_secrets(&root) {
+                    // Se a conferencia falhar, o commit segue: ela nunca deve travar o trabalho.
+                    Ok(found) if !found.is_empty() => Ok(OpOutcome::SecretsFound(found)),
+                    _ => git::commit(&root, &message).map(OpOutcome::Committed),
+                },
+                Op::CommitAnyway(message) => git::commit(&root, &message).map(OpOutcome::Committed),
                 Op::Switch(name) => {
                     git::switch_branch(&root, &name).map(|_| OpOutcome::Switched(name))
                 }
@@ -1291,24 +1338,100 @@ impl GitPanel {
         } else {
             format!("{staged} arquivos · Ctrl Enter")
         };
-        column![
-            editor,
-            row![
-                text(hint)
-                    .font(tokens.font_regular())
-                    .size(11.5)
-                    .color(tokens.text_muted),
-                horizontal_space(),
-                button(text(label).font(tokens.font_medium()).size(12.5))
-                    .padding([5, 14])
-                    .style(theme::primary_button)
-                    .on_press_maybe(enabled.then_some(Msg::Commit)),
+        let mut body = Column::new().spacing(8);
+        if let Some(found) = &self.secret_warning {
+            body = body.push(self.view_secret_warning(found, tokens, mono));
+        }
+        body.push(
+            column![
+                editor,
+                row![
+                    text(hint)
+                        .font(tokens.font_regular())
+                        .size(11.5)
+                        .color(tokens.text_muted),
+                    horizontal_space(),
+                    button(text(label).font(tokens.font_medium()).size(12.5))
+                        .padding([5, 14])
+                        .style(theme::primary_button)
+                        .on_press_maybe(enabled.then_some(Msg::Commit)),
+                ]
+                .align_y(Alignment::Center),
             ]
-            .align_y(Alignment::Center),
-        ]
-        .spacing(8)
+            .spacing(8),
+        )
         .padding([0, 8])
         .into()
+    }
+
+    /// Aviso discreto acima da mensagem: onde estao as linhas suspeitas (ja mascaradas) e as
+    /// duas saidas, revisar ou commitar mesmo assim.
+    fn view_secret_warning<'a>(
+        &'a self,
+        found: &'a [StagedSecret],
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let mut list = Column::new().spacing(2);
+        for secret in found.iter().take(SECRET_LINES_SHOWN) {
+            let place = text(secret_location(secret))
+                .font(mono)
+                .size(11.5)
+                .color(tokens.text_primary)
+                .wrapping(Wrapping::None);
+            let preview = text(secret.preview.clone())
+                .font(mono)
+                .size(11.5)
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None);
+            list = list.push(
+                button(column![place, preview].spacing(1))
+                    .padding([3, 6])
+                    .width(Length::Fill)
+                    .style(theme::icon_ghost_button)
+                    .on_press(Msg::Select(secret_selection(secret))),
+            );
+        }
+        if let Some(more) = secret_more_label(found.len()) {
+            list = list.push(muted_line(more, tokens).size(11.5));
+        }
+        let small = |label: &'a str| text(label).font(tokens.font_regular()).size(12);
+        let actions = row![
+            horizontal_space(),
+            button(small("Revisar"))
+                .padding([4, 10])
+                .style(theme::secondary_button)
+                .on_press_maybe((!self.busy).then_some(Msg::ReviewSecrets)),
+            button(small("Commitar mesmo assim"))
+                .padding([4, 10])
+                .style(theme::danger_ghost_button)
+                .on_press_maybe((!self.busy).then_some(Msg::CommitAnyway)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let header = row![
+            icons::icon(Icon::Alert, 13.0, tokens.warning),
+            text(secret_warning_title(found.len()))
+                .font(tokens.font_medium())
+                .size(12.5)
+                .color(tokens.text_primary),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let warning = tokens.warning;
+        container(column![header, list, actions].spacing(6))
+            .padding(8)
+            .width(Length::Fill)
+            .style(move |_: &Theme| container::Style {
+                background: Some(Background::Color(Color { a: 0.08, ..warning })),
+                border: Border {
+                    color: Color { a: 0.35, ..warning },
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// Botoes de revisao do arquivo aberto no diff.
@@ -1611,6 +1734,37 @@ fn counter<'a>(icon: Icon, n: u32, tokens: ThemeTokens, mono: Font) -> Element<'
     .into()
 }
 
+/// Linhas suspeitas listadas no aviso; o resto vira "e mais N".
+const SECRET_LINES_SHOWN: usize = 4;
+
+fn secret_location(secret: &StagedSecret) -> String {
+    format!("{}:{}", secret.path, secret.line)
+}
+
+/// O diff preparado do arquivo da linha suspeita.
+fn secret_selection(secret: &StagedSecret) -> Selection {
+    Selection {
+        path: secret.path.clone(),
+        orig_path: None,
+        side: DiffSide::Staged,
+    }
+}
+
+fn secret_warning_title(count: usize) -> String {
+    match count {
+        1 => "Possível segredo em 1 linha preparada".to_string(),
+        n if n >= MAX_STAGED_SECRETS => {
+            format!("Possíveis segredos em {n} ou mais linhas preparadas")
+        }
+        n => format!("Possíveis segredos em {n} linhas preparadas"),
+    }
+}
+
+fn secret_more_label(count: usize) -> Option<String> {
+    let rest = count.saturating_sub(SECRET_LINES_SHOWN);
+    (rest > 0).then(|| format!("e mais {rest}"))
+}
+
 fn muted_line<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
     text(content)
         .font(tokens.font_regular())
@@ -1802,6 +1956,90 @@ mod tests {
         );
         let _ = panel.update(Msg::OpDone(Ok(OpOutcome::Committed("abc1234".into()))));
         assert_eq!(panel.notice.unwrap().text, "Commit abc1234 criado");
+    }
+
+    fn secret(path: &str, line: usize) -> StagedSecret {
+        StagedSecret {
+            path: path.into(),
+            line,
+            preview: "token = \"••••\"".into(),
+        }
+    }
+
+    #[test]
+    fn secrets_found_keep_the_message_and_show_the_warning() {
+        let mut panel = GitPanel {
+            busy: true,
+            root: Some(PathBuf::from("/repo")),
+            status: Some(Ok(sample())),
+            message: text_editor::Content::with_text("feat: x"),
+            ..GitPanel::default()
+        };
+        let found = vec![secret("cfg/app.toml", 2), secret("b.rs", 9)];
+        let _ = panel.update(Msg::OpDone(Ok(OpOutcome::SecretsFound(found.clone()))));
+        assert!(!panel.busy);
+        assert!(panel.notice.is_none());
+        assert_eq!(panel.secret_warning.as_deref(), Some(found.as_slice()));
+        assert_eq!(panel.message.text().trim_end(), "feat: x");
+
+        // "Commitar mesmo assim" pula a conferencia; o commit feito some com o aviso.
+        let _ = panel.update(Msg::CommitAnyway);
+        assert!(panel.busy);
+        let _ = panel.update(Msg::OpDone(Ok(OpOutcome::Committed("abc1234".into()))));
+        assert!(panel.secret_warning.is_none());
+    }
+
+    #[test]
+    fn commit_anyway_needs_a_warning_and_review_opens_the_staged_diff() {
+        let mut panel = GitPanel {
+            root: Some(PathBuf::from("/repo")),
+            status: Some(Ok(sample())),
+            message: text_editor::Content::with_text("feat: x"),
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::CommitAnyway);
+        assert!(!panel.busy, "sem aviso, nada de commit sem conferir");
+
+        panel.secret_warning = Some(vec![secret("cfg/app.toml", 2)]);
+        let _ = panel.update(Msg::ReviewSecrets);
+        assert!(panel.secret_warning.is_none());
+        assert_eq!(
+            panel.selected,
+            Some(Selection {
+                path: "cfg/app.toml".into(),
+                orig_path: None,
+                side: DiffSide::Staged,
+            })
+        );
+    }
+
+    #[test]
+    fn other_operations_clear_the_secret_warning() {
+        let mut panel = GitPanel {
+            secret_warning: Some(vec![secret("a", 1)]),
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::OpDone(Ok(OpOutcome::Changed)));
+        assert!(panel.secret_warning.is_none());
+    }
+
+    #[test]
+    fn secret_warning_texts() {
+        assert_eq!(
+            secret_warning_title(1),
+            "Possível segredo em 1 linha preparada"
+        );
+        assert_eq!(
+            secret_warning_title(3),
+            "Possíveis segredos em 3 linhas preparadas"
+        );
+        assert_eq!(
+            secret_warning_title(MAX_STAGED_SECRETS),
+            format!("Possíveis segredos em {MAX_STAGED_SECRETS} ou mais linhas preparadas")
+        );
+        assert_eq!(secret_more_label(4), None);
+        assert_eq!(secret_more_label(6).as_deref(), Some("e mais 2"));
+        assert_eq!(secret_location(&secret("src/a.rs", 12)), "src/a.rs:12");
     }
 
     #[test]
