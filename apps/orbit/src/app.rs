@@ -41,12 +41,12 @@ use orbit_core::{
     save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
     BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode,
     GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry, ManualProfile,
-    ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink, PersistedSession, PersistedState,
-    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
-    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, TaskTier, TerminalCursorStyle,
-    ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace,
-    WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink, PasteConfirmMode,
+    PersistedSession, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
+    ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind,
+    TaskTier, TerminalCursorStyle, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
+    VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -82,6 +82,7 @@ use crate::orchestrator_ui::{
     state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
 };
 use crate::palette::{Command, CommandPalette, PaletteGroup};
+use crate::paste_guard::{self, PasteChoice, PendingPaste};
 use crate::pdf_viewer::{self, PdfViewer};
 use crate::process_panel::{self, EndAction, ProcessPanel, ProcessSort};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
@@ -243,6 +244,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Cursor piscando",
             description: "Pisca apenas no painel em foco.",
             keywords: "cursor piscar blink",
+        },
+        E {
+            section: T,
+            label: "Confirmar ao colar várias linhas",
+            description: "Prévia antes de colar texto com quebras de linha ou controles.",
+            keywords: "colar paste multilinha linhas bracketed seguranca confirmar clipboard",
         },
         E {
             section: T,
@@ -410,6 +417,7 @@ pub enum Message {
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
     SetCursorBlink(bool),
+    SetPasteConfirm(PasteConfirmMode),
     SetFocusFollowsMouse(bool),
     /// Alterna a fase do cursor piscante (so com `cursor_blink` ligado).
     CursorBlinkTick,
@@ -644,6 +652,8 @@ pub enum Message {
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
+    /// Escolha no diálogo de confirmação do colar (várias linhas ou controles).
+    PasteGuard(PasteChoice),
     ComposerPaste,
     ComposerPasteImage(Option<PathBuf>),
     ComposerPasteText(Option<String>),
@@ -773,6 +783,8 @@ pub struct OrbitApp {
     focus_mode: FocusModeState,
     pending_dirty_close: Option<DirtyCloseAction>,
     pending_link_open: Option<PendingLinkOpen>,
+    /// Colar aguardando confirmação (texto com várias linhas ou caracteres de controle).
+    pending_paste: Option<PendingPaste<SessionId>>,
     /// Gerenciadores LSP por raiz de workspace (iniciados sob demanda).
     lsp: HashMap<PathBuf, LspManager>,
     /// Arquivos abertos no LSP e a raiz do gerenciador que os atende.
@@ -1246,6 +1258,7 @@ impl OrbitApp {
             focus_mode: FocusModeState::default(),
             pending_dirty_close: None,
             pending_link_open: None,
+            pending_paste: None,
             lsp: HashMap::new(),
             lsp_files: HashMap::new(),
             lsp_pending: HashSet::new(),
@@ -1429,6 +1442,8 @@ impl OrbitApp {
             event::listen_with(listen_dirty_close_events)
         } else if self.pending_link_open.is_some() {
             event::listen_with(listen_link_confirm_events)
+        } else if self.pending_paste.is_some() {
+            event::listen_with(listen_paste_guard_events)
         } else if self.block_ai.is_open() {
             event::listen_with(listen_block_ai_events)
         } else if self.peek.is_open() {
@@ -2109,6 +2124,12 @@ impl OrbitApp {
                     self.cursor_blink_visible = true;
                     self.persist_config();
                     self.apply_config_live(false);
+                }
+            }
+            Message::SetPasteConfirm(mode) => {
+                if self.config.paste_confirm != mode {
+                    self.config.paste_confirm = mode;
+                    self.persist_config();
                 }
             }
             Message::SetFocusFollowsMouse(on) => {
@@ -3298,26 +3319,38 @@ impl OrbitApp {
             }
             Message::ClipboardPaste(session_id, Some(text)) => {
                 if !text.is_empty() && self.terminals.contains_key(&session_id) {
-                    // Colar tambem transmite com o broadcast ligado; cada alvo
-                    // codifica o paste conforme o modo do proprio terminal
-                    // (ex.: bracketed paste ligado so em alguns paineis).
-                    for target in self.broadcast_targets_for(session_id) {
-                        let mode = self
-                            .terminals
-                            .get(&target)
-                            .map(|t| t.emulator().mode())
-                            .unwrap_or_default();
-                        let payload = encode_paste(&text, mode);
-                        if let Some(term) = self.terminals.get_mut(&target) {
-                            term.scroll_to_bottom();
-                            term.clear_selection();
+                    // Sem bracketed paste cada quebra de linha executa um comando:
+                    // pergunta antes (Configurações > Terminal decide quando).
+                    let bracketed = self.broadcast_targets_for(session_id).iter().all(|t| {
+                        self.terminals.get(t).is_some_and(|term| {
+                            term.emulator()
+                                .mode()
+                                .contains(orbit_term::TermMode::BRACKETED_PASTE)
+                        })
+                    });
+                    if paste_guard::needs_confirmation(self.config.paste_confirm, &text, bracketed)
+                    {
+                        self.pending_paste = Some(PendingPaste { session_id, text });
+                        self.sync_terminal_focus();
+                        return Task::none();
+                    }
+                    self.paste_into_terminal(session_id, &text);
+                }
+            }
+            Message::PasteGuard(choice) => {
+                if let Some(pending) = self.pending_paste.take() {
+                    let text = match choice {
+                        PasteChoice::Paste => Some(pending.text),
+                        PasteChoice::OneLine => Some(paste_guard::join_lines(&pending.text)),
+                        PasteChoice::Cancel => None,
+                    };
+                    if let Some(text) = text.filter(|t| !t.is_empty()) {
+                        if self.terminals.contains_key(&pending.session_id) {
+                            self.paste_into_terminal(pending.session_id, &text);
                         }
-                        if let Some(tracker) = self.agent_trackers.get_mut(&target) {
-                            tracker.on_user_input();
-                        }
-                        self.write_to_pty(target, &payload);
                     }
                 }
+                self.sync_terminal_focus();
             }
             Message::ClipboardPaste(_, None) => {}
             Message::Peek(msg) => match self.peek.update(msg) {
@@ -4065,6 +4098,36 @@ impl OrbitApp {
             .on_press(Message::DirtyCloseCancel);
 
             let overlay = container(self.view_dirty_close_modal(dirty_action))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 110.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if let Some(ref pending) = self.pending_paste {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::PasteGuard(PasteChoice::Cancel));
+
+            let modal = paste_guard::view(
+                pending,
+                self.active_tokens,
+                self.appearance.font_for_style(false, false),
+            )
+            .map(Message::PasteGuard);
+            let overlay = container(mouse_area(modal).on_press(Message::Noop))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
@@ -9948,6 +10011,20 @@ impl OrbitApp {
             ]),
         ];
 
+        let paste_block = column![
+            settings_ui::section_title("Colar", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Confirmar ao colar várias linhas",
+                "Mostra uma prévia antes de colar texto com quebras de linha ou caracteres de controle. Sem bracketed paste (cmd, PowerShell, SSH) cada linha executa na hora.",
+                paste_guard::settings_control(self.config.paste_confirm, tokens)
+                    .map(Message::SetPasteConfirm),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
@@ -10238,6 +10315,7 @@ impl OrbitApp {
             SettingsSection::Terminal => column![
                 shell_section,
                 cursor_block,
+                paste_block,
                 focus_block,
                 inherit_block,
                 restore_block,
@@ -11455,6 +11533,7 @@ impl OrbitApp {
             || (self.notes.is_open() && self.notes.is_editing())
             || self.pending_dirty_close.is_some()
             || self.pending_link_open.is_some()
+            || self.pending_paste.is_some()
             || self.peek.is_open()
             || self.agent_picker_open
             || self.settings_open
@@ -13671,6 +13750,27 @@ impl OrbitApp {
     }
 
     /// Alvos de uma entrada vinda de `origin` na aba ativa (ver broadcast_targets).
+    /// Escreve o texto colado no PTY da sessão (e dos alvos do broadcast), cada um
+    /// codificado conforme o modo do próprio terminal (bracketed paste ligado só em alguns).
+    fn paste_into_terminal(&mut self, session_id: SessionId, text: &str) {
+        for target in self.broadcast_targets_for(session_id) {
+            let mode = self
+                .terminals
+                .get(&target)
+                .map(|t| t.emulator().mode())
+                .unwrap_or_default();
+            let payload = encode_paste(text, mode);
+            if let Some(term) = self.terminals.get_mut(&target) {
+                term.scroll_to_bottom();
+                term.clear_selection();
+            }
+            if let Some(tracker) = self.agent_trackers.get_mut(&target) {
+                tracker.on_user_input();
+            }
+            self.write_to_pty(target, &payload);
+        }
+    }
+
     fn broadcast_targets_for(&self, origin: SessionId) -> Vec<SessionId> {
         let (active_tab_id, pane_sessions) = match self.active_tab() {
             Some(tab) => (Some(tab.id), tab.session_ids()),
@@ -17700,6 +17800,24 @@ fn listen_link_confirm_events(
         Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
             Key::Named(Named::Escape) => Some(Message::LinkOpenCancel),
             Key::Named(Named::Enter) => Some(Message::LinkOpenConfirm),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn listen_paste_guard_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
+            Key::Named(Named::Escape) => Some(Message::PasteGuard(PasteChoice::Cancel)),
+            Key::Named(Named::Enter) => Some(Message::PasteGuard(PasteChoice::Paste)),
             _ => None,
         },
         _ => None,

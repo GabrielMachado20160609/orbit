@@ -109,6 +109,9 @@ pub struct AppConfig {
     /// Blink the terminal cursor while its pane is focused.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cursor_blink: bool,
+    /// Ask before pasting multi-line or control-carrying text into the terminal.
+    #[serde(default, skip_serializing_if = "PasteConfirmMode::is_default")]
+    pub paste_confirm: PasteConfirmMode,
     /// Focus the split pane under the mouse pointer (Settings > Terminal).
     /// Off by default: hovering another pane does not steal keyboard focus.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -215,6 +218,35 @@ impl TerminalCursorStyle {
     }
 }
 
+/// When pasting into the terminal asks for confirmation (Settings > Terminal).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasteConfirmMode {
+    /// Multi-line or control-carrying text, only where the program did not enable
+    /// bracketed paste (cmd, PowerShell, many SSH sessions).
+    #[default]
+    WithoutBracketed,
+    /// Multi-line or control-carrying text, even with bracketed paste.
+    Always,
+    Never,
+}
+
+impl PasteConfirmMode {
+    pub const ALL: [Self; 3] = [Self::WithoutBracketed, Self::Always, Self::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WithoutBracketed => "Sem bracketed paste",
+            Self::Always => "Sempre",
+            Self::Never => "Nunca",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::WithoutBracketed
+    }
+}
+
 /// Non-secret Orbit Remote settings persisted in `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -259,6 +291,7 @@ impl Default for AppConfig {
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
             cursor_blink: false,
+            paste_confirm: PasteConfirmMode::default(),
             focus_follows_mouse: false,
             orchestrator_provider: None,
             orchestrator_mode: OrchestratorMode::Auto,
@@ -1256,6 +1289,26 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn paste_confirm_defaults_to_without_bracketed_and_round_trips() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
+        )
+        .expect("old config without paste_confirm");
+        assert_eq!(old.paste_confirm, PasteConfirmMode::WithoutBracketed);
+        let text = toml::to_string(&AppConfig::default()).expect("serialize default");
+        assert!(!text.contains("paste_confirm"), "{text}");
+        for mode in [PasteConfirmMode::Always, PasteConfirmMode::Never] {
+            let text = toml::to_string(&AppConfig {
+                paste_confirm: mode,
+                ..AppConfig::default()
+            })
+            .expect("serialize paste_confirm");
+            let back: AppConfig = toml::from_str(&text).expect("parse paste_confirm");
+            assert_eq!(back.paste_confirm, mode);
+        }
+    }
+
+    #[test]
     fn focus_follows_mouse_defaults_off_and_round_trips() {
         let old: AppConfig = toml::from_str(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
@@ -1310,6 +1363,7 @@ host = "-oProxyCommand=x"
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
             cursor_blink: true,
+            paste_confirm: PasteConfirmMode::Always,
             focus_follows_mouse: true,
             orchestrator_provider: Some("codex".to_string()),
             orchestrator_mode: OrchestratorMode::Manual,
@@ -1376,6 +1430,7 @@ host = "-oProxyCommand=x"
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),
             cursor_blink: false,
+            paste_confirm: PasteConfirmMode::Never,
             focus_follows_mouse: false,
             orchestrator_provider: Some("  ".to_string()),
             orchestrator_mode: OrchestratorMode::Auto,

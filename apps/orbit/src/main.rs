@@ -30,6 +30,7 @@ mod notes_panel;
 mod notify;
 mod orchestrator_ui;
 mod palette;
+mod paste_guard;
 mod pdf_viewer;
 mod process_panel;
 mod remote;

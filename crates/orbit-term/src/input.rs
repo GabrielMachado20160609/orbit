@@ -238,17 +238,37 @@ fn encode_char_key(c: char, modifiers: TermModifiers, text: Option<&str>) -> Opt
     Some(c.encode_utf8(&mut buf).as_bytes().to_vec())
 }
 
+/// True for control characters a paste must never carry to the PTY: C0 controls other than
+/// tab, line feed and carriage return (ESC included), DEL and the 8-bit C1 controls.
+pub fn is_unsafe_paste_char(c: char) -> bool {
+    match c {
+        '\t' | '\n' | '\r' => false,
+        c => c.is_control(),
+    }
+}
+
+/// Remove escape sequences and stray control characters from pasted text, keeping tabs and
+/// line breaks. Whole bracketed-paste markers go first so no `[201~` residue is left behind.
+pub fn sanitize_paste(text: &str) -> String {
+    let without_markers = text.replace("\x1b[200~", "").replace("\x1b[201~", "");
+    without_markers
+        .chars()
+        .filter(|&c| !is_unsafe_paste_char(c))
+        .collect()
+}
+
 /// Encode clipboard text for pasting into the PTY, honoring bracketed paste mode.
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
+    // Escapes and other controls never reach the PTY from a paste: inside the bracketed
+    // delimiter they could end it early, outside it they act as keystrokes.
+    let safe = sanitize_paste(text);
     // Normalize CRLF and LF to CR as expected by interactive PTYs and shells.
-    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    let normalized = safe.replace("\r\n", "\r").replace('\n', "\r");
 
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        // Strip embedded bracketed-paste end markers to prevent paste escape injection.
-        let safe = normalized.replace("\x1b[201~", "");
-        let mut out = Vec::with_capacity(safe.len() + 12);
+        let mut out = Vec::with_capacity(normalized.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
-        out.extend_from_slice(safe.as_bytes());
+        out.extend_from_slice(normalized.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
         out
     } else {
@@ -515,6 +535,26 @@ mod tests {
             TermMode::default() | TermMode::BRACKETED_PASTE,
         );
         assert_eq!(bracketed, b"\x1b[200~line1\rinjected\x1b[201~");
+    }
+
+    #[test]
+    fn paste_strips_escapes_outside_bracketed_mode() {
+        let plain = encode_paste("ls\x1b[2J\x1b]0;x\x07 -la\x03\x7f", TermMode::default());
+        assert_eq!(plain, b"ls[2J]0;x -la");
+        let bracketed = encode_paste(
+            "a\x1b[200~b\x1b[201~c\x1bd",
+            TermMode::default() | TermMode::BRACKETED_PASTE,
+        );
+        assert_eq!(bracketed, b"\x1b[200~abcd\x1b[201~");
+    }
+
+    #[test]
+    fn sanitize_keeps_text_tabs_and_line_breaks() {
+        assert_eq!(sanitize_paste("a\tb\r\nção\n"), "a\tb\r\nção\n");
+        assert_eq!(sanitize_paste("x\u{9b}31my"), "x31my");
+        assert_eq!(sanitize_paste(""), "");
+        assert!(is_unsafe_paste_char('\x1b'));
+        assert!(!is_unsafe_paste_char('\t'));
     }
 
     #[test]

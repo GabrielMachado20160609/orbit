@@ -92,10 +92,10 @@ pub use remote::{
 pub use storage::{
     atomic_write, atomic_write_private, persist_blocks, resolve_config_dir,
     resolve_config_dir_with, resolve_existing_dir, truncate_output_bytes, AppConfig, BlockDensity,
-    DisplayMode, KeepAwakeMode, OrbitStorage, PersistedBlock, PersistedPaneNode, PersistedSession,
-    PersistedSplitAxis, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
-    RemoteConfig, TerminalCursorStyle, ThemeMode, CONFIG_DIR_ENV, CONFIG_FILE_NAME,
-    DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONT_SIZE_STEP, MAX_FONT_SIZE,
+    DisplayMode, KeepAwakeMode, OrbitStorage, PasteConfirmMode, PersistedBlock, PersistedPaneNode,
+    PersistedSession, PersistedSplitAxis, PersistedState, PersistedTab, PersistedTabKind,
+    PersistedWorkspace, RemoteConfig, TerminalCursorStyle, ThemeMode, CONFIG_DIR_ENV,
+    CONFIG_FILE_NAME, DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONT_SIZE_STEP, MAX_FONT_SIZE,
     MAX_PERSISTED_BLOCKS_PER_SESSION, MAX_PERSISTED_BLOCK_OUTPUT_BYTES, MIN_FONT_SIZE,
     REMOTE_FILE_NAME, STATE_FILE_NAME, STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
 };
