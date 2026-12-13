@@ -130,6 +130,9 @@ jobs:
           cargo deb --package orbit --no-build --output target/orbit-linux-x86_64.deb
           cargo generate-rpm --package apps/orbit -o target/orbit-linux-x86_64.rpm
 
+      - name: Build AppImage
+        run: packaging/build-appimage.sh
+
       - name: Upload Linux packages
         uses: actions/upload-artifact@v6
         with:
@@ -137,6 +140,7 @@ jobs:
           path: |
             target/orbit-linux-x86_64.deb
             target/orbit-linux-x86_64.rpm
+            target/orbit-linux-x86_64.AppImage
           if-no-files-found: error
 
   build-relay:
@@ -207,8 +211,8 @@ jobs:
           cp dist/orbit-linux-x86_64/orbit release-assets/orbit-linux-x86_64
           cp dist/orbit-relay-linux-x86_64/orbit-relay-linux-x86_64 release-assets/orbit-relay-linux-x86_64
           cp dist/orbit-relay-linux-arm64/orbit-relay-linux-arm64 release-assets/orbit-relay-linux-arm64
-          cp dist/orbit-linux-packages/*.deb dist/orbit-linux-packages/*.rpm release-assets/
-          chmod +x release-assets/orbit-linux-x86_64 release-assets/orbit-relay-linux-*
+          cp dist/orbit-linux-packages/*.deb dist/orbit-linux-packages/*.rpm dist/orbit-linux-packages/*.AppImage release-assets/
+          chmod +x release-assets/orbit-linux-x86_64 release-assets/orbit-relay-linux-* release-assets/*.AppImage
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
