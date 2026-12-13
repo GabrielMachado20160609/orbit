@@ -607,6 +607,12 @@ pub enum Message {
     BrowserOpenExternalCurrent,
     BrowserSelectHistory(usize),
     BrowserEventsTick,
+    /// `HWND` da janela principal, para o WebView embutido ser filho dela.
+    BrowserParentWindow(Option<isize>),
+    /// Area da aba do navegador onde a pagina embutida e desenhada.
+    BrowserViewport(crate::browser::Viewport),
+    /// Clique fora da pagina embutida: o teclado volta para o Orbit.
+    BrowserFocusOrbit,
 
     // Activity Bar & Layout
     ActivitySelect(ActivityItem),
@@ -1460,6 +1466,9 @@ impl OrbitApp {
                     .map(|_| Message::BrowserEventsTick),
             );
         }
+        if self.native_browser.is_embedded() {
+            subs.push(event::listen_with(listen_browser_focus_events));
+        }
         if self.orchestrator.is_active() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(120)).map(|_| Message::OrchestratorTick),
@@ -1701,6 +1710,10 @@ impl OrbitApp {
             }
             Message::MainWindowResolved(id) => {
                 self.main_window_id = id;
+                if let Some(id) = id {
+                    return crate::browser::parent_window_task(id)
+                        .map(Message::BrowserParentWindow);
+                }
             }
             Message::TitleBarPressed => {
                 let Some(id) = self.main_window_id else {
@@ -3157,6 +3170,9 @@ impl OrbitApp {
                     self.browser.apply_event(ev);
                 }
             }
+            Message::BrowserParentWindow(hwnd) => self.native_browser.set_parent_window(hwnd),
+            Message::BrowserViewport(viewport) => self.native_browser.set_viewport(viewport),
+            Message::BrowserFocusOrbit => self.native_browser.focus_orbit(),
             Message::ActivitySelect(item) => {
                 return self.handle_activity_select(item);
             }
@@ -10969,6 +10985,23 @@ impl OrbitApp {
         task
     }
 
+    /// Mostra o WebView embutido so com a aba do navegador na tela e nada do Orbit por cima
+    /// (ele e uma janela nativa e desenharia sobre a paleta, as configuracoes etc.).
+    pub fn sync_embedded_browser(&mut self) {
+        if !self.native_browser.is_embedded() {
+            return;
+        }
+        let tab_visible = self
+            .active_tab()
+            .and_then(TerminalTab::tool_kind)
+            .is_some_and(|kind| kind == ToolTabKind::Browser);
+        let visible = tab_visible
+            && self.browser.current_url().is_some()
+            && !self.input_overlay_active()
+            && !self.agent_inbox_open;
+        self.native_browser.set_embedded_visible(visible);
+    }
+
     fn input_overlay_active(&self) -> bool {
         self.palette.is_open()
             || self.composer_active()
@@ -16006,6 +16039,31 @@ impl OrbitApp {
         .spacing(4)
         .align_y(Alignment::Center);
 
+        // Com uma pagina aberta no WebView embutido, ela ocupa a area abaixo da barra de
+        // endereco, dentro da propria aba.
+        if self.native_browser.is_embedded() && self.browser.current_url().is_some() {
+            let mut content = column![
+                header,
+                nav_bar,
+                horizontal_rule(1).style(theme::subtle_rule)
+            ]
+            .spacing(8)
+            .padding(12)
+            .height(Length::Fill);
+            if let Some(ref err) = self.browser.error {
+                content = content.push(ui_text(err, tokens).size(11).color(tokens.danger));
+            }
+            content = content.push(crate::webview_slot::WebViewSlot::new(
+                tokens.bg_root,
+                Message::BrowserViewport,
+            ));
+            return container(content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::sidebar_container)
+                .into();
+        }
+
         let mut body = column![].spacing(10);
 
         if let Some(ref err) = self.browser.error {
@@ -17589,6 +17647,19 @@ fn format_window_title(workspace: Option<&str>, session: Option<&str>) -> String
         (Some(w), None) => format!("Orbit — {w}"),
         (None, Some(s)) => format!("Orbit — {s}"),
         (None, None) => "Orbit".to_string(),
+    }
+}
+
+/// Um clique no Orbit (fora da pagina embutida, que recebe os proprios cliques) devolve o
+/// teclado ao Orbit; sem isso o foco ficaria preso no WebView.
+fn listen_browser_focus_events(
+    event: Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => Some(Message::BrowserFocusOrbit),
+        _ => None,
     }
 }
 

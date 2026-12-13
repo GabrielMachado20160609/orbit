@@ -317,9 +317,15 @@ impl BrowserFallback {
     }
 }
 
-/// Native WebView controller (Windows `tao` + `wry` WebView2 when `feature = "browser"` is active;
+/// Native WebView controller (Windows `wry` WebView2 when `feature = "browser"` is active;
 /// no-op fallback stub on other targets or builds without the feature).
+///
+/// The page is drawn inside the Orbit window: a WebView2 child of the main window placed over
+/// the browser tab's viewport. If the child can't be created (no parent handle yet, or WebView2
+/// refuses), the older separate `tao` window is used instead.
 pub struct NativeBrowser {
+    #[cfg(all(feature = "browser", target_os = "windows"))]
+    embedded: embedded_windows::EmbeddedBrowser,
     #[cfg(all(feature = "browser", target_os = "windows"))]
     inner: native_windows::WindowsBrowser,
     #[cfg(not(all(feature = "browser", target_os = "windows")))]
@@ -336,6 +342,8 @@ impl Default for NativeBrowser {
 impl NativeBrowser {
     pub fn new() -> Self {
         Self {
+            #[cfg(all(feature = "browser", target_os = "windows"))]
+            embedded: embedded_windows::EmbeddedBrowser::default(),
             #[cfg(all(feature = "browser", target_os = "windows"))]
             inner: native_windows::WindowsBrowser::new(),
             #[cfg(not(all(feature = "browser", target_os = "windows")))]
@@ -376,10 +384,77 @@ impl NativeBrowser {
             .integrated_enabled(BrowserState::has_native_backend())
     }
 
-    /// Open (or focus) the native WebView window and load `url`.
+    /// Main Orbit window (`HWND`) that hosts the embedded WebView.
+    pub fn set_parent_window(&mut self, hwnd: Option<isize>) {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.embedded.set_parent(hwnd);
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            let _ = hwnd;
+        }
+    }
+
+    /// `true` once the page lives inside the Orbit window (not in a separate window).
+    pub fn is_embedded(&self) -> bool {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.embedded.is_created()
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            false
+        }
+    }
+
+    /// Area of the browser tab (logical pixels of the main window) where the page is drawn.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.embedded.set_viewport(viewport);
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            let _ = viewport;
+        }
+    }
+
+    /// Shows the embedded page only while its tab is on screen and nothing covers it (the
+    /// WebView is a native child window, so it would draw over Orbit's own overlays).
+    pub fn set_embedded_visible(&mut self, visible: bool) {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.embedded.set_visible(visible);
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            let _ = visible;
+        }
+    }
+
+    /// Gives keyboard focus back to Orbit after the user clicks outside the embedded page.
+    pub fn focus_orbit(&self) {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.embedded.focus_parent();
+        }
+    }
+
+    /// Open (or focus) the WebView and load `url`.
     pub fn open_or_navigate(&mut self, url: &str) -> Result<(), String> {
         #[cfg(all(feature = "browser", target_os = "windows"))]
         {
+            if self.embedded.is_created() || self.embedded.can_create() {
+                // A pagina embutida usa a mesma fila de eventos da janela separada.
+                let events = self.inner.events();
+                match self.embedded.open_or_navigate(url, &events) {
+                    Ok(()) => return Ok(()),
+                    // Sem o WebView filho, a janela separada de antes ainda funciona.
+                    Err(_) if !self.embedded.is_created() => {}
+                    Err(err) => return Err(err),
+                }
+            }
             self.inner.open_or_navigate(url)
         }
         #[cfg(not(all(feature = "browser", target_os = "windows")))]
@@ -389,10 +464,13 @@ impl NativeBrowser {
         }
     }
 
-    /// Reload the active page in the native WebView window.
+    /// Reload the active page.
     pub fn reload(&self) -> Result<(), String> {
         #[cfg(all(feature = "browser", target_os = "windows"))]
         {
+            if self.embedded.is_created() {
+                return self.embedded.reload();
+            }
             self.inner.reload()
         }
         #[cfg(not(all(feature = "browser", target_os = "windows")))]
@@ -405,6 +483,9 @@ impl NativeBrowser {
     pub fn show(&self) -> Result<(), String> {
         #[cfg(all(feature = "browser", target_os = "windows"))]
         {
+            if self.embedded.is_created() {
+                return Ok(());
+            }
             self.inner.show()
         }
         #[cfg(not(all(feature = "browser", target_os = "windows")))]
@@ -421,11 +502,11 @@ impl NativeBrowser {
         }
     }
 
-    /// Returns `true` if a native WebView window thread is currently alive.
+    /// Returns `true` if a WebView (embedded or in its own window) is currently alive.
     pub fn is_running(&self) -> bool {
         #[cfg(all(feature = "browser", target_os = "windows"))]
         {
-            self.inner.is_running()
+            self.embedded.is_created() || self.inner.is_running()
         }
         #[cfg(not(all(feature = "browser", target_os = "windows")))]
         {
@@ -450,7 +531,185 @@ impl NativeBrowser {
     pub fn shutdown(&mut self) {
         #[cfg(all(feature = "browser", target_os = "windows"))]
         {
+            self.embedded.shutdown();
             self.inner.shutdown();
+        }
+    }
+}
+
+/// Area of the browser tab where the embedded page is drawn, in logical pixels relative to
+/// the main window's client area.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Viewport {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Asks iced for the main window's native handle (`HWND`) so the WebView can be its child.
+/// Resolves to `None` on other targets and builds without the `browser` feature.
+pub fn parent_window_task(id: iced::window::Id) -> iced::Task<Option<isize>> {
+    #[cfg(all(feature = "browser", target_os = "windows"))]
+    {
+        iced::window::run_with_handle(id, |handle| match handle.as_raw() {
+            iced::window::raw_window_handle::RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        })
+    }
+    #[cfg(not(all(feature = "browser", target_os = "windows")))]
+    {
+        let _ = id;
+        iced::Task::done(None)
+    }
+}
+
+#[cfg(all(feature = "browser", target_os = "windows"))]
+mod embedded_windows {
+    use std::collections::VecDeque;
+    use std::num::NonZeroIsize;
+    use std::sync::{Arc, Mutex};
+
+    use wry::dpi::{LogicalPosition, LogicalSize};
+    use wry::raw_window_handle::{
+        HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+    };
+    use wry::{Rect, WebView, WebViewBuilder};
+
+    use super::{BrowserEvent, Viewport};
+
+    /// The main Orbit window, by its `HWND`.
+    struct ParentWindow(NonZeroIsize);
+
+    impl HasWindowHandle for ParentWindow {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let raw = RawWindowHandle::Win32(Win32WindowHandle::new(self.0));
+            // SAFETY: the handle is the main Orbit window, which lives until the process
+            // exits; the WebView is a child of it and is dropped with `NativeBrowser`.
+            Ok(unsafe { WindowHandle::borrow_raw(raw) })
+        }
+    }
+
+    /// WebView2 drawn as a child of the main window. It is created and used only from the
+    /// UI thread (iced runs `update` and `view` there), which WebView2 requires.
+    #[derive(Default)]
+    pub struct EmbeddedBrowser {
+        parent: Option<NonZeroIsize>,
+        webview: Option<WebView>,
+        viewport: Option<Viewport>,
+        visible: bool,
+    }
+
+    fn rect(viewport: Viewport) -> Rect {
+        Rect {
+            position: LogicalPosition::new(viewport.x as f64, viewport.y as f64).into(),
+            size: LogicalSize::new(
+                viewport.width.max(0.0) as f64,
+                viewport.height.max(0.0) as f64,
+            )
+            .into(),
+        }
+    }
+
+    fn push_event(events: &Arc<Mutex<VecDeque<BrowserEvent>>>, event: BrowserEvent) {
+        if let Ok(mut queue) = events.lock() {
+            queue.push_back(event);
+        }
+    }
+
+    impl EmbeddedBrowser {
+        pub fn set_parent(&mut self, hwnd: Option<isize>) {
+            self.parent = hwnd.and_then(NonZeroIsize::new);
+        }
+
+        pub fn can_create(&self) -> bool {
+            self.parent.is_some()
+        }
+
+        pub fn is_created(&self) -> bool {
+            self.webview.is_some()
+        }
+
+        pub fn open_or_navigate(
+            &mut self,
+            url: &str,
+            events: &Arc<Mutex<VecDeque<BrowserEvent>>>,
+        ) -> Result<(), String> {
+            if let Some(webview) = &self.webview {
+                return webview
+                    .load_url(url)
+                    .map_err(|err| format!("Falha ao abrir {url}: {err}"));
+            }
+            let parent = self
+                .parent
+                .map(ParentWindow)
+                .ok_or_else(|| "Janela principal ainda não está pronta".to_string())?;
+
+            let nav_events = Arc::clone(events);
+            let title_events = Arc::clone(events);
+            // Fica oculto ate a aba informar onde desenhar; `set_visible` mostra depois.
+            let webview = WebViewBuilder::new()
+                .with_url(url)
+                .with_bounds(rect(self.viewport.unwrap_or_default()))
+                .with_visible(false)
+                .with_navigation_handler(move |url| {
+                    push_event(&nav_events, BrowserEvent::UrlChanged(url));
+                    true
+                })
+                .with_document_title_changed_handler(move |title| {
+                    push_event(&title_events, BrowserEvent::TitleChanged(title));
+                })
+                .build_as_child(&parent)
+                .map_err(|err| format!("WebView2 indisponível ({err})"))?;
+            self.webview = Some(webview);
+            self.visible = false;
+            push_event(events, BrowserEvent::WindowShown);
+            Ok(())
+        }
+
+        pub fn reload(&self) -> Result<(), String> {
+            match &self.webview {
+                Some(webview) => webview
+                    .reload()
+                    .map_err(|err| format!("Falha ao recarregar: {err}")),
+                None => Err("Nenhuma página aberta".to_string()),
+            }
+        }
+
+        pub fn set_viewport(&mut self, viewport: Viewport) {
+            if self.viewport == Some(viewport) {
+                return;
+            }
+            self.viewport = Some(viewport);
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_bounds(rect(viewport));
+            }
+        }
+
+        pub fn set_visible(&mut self, visible: bool) {
+            // Sem area conhecida, mostrar desenharia a pagina no canto da janela.
+            let visible = visible && self.viewport.is_some();
+            if self.visible == visible {
+                return;
+            }
+            let Some(webview) = &self.webview else {
+                return;
+            };
+            self.visible = visible;
+            let _ = webview.set_visible(visible);
+            if !visible {
+                let _ = webview.focus_parent();
+            }
+        }
+
+        pub fn focus_parent(&self) {
+            if let Some(webview) = &self.webview {
+                let _ = webview.focus_parent();
+            }
+        }
+
+        pub fn shutdown(&mut self) {
+            self.webview = None;
         }
     }
 }
@@ -550,6 +809,10 @@ mod native_windows {
             if let Some(proxy) = &self.proxy {
                 let _ = proxy.send_event(BrowserCommand::Hide);
             }
+        }
+
+        pub fn events(&self) -> Arc<Mutex<VecDeque<BrowserEvent>>> {
+            Arc::clone(&self.events)
         }
 
         pub fn drain_events(&self) -> Vec<BrowserEvent> {
