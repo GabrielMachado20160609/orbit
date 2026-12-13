@@ -46,6 +46,7 @@ use orbit_core::{
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::agent_inbox;
 use crate::agent_options;
 use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
@@ -390,6 +391,8 @@ pub enum Message {
 
     // Local Agents
     OpenAgentPicker,
+    ToggleAgentInbox,
+    AgentInbox(agent_inbox::Msg),
     ToggleOrchestratorMenu,
     OrchestratorProviderSelected(String),
     OrchestratorSetMode(OrchestratorMode),
@@ -734,6 +737,7 @@ pub struct OrbitApp {
     agent_trackers: HashMap<SessionId, AgentStateMachine>,
     notifier: crate::notify::Notifier,
     agent_picker_open: bool,
+    agent_inbox_open: bool,
     agent_picker_selected: usize,
     /// Abrir o agente do iniciador numa worktree própria.
     agent_picker_isolate: bool,
@@ -1147,6 +1151,7 @@ impl OrbitApp {
             agent_trackers: HashMap::new(),
             notifier: crate::notify::Notifier::default(),
             agent_picker_open: false,
+            agent_inbox_open: false,
             agent_picker_selected: initial_agent_sel,
             agent_picker_isolate: false,
             pulse_phase: false,
@@ -1273,6 +1278,8 @@ impl OrbitApp {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
             event::listen_with(listen_agent_picker_events)
+        } else if self.agent_inbox_open {
+            event::listen_with(listen_agent_inbox_events)
         } else if self.file_finder.is_open() {
             event::listen_with(listen_file_finder_events)
         } else if self.palette.is_open() {
@@ -2217,6 +2224,16 @@ impl OrbitApp {
                     return Task::batch(remote_tasks);
                 }
             }
+            Message::ToggleAgentInbox => self.toggle_agent_inbox(),
+            Message::AgentInbox(agent_inbox::Msg::Jump(session_id)) => {
+                self.agent_inbox_open = false;
+                self.focus_session_anywhere(session_id);
+            }
+            Message::AgentInbox(agent_inbox::Msg::Close) => {
+                self.agent_inbox_open = false;
+                self.sync_terminal_focus();
+            }
+            Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::FocusAgentNotification(session_id) => {
                 self.focus_session_anywhere(session_id);
             }
@@ -3978,6 +3995,38 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
+        } else if self.agent_inbox_open {
+            // Sem escurecer o fundo: a lista e um menu leve preso a barra de status.
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .on_press(Message::AgentInbox(agent_inbox::Msg::Close));
+            let entries = self.agent_inbox_entries();
+            let panel = agent_inbox::view(
+                entries,
+                self.active_session_id(),
+                chrono::Utc::now(),
+                self.active_tokens,
+            )
+            .map(Message::AgentInbox);
+            let overlay =
+                container(mouse_area(panel).on_press(Message::AgentInbox(agent_inbox::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::End)
+                    .align_y(Alignment::End)
+                    .padding(Padding {
+                        top: 56.0,
+                        right: 12.0,
+                        bottom: STATUS_BAR_HEIGHT + 6.0,
+                        left: 12.0,
+                    });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else if self.agent_picker_open {
             let backdrop = mouse_area(
                 container(horizontal_space())
@@ -5027,6 +5076,24 @@ impl OrbitApp {
                 .on_press(Message::OpenAgentPicker),
             );
         }
+        // Inbox de atencao: so aparece com agente aguardando entrada.
+        if waiting_agents > 0 {
+            let label = if waiting_agents == 1 {
+                "1 aguardando".to_string()
+            } else {
+                format!("{waiting_agents} aguardando")
+            };
+            right_group = right_group.push(
+                button(
+                    row![status_dot(tokens.warning, 6.0), status_text(label)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                )
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::ToggleAgentInbox),
+            );
+        }
         // Modo foco ligado: ponto de acento + rotulo discreto, para lembrar
         // por que sidebar e abas sumiram (sai pelo mesmo comando da paleta).
         if self.focus_mode.is_on() {
@@ -5280,6 +5347,36 @@ impl OrbitApp {
             },
             Message::AgentUsageLoaded,
         )
+    }
+
+    fn toggle_agent_inbox(&mut self) {
+        self.agent_inbox_open = !self.agent_inbox_open;
+        if self.agent_inbox_open {
+            self.palette.close();
+            self.agent_picker_open = false;
+        }
+        self.sync_terminal_focus();
+    }
+
+    /// Sessoes de agente de todos os workspaces, na ordem do inbox.
+    fn agent_inbox_entries(&self) -> Vec<agent_inbox::InboxEntry> {
+        let mut entries = Vec::new();
+        for ws in &self.workspaces {
+            for session in &ws.sessions {
+                let Some(tracker) = self.agent_trackers.get(&session.id) else {
+                    continue;
+                };
+                entries.push(agent_inbox::InboxEntry {
+                    session_id: session.id,
+                    title: self.session_display_title(session.id, &session.title),
+                    workspace: (ws.id != self.active_workspace).then(|| ws.name.clone()),
+                    status: tracker.status(),
+                    waiting_since: tracker.waiting_since(),
+                });
+            }
+        }
+        agent_inbox::sort_entries(&mut entries);
+        entries
     }
 
     fn status_bar_ai_label(&self) -> String {
@@ -9984,6 +10081,7 @@ impl OrbitApp {
         match command {
             Command::NewTab => self.open_new_tab(SessionKind::Shell),
             Command::OpenAgentPicker => self.open_agent_picker(),
+            Command::ToggleAgentInbox => self.toggle_agent_inbox(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
             Command::ConnectSsh(name) => self.connect_ssh(&name),
             Command::RescanAgents => self.rescan_agents(),
@@ -15550,6 +15648,26 @@ fn listen_docker_events(
             key: Key::Named(Named::Escape),
             ..
         }) => Some(Message::Docker(docker_panel::Msg::Close)),
+        _ => None,
+    }
+}
+
+fn listen_agent_inbox_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::AgentInbox(agent_inbox::Msg::Close)),
         _ => None,
     }
 }

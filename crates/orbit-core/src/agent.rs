@@ -380,6 +380,8 @@ pub struct AgentStateMachine {
     has_unacknowledged_output: bool,
     pending_notification: bool,
     notification_at: Option<DateTime<Utc>>,
+    /// Quando a sessao passou a aguardar entrada (vale enquanto o status for `WaitingInput`).
+    waiting_since: Option<DateTime<Utc>>,
 }
 
 impl AgentStateMachine {
@@ -404,6 +406,7 @@ impl AgentStateMachine {
             has_unacknowledged_output: false,
             pending_notification: false,
             notification_at: None,
+            waiting_since: None,
         }
     }
 
@@ -417,6 +420,16 @@ impl AgentStateMachine {
 
     pub fn notification_at(&self) -> Option<DateTime<Utc>> {
         self.notification_at
+    }
+
+    /// Desde quando a sessao aguarda entrada; `None` se ela nao esta aguardando.
+    /// Continua valendo depois de o aviso ser dispensado.
+    pub fn waiting_since(&self) -> Option<DateTime<Utc>> {
+        if self.status == AgentStatus::WaitingInput {
+            self.waiting_since
+        } else {
+            None
+        }
     }
 
     /// Record raw PTY output emitted by the agent process.
@@ -461,6 +474,7 @@ impl AgentStateMachine {
             self.has_unacknowledged_output = false;
             self.pending_notification = true;
             self.notification_at = Some(now);
+            self.waiting_since = Some(now);
             true
         } else {
             // Started or resumed without emitting meaningful output yet -> settle to Idle.
@@ -827,9 +841,11 @@ mod tests {
         sm.dismiss_notification();
         assert!(!sm.has_pending_notification());
         assert_eq!(sm.status(), AgentStatus::WaitingInput);
+        assert_eq!(sm.waiting_since(), Some(t0 + Duration::seconds(4)));
 
         sm.on_focus();
         assert_eq!(sm.status(), AgentStatus::Idle);
+        assert_eq!(sm.waiting_since(), None);
     }
 
     #[test]

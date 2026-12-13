@@ -14,6 +14,7 @@ use crate::editor::resolve_workspace_file_query;
 pub enum Command {
     NewTab,
     OpenAgentPicker,
+    ToggleAgentInbox,
     LaunchAgent(AgentKind),
     ConnectSsh(String),
     RescanAgents,
@@ -131,6 +132,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "modelo model esforco effort reasoning raciocinio agente agent sonnet opus haiku gpt gemini",
+    },
+    StaticCommand {
+        command: Command::ToggleAgentInbox,
+        title: "Agentes aguardando",
+        category: "Agents",
+        shortcut: None,
+        keywords: "inbox caixa atencao agentes aguardando entrada esperando pendentes sessoes ir para aba",
     },
     StaticCommand {
         command: Command::RescanAgents,
