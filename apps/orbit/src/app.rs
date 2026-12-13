@@ -306,6 +306,10 @@ pub enum Message {
     CancelNewWorkspaceForm,
     NewWorkspaceNameChanged(String),
     NewWorkspacePathChanged(String),
+    /// Abre o seletor de pasta do sistema para o novo workspace; `true` cria o workspace
+    /// assim que uma pasta for escolhida ("Abrir pasta"), `false` so preenche o campo.
+    BrowseNewWorkspaceFolder(bool),
+    NewWorkspaceFolderPicked(Option<PathBuf>, bool),
     ConfirmNewWorkspace,
     RemoveWorkspace(WorkspaceId),
     SelectSession(SessionId),
@@ -1475,7 +1479,7 @@ impl OrbitApp {
             }
             Message::WelcomeActivate => {
                 let message = match self.welcome_focus {
-                    0 => Message::ToggleNewWorkspaceForm,
+                    0 => Message::BrowseNewWorkspaceFolder(true),
                     1 => Message::NewTab,
                     _ => Message::OpenAgentPicker,
                 };
@@ -1501,6 +1505,17 @@ impl OrbitApp {
                 self.new_workspace_path_input = path;
                 self.new_workspace_error = None;
             }
+            Message::BrowseNewWorkspaceFolder(create) => {
+                return self.browse_new_workspace_folder(create);
+            }
+            Message::NewWorkspaceFolderPicked(Some(path), create) => {
+                self.new_workspace_path_input = path.display().to_string();
+                self.new_workspace_error = None;
+                if create {
+                    self.confirm_new_workspace();
+                }
+            }
+            Message::NewWorkspaceFolderPicked(None, _) => {}
             Message::ConfirmNewWorkspace => {
                 self.confirm_new_workspace();
             }
@@ -4521,6 +4536,25 @@ impl OrbitApp {
                 .padding([6, 8])
                 .size(12)
                 .style(theme::command_input_style);
+            let browse_button = tooltip(
+                button(icons::icon(Icon::FolderOpen, 14.0, tokens.text_secondary))
+                    .padding([6, 7])
+                    .style(theme::secondary_button)
+                    .on_press(Message::BrowseNewWorkspaceFolder(false)),
+                container(
+                    text("Procurar pasta")
+                        .size(11)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .gap(6);
+            let path_input = row![path_input, browse_button]
+                .spacing(6)
+                .align_y(Alignment::Center);
 
             let mut form_col = column![
                 text("Novo workspace")
@@ -8393,7 +8427,7 @@ impl OrbitApp {
                 Icon::FolderOpen,
                 "Abrir pasta",
                 None,
-                Message::ToggleNewWorkspaceForm,
+                Message::BrowseNewWorkspaceFolder(true),
             ),
             (
                 Icon::Terminal,
@@ -12310,6 +12344,27 @@ impl OrbitApp {
         text_input::focus(self.new_workspace_name_input_id.clone())
     }
 
+    /// Abre o formulario de novo workspace (para quem prefere digitar o caminho) e o
+    /// seletor de pasta do sistema, comecando na pasta do campo ou do workspace ativo.
+    fn browse_new_workspace_folder(&mut self, create: bool) -> Task<Message> {
+        let mut tasks = Vec::new();
+        if !self.new_workspace_form_open {
+            self.active_activity = ActivityItem::Sessions;
+            self.sidebar_visible = true;
+            tasks.push(self.open_new_workspace_form());
+        }
+        let typed = expand_tilde_path(self.new_workspace_path_input.trim());
+        let start_dir = typed
+            .is_dir()
+            .then_some(typed)
+            .or_else(|| self.active_workspace_root());
+        tasks.push(Task::perform(
+            pick_folder("Selecionar pasta do projeto", start_dir),
+            move |path| Message::NewWorkspaceFolderPicked(path, create),
+        ));
+        Task::batch(tasks)
+    }
+
     fn close_new_workspace_form(&mut self) {
         self.new_workspace_form_open = false;
         self.new_workspace_error = None;
@@ -15915,7 +15970,12 @@ impl OrbitApp {
 }
 
 async fn pick_vault_folder(start_dir: Option<PathBuf>) -> Option<PathBuf> {
-    let mut dialog = rfd::AsyncFileDialog::new().set_title("Selecionar pasta do vault Obsidian");
+    pick_folder("Selecionar pasta do vault Obsidian", start_dir).await
+}
+
+/// Seletor de pasta nativo do sistema (`None` quando o usuario cancela).
+async fn pick_folder(title: &str, start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
     if let Some(dir) = start_dir {
         if dir.is_dir() {
             dialog = dialog.set_directory(dir);
