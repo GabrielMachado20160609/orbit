@@ -15,7 +15,9 @@ pub use alacritty_terminal::term::{
 pub use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 
 pub use archive::{CompactReport, ScrollbackArchive};
-pub use blocks::{block_visual_span, BlockFeedResult, BlockTracker, CommandProgress};
+pub use blocks::{
+    block_visual_span, sticky_header_block, BlockFeedResult, BlockTracker, CommandProgress,
+};
 pub use emulator::{GridSize, TermEvent, TerminalEmulator, TerminalHyperlink};
 pub use input::{
     encode_key, encode_mouse_wheel_alt_scroll, encode_paste, is_unsafe_paste_char, sanitize_paste,

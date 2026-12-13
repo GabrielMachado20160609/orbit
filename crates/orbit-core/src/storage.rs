@@ -87,6 +87,9 @@ pub struct AppConfig {
     /// Keep the block action bar visible on the latest block without hovering it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub always_show_block_actions: bool,
+    /// Pin the command of the block at the top of the viewport while scrolling its output.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub sticky_command_header: bool,
     /// New tabs start in the active session's current folder instead of the workspace root.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub inherit_cwd_new_tab: bool,
@@ -318,6 +321,7 @@ impl Default for AppConfig {
             accent: None,
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            sticky_command_header: true,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
@@ -1366,6 +1370,24 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn sticky_command_header_defaults_on_and_round_trips() {
+        let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n")
+            .expect("old config without sticky_command_header");
+        assert!(old.sticky_command_header);
+        let text = toml::to_string(&old).expect("serialize default config");
+        assert!(!text.contains("sticky_command_header"), "{text}");
+
+        let cfg = AppConfig {
+            sticky_command_header: false,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize sticky_command_header");
+        assert!(text.contains("sticky_command_header = false"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse sticky_command_header");
+        assert!(!back.sticky_command_header);
+    }
+
+    #[test]
     fn focus_follows_mouse_defaults_off_and_round_trips() {
         let old: AppConfig = toml::from_str(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
@@ -1433,6 +1455,7 @@ host = "-oProxyCommand=x"
             accent: Some(" TEAL ".to_string()),
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
+            sticky_command_header: true,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
@@ -1502,6 +1525,7 @@ host = "-oProxyCommand=x"
             accent: Some("not-a-color".to_string()),
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            sticky_command_header: true,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,

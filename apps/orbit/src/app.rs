@@ -254,6 +254,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Cabeçalho fixo do bloco ao rolar",
+            description: "Comando do bloco preso no topo ao rolar a saída.",
+            keywords: "sticky cabecalho fixo rolagem scroll bloco comando",
+        },
+        E {
+            section: T,
             label: "Notificar comandos longos",
             description: "Aviso do sistema quando um comando de 10 s ou mais termina.",
             keywords: "notificacao notificacoes alerta aviso",
@@ -420,6 +426,7 @@ pub enum Message {
     SetAccent(Option<String>),
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
+    SetStickyCommandHeader(bool),
     SetVerticalTabs(bool),
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
@@ -2201,6 +2208,13 @@ impl OrbitApp {
                 if self.config.vertical_tabs != on {
                     self.config.vertical_tabs = on;
                     self.persist_config();
+                }
+            }
+            Message::SetStickyCommandHeader(on) => {
+                if self.config.sticky_command_header != on {
+                    self.config.sticky_command_header = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
                 }
             }
             Message::SetAlwaysShowBlockActions(on) => {
@@ -10114,6 +10128,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let sticky_header_toggle = toggler(self.config.sticky_command_header)
+            .size(18)
+            .on_toggle(Message::SetStickyCommandHeader);
+        let blocks_scroll_block = column![
+            settings_ui::section_title("Rolagem", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Cabeçalho fixo do bloco ao rolar",
+                "Ao rolar uma saída longa, o comando do bloco fica preso no topo. Clique nele para voltar ao início do bloco.",
+                sticky_header_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
@@ -10421,6 +10451,7 @@ impl OrbitApp {
                 shell_section,
                 cursor_block,
                 paste_block,
+                blocks_scroll_block,
                 focus_block,
                 keyboard_block,
                 inherit_block,
@@ -14051,6 +14082,11 @@ impl OrbitApp {
                 if let Some(bytes) = bytes {
                     self.cursor_blink_visible = true;
                     self.write_to_pty(session_id, &bytes);
+                }
+            }
+            TerminalEvent::ScrollToBlock(block_id) => {
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.scroll_to_block_start(block_id);
                 }
             }
             TerminalEvent::SelectBlockAtLine(abs_line) => {

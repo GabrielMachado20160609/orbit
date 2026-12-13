@@ -18,9 +18,9 @@ use orbit_core::{
     BlockId, BlockStatus, LinkDetector, SessionId, TerminalCursorStyle, WorkspaceLinkContext,
 };
 use orbit_term::{
-    block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, AnsiColor, CellFlags,
-    CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side, TermMode,
-    TerminalHyperlink,
+    block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, sticky_header_block,
+    AnsiColor, CellFlags, CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side,
+    TermMode, TerminalHyperlink,
 };
 
 use super::input::{map_iced_key, KeyAction};
@@ -67,6 +67,8 @@ pub enum TerminalEvent {
         row: usize,
     },
     SelectBlockAtLine(i64),
+    /// Click on the sticky command header: scroll back to the start of that block.
+    ScrollToBlock(BlockId),
     CtrlClick {
         col: usize,
         row: usize,
@@ -238,6 +240,16 @@ impl<'a, Message> TerminalWidget<'a, Message> {
             .map(|action| (target, action))
     }
 
+    /// Sticky command header strip (block and widget-local rectangle), when one is pinned.
+    fn sticky_strip(&self, bounds: Rectangle) -> Option<(BlockId, Rectangle)> {
+        if !self.effective_blocks_mode() || !self.appearance.sticky_command_header {
+            return None;
+        }
+        let row_layout = BlockRowLayout::for_session(self.session, &self.appearance);
+        sticky_strip(self.session, &row_layout, &self.appearance, bounds.width)
+            .map(|(block, rect)| (block.id, rect))
+    }
+
     fn maybe_publish_resize(
         &self,
         state: &mut WidgetState,
@@ -336,6 +348,16 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                             TerminalEvent::BlockAction(block_id, action),
                         ));
                         return event::Status::Captured;
+                    }
+
+                    if let Some((block_id, strip)) = self.sticky_strip(bounds) {
+                        if strip.contains(Point::new(pos.x - bounds.x, pos.y - bounds.y)) {
+                            shell.publish((self.on_event)(
+                                session_id,
+                                TerminalEvent::ScrollToBlock(block_id),
+                            ));
+                            return event::Status::Captured;
+                        }
                     }
 
                     let (col, row, side) = self.position_to_cell(bounds, pos);
@@ -601,6 +623,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             {
                 return mouse::Interaction::Pointer;
             }
+            let local = Point::new(pos.x - layout.bounds().x, pos.y - layout.bounds().y);
+            if self
+                .sticky_strip(layout.bounds())
+                .is_some_and(|(_, strip)| strip.contains(local))
+            {
+                return mouse::Interaction::Pointer;
+            }
             if (state.modifiers.control() || state.modifiers.command()) && !state.modifiers.alt() {
                 mouse::Interaction::Pointer
             } else {
@@ -810,6 +839,10 @@ fn draw_terminal(
     };
     let cell_w = appearance.cell_width;
     let cell_h = appearance.cell_height;
+    // The sticky command header covers the top row; its text must not bleed through the strip.
+    let sticky_covers_top = blocks_mode
+        && appearance.sticky_command_header
+        && sticky_strip(session, &row_layout, &appearance, size.width).is_some();
 
     // Draw Warp-style block backgrounds, dividers, and colored left gutters behind terminal text.
     if blocks_mode {
@@ -869,7 +902,10 @@ fn draw_terminal(
             continue;
         };
         let row = vp.line;
-        if row_layout.is_hidden_row(row) || row_layout.disclosure_block_for_row(row).is_some() {
+        if row_layout.is_hidden_row(row)
+            || row_layout.disclosure_block_for_row(row).is_some()
+            || (sticky_covers_top && row == 0)
+        {
             continue;
         }
         let col = vp.column.0;
@@ -1929,6 +1965,15 @@ fn draw_block_overlay(
         }
     }
 
+    let sticky = appearance
+        .sticky_command_header
+        .then(|| sticky_strip(session, &row_layout, &appearance, size.width))
+        .flatten();
+    if let Some((block, strip)) = sticky {
+        let bar_shown = focus == Some(block.id);
+        draw_sticky_header(frame, block, strip, appearance, bar_shown, now, meta_size);
+    }
+
     for visible in visible_blocks(session, &row_layout) {
         let block = visible.block;
         if focus == Some(block.id) {
@@ -1982,6 +2027,124 @@ fn draw_block_overlay(
             content,
             position: Point::new(right, visible.y_top),
             color,
+            size: Pixels(meta_size),
+            line_height: LineHeight::Absolute(Pixels(appearance.cell_height)),
+            font: appearance.font_for_style(false, false),
+            horizontal_alignment: alignment::Horizontal::Right,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Advanced,
+        });
+    }
+}
+
+/// Widget-local strip of the sticky command header: the top row, full width.
+fn sticky_strip<'a>(
+    session: &'a TerminalSession,
+    row_layout: &BlockRowLayout,
+    appearance: &TerminalAppearance,
+    width: f32,
+) -> Option<(&'a orbit_core::CommandBlock, Rectangle)> {
+    let emu = session.emulator();
+    if emu.is_alt_screen() || row_layout.is_hidden_row(0) {
+        return None;
+    }
+    let (viewport_top, _) = emu.viewport_abs_line_range();
+    let block = sticky_header_block(
+        session.blocks().blocks(),
+        viewport_top,
+        emu.cursor_abs_line(),
+    )?;
+    let rect = Rectangle {
+        x: 0.0,
+        y: TERMINAL_PADDING + row_layout.row_y(0),
+        width,
+        height: appearance.cell_height,
+    };
+    Some((block, rect))
+}
+
+/// First line of `command`, cut to `max_chars` with an ellipsis when it is longer or when the
+/// command spans more lines.
+fn sticky_command_label(command: &str, max_chars: usize) -> String {
+    let mut lines = command
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or_default();
+    let more = lines.next().is_some();
+    let count = first.chars().count();
+    if max_chars == 0 {
+        return String::new();
+    }
+    if count <= max_chars && !more {
+        return first.to_string();
+    }
+    let keep = count.min(max_chars.saturating_sub(1));
+    let mut label: String = first.chars().take(keep).collect();
+    label.push('…');
+    label
+}
+
+fn draw_sticky_header(
+    frame: &mut Frame,
+    block: &orbit_core::CommandBlock,
+    strip: Rectangle,
+    appearance: TerminalAppearance,
+    bar_shown: bool,
+    now: chrono::DateTime<Utc>,
+    meta_size: f32,
+) {
+    let tokens = &appearance.tokens;
+    frame.fill_rectangle(strip.position(), strip.size(), tokens.bg_surface);
+    frame.fill_rectangle(
+        Point::new(strip.x, strip.y + strip.height - 1.0),
+        Size::new(strip.width, 1.0),
+        tokens.line,
+    );
+
+    let (meta, meta_color) = match block.status {
+        BlockStatus::Succeeded => (block.format_duration(now), tokens.text_muted),
+        BlockStatus::Failed(code) => (
+            format!("exit {code} · {}", block.format_duration(now)),
+            tokens.danger,
+        ),
+        BlockStatus::Running | BlockStatus::Pending => (
+            format!(
+                "em execução · {}",
+                running_clock(block.duration_at(now).num_seconds())
+            ),
+            tokens.accent,
+        ),
+    };
+    let right = strip.width - TERMINAL_PADDING;
+    // The action bar takes the right side while the block is hovered or focused.
+    let reserved = if bar_shown {
+        let count = block_actions(block.status).len() as f32;
+        count * ACTION_BUTTON_SIZE + ACTION_BAR_PADDING * 2.0 + ACTION_BAR_RIGHT_INSET
+    } else {
+        meta.chars().count() as f32 * meta_size * 0.6 + TERMINAL_PADDING + 16.0
+    };
+    let available = (right - TERMINAL_LEFT_PADDING - reserved).max(0.0);
+    let max_chars = (available / appearance.cell_width).floor() as usize;
+    let label = sticky_command_label(&block.command, max_chars);
+    if !label.is_empty() {
+        frame.fill_text(CanvasText {
+            content: label,
+            position: Point::new(TERMINAL_LEFT_PADDING, strip.y),
+            color: tokens.text_primary,
+            size: Pixels(appearance.font_size),
+            line_height: LineHeight::Absolute(Pixels(appearance.cell_height)),
+            font: appearance.font_for_style(false, false),
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Advanced,
+        });
+    }
+    if !bar_shown && strip.width >= 260.0 {
+        frame.fill_text(CanvasText {
+            content: meta,
+            position: Point::new(right, strip.y),
+            color: meta_color,
             size: Pixels(meta_size),
             line_height: LineHeight::Absolute(Pixels(appearance.cell_height)),
             font: appearance.font_for_style(false, false),
@@ -2666,6 +2829,50 @@ mod tests {
         let hover = over(bg, Color::from_rgba(1.0, 1.0, 1.0, 0.035));
         let [r, g, b, a] = hover.into_rgba8();
         assert_eq!((r, g, b, a), (0x19, 0x1A, 0x1C, 255));
+    }
+
+    #[test]
+    fn sticky_label_keeps_the_first_line_and_cuts_with_an_ellipsis() {
+        assert_eq!(sticky_command_label("cargo test", 40), "cargo test");
+        assert_eq!(
+            sticky_command_label("cargo test --workspace", 10),
+            "cargo tes…"
+        );
+        assert_eq!(sticky_command_label("  ls -la  ", 10), "ls -la");
+        assert_eq!(
+            sticky_command_label("for f in *\ndo echo $f\ndone", 40),
+            "for f in *…"
+        );
+        assert_eq!(sticky_command_label("\n\n  git log\n", 40), "git log");
+        assert_eq!(sticky_command_label("echo", 0), "");
+        assert_eq!(sticky_command_label("echo ok", 1), "…");
+    }
+
+    #[test]
+    fn sticky_strip_pins_long_output_until_the_header_returns() {
+        let appearance = TerminalAppearance::from_config(&orbit_core::AppConfig::default());
+        let mut session = TerminalSession::new(SessionId::nil(), 80, 10, &appearance);
+        let mut script = String::from("\x1b]133;A\x07$ \x1b]133;B\x07seq 120\r\n\x1b]133;C\x07");
+        for n in 1..=120 {
+            script.push_str(&format!("{n}\r\n"));
+        }
+        script.push_str("\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        session.feed(script.as_bytes());
+        let first = session.blocks().blocks()[0].id;
+        session.toggle_block_expanded(first);
+
+        // Bottom of the output: the header scrolled away long ago.
+        let layout = BlockRowLayout::for_session(&session, &appearance);
+        let (block, strip) =
+            sticky_strip(&session, &layout, &appearance, 800.0).expect("pinned header");
+        assert_eq!(block.command, "seq 120");
+        assert_eq!(strip.height, appearance.cell_height);
+        assert_eq!(strip.width, 800.0);
+
+        // Back at the top of the scrollback the real header is on screen.
+        session.scroll_display(Scroll::Top);
+        let layout = BlockRowLayout::for_session(&session, &appearance);
+        assert!(sticky_strip(&session, &layout, &appearance, 800.0).is_none());
     }
 
     #[test]

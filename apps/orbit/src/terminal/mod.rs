@@ -161,6 +161,8 @@ pub struct TerminalAppearance {
     pub density: DensityMetrics,
     /// Keep the block action bar on the latest block without hovering it.
     pub always_show_block_actions: bool,
+    /// Pin the command of the block at the top of the viewport while its output scrolls.
+    pub sticky_command_header: bool,
     /// Preferred cursor shape; a program may override it via DECSCUSR.
     pub cursor_style: TerminalCursorStyle,
     /// Blink the cursor while the pane is focused.
@@ -184,6 +186,7 @@ impl TerminalAppearance {
             tokens,
             density: DensityMetrics::for_density(config.block_density),
             always_show_block_actions: config.always_show_block_actions,
+            sticky_command_header: config.sticky_command_header,
             cursor_style: config.cursor_style,
             cursor_blink: config.cursor_blink,
             cursor_blink_visible: true,
@@ -719,6 +722,25 @@ impl TerminalSession {
         }
         self.cache.clear();
         true
+    }
+
+    /// Scroll back so the header of `block_id` shows again (sticky command header click).
+    pub fn scroll_to_block_start(&mut self, block_id: BlockId) -> bool {
+        let Some(block) = self.blocks.block_by_id(block_id) else {
+            return false;
+        };
+        let Some(line) = block
+            .prompt_start_line
+            .or(block.command_start_line)
+            .or(block.output_start_line)
+        else {
+            return false;
+        };
+        let moved = self.emulator.scroll_to_abs_line(line);
+        if moved {
+            self.cache.clear();
+        }
+        moved
     }
 
     pub fn select_block_at_abs_line(&mut self, abs_line: i64) -> bool {

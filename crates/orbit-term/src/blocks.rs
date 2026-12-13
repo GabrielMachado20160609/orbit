@@ -561,6 +561,26 @@ pub fn block_visual_span(block: &CommandBlock, cursor_abs_line: i64) -> (i64, i6
     (start, end_excl)
 }
 
+/// Block whose command header has scrolled above the viewport while its output still fills the
+/// top row (Sticky Command Header). `None` when the real header is visible, when no block covers
+/// the top row, or when the block has no command text to pin.
+pub fn sticky_header_block(
+    blocks: &[CommandBlock],
+    viewport_top: i64,
+    cursor_abs_line: i64,
+) -> Option<&CommandBlock> {
+    blocks.iter().rev().find(|block| {
+        let Some(header) = block.command_start_line.or(block.prompt_start_line) else {
+            return false;
+        };
+        if block.command.trim().is_empty() || header >= viewport_top {
+            return false;
+        }
+        let (_, end_excl) = block_visual_span(block, cursor_abs_line);
+        end_excl > viewport_top
+    })
+}
+
 fn extract_block_output_from_grid(
     emulator: &TerminalEmulator,
     block: &CommandBlock,
@@ -598,6 +618,68 @@ mod tests {
     use orbit_core::BlockStatus;
 
     use super::*;
+
+    fn anchored_block(command: &str, prompt: i64, output: i64, end: Option<i64>) -> CommandBlock {
+        let mut block = CommandBlock::new(command);
+        block.prompt_start_line = Some(prompt);
+        block.command_start_line = Some(prompt);
+        block.output_start_line = Some(output);
+        block.output_end_line = end;
+        block
+    }
+
+    #[test]
+    fn sticky_header_pins_the_block_whose_header_scrolled_away() {
+        let blocks = vec![
+            anchored_block("ls", 0, 1, Some(3)),
+            anchored_block("cargo test", 3, 4, Some(150)),
+            anchored_block("git status", 150, 151, Some(155)),
+        ];
+        // Header of "cargo test" (line 3) is above the viewport, its output covers line 40.
+        let pinned = sticky_header_block(&blocks, 40, 160).expect("pinned block");
+        assert_eq!(pinned.command, "cargo test");
+        // Last output row of the block still at the top: keep it pinned.
+        assert_eq!(
+            sticky_header_block(&blocks, 149, 160).map(|b| b.command.as_str()),
+            Some("cargo test")
+        );
+        // Next header at the top row: the real header is visible, nothing to pin.
+        assert!(sticky_header_block(&blocks, 150, 160).is_none());
+    }
+
+    #[test]
+    fn sticky_header_hides_when_the_real_header_is_visible() {
+        let blocks = vec![anchored_block("cargo build", 10, 11, Some(200))];
+        assert!(sticky_header_block(&blocks, 10, 300).is_none());
+        assert!(sticky_header_block(&blocks, 0, 300).is_none());
+        assert!(sticky_header_block(&blocks, 11, 300).is_some());
+    }
+
+    #[test]
+    fn sticky_header_follows_running_blocks_and_skips_empty_or_detached_ones() {
+        // Running block: no end yet, the cursor line closes the span.
+        let running = vec![anchored_block("tail -f log", 5, 6, None)];
+        assert!(sticky_header_block(&running, 50, 120).is_some());
+        assert!(sticky_header_block(&running, 121, 120).is_none());
+
+        let empty = vec![anchored_block("   ", 5, 6, Some(100))];
+        assert!(sticky_header_block(&empty, 50, 120).is_none());
+
+        let mut detached = CommandBlock::new("make");
+        detached.output_end_line = Some(100);
+        assert!(sticky_header_block(&[detached], 50, 120).is_none());
+    }
+
+    #[test]
+    fn sticky_header_uses_the_command_line_of_multiline_prompts() {
+        // Two-line prompt: prompt at 20, command typed at 21.
+        let mut block = anchored_block("npm run dev", 20, 22, Some(300));
+        block.command_start_line = Some(21);
+        let blocks = vec![block];
+        // Prompt line scrolled away but the command line is still the top row.
+        assert!(sticky_header_block(&blocks, 21, 400).is_none());
+        assert!(sticky_header_block(&blocks, 22, 400).is_some());
+    }
 
     #[test]
     fn tracks_block_lifecycle_duration_cwd_and_grid_output_extraction() {
