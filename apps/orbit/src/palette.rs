@@ -28,6 +28,7 @@ pub enum Command {
     NextTab,
     PrevTab,
     FocusNextPane,
+    MoveTabToWindow,
     ToggleBlocksMode,
     SelectPrevBlock,
     SelectNextBlock,
@@ -213,6 +214,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Splits",
         shortcut: None,
         keywords: "focar proximo painel focus next pane switch cycle",
+    },
+    StaticCommand {
+        command: Command::MoveTabToWindow,
+        title: "Mover aba para outra janela",
+        category: "Tabs",
+        shortcut: None,
+        keywords: "destacar janela separada detach window move tab monitor",
     },
     StaticCommand {
         command: Command::ToggleBlocksMode,

@@ -136,6 +136,27 @@ impl TerminalTab {
         }
     }
 
+    /// Foca um painel desta aba (usado pelas janelas destacadas, que nao sao a aba ativa).
+    pub fn focus_pane(&mut self, pane: pane_grid::Pane) -> Option<SessionId> {
+        let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &mut self.content
+        else {
+            return None;
+        };
+        let session_id = panes.get(pane).copied()?;
+        *focused_pane = pane;
+        Some(session_id)
+    }
+
+    pub fn resize_pane(&mut self, event: pane_grid::ResizeEvent) {
+        if let TabContent::Terminal { panes, .. } = &mut self.content {
+            panes.resize(event.split, event.ratio);
+        }
+    }
+
     pub fn pane_count(&self) -> usize {
         match &self.content {
             TabContent::Terminal { panes, .. } => panes.len(),
@@ -373,6 +394,10 @@ impl TabManager {
         self.tabs.iter().find(|t| t.id == tab_id)
     }
 
+    pub fn tab_mut_by_id(&mut self, tab_id: TabId) -> Option<&mut TerminalTab> {
+        self.tabs.iter_mut().find(|t| t.id == tab_id)
+    }
+
     #[allow(dead_code)]
     pub fn file_ids(&self) -> Vec<FileId> {
         self.tabs.iter().filter_map(TerminalTab::file_id).collect()
@@ -504,18 +529,7 @@ impl TabManager {
     }
 
     pub fn focus_pane(&mut self, pane: pane_grid::Pane) -> Option<SessionId> {
-        let tab = self.active_tab_mut()?;
-        let TabContent::Terminal {
-            panes,
-            focused_pane,
-            ..
-        } = &mut tab.content
-        else {
-            return None;
-        };
-        let session_id = panes.get(pane).copied()?;
-        *focused_pane = pane;
-        Some(session_id)
+        self.active_tab_mut()?.focus_pane(pane)
     }
 
     /// Cycle focus to the next pane within the active terminal tab.
@@ -572,9 +586,7 @@ impl TabManager {
 
     pub fn resize_pane(&mut self, event: pane_grid::ResizeEvent) {
         if let Some(tab) = self.active_tab_mut() {
-            if let TabContent::Terminal { panes, .. } = &mut tab.content {
-                panes.resize(event.split, event.ratio);
-            }
+            tab.resize_pane(event);
         }
     }
 
@@ -927,6 +939,29 @@ mod tests {
         assert_eq!(axis, pane_grid::Axis::Vertical);
         assert!((ratio - 1.0 / 3.0).abs() < 1e-6);
         assert!(matches!(*bottom, pane_grid::Configuration::Split { .. }));
+    }
+
+    #[test]
+    fn focuses_pane_of_a_background_tab_by_id() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let s3 = Uuid::new_v4();
+        let (mut mgr, t1) = TabManager::with_initial_tab(s1, "Shell 1");
+        mgr.split_focused(pane_grid::Axis::Vertical, s2).unwrap();
+        mgr.open_tab(s3, "Shell 3");
+        assert_eq!(mgr.active_session(), Some(s3));
+
+        let tab = mgr.tab_mut_by_id(t1).unwrap();
+        let (panes, focused, _) = tab.terminal_parts().unwrap();
+        assert_eq!(panes.get(focused), Some(&s2));
+        let first = panes
+            .iter()
+            .find_map(|(p, s)| (*s == s1).then_some(*p))
+            .unwrap();
+        assert_eq!(tab.focus_pane(first), Some(s1));
+        assert_eq!(tab.focused_session(), Some(s1));
+        // A aba ativa do gerenciador nao muda.
+        assert_eq!(mgr.active_session(), Some(s3));
     }
 
     #[test]

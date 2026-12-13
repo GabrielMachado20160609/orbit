@@ -47,12 +47,26 @@ use iced::{window, Size};
 const APP_ICON_RGBA: &[u8] = include_bytes!("../../../assets/icons/orbit-64.rgba");
 const APP_ICON_DIM: u32 = 64;
 
-fn load_window_icon() -> Option<window::Icon> {
+pub(crate) fn load_window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(APP_ICON_RGBA.to_vec(), APP_ICON_DIM, APP_ICON_DIM).ok()
 }
 
+/// Janela principal. Com `iced::daemon` ela e aberta pelo proprio app em `OrbitApp::new`,
+/// o que permite abrir janelas extras (abas destacadas) no mesmo processo.
+pub(crate) fn main_window_settings() -> window::Settings {
+    window::Settings {
+        size: Size::new(1280.0, 800.0),
+        min_size: Some(window_chrome::MIN_WINDOW_SIZE),
+        icon: load_window_icon(),
+        exit_on_close_request: false,
+        // Minimal layout v2: Orbit draws its own 40px title bar and window controls.
+        decorations: false,
+        ..Default::default()
+    }
+}
+
 fn main() -> iced::Result {
-    iced::application(OrbitApp::title, OrbitApp::update, OrbitApp::view)
+    iced::daemon(OrbitApp::title, OrbitApp::update, OrbitApp::view)
         .theme(OrbitApp::theme)
         .subscription(OrbitApp::subscription)
         .antialiasing(true)
@@ -65,15 +79,6 @@ fn main() -> iced::Result {
         .font(terminal::JETBRAINS_MONO_BOLD)
         .font(terminal::JETBRAINS_MONO_ITALIC)
         .font(terminal::JETBRAINS_MONO_BOLD_ITALIC)
-        .window(window::Settings {
-            size: Size::new(1280.0, 800.0),
-            min_size: Some(window_chrome::MIN_WINDOW_SIZE),
-            icon: load_window_icon(),
-            exit_on_close_request: false,
-            // Minimal layout v2: Orbit draws its own 40px title bar and window controls.
-            decorations: false,
-            ..Default::default()
-        })
         .run_with(OrbitApp::new)
 }
 

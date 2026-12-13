@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod detached;
+
 use chrono::{DateTime, Timelike as _, Utc};
 use iced::event::{self, Event};
 use iced::futures::channel::mpsc;
@@ -331,9 +333,11 @@ pub enum Message {
     PaletteQueryChanged(String),
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
-    WindowFocusChanged(bool),
-    WindowResized(Size),
+    WindowFocusChanged(window::Id, bool),
+    WindowResized(window::Id, Size),
     WindowCloseRequested(window::Id),
+    /// Abas destacadas em janelas proprias.
+    Detached(detached::DetachedMsg),
     // Own window chrome (undecorated window, minimal layout v2)
     MainWindowResolved(Option<window::Id>),
     TitleBarPressed,
@@ -736,6 +740,7 @@ pub struct OrbitApp {
     main_window_id: Option<window::Id>,
     /// A janela foi escondida pelo atalho global.
     window_hidden: bool,
+    detached: detached::DetachedWindows,
     window_maximized: bool,
     title_clicks: ClickTracker,
     title_drag: DragArm,
@@ -1174,6 +1179,7 @@ impl OrbitApp {
             window_focused: true,
             main_window_id: None,
             window_hidden: false,
+            detached: detached::DetachedWindows::default(),
             window_maximized: false,
             title_clicks: ClickTracker::default(),
             title_drag: DragArm::default(),
@@ -1268,7 +1274,9 @@ impl OrbitApp {
         app.sync_terminal_focus();
         let mut startup_tasks = vec![
             app.spawn_background_decode_task(),
-            window::get_oldest().map(Message::MainWindowResolved),
+            window::open(crate::main_window_settings())
+                .1
+                .map(|id| Message::MainWindowResolved(Some(id))),
         ];
         if !cfg!(test) && std::env::var_os(crate::update_check::DISABLE_ENV).is_none() {
             startup_tasks.push(Self::update_check_task(false));
@@ -1283,7 +1291,10 @@ impl OrbitApp {
         })
     }
 
-    pub fn title(&self) -> String {
+    pub fn title(&self, window: window::Id) -> String {
+        if let Some(title) = self.detached_title(window) {
+            return title;
+        }
         let ws_name = self.active_workspace().map(|w| w.name.as_str());
         let tab_title = if let Some(file_id) = self.active_file_id() {
             self.editors.get(&file_id).map(|doc| {
@@ -1302,13 +1313,15 @@ impl OrbitApp {
         format_window_title(ws_name, tab_title.as_deref())
     }
 
-    pub fn theme(&self) -> Theme {
+    pub fn theme(&self, _window: window::Id) -> Theme {
         theme::orbit_theme_from_tokens(&self.active_theme_id, self.active_tokens)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         let pty_sub = Subscription::run(pty_wakeup_stream);
-        let event_sub = if self.pending_dirty_close.is_some() {
+        let event_sub = if self.detached.focused().is_some() {
+            event::listen_with(detached::listen_detached_events)
+        } else if self.pending_dirty_close.is_some() {
             event::listen_with(listen_dirty_close_events)
         } else if self.pending_link_open.is_some() {
             event::listen_with(listen_link_confirm_events)
@@ -1600,7 +1613,11 @@ impl OrbitApp {
                 self.clear_theme_preview();
                 self.sync_terminal_focus();
             }
-            Message::WindowFocusChanged(focused) => {
+            Message::WindowFocusChanged(window, focused) => {
+                if self.detached.set_focused(window, focused) {
+                    self.sync_terminal_focus();
+                    return Task::none();
+                }
                 self.window_focused = focused;
                 if focused {
                     self.window_hidden = false;
@@ -1610,7 +1627,10 @@ impl OrbitApp {
                 }
                 self.sync_terminal_focus();
             }
-            Message::WindowResized(size) => {
+            Message::WindowResized(window, size) => {
+                if self.detached.get(window).is_some() {
+                    return Task::none();
+                }
                 self.window_size = size;
                 let maximized_query = self.main_window_id.map_or_else(Task::none, |id| {
                     window::get_maximized(id).map(Message::WindowMaximizedChanged)
@@ -1971,6 +1991,9 @@ impl OrbitApp {
                 }
             }
             Message::WindowCloseRequested(window_id) => {
+                if self.detached.get(window_id).is_some() {
+                    return self.reattach_window(window_id);
+                }
                 let dirty_files: Vec<FileId> = self
                     .editors
                     .values()
@@ -2062,6 +2085,7 @@ impl OrbitApp {
                 }
                 self.refresh_keep_awake();
             }
+            Message::Detached(msg) => return self.handle_detached(msg),
             Message::ConfigWatchTick => {
                 let trigger = self.config_watcher.poll();
                 if trigger.themes {
@@ -2070,6 +2094,7 @@ impl OrbitApp {
                 if trigger.config {
                     self.reload_config_from_disk();
                 }
+                return self.prune_detached_windows();
             }
             Message::ThemeEditor(editor_msg) => {
                 return self.handle_theme_editor_message(editor_msg);
@@ -3702,7 +3727,10 @@ impl OrbitApp {
         )
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, window: window::Id) -> Element<'_, Message> {
+        if let Some(detached) = self.view_detached_window(window) {
+            return detached;
+        }
         let tokens = self.active_tokens;
         let focus = self.focus_mode.is_on();
         let main_pane = self.view_main_pane();
@@ -5588,6 +5616,8 @@ impl OrbitApp {
                 }
             } else if let Some(file_id) = tab.file_id() {
                 self.view_file_editor(file_id)
+            } else if self.detached.window_for_tab(tab.id).is_some() {
+                self.view_detached_placeholder(tab)
             } else {
                 self.view_tab_panes(tab)
             }
@@ -5829,6 +5859,9 @@ impl OrbitApp {
                     .font(tokens.font_regular())
                     .color(tokens.text_muted),
             );
+        }
+        if self.detached.window_for_tab(tab.id).is_some() {
+            label = label.push(icons::icon(Icon::ExternalLink, 11.0, tokens.text_muted));
         }
 
         let close: Element<'a, Message> = if tab_close_visible(is_active, hovered) {
@@ -7103,12 +7136,62 @@ impl OrbitApp {
     }
 
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
-        let Some((panes, focused_pane, _)) = tab.terminal_parts() else {
+        let Some(grid_container) = self.view_pane_grid(
+            tab,
+            self.input_overlay_active(),
+            Message::FocusPane,
+            Message::ResizePane,
+            Message::ClosePane,
+        ) else {
             return self.view_empty_state();
         };
+
+        let grid_container: Element<'a, Message> = match self.view_terminal_search_bar() {
+            Some(bar) => column![bar, grid_container]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => grid_container,
+        };
+
+        if self.config.background.scope == BackgroundScope::Terminal {
+            let term_bg = self.active_tokens.terminal_palette.default_bg;
+            let base_color = Color::from_rgb8(term_bg.r, term_bg.g, term_bg.b);
+            if let Some(bg_widget) = self
+                .background_image
+                .view_background(&self.config.background, base_color)
+            {
+                return stack![bg_widget, grid_container]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+            }
+        }
+
+        if self.composer_active() {
+            return stack![grid_container, self.view_composer()]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        grid_container
+    }
+
+    /// Grade de paineis de uma aba de terminal. As mensagens de foco, redimensionamento e
+    /// fechamento vem de fora porque a mesma grade aparece na janela principal e nas
+    /// janelas destacadas.
+    fn view_pane_grid<'a>(
+        &'a self,
+        tab: &'a TerminalTab,
+        overlay_open: bool,
+        on_click: impl Fn(pane_grid::Pane) -> Message + 'a,
+        on_resize: impl Fn(pane_grid::ResizeEvent) -> Message + 'a,
+        on_close: impl Fn(pane_grid::Pane) -> Message,
+    ) -> Option<Element<'a, Message>> {
+        let (panes, focused_pane, _) = tab.terminal_parts()?;
         let tokens = self.active_tokens;
         let multi_pane = tab.pane_count() > 1;
-        let overlay_open = self.input_overlay_active();
         let mut appearance = self.appearance;
         appearance.cursor_blink_visible = self.cursor_blink_visible;
         let focus_zoom = self.focus_mode.is_on();
@@ -7266,7 +7349,7 @@ impl OrbitApp {
                     button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
                         .padding([3, 5])
                         .style(theme::icon_ghost_button)
-                        .on_press(Message::ClosePane(pane)),
+                        .on_press(on_close(pane)),
                 );
 
                 let title_bar = pane_grid::TitleBar::new(title_row)
@@ -7282,46 +7365,17 @@ impl OrbitApp {
         .width(Length::Fill)
         .height(Length::Fill)
         .spacing(if multi_pane { 4 } else { 0 })
-        .on_click(Message::FocusPane)
-        .on_resize(6, Message::ResizePane)
+        .on_click(on_click)
+        .on_resize(6, on_resize)
         .style(theme::pane_grid_style);
 
-        let grid_container: Element<'a, Message> = container(grid)
-            .padding(if multi_pane { 4 } else { 0 })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-
-        let grid_container: Element<'a, Message> = match self.view_terminal_search_bar() {
-            Some(bar) => column![bar, grid_container]
+        Some(
+            container(grid)
+                .padding(if multi_pane { 4 } else { 0 })
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
-            None => grid_container,
-        };
-
-        if self.config.background.scope == BackgroundScope::Terminal {
-            let term_bg = self.active_tokens.terminal_palette.default_bg;
-            let base_color = Color::from_rgb8(term_bg.r, term_bg.g, term_bg.b);
-            if let Some(bg_widget) = self
-                .background_image
-                .view_background(&self.config.background, base_color)
-            {
-                return stack![bg_widget, grid_container]
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into();
-            }
-        }
-
-        if self.composer_active() {
-            return stack![grid_container, self.view_composer()]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
-        }
-
-        grid_container
+        )
     }
 
     /// Overlay do compositor: cartao `raised` ancorado na base do painel do terminal.
@@ -10298,6 +10352,7 @@ impl OrbitApp {
                 self.acknowledge_focused_agent();
                 self.persist_state();
             }
+            Command::MoveTabToWindow => return self.move_active_tab_to_window(),
             Command::FocusNextPane => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_next_pane();
@@ -12775,7 +12830,9 @@ impl OrbitApp {
     }
 
     fn sync_terminal_focus(&mut self) {
-        let focused_session = if self.window_focused && !self.input_overlay_active() {
+        let focused_session = if let Some(sid) = self.detached_focused_session() {
+            Some(sid)
+        } else if self.window_focused && !self.input_overlay_active() {
             self.active_session_id()
         } else {
             None
@@ -13840,7 +13897,9 @@ impl OrbitApp {
             manager.shutdown();
         }
         self.native_browser.shutdown();
-        window::close(window_id)
+        // Com `iced::daemon` fechar a janela principal nao encerra o app sozinho, e as
+        // janelas destacadas fecham junto.
+        Task::batch([window::close(window_id), iced::exit()])
     }
 
     /// Resolve the pending "unsaved changes" confirmation (save or discard, then proceed).
@@ -16198,9 +16257,9 @@ fn composer_key_binding(
 
 fn window_event_message(event: &Event, window: window::Id) -> Option<Message> {
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
-        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
-        Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(*size)),
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(window, true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(window, false)),
+        Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(window, *size)),
         Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         _ => None,
     }
