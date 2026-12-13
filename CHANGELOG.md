@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-12
+
+### Added
+- **Linux**: pacotes `.deb` e `.rpm` na release, com atalho no menu e icone.
+
+### Fixed
+- **Linux**: o binario era compilado numa base nova e exigia glibc 2.43; agora roda em glibc 2.35 ou superior (Fedora, Debian e Ubuntu atuais).
+
 ## [0.31.0] - 2026-12-12
 
 ### Added
