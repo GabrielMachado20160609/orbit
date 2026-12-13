@@ -3032,7 +3032,7 @@ impl OrbitApp {
                 agent_options::Outcome::Closed => self.sync_terminal_focus(),
                 agent_options::Outcome::None => {}
             },
-            Message::OpenAgentOptions(session) => self.open_agent_options(Some(session)),
+            Message::OpenAgentOptions(session) => return self.open_agent_options(Some(session)),
             Message::ComposerAction(action) => {
                 self.composer.perform(action);
             }
@@ -10110,7 +10110,7 @@ impl OrbitApp {
                     ]);
                 }
             }
-            Command::AgentOptions => self.open_agent_options(None),
+            Command::AgentOptions => task = self.open_agent_options(None),
             Command::SaveScrollback => {
                 task = self.save_scrollback();
             }
@@ -12923,20 +12923,29 @@ impl OrbitApp {
     }
 
     /// Abre "Modelo e esforço" para `session`, ou para o painel focado; sem agente, avisa.
-    fn open_agent_options(&mut self, session: Option<SessionId>) {
+    fn open_agent_options(&mut self, session: Option<SessionId>) -> Task<Message> {
         let target = session.or_else(|| self.active_session_id());
         let Some((sid, kind, options)) = target.and_then(|sid| {
             let s = self.session_ref(sid)?;
             Some((sid, s.agent_kind?, s.agent_options.clone()))
         }) else {
             self.block_notice = Some("Abra uma aba de agente para escolher o modelo".to_string());
-            return;
+            return Task::none();
         };
         if self.palette.is_open() {
             self.palette.close();
         }
-        self.agent_options.open(sid, kind, &options);
+        let mut used: Vec<String> = Vec::new();
+        for s in self.workspaces.iter().flat_map(|w| &w.sessions) {
+            if let Some(m) = s.agent_options.model.as_ref() {
+                if s.agent_kind == Some(kind) && !used.contains(m) {
+                    used.push(m.clone());
+                }
+            }
+        }
+        let task = self.agent_options.open(sid, kind, &options, &used);
         self.sync_terminal_focus();
+        task.map(Message::AgentOptions)
     }
 
     /// Guarda a escolha e reinicia o agente com os argumentos novos.

@@ -44,7 +44,7 @@ impl AgentRunOptions {
     }
 }
 
-fn is_model_name(name: &str) -> bool {
+pub fn is_model_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && name.chars().count() <= MAX_MODEL_CHARS
