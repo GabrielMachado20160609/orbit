@@ -747,6 +747,8 @@ fn draw_terminal(
         );
     }
 
+    draw_inline_images(frame, session, size, &row_layout, cell_w, cell_h);
+
     let content = emu.renderable_content();
     let display_offset = content.display_offset;
     let cursor = content.cursor;
@@ -1435,6 +1437,61 @@ pub(super) fn collapsed_block_hiding(session: &TerminalSession, abs_line: i64) -
         .filter_map(CollapsedOutput::for_block)
         .find(|output| output.folds(abs_line))
         .map(|output| output.block_id)
+}
+
+/// Imagens do protocolo Kitty graphics, presas as linhas absolutas onde foram colocadas.
+/// Ficam sob o texto (o texto do canvas sempre e desenhado por cima).
+fn draw_inline_images(
+    frame: &mut Frame,
+    session: &TerminalSession,
+    size: Size,
+    row_layout: &BlockRowLayout,
+    cell_w: f32,
+    cell_h: f32,
+) {
+    let graphics = session.graphics();
+    if graphics.placements().is_empty() {
+        return;
+    }
+    let emu = session.emulator();
+    let alt = emu.is_alt_screen();
+    let (top, bottom) = emu.viewport_abs_line_range();
+    let clip = Rectangle {
+        x: 0.0,
+        y: TERMINAL_PADDING,
+        width: size.width,
+        height: (size.height - TERMINAL_PADDING).max(0.0),
+    };
+    for placement in graphics.placements() {
+        if placement.alt_screen != alt {
+            continue;
+        }
+        let end = placement.abs_line + i64::from(placement.rows.max(1));
+        if end <= top || placement.abs_line >= bottom {
+            continue;
+        }
+        let Some(image) = graphics.image(placement.image_id) else {
+            continue;
+        };
+        let y = if placement.abs_line >= top {
+            let row = (placement.abs_line - top) as usize;
+            if row_layout.is_hidden_row(row) {
+                continue;
+            }
+            row_layout.row_y(row)
+        } else {
+            row_layout.row_y(0) - (top - placement.abs_line) as f32 * cell_h
+        };
+        let bounds = Rectangle {
+            x: TERMINAL_LEFT_PADDING + placement.col as f32 * cell_w,
+            y: TERMINAL_PADDING + y - clip.y,
+            width: placement.width,
+            height: placement.height,
+        };
+        frame.with_clip(clip, |frame| {
+            frame.draw_image(bounds, &image.handle);
+        });
+    }
 }
 
 /// Maps emulator viewport rows to canvas y offsets in Blocks Mode: inserts the gap between

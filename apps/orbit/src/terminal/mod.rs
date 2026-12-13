@@ -1,5 +1,6 @@
 pub mod fix_prompt;
 pub mod input;
+pub mod kitty;
 pub mod perf;
 pub mod search;
 pub mod widget;
@@ -17,7 +18,7 @@ use orbit_core::{
 };
 use orbit_term::{
     BlockFeedResult, BlockTracker, CommandProgress, GridSize, ProgressState, Scroll, SelectionType,
-    Side, TerminalEmulator, TerminalPalette,
+    Side, TermEvent, TerminalEmulator, TerminalPalette,
 };
 
 use crate::density::DensityMetrics;
@@ -218,6 +219,24 @@ impl Default for TerminalAppearance {
 
 /// Newest lines kept when a session's scrollback is saved for the next launch.
 const SAVED_SCROLLBACK_LINES: usize = 3000;
+struct GraphicsSnapshot {
+    alt: bool,
+    history: usize,
+    fingerprint: Option<Vec<(i64, u64)>>,
+}
+
+fn merge_feed_result(into: &mut BlockFeedResult, r: BlockFeedResult) {
+    into.term_events.extend(r.term_events);
+    into.blocks_changed |= r.blocks_changed;
+    into.block_finished |= r.block_finished;
+    if r.cwd_changed.is_some() {
+        into.cwd_changed = r.cwd_changed;
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
 
 /// Per-session terminal state combining the `alacritty_terminal` emulator, semantic
 /// OSC 133 [`BlockTracker`], and a cached canvas layer.
@@ -233,7 +252,12 @@ pub struct TerminalSession {
     cache: canvas::Cache,
     /// Última vez que a sessão recebeu saída do PTY.
     last_output: Instant,
+    apc: kitty::ApcFilter,
+    graphics: kitty::KittyGraphics,
 }
+
+/// Linhas de historico (nao vazias) usadas para medir quanto o grid rolou com o historico cheio.
+const SCROLL_FINGERPRINT_LINES: usize = 8;
 
 impl TerminalSession {
     pub fn new(
@@ -254,6 +278,8 @@ impl TerminalSession {
             search: None,
             cache: canvas::Cache::new(),
             last_output: Instant::now(),
+            apc: kitty::ApcFilter::default(),
+            graphics: kitty::KittyGraphics::default(),
         }
     }
 
@@ -268,6 +294,8 @@ impl TerminalSession {
             COMPACT_KEEP_LINES,
             COMPACT_MIN_LINES,
         )?;
+        // As linhas mais antigas saíram da grade: as imagens do histórico sobem junto.
+        self.graphics.shift_placements(report.lines as i64);
         self.cache.clear();
         Some(report)
     }
@@ -342,7 +370,7 @@ impl TerminalSession {
         if bytes.is_empty() {
             return BlockFeedResult::default();
         }
-        let result = self.blocks.feed(&mut self.emulator, bytes);
+        let result = self.feed_filtered(bytes, None);
         self.last_output = Instant::now();
         self.search_on_output();
         self.cache.clear();
@@ -357,18 +385,177 @@ impl TerminalSession {
             if bytes.is_empty() {
                 continue;
             }
-            let r = self.blocks.feed_at(&mut self.emulator, bytes, *at);
-            merged.term_events.extend(r.term_events);
-            merged.blocks_changed |= r.blocks_changed;
-            merged.block_finished |= r.block_finished;
-            if r.cwd_changed.is_some() {
-                merged.cwd_changed = r.cwd_changed;
-            }
+            let r = self.feed_filtered(bytes, Some(*at));
+            merge_feed_result(&mut merged, r);
         }
         self.last_output = Instant::now();
         self.search_on_output();
         self.cache.clear();
         merged
+    }
+
+    /// Imagens inline (protocolo Kitty graphics) desta sessao.
+    pub fn graphics(&self) -> &kitty::KittyGraphics {
+        &self.graphics
+    }
+
+    /// Alimenta o emulador (com o rastreio de blocos) e ajusta as imagens ao que mudou.
+    fn feed_raw(&mut self, bytes: &[u8], at: Option<DateTime<Utc>>) -> BlockFeedResult {
+        let before = self.graphics_snapshot();
+        let result = match at {
+            Some(at) => self.blocks.feed_at(&mut self.emulator, bytes, at),
+            None => self.blocks.feed(&mut self.emulator, bytes),
+        };
+        self.sync_graphics(before, bytes);
+        result
+    }
+
+    /// Separa os comandos de imagem (APC `G`) e alimenta o resto em ordem, para que cada
+    /// imagem caia na posicao do cursor no ponto exato da saida.
+    fn feed_filtered(&mut self, bytes: &[u8], at: Option<DateTime<Utc>>) -> BlockFeedResult {
+        if self.apc.is_plain(bytes) {
+            self.feed_raw(bytes, at)
+        } else {
+            let mut result = BlockFeedResult::default();
+            for piece in self.apc.split(bytes) {
+                match piece {
+                    kitty::Piece::Bytes(chunk) => {
+                        let r = self.feed_raw(&chunk, at);
+                        merge_feed_result(&mut result, r);
+                    }
+                    kitty::Piece::Graphics(body) => self.handle_graphics(&body, at, &mut result),
+                }
+            }
+            result
+        }
+    }
+
+    fn handle_graphics(
+        &mut self,
+        body: &[u8],
+        at: Option<DateTime<Utc>>,
+        result: &mut BlockFeedResult,
+    ) {
+        let outcome = self.graphics.handle(body, self.emulator.cell_size());
+        if let Some(reply) = outcome.reply {
+            result.term_events.push(TermEvent::PtyWrite(reply));
+        }
+        let alt = self.emulator.is_alt_screen();
+        let cursor = (
+            self.emulator.cursor_abs_line(),
+            self.emulator.cursor_column(),
+        );
+        if let Some(request) = outcome.delete {
+            self.graphics.apply_delete(request, cursor, alt);
+        }
+        if let Some(place) = outcome.place {
+            self.graphics.add_placement(kitty::Placement {
+                image_id: place.image_id,
+                placement_id: place.placement_id,
+                abs_line: cursor.0,
+                col: cursor.1,
+                cols: place.cols,
+                rows: place.rows,
+                width: place.width,
+                height: place.height,
+                alt_screen: alt,
+            });
+            if place.move_cursor {
+                // Como no kitty: o cursor vai para depois da imagem, na ultima linha dela.
+                let mut seq = "\n".repeat(place.rows.saturating_sub(1) as usize);
+                seq.push_str(&format!("\x1b[{}C", place.cols));
+                let r = self.feed_raw(seq.as_bytes(), at);
+                merge_feed_result(result, r);
+            }
+        }
+    }
+
+    fn graphics_snapshot(&self) -> Option<GraphicsSnapshot> {
+        if self.graphics.placements().is_empty() {
+            return None;
+        }
+        let alt = self.emulator.is_alt_screen();
+        let history = self.emulator.history_size();
+        // Com o historico cheio as linhas absolutas param de crescer: guarda algumas linhas do
+        // fim do historico para medir quanto o grid rolou.
+        let fingerprint = if !alt && history >= DEFAULT_SCROLLBACK {
+            let mut lines = Vec::new();
+            let mut abs = history as i64 - 1;
+            while abs >= 0 && lines.len() < SCROLL_FINGERPRINT_LINES {
+                if self.emulator.line_has_content_from(abs, 0) {
+                    if let Some(hash) = self.emulator.line_hash(abs) {
+                        lines.push((abs, hash));
+                    }
+                }
+                abs -= 1;
+                if history as i64 - abs > 256 {
+                    break;
+                }
+            }
+            Some(lines)
+        } else {
+            None
+        };
+        Some(GraphicsSnapshot {
+            alt,
+            history,
+            fingerprint,
+        })
+    }
+
+    /// Mantem os posicionamentos coerentes depois de alimentar o emulador: limpeza de tela,
+    /// historico apagado, troca de tela alternativa e rolagem com o historico cheio.
+    fn sync_graphics(&mut self, before: Option<GraphicsSnapshot>, bytes: &[u8]) {
+        let Some(before) = before else {
+            return;
+        };
+        let alt = self.emulator.is_alt_screen();
+        let history = self.emulator.history_size();
+        let mut changed = false;
+        if before.alt != alt {
+            changed |= self.graphics.retain_placements(|p| !p.alt_screen);
+        }
+        if !alt && !before.alt {
+            if history < before.history || contains(bytes, b"\x1b[3J") {
+                changed |= self.graphics.retain_placements(|p| p.alt_screen);
+            } else if let Some(fingerprint) = before.fingerprint {
+                let max_shift = bytes.iter().filter(|&&b| b == b'\n').count()
+                    + bytes.len() / usize::from(self.emulator.size().cols).max(1)
+                    + 1;
+                match self.scroll_shift(&fingerprint, max_shift) {
+                    Some(0) => {}
+                    Some(shift) => {
+                        let shift = shift as i64;
+                        self.graphics.shift_placements(shift);
+                        changed = true;
+                    }
+                    None => changed |= self.graphics.retain_placements(|p| p.alt_screen),
+                }
+            }
+        }
+        if contains(bytes, b"\x1b[2J") {
+            // Limpar a tela apaga as imagens que estavam nela.
+            let top = self.emulator.history_size() as i64;
+            changed |= self.graphics.retain_placements(|p| {
+                p.alt_screen != alt || p.abs_line + i64::from(p.rows) <= top
+            });
+        }
+        if changed {
+            self.cache.clear();
+        }
+    }
+
+    /// Quantas linhas o conteudo subiu desde `fingerprint` (historico cheio). `None` quando
+    /// nao da para saber com seguranca.
+    fn scroll_shift(&self, fingerprint: &[(i64, u64)], max_shift: usize) -> Option<usize> {
+        if fingerprint.is_empty() {
+            return None;
+        }
+        (0..=max_shift).find(|&k| {
+            fingerprint
+                .iter()
+                .all(|(abs, hash)| self.emulator.line_hash(abs - k as i64) == Some(*hash))
+        })
     }
 
     // --- Busca no scrollback -------------------------------------------------------------
@@ -701,5 +888,113 @@ mod progress_tests {
         assert_eq!(s.progress().unwrap().percent, Some(40));
         s.feed(b"\x1b]9;4;0\x07");
         assert!(s.progress().is_none());
+    }
+}
+
+#[cfg(test)]
+mod kitty_session_tests {
+    use super::*;
+    use base64::Engine;
+
+    fn session() -> TerminalSession {
+        let appearance = TerminalAppearance {
+            cell_width: 8.0,
+            cell_height: 16.0,
+            ..TerminalAppearance::default()
+        };
+        TerminalSession::new(SessionId::nil(), 40, 10, &appearance)
+    }
+
+    fn rgba_cmd(extra: &str, w: u32, h: u32) -> Vec<u8> {
+        let data =
+            base64::engine::general_purpose::STANDARD.encode(vec![200u8; (w * h * 4) as usize]);
+        format!("\x1b_Ga=T,f=32,s={w},v={h}{extra};{data}\x1b\\").into_bytes()
+    }
+
+    #[test]
+    fn image_is_placed_at_cursor_and_cursor_moves_past_it() {
+        let mut s = session();
+        s.feed(b"$ ver\r\n");
+        let result = s.feed(&rgba_cmd(",i=4", 20, 40));
+        assert_eq!(s.graphics().placements().len(), 1);
+        let p = &s.graphics().placements()[0];
+        assert_eq!((p.abs_line, p.col, p.cols, p.rows), (1, 0, 3, 3));
+        assert_eq!(s.emulator().cursor_abs_line(), 3);
+        assert_eq!(s.emulator().cursor_column(), 3);
+        assert!(result
+            .term_events
+            .iter()
+            .any(|e| matches!(e, TermEvent::PtyWrite(r) if r == b"\x1b_Gi=4;OK\x1b\\")));
+        // O texto antes e depois da sequencia continua no grid.
+        assert_eq!(s.emulator().visible_line_text(0), "$ ver");
+    }
+
+    #[test]
+    fn sequence_split_between_reads_still_places_image() {
+        let mut s = session();
+        let bytes = rgba_cmd(",C=1", 8, 16);
+        let (a, b) = bytes.split_at(5);
+        s.feed(a);
+        assert!(s.graphics().placements().is_empty());
+        s.feed(b);
+        assert_eq!(s.graphics().placements().len(), 1);
+        // C=1: o cursor fica onde estava.
+        assert_eq!(s.emulator().cursor_column(), 0);
+        assert_eq!(s.emulator().visible_line_text(0), "");
+    }
+
+    #[test]
+    fn clear_and_alt_screen_drop_images() {
+        let mut s = session();
+        s.feed(&rgba_cmd("", 8, 16));
+        assert_eq!(s.graphics().placements().len(), 1);
+        // Limpar a tela leva o conteudo (e a imagem) para o historico, como o texto.
+        s.feed(b"\x1b[H\x1b[2J");
+        let p = &s.graphics().placements()[0];
+        assert!(p.abs_line + i64::from(p.rows) <= s.emulator().history_size() as i64);
+        // `clear` apaga tambem o historico: a imagem sai.
+        s.feed(b"\x1b[H\x1b[2J\x1b[3J");
+        assert!(s.graphics().placements().is_empty());
+
+        s.feed(b"\x1b[?1049h");
+        s.feed(&rgba_cmd("", 8, 16));
+        assert!(s.graphics().placements()[0].alt_screen);
+        s.feed(b"\x1b[?1049l");
+        assert!(s.graphics().placements().is_empty());
+    }
+
+    #[test]
+    fn full_scrollback_shifts_images_with_the_content() {
+        let mut s = session();
+        let mut fill = String::new();
+        for i in 0..(DEFAULT_SCROLLBACK + 20) {
+            fill.push_str(&format!("linha {i}\r\n"));
+        }
+        s.feed(fill.as_bytes());
+        assert_eq!(s.emulator().history_size(), DEFAULT_SCROLLBACK);
+        s.feed(&rgba_cmd(",C=1", 8, 16));
+        let placed = s.graphics().placements()[0].abs_line;
+        s.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni\r\nj\r\nk\r\nl\r\n");
+        assert_eq!(s.emulator().history_size(), DEFAULT_SCROLLBACK);
+        let after = s.graphics().placements()[0].abs_line;
+        assert_eq!(placed - after, 12);
+    }
+
+    #[test]
+    fn compacting_idle_history_keeps_images_on_their_lines() {
+        let mut s = session();
+        let mut fill = String::new();
+        for i in 0..5_000 {
+            fill.push_str(&format!("linha {i}\r\n"));
+        }
+        s.feed(fill.as_bytes());
+        s.feed(&rgba_cmd(",C=1", 8, 16));
+        let placed = s.graphics().placements()[0].abs_line;
+        let report = s
+            .compact_if_idle(Instant::now() + Duration::from_secs(24 * 60 * 60))
+            .expect("historico grande e ocioso compacta");
+        let after = s.graphics().placements()[0].abs_line;
+        assert_eq!(placed - after, report.lines as i64);
+        assert_eq!(after, s.emulator().cursor_abs_line());
     }
 }

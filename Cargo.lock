@@ -4283,6 +4283,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dunce",
+ "flate2",
  "iced",
  "iced_tiny_skia",
  "ignore",

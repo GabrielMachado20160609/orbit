@@ -241,6 +241,25 @@ impl TerminalEmulator {
         }
     }
 
+    /// Cell size in logical pixels, as last set by [`Self::set_cell_metrics`].
+    pub fn cell_size(&self) -> (f32, f32) {
+        (self.cell_width, self.cell_height)
+    }
+
+    /// Hash of the characters of one absolute line (`None` when evicted or out of range).
+    /// History lines never change, so equal hashes let callers find how far the grid scrolled
+    /// once the scrollback is full and absolute line numbers stop growing.
+    pub fn line_hash(&self, abs_line: i64) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let grid_line = self.abs_line_to_grid_line(abs_line)?;
+        let grid = self.term.grid();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for col in 0..grid.columns() {
+            grid[Point::new(grid_line, Column(col))].c.hash(&mut hasher);
+        }
+        Some(hasher.finish())
+    }
+
     pub fn size(&self) -> GridSize {
         self.size
     }
