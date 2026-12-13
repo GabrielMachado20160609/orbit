@@ -166,6 +166,7 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [docs/THEMES.md](docs/THEMES.md): custom theme specification
 - [CHANGELOG.md](CHANGELOG.md): full release notes
 - [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md): code signing analysis and checklist
+- [PRIVACY.md](PRIVACY.md): full privacy policy (local storage, optional E2EE relay/Web Push, retention, and controls)
 - [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (`.exe`) and Linux (binary, `.deb`, `.rpm`, `.AppImage`)
 
 ## Code signing policy
@@ -189,3 +190,5 @@ Orbit collects no telemetry, analytics, or crash reports. Network requests only 
 - **Orbit Remote** only when explicitly paired by the user with a self-hosted relay (end-to-end encrypted).
 - **Link previews** only when explicitly triggered by the user (`Shift+click`).
 - **Azure DevOps sprint panel** only when explicitly opened by the user with a configured organization/project and PAT (never written to disk).
+
+See [PRIVACY.md](PRIVACY.md) for the full privacy policy.
