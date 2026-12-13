@@ -168,6 +168,8 @@ pub struct TerminalAppearance {
     /// Current blink phase (`true` = visible half of the cycle). The app
     /// flips it on a timer; only meaningful when `cursor_blink` is on.
     pub cursor_blink_visible: bool,
+    /// Honor the Kitty keyboard protocol when a program asks for it.
+    pub kitty_keyboard: bool,
 }
 
 impl TerminalAppearance {
@@ -185,6 +187,7 @@ impl TerminalAppearance {
             cursor_style: config.cursor_style,
             cursor_blink: config.cursor_blink,
             cursor_blink_visible: true,
+            kitty_keyboard: config.kitty_keyboard,
         }
     }
 
@@ -270,6 +273,7 @@ impl TerminalSession {
         let mut emulator = TerminalEmulator::new(cols, rows, DEFAULT_SCROLLBACK);
         emulator.set_cell_metrics(appearance.cell_width, appearance.cell_height);
         emulator.set_palette(appearance.palette());
+        emulator.set_kitty_keyboard(appearance.kitty_keyboard);
         Self {
             session_id,
             emulator,
@@ -305,6 +309,7 @@ impl TerminalSession {
         self.emulator
             .set_cell_metrics(appearance.cell_width, appearance.cell_height);
         self.emulator.set_palette(appearance.palette());
+        self.emulator.set_kitty_keyboard(appearance.kitty_keyboard);
         self.cache.clear();
     }
 

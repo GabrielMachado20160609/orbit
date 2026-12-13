@@ -77,6 +77,14 @@ pub fn encode_key(
         }
     }
 
+    // Kitty keyboard protocol: only when the program asked for it (`CSI > flags u`).
+    let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    if all_keys || mode.contains(TermMode::DISAMBIGUATE_ESC_CODES) {
+        if let Some(bytes) = encode_kitty_key(key, modifiers, text, all_keys) {
+            return Some(bytes);
+        }
+    }
+
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
 
     match *key {
@@ -144,6 +152,74 @@ pub fn encode_key(
         }
 
         TermKey::Char(c) => encode_char_key(c, modifiers, text),
+    }
+}
+
+/// `CSI <code>u`, or `CSI <code>;<mods>u` when a modifier is held.
+fn csi_u(code: u32, modifiers: TermModifiers) -> Vec<u8> {
+    match modifiers.xterm_param() {
+        Some(m) => format!("\x1b[{code};{m}u"),
+        None => format!("\x1b[{code}u"),
+    }
+    .into_bytes()
+}
+
+/// Codificação do protocolo de teclado Kitty para as teclas que ele torna inequívocas.
+///
+/// `None` devolve a tecla para a codificação tradicional: setas, Home/End, PgUp/PgDn
+/// e F1–F12 já são inequívocas, e a digitação comum (com ou sem Shift) continua
+/// enviando o texto enquanto o programa não pede todas as teclas como escape.
+fn encode_kitty_key(
+    key: &TermKey,
+    modifiers: TermModifiers,
+    text: Option<&str>,
+    all_keys: bool,
+) -> Option<Vec<u8>> {
+    let modified = modifiers.shift || modifiers.ctrl || modifiers.alt;
+    // Enter, Tab e Backspace sem modificador mantêm os bytes de sempre (o shell depende deles).
+    let functional = |code: u32| (modified || all_keys).then(|| csi_u(code, modifiers));
+    match *key {
+        TermKey::Escape => Some(csi_u(27, modifiers)),
+        TermKey::Enter => functional(13),
+        TermKey::Tab => functional(9),
+        TermKey::Backspace => functional(127),
+        TermKey::Space => encode_kitty_text_key(' ', modifiers, text, all_keys),
+        TermKey::Char(c) => encode_kitty_text_key(c, modifiers, text, all_keys),
+        _ => None,
+    }
+}
+
+fn encode_kitty_text_key(
+    c: char,
+    modifiers: TermModifiers,
+    text: Option<&str>,
+    all_keys: bool,
+) -> Option<Vec<u8>> {
+    let typing = !modifiers.ctrl && !modifiers.alt;
+    if typing && !all_keys {
+        return None;
+    }
+    let key_code = kitty_base_char(c);
+    if typing {
+        // Texto composto pelo layout (tecla morta, AltGr, IME) sai como foi digitado,
+        // para não trocar "é" pelo código da tecla "e".
+        if let Some(t) = text.filter(|t| !t.is_empty() && t.chars().all(|ch| !ch.is_control())) {
+            let mut chars = t.chars();
+            let single = chars.next().filter(|_| chars.next().is_none());
+            if single.map(kitty_base_char) != Some(key_code) {
+                return Some(t.as_bytes().to_vec());
+            }
+        }
+    }
+    Some(csi_u(key_code as u32, modifiers))
+}
+
+/// The protocol reports a letter key by its unshifted (lowercase) code point.
+fn kitty_base_char(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) => l,
+        _ => c,
     }
 }
 
@@ -422,6 +498,183 @@ mod tests {
         assert_eq!(
             encode_key(&TermKey::ArrowLeft, alt(), None, normal),
             Some(b"\x1b[1;3D".to_vec())
+        );
+    }
+
+    fn mods(shift: bool, ctrl: bool, alt: bool) -> TermModifiers {
+        TermModifiers {
+            shift,
+            ctrl,
+            alt,
+            super_key: false,
+        }
+    }
+
+    fn kitty(key: TermKey, m: TermModifiers, text: Option<&str>) -> Option<String> {
+        encode_key(&key, m, text, TermMode::DISAMBIGUATE_ESC_CODES)
+            .map(|b| String::from_utf8(b).expect("utf8"))
+    }
+
+    fn kitty_all(key: TermKey, m: TermModifiers, text: Option<&str>) -> Option<String> {
+        let mode = TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC;
+        encode_key(&key, m, text, mode).map(|b| String::from_utf8(b).expect("utf8"))
+    }
+
+    #[test]
+    fn kitty_disambiguate_encodes_modified_keys_as_csi_u() {
+        let none = TermModifiers::NONE;
+        assert_eq!(
+            kitty(TermKey::Enter, shift(), None).as_deref(),
+            Some("\x1b[13;2u")
+        );
+        assert_eq!(
+            kitty(TermKey::Enter, ctrl(), None).as_deref(),
+            Some("\x1b[13;5u")
+        );
+        assert_eq!(
+            kitty(TermKey::Char('i'), ctrl(), None).as_deref(),
+            Some("\x1b[105;5u")
+        );
+        assert_eq!(kitty(TermKey::Tab, none, None).as_deref(), Some("\t"));
+        assert_eq!(
+            kitty(TermKey::Tab, shift(), None).as_deref(),
+            Some("\x1b[9;2u")
+        );
+        assert_eq!(
+            kitty(TermKey::Backspace, ctrl(), None).as_deref(),
+            Some("\x1b[127;5u")
+        );
+        assert_eq!(
+            kitty(TermKey::Escape, none, None).as_deref(),
+            Some("\x1b[27u")
+        );
+        assert_eq!(
+            kitty(TermKey::Space, ctrl(), None).as_deref(),
+            Some("\x1b[32;5u")
+        );
+        assert_eq!(
+            kitty(TermKey::Char('a'), alt(), Some("a")).as_deref(),
+            Some("\x1b[97;3u")
+        );
+        // Ctrl+Shift+A reports the unshifted letter with both modifiers.
+        assert_eq!(
+            kitty(TermKey::Char('A'), mods(true, true, false), None).as_deref(),
+            Some("\x1b[97;6u")
+        );
+        // Keys without a legacy control byte become reachable.
+        assert_eq!(
+            kitty(TermKey::Char('.'), ctrl(), None).as_deref(),
+            Some("\x1b[46;5u")
+        );
+    }
+
+    #[test]
+    fn kitty_disambiguate_keeps_plain_typing_and_unmodified_keys() {
+        let none = TermModifiers::NONE;
+        assert_eq!(kitty(TermKey::Enter, none, None).as_deref(), Some("\r"));
+        assert_eq!(
+            kitty(TermKey::Backspace, none, None).as_deref(),
+            Some("\x7f")
+        );
+        assert_eq!(kitty(TermKey::Space, none, Some(" ")).as_deref(), Some(" "));
+        assert_eq!(
+            kitty(TermKey::Char('a'), none, Some("a")).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            kitty(TermKey::Char('A'), shift(), Some("A")).as_deref(),
+            Some("A")
+        );
+        // ABNT2 keys and dead-key compositions go out as typed.
+        assert_eq!(
+            kitty(TermKey::Char('ç'), none, Some("ç")).as_deref(),
+            Some("ç")
+        );
+        assert_eq!(
+            kitty(TermKey::Char('e'), none, Some("é")).as_deref(),
+            Some("é")
+        );
+        // AltGr (Ctrl+Alt with printable text) still types the character.
+        assert_eq!(
+            kitty(TermKey::Char('q'), mods(false, true, true), Some("@")).as_deref(),
+            Some("@")
+        );
+        assert_eq!(
+            kitty(TermKey::Char('e'), mods(false, true, true), Some("€")).as_deref(),
+            Some("€")
+        );
+        // Navigation keys are already unambiguous and keep their sequences.
+        assert_eq!(
+            kitty(TermKey::ArrowUp, ctrl(), None).as_deref(),
+            Some("\x1b[1;5A")
+        );
+        assert_eq!(
+            kitty(TermKey::F(5), none, None).as_deref(),
+            Some("\x1b[15~")
+        );
+        // Super chords stay with the OS.
+        let sup = TermModifiers {
+            super_key: true,
+            ..TermModifiers::NONE
+        };
+        assert_eq!(kitty(TermKey::Char('c'), sup, None), None);
+    }
+
+    #[test]
+    fn kitty_report_all_keys_encodes_typing_but_keeps_composed_text() {
+        let none = TermModifiers::NONE;
+        assert_eq!(
+            kitty_all(TermKey::Char('a'), none, Some("a")).as_deref(),
+            Some("\x1b[97u")
+        );
+        assert_eq!(
+            kitty_all(TermKey::Char('A'), shift(), Some("A")).as_deref(),
+            Some("\x1b[97;2u")
+        );
+        assert_eq!(
+            kitty_all(TermKey::Enter, none, None).as_deref(),
+            Some("\x1b[13u")
+        );
+        assert_eq!(
+            kitty_all(TermKey::Tab, none, None).as_deref(),
+            Some("\x1b[9u")
+        );
+        assert_eq!(
+            kitty_all(TermKey::Backspace, none, None).as_deref(),
+            Some("\x1b[127u")
+        );
+        assert_eq!(
+            kitty_all(TermKey::Char('ç'), none, Some("ç")).as_deref(),
+            Some("\x1b[231u")
+        );
+        assert_eq!(
+            kitty_all(TermKey::Char('e'), none, Some("é")).as_deref(),
+            Some("é")
+        );
+        assert_eq!(
+            kitty_all(TermKey::Char('2'), mods(false, true, true), Some("²")).as_deref(),
+            Some("²")
+        );
+    }
+
+    #[test]
+    fn without_kitty_flags_keys_keep_the_legacy_encoding() {
+        let mode = TermMode::default();
+        assert_eq!(
+            encode_key(&TermKey::Enter, shift(), None, mode),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            encode_key(&TermKey::Char('i'), ctrl(), None, mode),
+            Some(b"\t".to_vec())
+        );
+        assert_eq!(
+            encode_key(&TermKey::Escape, TermModifiers::NONE, None, mode),
+            Some(b"\x1b".to_vec())
+        );
+        assert_eq!(
+            encode_key(&TermKey::Backspace, ctrl(), None, mode),
+            Some(vec![0x08])
         );
     }
 

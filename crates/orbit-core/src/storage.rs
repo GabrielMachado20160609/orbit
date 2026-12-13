@@ -102,6 +102,10 @@ pub struct AppConfig {
     /// Prevent idle system sleep while an agent or a long command runs.
     #[serde(default, skip_serializing_if = "KeepAwakeMode::is_default")]
     pub keep_awake: KeepAwakeMode,
+    /// Kitty keyboard protocol (`CSI u`) for programs that ask for it
+    /// (Settings > Terminal). On by default; off keeps the legacy encoding.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub kitty_keyboard: bool,
     /// Preferred terminal cursor shape (Settings > Terminal). Programs may
     /// still request another shape temporarily (DECSCUSR).
     #[serde(default, skip_serializing_if = "TerminalCursorStyle::is_default")]
@@ -317,6 +321,7 @@ impl Default for AppConfig {
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
+            kitty_keyboard: true,
             notify_agent_events: true,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::default(),
@@ -1263,6 +1268,26 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn kitty_keyboard_defaults_on_and_round_trips() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
+        )
+        .expect("old config without kitty_keyboard");
+        assert!(old.kitty_keyboard);
+        let text = toml::to_string(&AppConfig::default()).expect("serialize default");
+        assert!(!text.contains("kitty_keyboard"), "{text}");
+
+        let cfg = AppConfig {
+            kitty_keyboard: false,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize kitty_keyboard");
+        assert!(text.contains("kitty_keyboard = false"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse kitty_keyboard");
+        assert!(!back.kitty_keyboard);
+    }
+
+    #[test]
     fn density_and_block_actions_default_and_stay_out_of_old_configs() {
         let old: AppConfig = toml::from_str(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
@@ -1411,6 +1436,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
+            kitty_keyboard: false,
             notify_agent_events: true,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::MultipleTabs,
@@ -1479,6 +1505,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
+            kitty_keyboard: true,
             notify_agent_events: true,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::Never,

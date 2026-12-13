@@ -283,6 +283,43 @@ mod tests {
     }
 
     #[test]
+    fn kitty_mode_maps_iced_chords_to_csi_u_and_keeps_layout_text() {
+        let kitty = TermMode::DISAMBIGUATE_ESC_CODES;
+        let send = |b: &str| Some(KeyAction::SendBytes(b.as_bytes().to_vec()));
+        let enter = Key::Named(Named::Enter);
+        assert_eq!(
+            map_iced_key(&enter, &enter, Modifiers::SHIFT, None, kitty),
+            send("\x1b[13;2u")
+        );
+        assert_eq!(
+            map_iced_key(&enter, &enter, Modifiers::empty(), Some("\r"), kitty),
+            send("\r")
+        );
+        let i = Key::Character("i".into());
+        assert_eq!(
+            map_iced_key(&i, &i, Modifiers::CTRL, None, kitty),
+            send("\x1b[105;5u")
+        );
+        // Ctrl+Shift+C stays the copy shortcut.
+        let c = Key::Character("c".into());
+        assert_eq!(
+            map_iced_key(&c, &c, Modifiers::CTRL | Modifiers::SHIFT, None, kitty),
+            Some(KeyAction::Copy)
+        );
+        // AltGr on ABNT2 and dead-key accents still type the character.
+        let q = Key::Character("q".into());
+        assert_eq!(
+            map_iced_key(&q, &q, Modifiers::CTRL | Modifiers::ALT, Some("/"), kitty),
+            send("/")
+        );
+        let e = Key::Character("e".into());
+        assert_eq!(
+            map_iced_key(&e, &e, Modifiers::empty(), Some("é"), kitty),
+            send("é")
+        );
+    }
+
+    #[test]
     fn ignores_bare_modifier_keys_and_forwards_composed_utf8() {
         let mode = TermMode::default();
         assert_eq!(
