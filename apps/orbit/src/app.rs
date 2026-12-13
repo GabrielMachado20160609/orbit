@@ -112,17 +112,19 @@ pub enum SettingsSection {
     Terminal,
     Notes,
     Orchestrator,
+    Shortcuts,
     Remote,
     Agents,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 6] = [
+    const ALL: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Agents,
         SettingsSection::Notes,
         SettingsSection::Orchestrator,
+        SettingsSection::Shortcuts,
         SettingsSection::Remote,
     ];
 
@@ -132,6 +134,7 @@ impl SettingsSection {
             SettingsSection::Terminal => "Terminal",
             SettingsSection::Notes => "Notas",
             SettingsSection::Orchestrator => "Orquestrador",
+            SettingsSection::Shortcuts => "Atalhos",
             SettingsSection::Remote => "Remoto",
             SettingsSection::Agents => "Agentes",
         }
@@ -145,6 +148,7 @@ impl SettingsSection {
             }
             SettingsSection::Notes => "Vaults Obsidian usados em notas e daily notes.",
             SettingsSection::Orchestrator => "Modelos do modo Advisor e limite de chamadas.",
+            SettingsSection::Shortcuts => "Clique em Alterar e pressione a nova combinação.",
             SettingsSection::Remote => "Orbit Remoto: parear e controlar o celular.",
             SettingsSection::Agents => "CLIs de agente detectados e cadastrados por você.",
         }
@@ -155,9 +159,16 @@ impl SettingsSection {
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
-        Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R, Terminal as T,
+        Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R, Shortcuts as S,
+        Terminal as T,
     };
     &[
+        E {
+            section: S,
+            label: "Atalhos de teclado",
+            description: "Troque a combinação de cada atalho do Orbit.",
+            keywords: "atalho atalhos teclado tecla combinacao keybinding keybindings ctrl",
+        },
         E {
             section: A,
             label: "Tema",
@@ -405,6 +416,7 @@ pub enum Message {
     SettingsSelectSection(SettingsSection),
     SettingsQuery(String),
     SettingsQuerySubmit,
+    ShortcutSettings(crate::shortcut_settings::Msg),
     CloseSettings,
     SettingsEscape,
     SelectTheme(String),
@@ -818,6 +830,9 @@ pub struct OrbitApp {
     settings_section: SettingsSection,
     /// Texto da busca no topo das configuracoes.
     settings_query: String,
+    /// Shortcut being rebound in Settings > Atalhos (waiting for a key press).
+    shortcut_recording: Option<AppShortcut>,
+    shortcut_notice: Option<String>,
     settings_font_input: String,
     settings_shell_input: String,
     settings_vault_input: String,
@@ -964,6 +979,7 @@ impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
         let mut config = storage.load_config();
+        crate::shortcuts::set_overrides(&config.keybindings);
         let mut remote = RemoteState::load(storage.config_dir());
         if config.remote.relay_url.is_empty() && !remote.settings.relay_url.is_empty() {
             config.remote.relay_url = remote.settings.relay_url.clone();
@@ -1256,6 +1272,8 @@ impl OrbitApp {
             },
             settings_section: SettingsSection::default(),
             settings_query: String::new(),
+            shortcut_recording: None,
+            shortcut_notice: None,
             settings_font_input,
             settings_shell_input,
             settings_vault_input: String::new(),
@@ -1369,6 +1387,8 @@ impl OrbitApp {
             event::listen_with(listen_block_ai_events)
         } else if self.peek.is_open() {
             event::listen_with(listen_peek_events)
+        } else if self.settings_open && self.shortcut_recording.is_some() {
+            event::listen_with(listen_shortcut_recording_events)
         } else if self.settings_open {
             event::listen_with(listen_settings_events)
         } else if self.processes.is_open() {
@@ -2109,7 +2129,10 @@ impl OrbitApp {
             Message::SettingsSelectSection(section) => {
                 self.settings_section = section;
                 self.settings_query.clear();
+                self.shortcut_recording = None;
+                self.shortcut_notice = None;
             }
+            Message::ShortcutSettings(msg) => self.handle_shortcut_settings(msg),
             Message::SettingsQuery(query) => self.settings_query = query,
             Message::SettingsQuerySubmit => {
                 if let Some(first) =
@@ -9991,6 +10014,13 @@ impl OrbitApp {
                 tokens,
                 Message::OrchestratorAdvisorEdit,
             ),
+            SettingsSection::Shortcuts => crate::shortcut_settings::view(
+                self.shortcut_recording,
+                self.shortcut_notice.as_deref(),
+                !self.config.keybindings.is_empty(),
+                tokens,
+            )
+            .map(Message::ShortcutSettings),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
             )
@@ -11208,6 +11238,8 @@ impl OrbitApp {
             return;
         }
         self.settings_open = false;
+        self.shortcut_recording = None;
+        self.shortcut_notice = None;
         let saved_theme = self
             .theme_catalog
             .resolve_or_default(self.base_theme_id())
@@ -11804,7 +11836,47 @@ impl OrbitApp {
         }
     }
 
+    fn handle_shortcut_settings(&mut self, msg: crate::shortcut_settings::Msg) {
+        use crate::shortcut_settings::{self as ss, Msg};
+        match msg {
+            Msg::StartRecording(action) => {
+                self.shortcut_recording = Some(action);
+                self.shortcut_notice = None;
+                return;
+            }
+            Msg::CancelRecording => {
+                self.shortcut_recording = None;
+                return;
+            }
+            Msg::Captured(chord) => {
+                let Some(action) = self.shortcut_recording.take() else {
+                    return;
+                };
+                match ss::assign(&mut self.config.keybindings, action, chord) {
+                    Ok(()) => self.shortcut_notice = None,
+                    Err(notice) => {
+                        self.shortcut_notice = Some(notice);
+                        return;
+                    }
+                }
+            }
+            Msg::ResetOne(action) => {
+                ss::reset(&mut self.config.keybindings, action);
+                self.shortcut_notice = None;
+            }
+            Msg::ResetAll => {
+                self.config.keybindings.clear();
+                self.shortcut_notice = None;
+            }
+        }
+        crate::shortcuts::set_overrides(&self.config.keybindings);
+        self.palette.refresh_shortcuts();
+        self.persist_config();
+    }
+
     fn apply_config_live(&mut self, resize_terminals: bool) {
+        crate::shortcuts::set_overrides(&self.config.keybindings);
+        self.palette.refresh_shortcuts();
         let resolved = self.effective_active_theme();
         self.active_theme_id = resolved.id.clone();
         self.active_theme_name = resolved.name.clone();
@@ -17213,6 +17285,17 @@ fn listen_agent_picker_events(
         }
         _ => None,
     }
+}
+
+fn listen_shortcut_recording_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    crate::shortcut_settings::capture(&event).map(Message::ShortcutSettings)
 }
 
 fn listen_settings_events(

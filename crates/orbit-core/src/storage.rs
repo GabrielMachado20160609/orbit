@@ -137,6 +137,9 @@ pub struct AppConfig {
     /// Executor, advisor and call limit of ADVISOR mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_advisor: Option<AdvisorSettings>,
+    /// User shortcut overrides: action ID (`git`, `new_tab`, ...) to chord (`Ctrl+Shift+H`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keybindings: std::collections::BTreeMap<String, String>,
 }
 
 fn default_true() -> bool {
@@ -261,6 +264,7 @@ impl Default for AppConfig {
             restore_scrollback: true,
             custom_agents: Vec::new(),
             orchestrator_advisor: None,
+            keybindings: Default::default(),
         }
     }
 }
@@ -1307,6 +1311,7 @@ host = "-oProxyCommand=x"
                 max_calls: 7,
                 ..AdvisorSettings::default_for(AgentKind::Codex)
             }),
+            keybindings: Default::default(),
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1370,6 +1375,7 @@ host = "-oProxyCommand=x"
                 max_calls: 0,
                 ..AdvisorSettings::default_for(AgentKind::Claude)
             }),
+            keybindings: Default::default(),
         }
         .sanitized();
         assert_eq!(

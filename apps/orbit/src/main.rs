@@ -33,6 +33,7 @@ mod process_panel;
 mod remote;
 mod remote_settings;
 mod settings_ui;
+mod shortcut_settings;
 mod shortcuts;
 mod snippet_runner;
 mod tabs;

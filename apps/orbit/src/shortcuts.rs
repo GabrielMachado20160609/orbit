@@ -67,6 +67,20 @@ impl AppShortcut {
 /// Any shortcut matched here is handled by the application instead of being
 /// forwarded to the active terminal PTY.
 pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Option<AppShortcut> {
+    let default = match_default_shortcut(key, modified_key, modifiers);
+    let overrides = read_overrides();
+    if overrides.is_empty() {
+        return default;
+    }
+    let chord = Chord::from_event(key, modified_key, modifiers);
+    apply_overrides(default, chord, &overrides)
+}
+
+fn match_default_shortcut(
+    key: &Key,
+    modified_key: &Key,
+    modifiers: Modifiers,
+) -> Option<AppShortcut> {
     let ctrl = modifiers.control();
     let shift = modifiers.shift();
     let alt = modifiers.alt();
@@ -201,6 +215,416 @@ fn extract_tab_digit(key: &Key, modified_key: &Key) -> Option<u8> {
         }
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// User remapping (Configurações > Atalhos)
+// ---------------------------------------------------------------------------
+
+/// Key part of a remappable chord. Every chord also requires Ctrl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChordKey {
+    /// Lowercase ASCII letter, digit or punctuation.
+    Char(char),
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// A `Ctrl[+Shift]+key` chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub shift: bool,
+    pub key: ChordKey,
+}
+
+const PUNCTUATION: &str = ",.;/'[]-=`\\";
+
+impl Chord {
+    const fn ctrl(c: char) -> Self {
+        Self {
+            shift: false,
+            key: ChordKey::Char(c),
+        }
+    }
+
+    const fn ctrl_shift(c: char) -> Self {
+        Self {
+            shift: true,
+            key: ChordKey::Char(c),
+        }
+    }
+
+    const fn named(shift: bool, key: ChordKey) -> Self {
+        Self { shift, key }
+    }
+
+    /// Builds a chord from a key press. Returns `None` without Ctrl, with Alt/Logo,
+    /// or for keys that cannot be bound.
+    pub fn from_event(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Option<Self> {
+        if !modifiers.control() || modifiers.alt() || modifiers.logo() {
+            return None;
+        }
+        let shift = modifiers.shift();
+        for candidate in [key, modified_key] {
+            let parsed = match candidate {
+                Key::Named(Named::Tab) => Some(ChordKey::Tab),
+                Key::Named(Named::ArrowUp) => Some(ChordKey::Up),
+                Key::Named(Named::ArrowDown) => Some(ChordKey::Down),
+                Key::Named(Named::ArrowLeft) => Some(ChordKey::Left),
+                Key::Named(Named::ArrowRight) => Some(ChordKey::Right),
+                Key::Character(s) => {
+                    let mut chars = s.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) => bindable_char(c).map(ChordKey::Char),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(key) = parsed {
+                return Some(Self { shift, key });
+            }
+        }
+        None
+    }
+
+    /// Parses `Ctrl+Shift+G`, `ctrl+tab`, `Ctrl+,` (case-insensitive).
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let lower = text.to_ascii_lowercase();
+        let rest = lower.strip_prefix("ctrl+")?;
+        let (shift, rest) = match rest.strip_prefix("shift+") {
+            Some(r) if !r.is_empty() => (true, r),
+            _ => (false, rest),
+        };
+        let key = match rest {
+            "tab" => ChordKey::Tab,
+            "up" => ChordKey::Up,
+            "down" => ChordKey::Down,
+            "left" => ChordKey::Left,
+            "right" => ChordKey::Right,
+            other => {
+                let mut chars = other.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => ChordKey::Char(bindable_char(c)?),
+                    _ => return None,
+                }
+            }
+        };
+        Some(Self { shift, key })
+    }
+
+    /// Ctrl chords the terminal (or the clipboard) needs; they cannot be bound.
+    pub fn is_reserved(&self) -> bool {
+        match self.key {
+            ChordKey::Char(c) if !self.shift => {
+                "cdzlaeurvxhjmnqgy".contains(c) || c.is_ascii_digit()
+            }
+            ChordKey::Char(c) => matches!(c, 'c' | 'v'),
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Display for Chord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ctrl+")?;
+        if self.shift {
+            f.write_str("Shift+")?;
+        }
+        match self.key {
+            ChordKey::Char(c) => write!(f, "{}", c.to_ascii_uppercase()),
+            ChordKey::Tab => f.write_str("Tab"),
+            ChordKey::Up => f.write_str("Up"),
+            ChordKey::Down => f.write_str("Down"),
+            ChordKey::Left => f.write_str("Left"),
+            ChordKey::Right => f.write_str("Right"),
+        }
+    }
+}
+
+fn bindable_char(c: char) -> Option<char> {
+    let c = c.to_ascii_lowercase();
+    (c.is_ascii_lowercase() || c.is_ascii_digit() || PUNCTUATION.contains(c)).then_some(c)
+}
+
+/// One action the user can rebind.
+pub struct Remappable {
+    pub action: AppShortcut,
+    /// Stable ID saved in `config.json` (`keybindings`).
+    pub id: &'static str,
+    pub label: &'static str,
+    pub default: Chord,
+}
+
+const fn entry(
+    action: AppShortcut,
+    id: &'static str,
+    label: &'static str,
+    default: Chord,
+) -> Remappable {
+    Remappable {
+        action,
+        id,
+        label,
+        default,
+    }
+}
+
+/// Every rebindable shortcut, in the order shown in Settings. `SelectTab(n)` stays fixed.
+pub const REMAPPABLE: &[Remappable] = &[
+    entry(
+        AppShortcut::ToggleCommandPalette,
+        "command_palette",
+        "Paleta de comandos",
+        Chord::ctrl('k'),
+    ),
+    entry(AppShortcut::NewTab, "new_tab", "Nova aba", Chord::ctrl('t')),
+    entry(
+        AppShortcut::ClosePane,
+        "close_pane",
+        "Fechar painel ou aba",
+        Chord::ctrl('w'),
+    ),
+    entry(
+        AppShortcut::NextTab,
+        "next_tab",
+        "Próxima aba",
+        Chord::named(false, ChordKey::Tab),
+    ),
+    entry(
+        AppShortcut::PrevTab,
+        "prev_tab",
+        "Aba anterior",
+        Chord::named(true, ChordKey::Tab),
+    ),
+    entry(
+        AppShortcut::SplitVertical,
+        "split_vertical",
+        "Dividir na vertical",
+        Chord::ctrl_shift('d'),
+    ),
+    entry(
+        AppShortcut::SplitHorizontal,
+        "split_horizontal",
+        "Dividir na horizontal",
+        Chord::ctrl_shift('e'),
+    ),
+    entry(
+        AppShortcut::OpenAgentPicker,
+        "agent_picker",
+        "Iniciar agente",
+        Chord::ctrl_shift('a'),
+    ),
+    entry(
+        AppShortcut::ToggleBlocksMode,
+        "blocks_mode",
+        "Alternar modo blocos",
+        Chord::ctrl_shift('b'),
+    ),
+    entry(
+        AppShortcut::SelectPrevBlock,
+        "prev_block",
+        "Bloco anterior",
+        Chord::named(false, ChordKey::Up),
+    ),
+    entry(
+        AppShortcut::SelectNextBlock,
+        "next_block",
+        "Próximo bloco",
+        Chord::named(false, ChordKey::Down),
+    ),
+    entry(
+        AppShortcut::FindInTerminal,
+        "find_in_terminal",
+        "Buscar no terminal",
+        Chord::ctrl_shift('f'),
+    ),
+    entry(
+        AppShortcut::ToggleComposer,
+        "composer",
+        "Compositor de prompt",
+        Chord::ctrl_shift('i'),
+    ),
+    entry(
+        AppShortcut::QuickOpenFile,
+        "quick_open",
+        "Abrir arquivo rápido",
+        Chord::ctrl('p'),
+    ),
+    entry(
+        AppShortcut::OpenFileDialog,
+        "open_file",
+        "Abrir arquivo",
+        Chord::ctrl('o'),
+    ),
+    entry(
+        AppShortcut::SaveFile,
+        "save_file",
+        "Salvar arquivo",
+        Chord::ctrl('s'),
+    ),
+    entry(
+        AppShortcut::FindInFile,
+        "find_in_file",
+        "Buscar no arquivo",
+        Chord::ctrl('f'),
+    ),
+    entry(
+        AppShortcut::ToggleSidebar,
+        "sidebar",
+        "Barra lateral",
+        Chord::ctrl('b'),
+    ),
+    entry(
+        AppShortcut::ToggleInspector,
+        "inspector",
+        "Inspetor",
+        Chord::ctrl('i'),
+    ),
+    entry(
+        AppShortcut::ToggleSettings,
+        "settings",
+        "Configurações",
+        Chord::ctrl(','),
+    ),
+    entry(
+        AppShortcut::ToggleNotes,
+        "notes",
+        "Notas",
+        Chord::ctrl_shift('n'),
+    ),
+    entry(
+        AppShortcut::ToggleBrowser,
+        "browser",
+        "Navegador",
+        Chord::ctrl_shift('o'),
+    ),
+    entry(
+        AppShortcut::ToggleProcesses,
+        "processes",
+        "Processos",
+        Chord::ctrl_shift('p'),
+    ),
+    entry(
+        AppShortcut::ToggleGit,
+        "git",
+        "Painel Git",
+        Chord::ctrl_shift('g'),
+    ),
+];
+
+/// Active user overrides, applied by [`set_overrides`].
+static OVERRIDES: std::sync::RwLock<Vec<(AppShortcut, Chord)>> = std::sync::RwLock::new(Vec::new());
+
+fn read_overrides() -> Vec<(AppShortcut, Chord)> {
+    OVERRIDES.read().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// Validated overrides from the `keybindings` config map (action ID to chord).
+///
+/// Unknown IDs, invalid or reserved chords, chords equal to the default and chords
+/// that collide with another action's effective chord are dropped.
+pub fn resolve_overrides(
+    map: &std::collections::BTreeMap<String, String>,
+) -> Vec<(AppShortcut, Chord)> {
+    let mut out: Vec<(AppShortcut, Chord)> = Vec::new();
+    for (id, text) in map {
+        let Some(entry) = REMAPPABLE.iter().find(|e| e.id == id) else {
+            continue;
+        };
+        let Some(chord) = Chord::parse(text) else {
+            continue;
+        };
+        if chord == entry.default || chord.is_reserved() {
+            continue;
+        }
+        out.push((entry.action, chord));
+    }
+    // Drop overrides that collide with another action's effective chord.
+    let effective = |action: AppShortcut, set: &[(AppShortcut, Chord)]| {
+        set.iter()
+            .find(|(a, _)| *a == action)
+            .map(|(_, c)| *c)
+            .or_else(|| {
+                REMAPPABLE
+                    .iter()
+                    .find(|e| e.action == action)
+                    .map(|e| e.default)
+            })
+    };
+    let snapshot = out.clone();
+    out.retain(|(action, chord)| {
+        REMAPPABLE
+            .iter()
+            .filter(|e| e.action != *action)
+            .all(|e| effective(e.action, &snapshot) != Some(*chord))
+    });
+    out
+}
+
+/// Installs the user's overrides for [`match_shortcut`] and the shortcut hints.
+pub fn set_overrides(map: &std::collections::BTreeMap<String, String>) {
+    let resolved = resolve_overrides(map);
+    if let Ok(mut guard) = OVERRIDES.write() {
+        *guard = resolved;
+    }
+}
+
+/// The chord currently bound to a remappable action.
+pub fn effective_chord(action: AppShortcut) -> Option<Chord> {
+    let overrides = read_overrides();
+    effective_in(action, &overrides)
+}
+
+fn effective_in(action: AppShortcut, overrides: &[(AppShortcut, Chord)]) -> Option<Chord> {
+    overrides
+        .iter()
+        .find(|(a, _)| *a == action)
+        .map(|(_, c)| *c)
+        .or_else(|| {
+            REMAPPABLE
+                .iter()
+                .find(|e| e.action == action)
+                .map(|e| e.default)
+        })
+}
+
+/// Maps a default hint (`"Ctrl+Shift+G"`) to the label of the chord now bound to that
+/// action. Hints that are not remappable defaults are returned unchanged.
+pub fn effective_hint(default_hint: &'static str) -> std::borrow::Cow<'static, str> {
+    let Some(entry) = REMAPPABLE
+        .iter()
+        .find(|e| e.default.to_string() == default_hint)
+    else {
+        return std::borrow::Cow::Borrowed(default_hint);
+    };
+    match effective_chord(entry.action) {
+        Some(chord) if chord != entry.default => std::borrow::Cow::Owned(chord.to_string()),
+        _ => std::borrow::Cow::Borrowed(default_hint),
+    }
+}
+
+fn apply_overrides(
+    default: Option<AppShortcut>,
+    chord: Option<Chord>,
+    overrides: &[(AppShortcut, Chord)],
+) -> Option<AppShortcut> {
+    if overrides.is_empty() {
+        return default;
+    }
+    if let Some(chord) = chord {
+        if let Some((action, _)) = overrides.iter().find(|(_, c)| *c == chord) {
+            return Some(*action);
+        }
+    }
+    match default {
+        Some(action) if overrides.iter().any(|(a, _)| *a == action) => None,
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -466,5 +890,121 @@ mod tests {
         for shortcut in non_block_shortcuts {
             assert!(!shortcut.is_block_navigation());
         }
+    }
+
+    #[test]
+    fn chord_parse_and_display_round_trip() {
+        for text in [
+            "Ctrl+Shift+G",
+            "Ctrl+T",
+            "Ctrl+Tab",
+            "Ctrl+Shift+Tab",
+            "Ctrl+Up",
+            "Ctrl+,",
+        ] {
+            let chord = Chord::parse(text).expect(text);
+            assert_eq!(chord.to_string(), text);
+        }
+        assert_eq!(Chord::parse("ctrl+shift+g"), Chord::parse("Ctrl+Shift+G"));
+        assert_eq!(Chord::parse("Shift+G"), None);
+        assert_eq!(Chord::parse("Ctrl+F5"), None);
+        assert_eq!(Chord::parse("Ctrl+"), None);
+        assert!(Chord::parse("Ctrl+C").unwrap().is_reserved());
+        assert!(Chord::parse("Ctrl+3").unwrap().is_reserved());
+        assert!(Chord::parse("Ctrl+Shift+V").unwrap().is_reserved());
+        assert!(!Chord::parse("Ctrl+Shift+H").unwrap().is_reserved());
+        assert_eq!(
+            Chord::from_event(
+                &char_key("g"),
+                &char_key("G"),
+                Modifiers::CTRL | Modifiers::SHIFT
+            ),
+            Chord::parse("Ctrl+Shift+G")
+        );
+        assert_eq!(
+            Chord::from_event(
+                &char_key("g"),
+                &char_key("g"),
+                Modifiers::CTRL | Modifiers::ALT
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn defaults_are_unique_and_match_the_built_in_table() {
+        for (i, a) in REMAPPABLE.iter().enumerate() {
+            assert!(!a.default.is_reserved(), "{} default is reserved", a.id);
+            for b in &REMAPPABLE[i + 1..] {
+                assert_ne!(a.id, b.id);
+                assert_ne!(a.default, b.default, "{} and {}", a.id, b.id);
+            }
+            let (key, mods) = chord_event(a.default);
+            assert_eq!(
+                match_default_shortcut(&key, &key, mods),
+                Some(a.action),
+                "{}",
+                a.id
+            );
+        }
+    }
+
+    fn chord_event(chord: Chord) -> (Key, Modifiers) {
+        let key = match chord.key {
+            ChordKey::Char(c) => Key::Character(c.to_string().into()),
+            ChordKey::Tab => Key::Named(Named::Tab),
+            ChordKey::Up => Key::Named(Named::ArrowUp),
+            ChordKey::Down => Key::Named(Named::ArrowDown),
+            ChordKey::Left => Key::Named(Named::ArrowLeft),
+            ChordKey::Right => Key::Named(Named::ArrowRight),
+        };
+        let mods = if chord.shift {
+            Modifiers::CTRL | Modifiers::SHIFT
+        } else {
+            Modifiers::CTRL
+        };
+        (key, mods)
+    }
+
+    #[test]
+    fn overrides_rebind_and_free_the_old_chord() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("git".to_string(), "Ctrl+Shift+H".to_string());
+        map.insert("unknown".to_string(), "Ctrl+Shift+J".to_string());
+        map.insert("notes".to_string(), "Ctrl+C".to_string()); // reserved
+        map.insert("browser".to_string(), "Ctrl+T".to_string()); // taken by new_tab
+        let overrides = resolve_overrides(&map);
+        assert_eq!(
+            overrides,
+            vec![(
+                AppShortcut::ToggleGit,
+                Chord::parse("Ctrl+Shift+H").unwrap()
+            )]
+        );
+
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let run = |k: &str, mods| {
+            let key = char_key(k);
+            apply_overrides(
+                match_default_shortcut(&key, &key, mods),
+                Chord::from_event(&key, &key, mods),
+                &overrides,
+            )
+        };
+        assert_eq!(run("h", ctrl_shift), Some(AppShortcut::ToggleGit));
+        assert_eq!(run("g", ctrl_shift), None);
+        assert_eq!(run("t", Modifiers::CTRL), Some(AppShortcut::NewTab));
+        assert_eq!(
+            effective_in(AppShortcut::ToggleGit, &overrides).map(|c| c.to_string()),
+            Some("Ctrl+Shift+H".to_string())
+        );
+    }
+
+    #[test]
+    fn swapped_overrides_are_both_kept() {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("notes".to_string(), "Ctrl+Shift+G".to_string());
+        map.insert("git".to_string(), "Ctrl+Shift+N".to_string());
+        assert_eq!(resolve_overrides(&map).len(), 2);
     }
 }

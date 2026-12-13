@@ -116,7 +116,7 @@ impl StaticCommand {
             command: self.command.clone(),
             title: Cow::Borrowed(self.title),
             category: Cow::Borrowed(self.category),
-            shortcut: self.shortcut.map(Cow::Borrowed),
+            shortcut: self.shortcut.map(crate::shortcuts::effective_hint),
             keywords: Cow::Borrowed(self.keywords),
             task_source: None,
         }
@@ -1054,6 +1054,11 @@ impl CommandPalette {
 
     pub fn ssh_target(&self, name: &str) -> Option<&orbit_core::ssh::SshTarget> {
         self.ssh_targets.iter().find(|t| t.name == name)
+    }
+
+    /// Rebuilds the shortcut hints after the user rebinds a shortcut.
+    pub fn refresh_shortcuts(&mut self) {
+        self.rebuild_commands();
     }
 
     pub fn set_detected_agents(&mut self, detected_agents: &[DetectedAgent]) {
