@@ -82,6 +82,7 @@ use crate::orchestrator_ui::{
     state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
 };
 use crate::palette::{Command, CommandPalette, PaletteGroup};
+use crate::pdf_viewer::{self, PdfViewer};
 use crate::process_panel::{self, EndAction, ProcessPanel, ProcessSort};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::settings_ui;
@@ -654,6 +655,8 @@ pub enum Message {
     /// Prévia rápida de link (Shift+clique num link do terminal).
     Peek(link_peek::Msg),
     SnippetRunner(crate::snippet_runner::Msg),
+    /// Previa de PDF numa aba de arquivo.
+    Pdf(FileId, pdf_viewer::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -730,6 +733,8 @@ pub struct OrbitApp {
     previews: HashMap<FileId, crate::file_preview::FilePreview>,
     /// Abas de arquivo que mostram uma imagem em vez do editor de texto.
     image_viewers: HashMap<FileId, crate::image_viewer::ImageViewer>,
+    /// Abas de arquivo que mostram um PDF (somente leitura) em vez do editor de texto.
+    pdf_viewers: HashMap<FileId, PdfViewer>,
     file_finder: FileFinder,
     explorer: FileExplorer,
     explorer_hovered: bool,
@@ -1032,6 +1037,7 @@ impl OrbitApp {
         let mut workspace_tabs = HashMap::new();
         let mut editors = HashMap::new();
         let mut image_viewers = HashMap::new();
+        let mut pdf_viewers: HashMap<FileId, PdfViewer> = HashMap::new();
         let mut restored_files: Vec<(FileId, PathBuf)> = Vec::new();
         let mut session_display_modes = HashMap::new();
         let mut pending_restores = Vec::new();
@@ -1068,6 +1074,13 @@ impl OrbitApp {
                                     ) {
                                         let file_id = viewer.id;
                                         image_viewers.insert(file_id, viewer);
+                                        tab_mgr.push_restored_file_tab(file_id);
+                                    }
+                                } else if pdf_viewer::is_pdf_path(&path) {
+                                    if let Ok(viewer) = PdfViewer::open(uuid::Uuid::new_v4(), path)
+                                    {
+                                        let file_id = viewer.id;
+                                        pdf_viewers.insert(file_id, viewer);
                                         tab_mgr.push_restored_file_tab(file_id);
                                     }
                                 } else if let Ok(doc) = EditorDocument::from_file(path) {
@@ -1191,6 +1204,7 @@ impl OrbitApp {
             editors,
             previews: HashMap::new(),
             image_viewers,
+            pdf_viewers,
             file_finder: FileFinder::new(),
             explorer,
             explorer_hovered: false,
@@ -1337,8 +1351,17 @@ impl OrbitApp {
         for (file_id, root) in restored_files {
             app.lsp_open_file(file_id, root);
         }
+        let pdf_tasks: Vec<Task<Message>> = app
+            .pdf_viewers
+            .iter_mut()
+            .map(|(id, viewer)| {
+                let id = *id;
+                viewer.start().map(move |msg| Message::Pdf(id, msg))
+            })
+            .collect();
         app.sync_terminal_focus();
         let mut startup_tasks = vec![
+            Task::batch(pdf_tasks),
             app.spawn_background_decode_task(),
             window::open(crate::main_window_settings())
                 .1
@@ -3346,6 +3369,13 @@ impl OrbitApp {
                 self.git.close();
                 self.open_new_tab_in_dir(SessionKind::Shell, path);
                 return Task::none();
+            }
+            Message::Pdf(file_id, msg) => {
+                if let Some(viewer) = self.pdf_viewers.get_mut(&file_id) {
+                    return viewer
+                        .update(msg)
+                        .map(move |msg| Message::Pdf(file_id, msg));
+                }
             }
             Message::Git(msg) => {
                 let task = self.git.update(msg).map(Message::Git);
@@ -5900,10 +5930,9 @@ impl OrbitApp {
 
         let mut pane_col = column![].height(Length::Fill).width(Length::Fill);
 
-        if self
-            .active_file_id()
-            .is_some_and(|id| !self.image_viewers.contains_key(&id))
-        {
+        if self.active_file_id().is_some_and(|id| {
+            !self.image_viewers.contains_key(&id) && !self.pdf_viewers.contains_key(&id)
+        }) {
             pane_col = pane_col
                 .push(self.view_pane_header())
                 .push(horizontal_rule(1).style(theme::subtle_rule));
@@ -8165,6 +8194,11 @@ impl OrbitApp {
             return viewer
                 .view(self.active_tokens)
                 .map(move |msg| Message::ImageView(file_id, msg));
+        }
+        if let Some(viewer) = self.pdf_viewers.get(&file_id) {
+            return viewer
+                .view(self.active_tokens, self.panel_widths().main_pane)
+                .map(move |msg| Message::Pdf(file_id, msg));
         }
         let Some(doc) = self.editors.get(&file_id) else {
             return self.view_empty_state();
@@ -12365,7 +12399,16 @@ impl OrbitApp {
             if let Some(tab_mgr) = self.workspace_tabs.get(&ws.id) {
                 for tab in tab_mgr.tabs() {
                     if let Some(file_id) = tab.file_id() {
-                        if let Some(viewer) = self.image_viewers.get(&file_id) {
+                        if let Some(viewer) = self.pdf_viewers.get(&file_id) {
+                            persisted_tabs.push(PersistedTab {
+                                kind: PersistedTabKind::File,
+                                title: viewer.file_name(),
+                                active_session_index: 0,
+                                layout: None,
+                                sessions: Vec::new(),
+                                file_path: Some(viewer.path.clone()),
+                            });
+                        } else if let Some(viewer) = self.image_viewers.get(&file_id) {
                             persisted_tabs.push(PersistedTab {
                                 kind: PersistedTabKind::File,
                                 title: viewer.file_name(),
@@ -13851,6 +13894,9 @@ impl OrbitApp {
         if let Some(doc) = tab.file_id().and_then(|id| self.editors.get(&id)) {
             return doc.file_name();
         }
+        if let Some(viewer) = tab.file_id().and_then(|id| self.pdf_viewers.get(&id)) {
+            return viewer.file_name();
+        }
         if let Some(viewer) = tab.file_id().and_then(|id| self.image_viewers.get(&id)) {
             return viewer.file_name();
         }
@@ -14582,6 +14628,7 @@ impl OrbitApp {
             self.editors.remove(id);
             self.previews.remove(id);
             self.image_viewers.remove(id);
+            self.pdf_viewers.remove(id);
         }
     }
 
@@ -14864,10 +14911,14 @@ impl OrbitApp {
             tabs.file_ids().into_iter().find(|id| {
                 self.editors.get(id).is_some_and(|doc| doc.path == path)
                     || self.image_viewers.get(id).is_some_and(|v| v.path == path)
+                    || self.pdf_viewers.get(id).is_some_and(|v| v.path == path)
             })
         });
         if existing.is_none() && crate::image_viewer::is_image_path(&path) {
             return self.open_image_tab(path);
+        }
+        if existing.is_none() && pdf_viewer::is_pdf_path(&path) {
+            return self.open_pdf_tab(path);
         }
 
         let file_id = match existing {
@@ -14910,6 +14961,29 @@ impl OrbitApp {
             ]);
         }
         focus_code_editor()
+    }
+
+    /// Abre um PDF numa aba de previa (somente leitura) do workspace ativo.
+    fn open_pdf_tab(&mut self, path: PathBuf) -> Task<Message> {
+        match PdfViewer::open(uuid::Uuid::new_v4(), path) {
+            Ok(mut viewer) => {
+                let id = viewer.id;
+                let start = viewer.start().map(move |msg| Message::Pdf(id, msg));
+                self.pdf_viewers.insert(id, viewer);
+                self.workspace_tabs
+                    .entry(self.active_workspace)
+                    .or_default()
+                    .open_file_tab(id);
+                self.block_notice = None;
+                self.sync_terminal_focus();
+                self.persist_state();
+                start
+            }
+            Err(err) => {
+                self.block_notice = Some(err);
+                Task::none()
+            }
+        }
     }
 
     /// Abre uma imagem numa aba de visualização (somente leitura) do workspace ativo.

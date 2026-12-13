@@ -29,6 +29,7 @@ mod notes_panel;
 mod notify;
 mod orchestrator_ui;
 mod palette;
+mod pdf_viewer;
 mod process_panel;
 mod remote;
 mod remote_settings;
