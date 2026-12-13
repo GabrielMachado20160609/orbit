@@ -59,6 +59,7 @@ use crate::background::{
 };
 use crate::block_ai::{self, BlockAi};
 use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING_NOTICE};
+use crate::close_guard::{self, CloseChoice};
 use crate::composer::{self, ComposerState};
 use crate::density::DensityMetrics;
 use crate::docker_panel::{self, DockerPanel};
@@ -271,6 +272,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Confirmar ao fechar",
+            description: "Pergunta antes de fechar com agente ou comando rodando.",
+            keywords: "fechar aba janela sair confirmar agente comando ativo encerrar",
+        },
+        E {
+            section: T,
             label: "Manter o computador acordado",
             description: "Evita a suspensão enquanto um agente trabalha ou um comando longo roda.",
             keywords: "energia suspensao dormir sleep windows acordado",
@@ -381,6 +388,9 @@ pub enum Message {
     WindowFocusChanged(window::Id, bool),
     WindowResized(window::Id, Size),
     WindowCloseRequested(window::Id),
+    /// Escolha no diálogo "fechar com agente ou comando ativo".
+    CloseGuard(CloseChoice),
+    SetCloseConfirm(orbit_core::storage::CloseConfirmMode),
     /// Abas destacadas em janelas proprias.
     Detached(detached::DetachedMsg),
     /// Aba de terminal flutuando sobre o layout.
@@ -781,6 +791,8 @@ pub struct OrbitApp {
     /// Modo foco (paleta Ctrl+K): esconde sidebar, rail de atividades, inspetor
     /// e abas, com zoom de fonte no painel focado. Nao persistido.
     focus_mode: FocusModeState,
+    /// Fechamento aguardando confirmação porque ainda há agente ou comando rodando.
+    pending_close: Option<close_guard::PendingClose<TabId, pane_grid::Pane, window::Id>>,
     pending_dirty_close: Option<DirtyCloseAction>,
     pending_link_open: Option<PendingLinkOpen>,
     /// Colar aguardando confirmação (texto com várias linhas ou caracteres de controle).
@@ -1256,6 +1268,7 @@ impl OrbitApp {
             sidebar_visible: false,
             inspector_visible: false,
             focus_mode: FocusModeState::default(),
+            pending_close: None,
             pending_dirty_close: None,
             pending_link_open: None,
             pending_paste: None,
@@ -1438,6 +1451,8 @@ impl OrbitApp {
         let pty_sub = Subscription::run(pty_wakeup_stream);
         let event_sub = if self.detached.focused().is_some() {
             event::listen_with(detached::listen_detached_events)
+        } else if self.pending_close.is_some() {
+            event::listen_with(listen_close_guard_events)
         } else if self.pending_dirty_close.is_some() {
             event::listen_with(listen_dirty_close_events)
         } else if self.pending_link_open.is_some() {
@@ -2185,21 +2200,45 @@ impl OrbitApp {
                 if self.detached.get(window_id).is_some() {
                     return self.reattach_window(window_id);
                 }
-                let dirty_files: Vec<FileId> = self
-                    .editors
-                    .values()
-                    .filter(|doc| doc.is_dirty())
-                    .map(|doc| doc.id)
-                    .collect();
-                if !dirty_files.is_empty() && self.pending_dirty_close.is_none() {
-                    self.pending_dirty_close = Some(DirtyCloseAction::CloseWindow {
-                        window_id,
-                        dirty_files,
-                    });
-                    self.sync_terminal_focus();
-                    return Task::none();
+                if self.pending_close.is_none() && self.pending_dirty_close.is_none() {
+                    let candidates = self.window_close_candidates();
+                    let affected =
+                        close_guard::affected(self.config.close_confirm, &candidates, true);
+                    if !affected.is_empty() {
+                        self.pending_close = Some(close_guard::PendingClose {
+                            target: close_guard::Target::Window(window_id),
+                            affected,
+                        });
+                        self.sync_terminal_focus();
+                        return Task::none();
+                    }
                 }
-                return self.finalize_window_close(window_id);
+                return self.close_window_checking_dirty(window_id);
+            }
+            Message::CloseGuard(choice) => {
+                let Some(pending) = self.pending_close.take() else {
+                    return Task::none();
+                };
+                if choice == CloseChoice::Proceed {
+                    match pending.target {
+                        close_guard::Target::Tab(tab_id) => self.close_tab_checking_dirty(tab_id),
+                        close_guard::Target::Pane(None) => self.close_focused_pane_now(),
+                        close_guard::Target::Pane(Some(pane)) => self.close_pane_now(pane),
+                        close_guard::Target::Window(window_id) => {
+                            return self.close_window_checking_dirty(window_id);
+                        }
+                    }
+                }
+                self.sync_terminal_focus();
+                if self.active_file_id().is_some() {
+                    return focus_code_editor();
+                }
+            }
+            Message::SetCloseConfirm(mode) => {
+                if self.config.close_confirm != mode {
+                    self.config.close_confirm = mode;
+                    self.persist_config();
+                }
             }
             Message::Noop => {}
             Message::OpenSettings => {
@@ -4086,6 +4125,31 @@ impl OrbitApp {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+        }
+
+        if let Some(ref pending) = self.pending_close {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::CloseGuard(CloseChoice::Cancel));
+            let modal = close_guard::view(pending, self.active_tokens).map(Message::CloseGuard);
+            let overlay = container(mouse_area(modal).on_press(Message::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 110.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+            return stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
         }
 
         if let Some(ref dirty_action) = self.pending_dirty_close {
@@ -9941,14 +10005,25 @@ impl OrbitApp {
         let window_block = column![
             settings_ui::section_title("Janela", tokens),
             settings_ui::hairline(),
-            settings_ui::rows(vec![settings_ui::settings_row(
-                "Atalho global para mostrar e esconder",
-                hotkey_hint,
-                hotkey_toggle.into(),
-                narrow,
-                density,
-                tokens,
-            )]),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    "Atalho global para mostrar e esconder",
+                    hotkey_hint,
+                    hotkey_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Confirmar ao fechar",
+                    "Pergunta antes de fechar aba, painel ou a janela com um agente ou comando ainda rodando. Várias abas também pergunta ao fechar a janela com mais de uma aba.",
+                    close_guard::settings_control(self.config.close_confirm, tokens)
+                        .map(Message::SetCloseConfirm),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+            ]),
         ];
         let awake_block = column![
             settings_ui::section_title("Energia", tokens),
@@ -11531,6 +11606,7 @@ impl OrbitApp {
             || self.explorer.has_inline_action()
             || self.notes.creating_note
             || (self.notes.is_open() && self.notes.is_editing())
+            || self.pending_close.is_some()
             || self.pending_dirty_close.is_some()
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
@@ -13609,6 +13685,26 @@ impl OrbitApp {
             }
             return;
         }
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let candidate = tab.focused_session().map(|sid| close_guard::Candidate {
+            title: self.session_display_title(sid, tab.fallback_title()),
+            activity: self.session_activity(sid),
+        });
+        // Último painel fecha a aba: o diálogo fala em aba.
+        let target = if tab.pane_count() <= 1 {
+            close_guard::Target::Tab(tab.id)
+        } else {
+            close_guard::Target::Pane(None)
+        };
+        if self.guard_close(candidate, target) {
+            return;
+        }
+        self.close_focused_pane_now();
+    }
+
+    fn close_focused_pane_now(&mut self) {
         let outcome = self
             .active_tabs_mut()
             .and_then(TabManager::close_focused_pane);
@@ -13620,6 +13716,28 @@ impl OrbitApp {
     }
 
     fn close_pane(&mut self, pane: pane_grid::Pane) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let candidate = tab.terminal_parts().and_then(|(panes, _, fallback)| {
+            let sid = *panes.get(pane)?;
+            Some(close_guard::Candidate {
+                title: self.session_display_title(sid, fallback),
+                activity: self.session_activity(sid),
+            })
+        });
+        let target = if tab.pane_count() <= 1 {
+            close_guard::Target::Tab(tab.id)
+        } else {
+            close_guard::Target::Pane(Some(pane))
+        };
+        if self.guard_close(candidate, target) {
+            return;
+        }
+        self.close_pane_now(pane);
+    }
+
+    fn close_pane_now(&mut self, pane: pane_grid::Pane) {
         let outcome = self
             .active_tabs_mut()
             .and_then(|tabs| tabs.close_pane_in_active_tab(pane));
@@ -14887,6 +15005,105 @@ impl OrbitApp {
 
     /// Close a tab, asking for confirmation first when it hosts a file with unsaved changes.
     fn request_close_tab(&mut self, tab_id: TabId) {
+        let candidate = self
+            .active_tabs()
+            .and_then(|tabs| tabs.tab_by_id(tab_id))
+            .map(|tab| close_guard::Candidate {
+                title: self.tab_display_title(tab),
+                activity: self.tab_activity(tab),
+            });
+        if self.guard_close(candidate, close_guard::Target::Tab(tab_id)) {
+            return;
+        }
+        self.close_tab_checking_dirty(tab_id);
+    }
+
+    /// Abre o diálogo quando o que vai fechar ainda tem agente ou comando rodando
+    /// (conforme Configurações > Terminal). `true` = fechamento adiado até a resposta.
+    fn guard_close(
+        &mut self,
+        candidate: Option<close_guard::Candidate>,
+        target: close_guard::Target<TabId, pane_grid::Pane, window::Id>,
+    ) -> bool {
+        let Some(candidate) = candidate else {
+            return false;
+        };
+        if self.pending_close.is_some() {
+            return true;
+        }
+        let affected = close_guard::affected(self.config.close_confirm, &[candidate], false);
+        if affected.is_empty() {
+            return false;
+        }
+        self.pending_close = Some(close_guard::PendingClose { target, affected });
+        self.sync_terminal_focus();
+        true
+    }
+
+    /// O que ainda roda na sessão: agente vivo ou bloco de comando sem fim.
+    fn session_activity(&self, session_id: SessionId) -> Option<close_guard::Activity> {
+        if !self.ptys.contains_key(&session_id) {
+            return None;
+        }
+        if self
+            .session_ref(session_id)
+            .is_some_and(|s| s.kind == SessionKind::Agent)
+        {
+            return (self.agent_status(session_id) != AgentStatus::Exited)
+                .then_some(close_guard::Activity::Agent);
+        }
+        let block = self.terminals.get(&session_id)?.blocks().blocks().last()?;
+        if block.status != orbit_core::BlockStatus::Running {
+            return None;
+        }
+        Some(if AgentKind::from_command_line(&block.command).is_some() {
+            close_guard::Activity::Agent
+        } else {
+            close_guard::Activity::Command
+        })
+    }
+
+    fn tab_activity(&self, tab: &TerminalTab) -> Option<close_guard::Activity> {
+        close_guard::combine(
+            tab.session_ids()
+                .into_iter()
+                .map(|sid| self.session_activity(sid)),
+        )
+    }
+
+    /// Todas as abas de todos os workspaces: fechar a janela encerra todos os PTYs.
+    fn window_close_candidates(&self) -> Vec<close_guard::Candidate> {
+        let mut out = Vec::new();
+        for tabs in self.workspace_tabs.values() {
+            for tab in tabs.tabs() {
+                out.push(close_guard::Candidate {
+                    title: self.tab_display_title(tab),
+                    activity: self.tab_activity(tab),
+                });
+            }
+        }
+        out
+    }
+
+    fn close_window_checking_dirty(&mut self, window_id: window::Id) -> Task<Message> {
+        let dirty_files: Vec<FileId> = self
+            .editors
+            .values()
+            .filter(|doc| doc.is_dirty())
+            .map(|doc| doc.id)
+            .collect();
+        if !dirty_files.is_empty() && self.pending_dirty_close.is_none() {
+            self.pending_dirty_close = Some(DirtyCloseAction::CloseWindow {
+                window_id,
+                dirty_files,
+            });
+            self.sync_terminal_focus();
+            return Task::none();
+        }
+        self.finalize_window_close(window_id)
+    }
+
+    fn close_tab_checking_dirty(&mut self, tab_id: TabId) {
         let file_id = self
             .active_tabs()
             .and_then(|tabs| tabs.tab_by_id(tab_id))
@@ -17740,6 +17957,24 @@ fn window_event_message(event: &Event, window: window::Id) -> Option<Message> {
         Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(window, false)),
         Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(window, *size)),
         Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
+        _ => None,
+    }
+}
+
+fn listen_close_guard_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
+            Key::Named(Named::Escape) => Some(Message::CloseGuard(CloseChoice::Cancel)),
+            Key::Named(Named::Enter) => Some(Message::CloseGuard(CloseChoice::Proceed)),
+            _ => None,
+        },
         _ => None,
     }
 }

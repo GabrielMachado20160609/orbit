@@ -10,6 +10,7 @@ mod background;
 mod block_ai;
 mod block_markdown;
 mod browser;
+mod close_guard;
 mod composer;
 mod density;
 mod diagnostics;

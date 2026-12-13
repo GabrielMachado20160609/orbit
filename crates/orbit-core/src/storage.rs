@@ -119,6 +119,9 @@ pub struct AppConfig {
     /// Global show/hide shortcut (Win + the key left of 1). Windows only.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub global_hotkey: bool,
+    /// Ask before closing a tab, pane or the window with an agent or command still running.
+    #[serde(default, skip_serializing_if = "CloseConfirmMode::is_default")]
+    pub close_confirm: CloseConfirmMode,
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
@@ -158,6 +161,34 @@ fn is_true(value: &bool) -> bool {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// When closing a tab, pane or the window asks for confirmation (Settings > Terminal).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseConfirmMode {
+    /// Only when an agent or a command is still running in what closes.
+    #[default]
+    ActiveWork,
+    /// Also when closing the window with more than one tab open.
+    MultipleTabs,
+    Never,
+}
+
+impl CloseConfirmMode {
+    pub const ALL: [Self; 3] = [Self::ActiveWork, Self::MultipleTabs, Self::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ActiveWork => "Agente ou comando ativo",
+            Self::MultipleTabs => "Várias abas",
+            Self::Never => "Nunca",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::ActiveWork
+    }
 }
 
 /// Vertical density preset (Settings > Appearance).
@@ -288,6 +319,7 @@ impl Default for AppConfig {
             notify_long_commands: true,
             notify_agent_events: true,
             global_hotkey: true,
+            close_confirm: CloseConfirmMode::default(),
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
             cursor_blink: false,
@@ -1330,6 +1362,27 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn close_confirm_defaults_to_active_work_and_round_trips() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
+        )
+        .expect("old config without close_confirm");
+        assert_eq!(old.close_confirm, CloseConfirmMode::ActiveWork);
+        let text = toml::to_string(&AppConfig::default()).expect("serialize default");
+        assert!(!text.contains("close_confirm"), "{text}");
+        for mode in [CloseConfirmMode::MultipleTabs, CloseConfirmMode::Never] {
+            let text = toml::to_string(&AppConfig {
+                close_confirm: mode,
+                ..AppConfig::default()
+            })
+            .expect("serialize close_confirm");
+            assert!(text.contains("close_confirm"), "{text}");
+            let back: AppConfig = toml::from_str(&text).expect("parse close_confirm");
+            assert_eq!(back.close_confirm, mode);
+        }
+    }
+
+    #[test]
     fn round_trips_app_config_toml_and_clamps_font_size() {
         let dir = temp_test_dir("config-roundtrip");
         let store = OrbitStorage::new(&dir);
@@ -1360,6 +1413,7 @@ host = "-oProxyCommand=x"
             notify_long_commands: true,
             notify_agent_events: true,
             global_hotkey: true,
+            close_confirm: CloseConfirmMode::MultipleTabs,
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
             cursor_blink: true,
@@ -1427,6 +1481,7 @@ host = "-oProxyCommand=x"
             notify_long_commands: true,
             notify_agent_events: true,
             global_hotkey: true,
+            close_confirm: CloseConfirmMode::Never,
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),
             cursor_blink: false,
