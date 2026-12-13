@@ -63,6 +63,7 @@ use crate::close_guard::{self, CloseChoice};
 use crate::composer::{self, ComposerState};
 use crate::density::DensityMetrics;
 use crate::docker_panel::{self, DockerPanel};
+use crate::drop_paths;
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
     scan_workspace_files, syntax_theme_for_tokens, EditorDocument, FileFinder, LineNumberGutter,
@@ -585,6 +586,16 @@ pub enum Message {
     // File Explorer
     ExplorerRefresh,
     ExplorerHover(bool),
+    /// Cursor entrou (`true`) ou saiu de uma linha do explorador.
+    ExplorerRowHover(PathBuf, bool),
+    /// Botão esquerdo pressionado (com o instante do evento) enquanto o cursor estava
+    /// sobre uma linha do explorador.
+    ExplorerPointerPressed(Instant),
+    ExplorerDragReleased,
+    /// Clique (com o instante) enquanto um arrasto do explorador está pendente.
+    ExplorerDragPressed(Instant),
+    /// Arquivo solto de fora do Orbit sobre a janela (um por arquivo).
+    FileDropped(window::Id, PathBuf),
     ExplorerToggleDir(PathBuf),
     ExplorerOpenFile(PathBuf),
     ExplorerStartNewFile(Option<PathBuf>),
@@ -777,6 +788,12 @@ pub struct OrbitApp {
     file_finder: FileFinder,
     explorer: FileExplorer,
     explorer_hovered: bool,
+    /// Linha do explorador sob o cursor, para começar um arrasto até o terminal.
+    explorer_hover_row: Option<PathBuf>,
+    /// Quando o cursor saiu dessa linha. Mensagens de assinatura chegam depois das do
+    /// widget, então o clique pode ser processado após a saída que ele mesmo causou.
+    explorer_hover_left: Option<Instant>,
+    explorer_drag: Option<drop_paths::ExplorerDrag>,
     notes: NotesPanel,
     /// Compositor de prompt multilinha (Ctrl+Shift+I) e rascunhos por sessao.
     composer: ComposerState,
@@ -1260,6 +1277,9 @@ impl OrbitApp {
             file_finder: FileFinder::new(),
             explorer,
             explorer_hovered: false,
+            explorer_hover_row: None,
+            explorer_hover_left: None,
+            explorer_drag: None,
             notes,
             composer: ComposerState::new().with_drafts_dir(drafts_dir),
             processes: ProcessPanel::default(),
@@ -1599,6 +1619,16 @@ impl OrbitApp {
         }
         if self.title_drag.is_armed() {
             subs.push(event::listen_with(listen_title_drag_events));
+        }
+        if self.explorer_hover_row.is_some() && self.explorer_hover_left.is_none() {
+            subs.push(event::listen_with(listen_explorer_press_events));
+        }
+        if self
+            .explorer_drag
+            .as_ref()
+            .is_some_and(drop_paths::ExplorerDrag::is_dragging)
+        {
+            subs.push(event::listen_with(listen_explorer_drag_events));
         }
         Subscription::batch(subs)
     }
@@ -2983,6 +3013,48 @@ impl OrbitApp {
             }
             Message::ExplorerHover(h) => {
                 self.explorer_hovered = h;
+            }
+            Message::ExplorerRowHover(path, entered) => {
+                if entered {
+                    self.explorer_hover_row = Some(path);
+                    self.explorer_hover_left = None;
+                } else if self.explorer_hover_row.as_ref() == Some(&path) {
+                    self.explorer_hover_left = Some(Instant::now());
+                }
+            }
+            Message::ExplorerPointerPressed(at) => {
+                let still_over = self.explorer_hover_left.is_none_or(|left| left > at);
+                self.explorer_drag = self
+                    .explorer_hover_row
+                    .clone()
+                    .filter(|_| still_over)
+                    .map(|path| drop_paths::ExplorerDrag::new(path, at));
+            }
+            Message::ExplorerDragPressed(at) => {
+                if let Some(drag) = self.explorer_drag.as_mut() {
+                    drag.on_later_press(at);
+                }
+            }
+            Message::ExplorerDragReleased => {
+                // Soltou fora de um terminal (ou foi só um clique): o DropHere do terminal,
+                // quando houver, é processado antes desta mensagem e já levou o arrasto.
+                if let Some(drag) = self.explorer_drag.as_mut() {
+                    drag.release();
+                }
+            }
+            Message::FileDropped(window, path) => {
+                let target = if self.detached.get(window).is_some() {
+                    self.detached_window_session(window)
+                } else if self.input_overlay_active() {
+                    None
+                } else if self.floating_focused_session().is_some() {
+                    self.floating_focused_session()
+                } else {
+                    self.active_session_id()
+                };
+                if let Some(session_id) = target {
+                    self.type_dropped_paths(session_id, &[path]);
+                }
             }
             Message::ExplorerRefresh => {
                 self.explorer.refresh();
@@ -5553,6 +5625,7 @@ impl OrbitApp {
                     row_content = row_content.push(Space::with_width(Length::Fixed(2.0)));
                 }
 
+                let row_path = item.entry.path.clone();
                 let on_click = if item.entry.is_dir {
                     Message::ExplorerToggleDir(item.entry.path)
                 } else {
@@ -5567,6 +5640,10 @@ impl OrbitApp {
                     .padding([0, 6])
                     .style(theme::explorer_row_button(is_selected))
                     .on_press(on_click);
+                // Entrada/saída da linha: permite arrastar o arquivo até um terminal.
+                let row_btn = mouse_area(row_btn)
+                    .on_enter(Message::ExplorerRowHover(row_path.clone(), true))
+                    .on_exit(Message::ExplorerRowHover(row_path, false));
 
                 tree_col = tree_col.push(row_btn);
             }
@@ -8039,6 +8116,11 @@ impl OrbitApp {
                     &self.link_detector,
                     &self.active_link_context,
                     Message::Terminal,
+                )
+                .drop_target(
+                    self.explorer_drag
+                        .as_ref()
+                        .is_some_and(drop_paths::ExplorerDrag::is_dragging),
                 )
                 .into();
                 let emu = term.emulator();
@@ -14101,8 +14183,42 @@ impl OrbitApp {
             TerminalEvent::PeekClick { col, row } => {
                 return self.peek_link_from_terminal(session_id, col, row);
             }
+            TerminalEvent::DropHere => {
+                if let Some(drag) = self.explorer_drag.take() {
+                    self.type_dropped_paths(session_id, &[drag.path]);
+                    self.focus_session_anywhere(session_id);
+                }
+            }
         }
         Task::none()
+    }
+
+    /// Digita os caminhos soltos no prompt da sessão, entre aspas conforme o shell da
+    /// aba, sem Enter.
+    fn type_dropped_paths(&mut self, session_id: SessionId, paths: &[PathBuf]) {
+        if !self.terminals.contains_key(&session_id) {
+            return;
+        }
+        let is_windows = cfg!(windows);
+        let shell = match self.session_ref(session_id) {
+            Some(session) if session.kind == SessionKind::Agent => {
+                drop_paths::drop_shell_for_agent(is_windows)
+            }
+            _ => {
+                let program = self
+                    .session_shells
+                    .get(&session_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0
+                    });
+                drop_paths::drop_shell_for_program(&program, is_windows)
+            }
+        };
+        let text = drop_paths::format_dropped_paths(paths, shell);
+        if !text.is_empty() {
+            self.paste_into_terminal(session_id, &text);
+        }
     }
 
     fn sync_terminal_focus(&mut self) {
@@ -18138,6 +18254,38 @@ fn window_event_message(event: &Event, window: window::Id) -> Option<Message> {
         Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(window, false)),
         Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(window, *size)),
         Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
+        Event::Window(window::Event::FileDropped(path)) => {
+            Some(Message::FileDropped(window, path.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn listen_explorer_press_events(
+    event: Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+            Some(Message::ExplorerPointerPressed(Instant::now()))
+        }
+        _ => None,
+    }
+}
+
+fn listen_explorer_drag_events(
+    event: Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
+            Some(Message::ExplorerDragPressed(Instant::now()))
+        }
+        Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::ExplorerDragReleased)
+        }
         _ => None,
     }
 }

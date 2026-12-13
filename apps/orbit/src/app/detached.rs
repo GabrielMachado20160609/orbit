@@ -125,6 +125,11 @@ impl OrbitApp {
             .tab_by_id(detached.tab)
     }
 
+    /// Sessão focada da janela destacada `window`, se for uma.
+    pub(super) fn detached_window_session(&self, window: window::Id) -> Option<SessionId> {
+        self.detached_tab(window)?.focused_session()
+    }
+
     fn detached_tab_mut(&mut self, window: window::Id) -> Option<&mut TerminalTab> {
         let detached = *self.detached.get(window)?;
         self.workspace_tabs

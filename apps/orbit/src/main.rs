@@ -15,6 +15,7 @@ mod composer;
 mod density;
 mod diagnostics;
 mod docker_panel;
+mod drop_paths;
 mod editor;
 mod explorer;
 mod file_preview;
