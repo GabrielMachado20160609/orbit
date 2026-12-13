@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-13
+
+### Added
+- **Terminal**: cabecalho fixo do bloco ao rolar (Sticky Command Header), mantendo no topo do terminal uma faixa fina com o comando truncado, duracao/codigo de saida e acoes do bloco no hover enquanto uma saida longa e rolada; clicar na faixa rola de volta ao inicio do bloco, e a faixa desaparece quando o cabecalho real volta a tela ou em alt-screen; configuravel em Configuracoes > Terminal > Rolagem ("Cabecalho fixo do bloco ao rolar", ligado por padrao).
+- **Terminal / Notificacoes**: suporte a notificacoes nativas disparadas por programas no terminal via `OSC 9` (`ESC]9;msg`) e `OSC 777;notify` (`ESC]777;notify;titulo;corpo`), entregues apenas quando a aba nao esta em foco/vista com o nome da aba, com sanitizacao de caracteres de controle, limite de payload de 512 bytes, deduplicacao de 5 s para o mesmo texto e intervalo minimo de 1 s por sessao.
+
 ## [0.36.0] - 2026-12-13
 
 ### Added
