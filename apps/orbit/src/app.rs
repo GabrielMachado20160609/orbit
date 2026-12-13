@@ -13792,6 +13792,18 @@ impl OrbitApp {
                     term.clear_selection();
                 }
             }
+            TerminalEvent::PromptClick { col, row } => {
+                // Clicar no prompt ativo move o cursor do shell para o ponto
+                // clicado; nunca transmite para outros paineis.
+                let bytes = self
+                    .terminals
+                    .get(&session_id)
+                    .and_then(|term| term.prompt_click_bytes(col, row));
+                if let Some(bytes) = bytes {
+                    self.cursor_blink_visible = true;
+                    self.write_to_pty(session_id, &bytes);
+                }
+            }
             TerminalEvent::SelectBlockAtLine(abs_line) => {
                 self.block_notice = None;
                 if let Some(term) = self.terminals.get_mut(&session_id) {

@@ -16,6 +16,7 @@ use iced::{Color, Font};
 use orbit_core::{
     AppConfig, BlockId, CommandBlock, SessionId, TerminalCursorStyle, DEFAULT_FONT_FAMILY,
 };
+use orbit_term::{encode_key, TermKey, TermMode, TermModifiers};
 use orbit_term::{
     BlockFeedResult, BlockTracker, CommandProgress, GridSize, ProgressState, Scroll, SelectionType,
     Side, TermEvent, TerminalEmulator, TerminalPalette,
@@ -783,11 +784,121 @@ impl TerminalSession {
         self.emulator.selection_text()
     }
 
+    /// Arrow-key bytes that move the shell cursor to the clicked cell of the
+    /// active prompt input (OSC 133 `B` seen, command not submitted yet), or
+    /// `None` when the click is not on the prompt: alternate screen (vim,
+    /// less), a command running, scrolled into history, or a line outside
+    /// the input region. Clicking the prompt text before the input clamps to
+    /// its start; clicking past the typed text lets the shell stop at the end.
+    pub fn prompt_click_bytes(&self, col: usize, row: usize) -> Option<Vec<u8>> {
+        if self.is_alt_screen()
+            || self.emulator.display_offset() != 0
+            || self.has_running_block()
+            || self.emulator.mode().intersects(TermMode::MOUSE_MODE)
+        {
+            return None;
+        }
+        let start = self.blocks.prompt_input_start()?;
+        let cursor = (
+            self.emulator.cursor_abs_line(),
+            self.emulator.cursor_column(),
+        );
+        let target = (self.emulator.viewport_row_to_abs_line(row), col);
+        let steps = prompt_click_steps(start, cursor, target, usize::from(self.size().cols))?;
+        if steps == 0 {
+            return None;
+        }
+        let key = if steps < 0 {
+            TermKey::ArrowLeft
+        } else {
+            TermKey::ArrowRight
+        };
+        let one = encode_key(&key, TermModifiers::NONE, None, self.emulator.mode())?;
+        Some(one.repeat(steps.unsigned_abs() as usize))
+    }
+
     pub fn clear(&mut self) {
         self.emulator.clear_screen_and_scrollback();
         self.blocks.clear();
         self.expanded_blocks.clear();
         self.cache.clear();
+    }
+}
+
+/// Signed arrow-key steps (negative = left) from `cursor` to the clicked
+/// `target` cell, both `(absolute line, column)`, for a prompt input that
+/// starts at `start`. `None` when the click is above the prompt or below the
+/// cursor line (old output, empty space under the prompt). The target is
+/// clamped to the input start, so clicking the prompt text itself moves to
+/// the beginning. Wrapped input lines count `cols` cells each; wide
+/// characters count as their cells, so the shell may land a step off there.
+fn prompt_click_steps(
+    start: (i64, usize),
+    cursor: (i64, usize),
+    target: (i64, usize),
+    cols: usize,
+) -> Option<i32> {
+    if cols == 0 || target.0 < start.0 || target.0 > cursor.0 || cursor.0 < start.0 {
+        return None;
+    }
+    let offset =
+        |pos: (i64, usize)| (pos.0 - start.0) * cols as i64 + pos.1 as i64 - start.1 as i64;
+    let cursor_offset = offset(cursor).max(0);
+    let target_offset = offset(target).max(0);
+    let steps = (target_offset - cursor_offset).clamp(-4096, 4096);
+    Some(steps as i32)
+}
+
+#[cfg(test)]
+mod prompt_click_tests {
+    use super::*;
+
+    fn session_at_prompt() -> TerminalSession {
+        let mut s = TerminalSession::new(SessionId::nil(), 80, 24, &TerminalAppearance::default());
+        // Prompt "$ " (input starts at column 2), typed "echo orbit", cursor at the end.
+        s.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07echo orbit");
+        s
+    }
+
+    #[test]
+    fn steps_clamp_to_input_start_and_reject_lines_outside_the_prompt() {
+        // Input starts at line 10, column 2; cursor after 10 typed cells.
+        let start = (10, 2);
+        let cursor = (10, 12);
+        assert_eq!(prompt_click_steps(start, cursor, (10, 7), 80), Some(-5));
+        assert_eq!(prompt_click_steps(start, cursor, (10, 0), 80), Some(-10));
+        assert_eq!(prompt_click_steps(start, cursor, (10, 20), 80), Some(8));
+        assert_eq!(prompt_click_steps(start, cursor, (9, 7), 80), None);
+        assert_eq!(prompt_click_steps(start, cursor, (11, 7), 80), None);
+        // Wrapped input: cursor on the second row, click back on the first.
+        assert_eq!(
+            prompt_click_steps((10, 2), (11, 5), (10, 12), 80),
+            Some(-73)
+        );
+    }
+
+    #[test]
+    fn click_on_active_prompt_moves_cursor_with_arrows() {
+        let s = session_at_prompt();
+        // Click on the "o" of "orbit" (column 7): five steps left from column 12.
+        assert_eq!(s.prompt_click_bytes(7, 0), Some(b"\x1b[D".repeat(5)));
+        // Click on the prompt itself: back to the input start.
+        assert_eq!(s.prompt_click_bytes(0, 0), Some(b"\x1b[D".repeat(10)));
+        // Click below the prompt line or exactly on the cursor: nothing.
+        assert_eq!(s.prompt_click_bytes(7, 3), None);
+        assert_eq!(s.prompt_click_bytes(12, 0), None);
+    }
+
+    #[test]
+    fn no_cursor_move_while_command_runs_or_on_alt_screen() {
+        let mut running = session_at_prompt();
+        running.feed(b"\r\n\x1b]133;E;echo orbit\x07\x1b]133;C\x07orbit\r\n");
+        assert_eq!(running.prompt_click_bytes(7, 0), None);
+
+        let mut alt = session_at_prompt();
+        alt.feed(b"\x1b[?1049h");
+        assert!(alt.is_alt_screen());
+        assert_eq!(alt.prompt_click_bytes(7, 0), None);
     }
 }
 

@@ -92,6 +92,17 @@ impl BlockTracker {
         self.current_cwd.as_deref()
     }
 
+    /// Start of the command input being typed (`OSC 133;B`: absolute line and
+    /// column), while the prompt is still active. `None` once the command is
+    /// submitted (`OSC 133;C` consumes the marker and opens a running block),
+    /// before the next prompt's `B`, or when the grid was cleared.
+    pub fn prompt_input_start(&self) -> Option<(i64, usize)> {
+        if self.active_block_idx.is_some() {
+            return None;
+        }
+        self.pending_command_start
+    }
+
     /// Feed raw PTY bytes in exact lockstep with `emulator` so each OSC 133/633/7 marker
     /// captures the exact cursor line at the byte where the marker terminates.
     pub fn feed(&mut self, emulator: &mut TerminalEmulator, bytes: &[u8]) -> BlockFeedResult {

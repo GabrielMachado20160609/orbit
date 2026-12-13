@@ -59,6 +59,12 @@ pub enum TerminalEvent {
         side: Side,
     },
     SelectionClear,
+    /// Simple click (no drag, no modifiers) on a cell; on the active prompt
+    /// input it moves the shell cursor there.
+    PromptClick {
+        col: usize,
+        row: usize,
+    },
     SelectBlockAtLine(i64),
     CtrlClick {
         col: usize,
@@ -447,6 +453,14 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 state.dragging = false;
                 if !state.drag_moved && state.click_count == 1 {
                     shell.publish((self.on_event)(session_id, TerminalEvent::SelectionClear));
+                    if state.modifiers.is_empty() {
+                        if let Some((col, row)) = state.last_click_cell {
+                            shell.publish((self.on_event)(
+                                session_id,
+                                TerminalEvent::PromptClick { col, row },
+                            ));
+                        }
+                    }
                 }
                 event::Status::Captured
             }
