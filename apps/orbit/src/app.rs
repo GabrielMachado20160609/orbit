@@ -340,6 +340,8 @@ pub enum Message {
     CompactIdleScrollback,
     /// Abre o histórico completo (arquivo compactado + scrollback) num buffer.
     OpenFullScrollback(SessionId),
+    SetGlobalHotkey(bool),
+    GlobalHotkey(crate::global_hotkey::Event),
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
     SetCursorBlink(bool),
@@ -699,6 +701,8 @@ pub struct OrbitApp {
     window_size: Size,
     window_focused: bool,
     main_window_id: Option<window::Id>,
+    /// A janela foi escondida pelo atalho global.
+    window_hidden: bool,
     window_maximized: bool,
     title_clicks: ClickTracker,
     title_drag: DragArm,
@@ -1116,6 +1120,7 @@ impl OrbitApp {
             window_size: Size::new(1280.0, 800.0),
             window_focused: true,
             main_window_id: None,
+            window_hidden: false,
             window_maximized: false,
             title_clicks: ClickTracker::default(),
             title_drag: DragArm::default(),
@@ -1345,6 +1350,10 @@ impl OrbitApp {
         subs.push(
             iced::time::every(StdDuration::from_secs(60)).map(|_| Message::CompactIdleScrollback),
         );
+        subs.push(
+            crate::global_hotkey::subscription(self.config.global_hotkey)
+                .map(Message::GlobalHotkey),
+        );
         if self.manual_resize.is_some() {
             subs.push(event::listen_with(listen_manual_resize_events));
         }
@@ -1526,6 +1535,9 @@ impl OrbitApp {
             }
             Message::WindowFocusChanged(focused) => {
                 self.window_focused = focused;
+                if focused {
+                    self.window_hidden = false;
+                }
                 if !focused {
                     self.modifiers = keyboard::Modifiers::empty();
                 }
@@ -1818,6 +1830,13 @@ impl OrbitApp {
             }
             Message::CompactIdleScrollback => self.compact_idle_scrollback(),
             Message::OpenFullScrollback(sid) => return self.open_full_scrollback(sid),
+            Message::SetGlobalHotkey(on) => {
+                if self.config.global_hotkey != on {
+                    self.config.global_hotkey = on;
+                    self.persist_config();
+                }
+            }
+            Message::GlobalHotkey(event) => return self.handle_global_hotkey(event),
             Message::SetKeepAwake(mode) => {
                 if self.config.keep_awake != mode {
                     self.config.keep_awake = mode;
@@ -5226,6 +5245,36 @@ impl OrbitApp {
     }
 
     /// Re-evaluates the sleep inhibitor from agent activity and long-running commands.
+    /// Atalho global: esconde a janela em foco ou traz a janela para frente.
+    fn handle_global_hotkey(&mut self, event: crate::global_hotkey::Event) -> Task<Message> {
+        use crate::global_hotkey::{toggle_action, Action, Event as HotkeyEvent, LABEL};
+        let Some(id) = self.main_window_id else {
+            return Task::none();
+        };
+        match event {
+            HotkeyEvent::Unavailable => {
+                self.block_notice = Some(format!(
+                    "O atalho global {LABEL} já está em uso por outro programa"
+                ));
+                Task::none()
+            }
+            HotkeyEvent::Pressed => match toggle_action(self.window_hidden, self.window_focused) {
+                Action::Hide => {
+                    self.window_hidden = true;
+                    window::change_mode(id, window::Mode::Hidden)
+                }
+                Action::Show => {
+                    self.window_hidden = false;
+                    Task::batch([
+                        window::change_mode(id, window::Mode::Windowed),
+                        window::minimize(id, false),
+                        window::gain_focus(id),
+                    ])
+                }
+            },
+        }
+    }
+
     fn refresh_keep_awake(&mut self) {
         let (running_agents, _) = self.status_bar_agent_counts();
         let running: std::collections::HashSet<SessionId> = self
@@ -8747,6 +8796,26 @@ impl OrbitApp {
         )
         .padding(2)
         .style(theme::settings_segment_track);
+        let hotkey_toggle = toggler(self.config.global_hotkey && crate::global_hotkey::SUPPORTED)
+            .size(18)
+            .on_toggle_maybe(crate::global_hotkey::SUPPORTED.then_some(Message::SetGlobalHotkey));
+        let hotkey_hint = if crate::global_hotkey::SUPPORTED {
+            "Win + ` (a tecla à esquerda do 1) traz o Orbit para frente de qualquer programa e esconde de novo."
+        } else {
+            "Win + ` (a tecla à esquerda do 1). Disponível só no Windows."
+        };
+        let window_block = column![
+            settings_ui::section_title("Janela", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Atalho global para mostrar e esconder",
+                hotkey_hint,
+                hotkey_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
         let awake_block = column![
             settings_ui::section_title("Energia", tokens),
             settings_ui::hairline(),
@@ -9058,6 +9127,7 @@ impl OrbitApp {
                 inherit_block,
                 restore_block,
                 notify_block,
+                window_block,
                 awake_block,
                 self.view_ssh_settings(),
                 storage_section

@@ -14,6 +14,7 @@ mod editor;
 mod explorer;
 mod file_preview;
 mod git_panel;
+mod global_hotkey;
 mod global_search;
 mod history_search;
 mod icons;

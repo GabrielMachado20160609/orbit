@@ -112,6 +112,9 @@ pub struct AppConfig {
     /// Off by default: hovering another pane does not steal keyboard focus.
     #[serde(default, skip_serializing_if = "is_false")]
     pub focus_follows_mouse: bool,
+    /// Global show/hide shortcut (Win + the key left of 1). Windows only.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub global_hotkey: bool,
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
@@ -239,6 +242,7 @@ impl Default for AppConfig {
             inherit_cwd_split: true,
             notify_long_commands: true,
             notify_agent_events: true,
+            global_hotkey: true,
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
             cursor_blink: false,
@@ -1274,6 +1278,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             notify_agent_events: true,
+            global_hotkey: true,
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
             cursor_blink: true,
@@ -1330,6 +1335,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             notify_agent_events: true,
+            global_hotkey: true,
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),
             cursor_blink: false,
