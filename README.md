@@ -162,4 +162,26 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [docs/REMOTE.md](docs/REMOTE.md): Orbit Remote security model, relay deployment, pairing
 - [docs/THEMES.md](docs/THEMES.md): custom theme specification
 - [CHANGELOG.md](CHANGELOG.md): full release notes
+- [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md): code signing analysis and checklist
 - [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+### Team roles
+
+- **Authors, Committers, and Reviewers:** [Caio Pracideli (@cpracideli)](https://github.com/cpracideli)
+- **Approvers:** [Caio Pracideli (@cpracideli)](https://github.com/cpracideli)
+
+Release binaries are built transparently from source via GitHub Actions and require manual approval before signing.
+
+### Privacy policy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Orbit collects no telemetry, analytics, or crash reports. Network requests only occur for:
+
+- **Update checks** against GitHub Releases (can be disabled with `ORBIT_NO_UPDATE_CHECK=1`).
+- **Orbit Remote** only when explicitly paired by the user with a self-hosted relay (end-to-end encrypted).
+- **Link previews** only when explicitly triggered by the user (`Shift+click`).

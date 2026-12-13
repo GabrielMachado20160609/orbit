@@ -54,7 +54,7 @@ Azure Artifact Signing seria a melhor relação custo e esforço se o Caio passa
 - [x] Repositório público com o código fonte completo.
 - [x] Binário do Windows gerado a partir do código no GitHub Actions (job `Build Windows (orbit.exe)`).
 - [ ] Autenticação de dois fatores na conta do GitHub de cada mantenedor.
-- [ ] Seção "Code signing policy" no README citando a SignPath Foundation, quem aprova as versões e a política de privacidade (o README é mantido pelo ciclo, então essa seção entra por lá).
+- [x] Seção "Code signing policy" no README citando a SignPath Foundation, quem aprova as versões e a política de privacidade.
 - [x] Nome do produto e descrição nos metadados do `orbit.exe` (já gravados pelo `apps/orbit/build.rs` com `winresource`; a versão vem do Cargo.toml).
 - [ ] Enviar o formulário de adesão no site da SignPath Foundation.
 
