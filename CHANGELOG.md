@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-13
+
+### Added
+- **Azure DevOps**: painel "Azure DevOps: itens do sprint" na paleta (`Ctrl+K`) com os work items da iteracao atual agrupados por estado, filtro por titulo/#id/pessoa/estado e abertura no navegador; PAT salvo no Gerenciador de Credenciais do Windows (ou lido de `AZURE_DEVOPS_EXT_PAT` fora do Windows).
+- **Editor**: previa de PDF somente leitura em abas do editor, com renderizacao de paginas sob demanda em thread separada (Rust puro via `hayro`) e controles de zoom.
+- **Linux**: geracao de pacote `.AppImage` na release, alem dos pacotes `.deb` e `.rpm`.
+- **Projeto**: politica de assinatura digital (SignPath Foundation) e politica de privacidade adicionadas ao README.
+
 ## [0.32.0] - 2026-12-13
 
 ### Added

@@ -37,7 +37,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Editor and explorer
 
 - Lazy-loaded file explorer (`Ctrl+B`) with CRUD, OS trash, per-file Git status, and inline create/rename.
-- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find (`Ctrl+F`), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
+- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find (`Ctrl+F`), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
 
 ### Command palette and search
@@ -53,6 +53,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 - Obsidian vault panel (`Ctrl+Shift+N`): Markdown preview and editing, `[[wikilinks]]`, backlinks, quick note creation.
 - Smart links for URLs, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
+- Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
 - Optional integrated browser (`Ctrl+Shift+O`) through WebView2 on Windows builds with `--features browser`; other platforms use the system browser.
 
 ### Notifications
@@ -110,8 +111,10 @@ orbit/
 │   └── orbit/                  # Native Iced desktop app (optional WebView2 browser feature)
 ├── docs/
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
+│   ├── CODE-SIGNING.md         # Code signing analysis and checklist
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   └── THEMES.md               # TOML theme format and hot-reload guide
+├── packaging/                  # Linux AppImage packaging script
 └── .github/workflows/ci.yml    # Format, Clippy, tests, Windows/Linux builds, releases
 ```
 
@@ -163,7 +166,7 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [docs/THEMES.md](docs/THEMES.md): custom theme specification
 - [CHANGELOG.md](CHANGELOG.md): full release notes
 - [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md): code signing analysis and checklist
-- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds
+- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (`.exe`) and Linux (binary, `.deb`, `.rpm`, `.AppImage`)
 
 ## Code signing policy
 
@@ -185,3 +188,4 @@ Orbit collects no telemetry, analytics, or crash reports. Network requests only 
 - **Update checks** against GitHub Releases (can be disabled with `ORBIT_NO_UPDATE_CHECK=1`).
 - **Orbit Remote** only when explicitly paired by the user with a self-hosted relay (end-to-end encrypted).
 - **Link previews** only when explicitly triggered by the user (`Shift+click`).
+- **Azure DevOps sprint panel** only when explicitly opened by the user with a configured organization/project and PAT (never written to disk).
