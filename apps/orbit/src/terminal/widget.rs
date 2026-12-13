@@ -65,6 +65,11 @@ pub enum TerminalEvent {
         row: usize,
         shift: bool,
     },
+    /// Shift+clique: prévia rápida do link sob o cursor, se houver.
+    PeekClick {
+        col: usize,
+        row: usize,
+    },
 }
 
 #[derive(Default)]
@@ -340,6 +345,19 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                             },
                         ));
                         return event::Status::Captured;
+                    }
+
+                    // Shift+click: peek at a web link under the cursor. The click
+                    // still starts a selection below, so plain text keeps working.
+                    if state.modifiers.shift()
+                        && !state.modifiers.control()
+                        && !state.modifiers.command()
+                        && !state.modifiers.alt()
+                    {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::PeekClick { col, row },
+                        ));
                     }
 
                     // Clicking the colored left gutter in Blocks Mode selects that block.

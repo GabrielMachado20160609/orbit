@@ -67,6 +67,7 @@ use crate::git_panel::{self, GitPanel};
 use crate::global_search;
 use crate::history_search;
 use crate::icons::{self, Icon};
+use crate::link_peek;
 use crate::links::{
     is_blocked_link_scheme, normalize_web_url, open_url, open_url_after_confirmation,
     suspicious_link, SuspiciousLink,
@@ -597,6 +598,8 @@ pub enum Message {
     Docker(docker_panel::Msg),
     AgentOptions(agent_options::Msg),
     OpenAgentOptions(SessionId),
+    /// Prévia rápida de link (Shift+clique num link do terminal).
+    Peek(link_peek::Msg),
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -688,6 +691,7 @@ pub struct OrbitApp {
     block_ai: BlockAi,
     docker: DockerPanel,
     agent_options: agent_options::AgentOptionsDialog,
+    peek: link_peek::LinkPeek,
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
@@ -1135,6 +1139,7 @@ impl OrbitApp {
             block_ai: BlockAi::default(),
             docker: DockerPanel::default(),
             agent_options: agent_options::AgentOptionsDialog::default(),
+            peek: link_peek::LinkPeek::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
             browser: BrowserState::new(),
@@ -1309,6 +1314,8 @@ impl OrbitApp {
             event::listen_with(listen_link_confirm_events)
         } else if self.block_ai.is_open() {
             event::listen_with(listen_block_ai_events)
+        } else if self.peek.is_open() {
+            event::listen_with(listen_peek_events)
         } else if self.settings_open {
             event::listen_with(listen_settings_events)
         } else if self.processes.is_open() {
@@ -3078,6 +3085,18 @@ impl OrbitApp {
                 }
             }
             Message::ClipboardPaste(_, None) => {}
+            Message::Peek(msg) => match self.peek.update(msg) {
+                link_peek::Outcome::None => {}
+                link_peek::Outcome::Closed => self.sync_terminal_focus(),
+                link_peek::Outcome::Open { url, external } => {
+                    self.sync_terminal_focus();
+                    self.open_web_url(&url, external);
+                }
+                link_peek::Outcome::Copy(url) => {
+                    self.block_notice = Some("Link copiado".to_string());
+                    return iced::clipboard::write(url);
+                }
+            },
             Message::Global(msg) => {
                 let (outcome, task) = self.global.update(msg);
                 let task = task.map(Message::Global);
@@ -3810,6 +3829,36 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.peek.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Peek(link_peek::Msg::Close));
+            let card = self
+                .peek
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                    BrowserState::has_native_backend(),
+                )
+                .map(Message::Peek);
+            let overlay = container(mouse_area(card).on_press(Message::Peek(link_peek::Msg::Noop)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 72.0,
+                    right: 24.0,
+                    bottom: 48.0,
+                    left: 24.0,
+                });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -10556,6 +10605,7 @@ impl OrbitApp {
             || (self.notes.is_open() && self.notes.is_editing())
             || self.pending_dirty_close.is_some()
             || self.pending_link_open.is_some()
+            || self.peek.is_open()
             || self.agent_picker_open
             || self.settings_open
             || self.processes.is_open()
@@ -12717,6 +12767,9 @@ impl OrbitApp {
             TerminalEvent::CtrlClick { col, row, shift } => {
                 return self.open_path_link_from_terminal(session_id, col, row, shift);
             }
+            TerminalEvent::PeekClick { col, row } => {
+                return self.peek_link_from_terminal(session_id, col, row);
+            }
         }
         Task::none()
     }
@@ -14098,6 +14151,42 @@ impl OrbitApp {
 
         self.block_notice = Some("Nenhum link ou arquivo sob o cursor".to_string());
         Task::none()
+    }
+
+    /// Shift+clique num link web do terminal: abre a prévia rápida (Peek).
+    /// Sem link web sob o cursor, o clique segue como seleção normal.
+    fn peek_link_from_terminal(
+        &mut self,
+        session_id: SessionId,
+        col: usize,
+        row: usize,
+    ) -> Task<Message> {
+        let Some((line_text, char_col)) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.emulator().viewport_logical_line_with_col(row, col))
+        else {
+            return Task::none();
+        };
+        let Some(LinkTarget::Url(url)) = self
+            .link_detector
+            .detect_at_char_col(&line_text, char_col, &self.active_link_context)
+            .map(|d| d.target)
+        else {
+            return Task::none();
+        };
+        if !peek_supports_url(&url) {
+            self.block_notice =
+                Some("A prévia rápida funciona só com links http e https".to_string());
+            return Task::none();
+        }
+        if let Some(term) = self.terminals.get_mut(&session_id) {
+            term.clear_selection();
+        }
+        let suspicious = suspicious_link(&url).map(|s| s.reason().to_string());
+        let task = self.peek.open(&url, suspicious).map(Message::Peek);
+        self.sync_terminal_focus();
+        task
     }
 
     /// Ctrl+click inside the text editor: open any smart link under the cursor on the clicked line.
@@ -16148,6 +16237,19 @@ fn format_thousands(n: usize) -> String {
     out
 }
 
+fn listen_peek_events(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    link_peek::key_msg(&event, status).map(Message::Peek)
+}
+
+/// A prévia só baixa páginas http/https; outros esquemas seguem pelo Ctrl+clique.
+fn peek_supports_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 fn listen_link_confirm_events(
     event: Event,
     _status: event::Status,
@@ -17039,6 +17141,14 @@ mod tests {
         assert_eq!(super::format_thousands(7), "7");
         assert_eq!(super::format_thousands(1000), "1.000");
         assert_eq!(super::format_thousands(1234567), "1.234.567");
+    }
+
+    #[test]
+    fn peek_only_previews_web_links() {
+        assert!(super::peek_supports_url("https://exemplo.com/a"));
+        assert!(super::peek_supports_url(" HTTP://exemplo.com"));
+        assert!(!super::peek_supports_url("mailto:a@b.c"));
+        assert!(!super::peek_supports_url("vscode://file/x"));
     }
 
     #[test]
