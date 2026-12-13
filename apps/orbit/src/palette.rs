@@ -30,6 +30,7 @@ pub enum Command {
     PrevTab,
     FocusNextPane,
     MoveTabToWindow,
+    ToggleFloatingPanel,
     ToggleBlocksMode,
     SelectPrevBlock,
     SelectNextBlock,
@@ -234,6 +235,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Tabs",
         shortcut: None,
         keywords: "destacar janela separada detach window move tab monitor",
+    },
+    StaticCommand {
+        command: Command::ToggleFloatingPanel,
+        title: "Painel flutuante",
+        category: "Tabs",
+        shortcut: None,
+        keywords: "flutuar aba sobre layout float overlay mostrar esconder terminal",
     },
     StaticCommand {
         command: Command::ToggleBlocksMode,

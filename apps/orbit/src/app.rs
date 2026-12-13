@@ -7,6 +7,7 @@ use std::time::Duration as StdDuration;
 use std::time::Instant;
 
 mod detached;
+mod floating;
 
 use chrono::{DateTime, Timelike as _, Utc};
 use iced::event::{self, Event};
@@ -356,6 +357,8 @@ pub enum Message {
     WindowCloseRequested(window::Id),
     /// Abas destacadas em janelas proprias.
     Detached(detached::DetachedMsg),
+    /// Aba de terminal flutuando sobre o layout.
+    Floating(floating::FloatMsg),
     // Own window chrome (undecorated window, minimal layout v2)
     MainWindowResolved(Option<window::Id>),
     TitleBarPressed,
@@ -766,6 +769,7 @@ pub struct OrbitApp {
     /// A janela foi escondida pelo atalho global.
     window_hidden: bool,
     detached: detached::DetachedWindows,
+    floating: floating::FloatingPanel,
     window_maximized: bool,
     title_clicks: ClickTracker,
     title_drag: DragArm,
@@ -1208,6 +1212,7 @@ impl OrbitApp {
             main_window_id: None,
             window_hidden: false,
             detached: detached::DetachedWindows::default(),
+            floating: floating::FloatingPanel::default(),
             window_maximized: false,
             title_clicks: ClickTracker::default(),
             title_drag: DragArm::default(),
@@ -1402,6 +1407,9 @@ impl OrbitApp {
             iced::time::every(StdDuration::from_millis(200)).map(|_| Message::ConfigWatchTick);
 
         let mut subs = vec![pty_sub, event_sub, theme_watch_sub, config_watch_sub];
+        if self.floating.tracks_pointer() {
+            subs.push(event::listen_with(floating::listen_float_pointer));
+        }
         if self.config.theme.is_system() {
             subs.push(
                 iced::time::every(StdDuration::from_secs(3)).map(|_| Message::SystemThemeTick),
@@ -1577,6 +1585,7 @@ impl OrbitApp {
                 self.request_close_tab(tab_id);
             }
             Message::FocusPane(pane) => {
+                self.floating.set_focused(false);
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_pane(pane);
                 }
@@ -2151,6 +2160,7 @@ impl OrbitApp {
                 self.refresh_keep_awake();
             }
             Message::Detached(msg) => return self.handle_detached(msg),
+            Message::Floating(msg) => return self.handle_floating(msg),
             Message::ConfigWatchTick => {
                 let trigger = self.config_watcher.poll();
                 if trigger.themes {
@@ -2159,6 +2169,7 @@ impl OrbitApp {
                 if trigger.config {
                     self.reload_config_from_disk();
                 }
+                self.prune_floating_panel();
                 return self.prune_detached_windows();
             }
             Message::ThemeEditor(editor_msg) => {
@@ -3868,6 +3879,12 @@ impl OrbitApp {
                     .height(Length::Fill)
                     .into();
             }
+        }
+        if let Some(floating) = self.view_floating_panel() {
+            base = stack![base, floating]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
         }
         if !self.window_maximized {
             base = stack![
@@ -5814,6 +5831,8 @@ impl OrbitApp {
                 self.view_file_editor(file_id)
             } else if self.detached.window_for_tab(tab.id).is_some() {
                 self.view_detached_placeholder(tab)
+            } else if self.floating.is_floating(tab.id) {
+                self.view_floating_placeholder()
             } else {
                 self.view_tab_panes(tab)
             }
@@ -6075,6 +6094,9 @@ impl OrbitApp {
         }
         if self.detached.window_for_tab(tab.id).is_some() {
             label = label.push(icons::icon(Icon::ExternalLink, 11.0, tokens.text_muted));
+        }
+        if self.floating.is_floating(tab.id) {
+            label = label.push(icons::icon(Icon::WindowRestore, 11.0, tokens.text_muted));
         }
 
         let close: Element<'a, Message> = if tab_close_visible(is_active, hovered) {
@@ -7395,7 +7417,8 @@ impl OrbitApp {
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
         let Some(grid_container) = self.view_pane_grid(
             tab,
-            self.input_overlay_active(),
+            // Com o painel flutuante em foco, o teclado e dele.
+            self.input_overlay_active() || self.floating.is_focused(),
             Message::FocusPane,
             Message::ResizePane,
             Message::ClosePane,
@@ -7441,7 +7464,7 @@ impl OrbitApp {
     fn view_pane_grid<'a>(
         &'a self,
         tab: &'a TerminalTab,
-        overlay_open: bool,
+        keyboard_blocked: bool,
         on_click: impl Fn(pane_grid::Pane) -> Message + 'a,
         on_resize: impl Fn(pane_grid::ResizeEvent) -> Message + 'a,
         on_close: impl Fn(pane_grid::Pane) -> Message,
@@ -7459,7 +7482,7 @@ impl OrbitApp {
                 .terminals
                 .get(&session_id)
                 .is_some_and(|t| t.search().is_some());
-            let accepts_keyboard = is_focused && !overlay_open && !search_open;
+            let accepts_keyboard = is_focused && !keyboard_blocked && !search_open;
             let blocks_enabled = self.session_blocks_enabled(session_id);
 
             let body: Element<'a, Message> = if let Some(term) = self.terminals.get(&session_id) {
@@ -10446,6 +10469,9 @@ impl OrbitApp {
     }
 
     fn handle_shortcut(&mut self, shortcut: AppShortcut) -> Task<Message> {
+        if let Some(task) = self.floating_shortcut(shortcut) {
+            return task;
+        }
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
                 self.refresh_ssh_targets();
@@ -10631,6 +10657,7 @@ impl OrbitApp {
                 self.persist_state();
             }
             Command::MoveTabToWindow => return self.move_active_tab_to_window(),
+            Command::ToggleFloatingPanel => return self.toggle_floating_panel(),
             Command::FocusNextPane => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_next_pane();
@@ -13246,6 +13273,11 @@ impl OrbitApp {
     fn sync_terminal_focus(&mut self) {
         let focused_session = if let Some(sid) = self.detached_focused_session() {
             Some(sid)
+        } else if self.window_focused
+            && !self.input_overlay_active()
+            && self.floating_focused_session().is_some()
+        {
+            self.floating_focused_session()
         } else if self.window_focused && !self.input_overlay_active() {
             self.active_session_id()
         } else {
