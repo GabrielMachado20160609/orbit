@@ -12,7 +12,8 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Terminal and command blocks
 
 - Full VT/ANSI emulation through `alacritty_terminal`: 16/256/truecolor, scrollback, selection, bracketed paste, Kitty keyboard protocol (`CSI u`, configurable in Settings > Terminal > Keyboard), explicit OSC 8 hyperlinks (hover destination tooltip, `Ctrl+click` open, `Shift+click` Peek, misleading-text/suspicious-link guard, workspace-scoped `file://`), dynamic PTY resizing, and interactive TUIs (`vim`, `htop`, `less`, agent CLIs).
-- Shell integration for Bash, Zsh, and PowerShell (OSC 133 / 633 / 7) turns each command into a borderless block with working directory, duration, and exit code. A floating action bar offers Copy command, Copy output, Rerun, and More; failed blocks offer "fix with agent" and running blocks offer Stop. Scrolling a long block keeps a sticky command header pinned at the top (click to jump back to the block start; configurable in Settings > Terminal > Scroll), and clicking inside an active prompt repositions the shell cursor.
+- Shell integration for Bash, Zsh, and PowerShell (OSC 133 / 633 / 7) turns each command into a borderless block with working directory, duration, and exit code. On Windows, PowerShell 7 is discovered automatically across `PATH`, Microsoft Store/MSIX (`WindowsApps` and `Microsoft.PowerShell*` packages), `Program Files`, and `App Paths`, preferring PowerShell 7 over Windows PowerShell 5.1. A floating action bar offers Copy command, Copy output, Rerun, and More; failed blocks offer "fix with agent" and running blocks offer Stop. Scrolling a long block keeps a sticky command header pinned at the top (click to jump back to the block start; configurable in Settings > Terminal > Scroll), and clicking inside an active prompt repositions the shell cursor.
+- Drag and drop files from the OS or from Orbit's file explorer onto any terminal pane (including detached windows and floating panes) to insert shell-quoted paths at the prompt without executing them, with per-shell escaping (PowerShell, cmd, POSIX/ANSI-C, and automatic `/mnt/<drive>` / `\\wsl$` path conversion for WSL).
 - Safety guards for everyday terminal work: multiline/escape paste confirmation (with single-line paste option and control-sequence sanitization) and close confirmation before closing a tab, pane, or window with a running command or live agent, both configurable in Settings > Terminal.
 - Blocks and raw mode toggle per session (`Ctrl+Shift+B`); pagers and other alt-screen programs take over the terminal automatically.
 - Copy a block as Markdown with secrets masked (Azure DevOps PATs, `ghp_`/`sk-`/`AIza` tokens, `Bearer`, `password=`, URL credentials), ready to paste into Azure DevOps or Teams.
@@ -105,7 +106,7 @@ orbit/
 │   └── icons/                  # Logo, Windows .ico, and window icons
 ├── crates/
 │   ├── orbit-core/             # Domain model, themes, links, notes, orchestrator, LSP client, storage
-│   ├── orbit-pty/              # PTY manager, shell integration scripts, OSC 133 parser
+│   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile web app (+ Dockerfile)

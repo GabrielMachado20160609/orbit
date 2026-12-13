@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-13
+
+### Added
+- **Terminal**: arrastar e soltar arquivos do sistema operacional sobre a janela ou do explorador de arquivos do Orbit sobre qualquer painel de terminal (incluindo janelas destacadas e painel flutuante) digita os caminhos entre aspas no prompt, separados por espaco e sem enviar Enter, respeitando bracketed paste e as regras de escape do shell da aba (PowerShell com aspas simples/tipograficas dobradas, cmd com aspas duplas, bash/zsh/sh/fish com aspas simples ou ANSI-C `$'...'` para caracteres de controle, e conversao automatica `C:\...` -> `/mnt/c/...` e `\\wsl$\<distro>\...` no WSL).
+- **Windows / Shell**: descoberta automatica de PowerShell 7 instalado via Microsoft Store/MSIX (`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe` e pacotes `Microsoft.PowerShell*`), `%ProgramFiles%\PowerShell\*` e chaves `App Paths` do registro alem do `PATH`, validando o binario, deduplicando por caminho canonico e preferindo PowerShell 7 ao Windows PowerShell 5.1 como shell padrao e no preset `pwsh.exe` das Configuracoes.
+
 ## [0.37.0] - 2026-12-13
 
 ### Added
