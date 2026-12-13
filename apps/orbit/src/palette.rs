@@ -20,6 +20,7 @@ pub enum Command {
     /// Agente cadastrado em Configurações > Agentes, pelo id.
     LaunchCustomAgent(String),
     RescanAgents,
+    CompactAgentContext,
     ClosePane,
     SplitVertical,
     SplitHorizontal,
@@ -151,6 +152,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "inbox caixa atencao agentes aguardando entrada esperando pendentes sessoes ir para aba",
+    },
+    StaticCommand {
+        command: Command::CompactAgentContext,
+        title: "Compactar contexto do agente",
+        category: "Agents",
+        shortcut: None,
+        keywords: "compactar compact compress contexto context resumir conversa tokens limite agente",
     },
     StaticCommand {
         command: Command::RescanAgents,

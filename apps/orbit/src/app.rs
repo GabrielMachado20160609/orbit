@@ -730,6 +730,8 @@ pub struct OrbitApp {
     /// Quando cada agente foi iniciado; liga a aba do Codex ao rollout criado depois disso.
     agent_launched_at: HashMap<SessionId, DateTime<Utc>>,
     usage_polling: bool,
+    /// Sessoes ja avisadas de contexto perto do limite (sai quando o uso volta a cair).
+    context_warned: HashSet<SessionId>,
     session_titles: HashMap<SessionId, String>,
     session_shells: HashMap<SessionId, String>,
     session_display_modes: HashMap<SessionId, DisplayMode>,
@@ -1170,6 +1172,7 @@ impl OrbitApp {
             usage_readers: HashMap::new(),
             agent_launched_at: HashMap::new(),
             usage_polling: false,
+            context_warned: HashSet::new(),
             session_titles: HashMap::new(),
             session_shells: HashMap::new(),
             session_display_modes,
@@ -2284,6 +2287,7 @@ impl OrbitApp {
                     }
                     self.usage_readers.insert(sid, reader);
                     if let Some(usage) = usage {
+                        self.warn_agent_context(sid, &usage);
                         self.agent_usage.insert(sid, usage);
                     }
                 }
@@ -5339,14 +5343,31 @@ impl OrbitApp {
         if usage.totals.total() == 0 {
             return None;
         }
-        let label = text(format!(
+        let context = usage.context();
+        let mut label = row![text(format!(
             "{} tokens",
             agent_usage::compact_count(usage.totals.total())
         ))
         .size(size)
         .font(tokens.font_regular())
         .color(tokens.text_muted)
-        .wrapping(Wrapping::None);
+        .wrapping(Wrapping::None)]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if let Some(context) = context {
+            let near = context.level() == agent_usage::ContextLevel::Near;
+            label = label.push(
+                text(format!("contexto {}%", context.percent()))
+                    .size(size)
+                    .font(tokens.font_regular())
+                    .color(if near {
+                        tokens.warning
+                    } else {
+                        tokens.text_muted
+                    })
+                    .wrapping(Wrapping::None),
+            );
+        }
         let line = |name: &str, value: u64| {
             row![
                 text(name.to_string())
@@ -5370,6 +5391,18 @@ impl OrbitApp {
         // O Codex não informa cache gravado; a linha só aparece quando há valor.
         if usage.totals.cache_creation > 0 {
             detail = detail.push(line("Cache gravado", usage.totals.cache_creation));
+        }
+        if let Some(context) = context {
+            detail = detail.push(
+                text(format!(
+                    "Contexto: {} de {} (estimado)",
+                    agent_usage::compact_count(context.used),
+                    agent_usage::compact_count(context.window)
+                ))
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_secondary),
+            );
         }
         let mut footer = format!(
             "{} {}",
@@ -5399,6 +5432,57 @@ impl OrbitApp {
             .gap(6)
             .into(),
         )
+    }
+
+    /// Avisa uma vez quando o contexto da sessao passa do limite de aviso.
+    fn warn_agent_context(&mut self, sid: SessionId, usage: &SessionUsage) {
+        let Some(context) = usage.context() else {
+            return;
+        };
+        if context.level() == agent_usage::ContextLevel::Ok {
+            self.context_warned.remove(&sid);
+            return;
+        }
+        if self.context_warned.insert(sid) {
+            let name = self
+                .session_ref(sid)
+                .and_then(|s| s.agent_kind)
+                .map_or("agente", |k| k.binary());
+            self.block_notice = Some(format!(
+                "O contexto do {name} está em {}%. Use \"Compactar contexto do agente\" na paleta para resumir a conversa.",
+                context.percent()
+            ));
+        }
+    }
+
+    /// Manda ao agente ativo o comando de compactar a conversa da propria CLI.
+    fn compact_agent_context(&mut self) {
+        let Some(sid) = self.active_session_id() else {
+            return;
+        };
+        let command = match self.session_ref(sid).and_then(|s| s.agent_kind) {
+            Some(AgentKind::Claude | AgentKind::Codex) => "/compact",
+            Some(AgentKind::Gemini) => "/compress",
+            Some(AgentKind::Agy) => {
+                self.block_notice =
+                    Some("O Antigravity não tem um comando para compactar a conversa".to_string());
+                return;
+            }
+            None => {
+                self.block_notice =
+                    Some("Abra uma aba de agente para compactar o contexto".to_string());
+                return;
+            }
+        };
+        if !self.ptys.contains_key(&sid) {
+            self.block_notice = Some("O agente desta aba não está rodando".to_string());
+            return;
+        }
+        if let Some(tracker) = self.agent_trackers.get_mut(&sid) {
+            tracker.on_user_input();
+        }
+        self.write_to_pty(sid, format!("{command}\r").as_bytes());
+        self.block_notice = Some(format!("Compactando a conversa ({command})"));
     }
 
     fn has_usage_tracked_session(&self) -> bool {
@@ -10331,6 +10415,7 @@ impl OrbitApp {
             Command::ConnectSsh(name) => self.connect_ssh(&name),
             Command::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
             Command::RescanAgents => self.rescan_agents(),
+            Command::CompactAgentContext => self.compact_agent_context(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
             Command::AgentGrid => self.open_agent_grid(),

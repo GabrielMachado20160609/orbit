@@ -214,6 +214,69 @@ pub fn find_claude_transcript(config_dir: &Path, session_id: Uuid) -> Option<Pat
         .find(|path| path.is_file())
 }
 
+/// Janela de contexto padrao dos modelos do Claude Code.
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
+/// Janela estendida (modelos com contexto de 1 milhao).
+pub const EXTENDED_CONTEXT_WINDOW: u64 = 1_000_000;
+/// A partir daqui o contexto aparece em destaque e o app avisa uma vez.
+pub const CONTEXT_WARN_PERCENT: u64 = 80;
+
+/// Como esta o contexto da conversa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextLevel {
+    Ok,
+    /// Perto do limite: hora de compactar.
+    Near,
+}
+
+/// Uso do contexto da resposta mais recente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextUse {
+    pub used: u64,
+    pub window: u64,
+}
+
+impl ContextUse {
+    /// Janela pelo nome do modelo: `[1m]` ou `-1m` indicam a estendida, e um uso que ja passou
+    /// da padrao so cabe na estendida. O transcript nao grava a janela, entao e uma estimativa.
+    pub fn estimate(used: u64, model: Option<&str>) -> Self {
+        let extended = model.is_some_and(|m| {
+            let m = m.to_ascii_lowercase();
+            m.contains("[1m]") || m.ends_with("-1m")
+        });
+        let window = if extended || used > DEFAULT_CONTEXT_WINDOW {
+            EXTENDED_CONTEXT_WINDOW
+        } else {
+            DEFAULT_CONTEXT_WINDOW
+        };
+        Self { used, window }
+    }
+
+    /// Percentual usado, de 0 a 100.
+    pub fn percent(&self) -> u64 {
+        if self.window == 0 {
+            return 0;
+        }
+        (self.used.saturating_mul(100) / self.window).min(100)
+    }
+
+    pub fn level(&self) -> ContextLevel {
+        if self.percent() >= CONTEXT_WARN_PERCENT {
+            ContextLevel::Near
+        } else {
+            ContextLevel::Ok
+        }
+    }
+}
+
+impl SessionUsage {
+    /// Contexto da ultima resposta; `None` antes da primeira.
+    pub fn context(&self) -> Option<ContextUse> {
+        (self.responses > 0 && self.last_prompt > 0)
+            .then(|| ContextUse::estimate(self.last_prompt, self.model.as_deref()))
+    }
+}
+
 /// Numero curto em portugues: `950`, `12,4 mil`, `3,1 mi`.
 pub fn compact_count(n: u64) -> String {
     /// Uma casa decimal abaixo de 100 na unidade; inteiro a partir dai.
@@ -325,6 +388,28 @@ mod tests {
         std::fs::write(&path, assistant("msg_9", "m", 2, 0, 0, 0) + "\n").unwrap();
         assert_eq!(reader.poll(&dir, sid).unwrap().totals.total(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn context_window_estimate_and_warning_level() {
+        let small = ContextUse::estimate(50_000, Some("claude-sonnet-x"));
+        assert_eq!(small.window, DEFAULT_CONTEXT_WINDOW);
+        assert_eq!(small.percent(), 25);
+        assert_eq!(small.level(), ContextLevel::Ok);
+        let near = ContextUse::estimate(165_000, None);
+        assert_eq!(near.percent(), 82);
+        assert_eq!(near.level(), ContextLevel::Near);
+        // Passou da janela padrao: so pode ser a estendida.
+        assert_eq!(
+            ContextUse::estimate(250_000, None).window,
+            EXTENDED_CONTEXT_WINDOW
+        );
+        assert_eq!(
+            ContextUse::estimate(10, Some("claude-opus-x[1m]")).window,
+            EXTENDED_CONTEXT_WINDOW
+        );
+        assert_eq!(ContextUse { used: 5, window: 0 }.percent(), 0);
+        assert_eq!(SessionUsage::default().context(), None);
     }
 
     #[test]
