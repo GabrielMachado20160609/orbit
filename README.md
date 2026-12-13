@@ -11,7 +11,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ### Terminal and command blocks
 
-- Full VT/ANSI emulation through `alacritty_terminal`: 16/256/truecolor, scrollback, selection, bracketed paste, dynamic PTY resizing, and interactive TUIs (`vim`, `htop`, `less`, agent CLIs).
+- Full VT/ANSI emulation through `alacritty_terminal`: 16/256/truecolor, scrollback, selection, bracketed paste, Kitty keyboard protocol (`CSI u`, configurable in Settings > Terminal > Keyboard), explicit OSC 8 hyperlinks (hover destination tooltip, `Ctrl+click` open, `Shift+click` Peek, misleading-text/suspicious-link guard, workspace-scoped `file://`), dynamic PTY resizing, and interactive TUIs (`vim`, `htop`, `less`, agent CLIs).
 - Shell integration for Bash, Zsh, and PowerShell (OSC 133 / 633 / 7) turns each command into a borderless block with working directory, duration, and exit code. A floating action bar offers Copy command, Copy output, Rerun, and More; failed blocks offer "fix with agent" and running blocks offer Stop. Clicking inside an active prompt repositions the shell cursor.
 - Safety guards for everyday terminal work: multiline/escape paste confirmation (with single-line paste option and control-sequence sanitization) and close confirmation before closing a tab, pane, or window with a running command or live agent, both configurable in Settings > Terminal.
 - Blocks and raw mode toggle per session (`Ctrl+Shift+B`); pagers and other alt-screen programs take over the terminal automatically.
@@ -53,7 +53,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Notes, links, and browser
 
 - Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing, `[[wikilinks]]`, backlinks, quick note creation, and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
-- Smart links for URLs, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
+- Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
 - Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
 - Optional integrated browser (`Ctrl+Shift+O`) through WebView2 on Windows builds with `--features browser`; other platforms use the system browser.
 
