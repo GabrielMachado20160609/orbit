@@ -228,3 +228,12 @@ export function connectionLabel({ connected = false, reconnecting = false, revok
   if (reconnecting) return "Reconectando…";
   return "Sem conexão";
 }
+
+// Line shown under a saved computer: the safety number and whether the user
+// already compared it with the desktop. A stored number that no longer matches
+// (new keys after pairing again) counts as not checked.
+export function safetyLine(number, verifiedNumber) {
+  if (!number) return { text: "", verified: false };
+  const verified = Boolean(verifiedNumber) && verifiedNumber === number;
+  return { text: verified ? `${number} · conferido` : number, verified };
+}

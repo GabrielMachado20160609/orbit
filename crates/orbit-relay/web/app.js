@@ -8,6 +8,7 @@ import {
   pairingProof,
   publicKey,
   randomKey,
+  safetyNumber,
   toWebSocketUrl,
 } from "./crypto.js";
 import {
@@ -30,6 +31,7 @@ import {
   relativeTime,
   runProgress,
   runStatusInfo,
+  safetyLine,
   statusInfo,
   subtaskStateInfo,
   tierLabel,
@@ -74,6 +76,7 @@ const state = {
   reconnecting: false,
   revoked: false,
   forgetPending: null,
+  safetyOpen: null,
 };
 
 const ORCHESTRATOR_POLL_MS = 5000;
@@ -446,6 +449,26 @@ async function saveDesktop() {
   if (!state.desktop) return;
   await dbPut({ key: `desktop:${state.desktop.id}`, value: state.desktop });
   await dbPut({ key: "last-desktop", value: state.desktop.id });
+  await refreshDesktops();
+}
+
+function desktopSafetyNumber(desktop) {
+  if (!desktop?.publicKey || !state.identity?.publicKey) return "";
+  try {
+    return safetyNumber(desktop.publicKey, state.identity.publicKey);
+  } catch {
+    return "";
+  }
+}
+
+async function markSafetyChecked(id) {
+  const record = (await dbGet(`desktop:${id}`))?.value;
+  state.safetyOpen = null;
+  if (!record) return;
+  const number = desktopSafetyNumber(record);
+  if (!number) return;
+  await dbPut({ key: `desktop:${id}`, value: { ...record, verifiedSafety: number } });
+  if (state.desktop?.id === id) state.desktop = { ...state.desktop, verifiedSafety: number };
   await refreshDesktops();
 }
 
@@ -882,7 +905,13 @@ function renderDesktopRow(desktop) {
   } else {
     action = `<button class="text-button accent" data-switch="${escapeHtml(desktop.id)}" ${state.busy ? "disabled" : ""}>Conectar</button><button class="text-button" data-forget="${escapeHtml(desktop.id)}">Esquecer</button>`;
   }
-  return `<div class="setting-row">${icon("monitor")}<span class="session-copy"><strong>${escapeHtml(desktop.name)}</strong><small>${escapeHtml(status)}</small></span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
+  const safety = safetyLine(desktopSafetyNumber(desktop), desktop.verifiedSafety);
+  const safetyButton = safety.text
+    ? `<button class="safety-line mono${safety.verified ? " ok" : ""}" data-safety="${escapeHtml(desktop.id)}" aria-expanded="${state.safetyOpen === desktop.id}">${escapeHtml(safety.text)}</button>`
+    : "";
+  const row = `<div class="setting-row">${icon("monitor")}<span class="session-copy"><strong>${escapeHtml(desktop.name)}</strong><small>${escapeHtml(status)}</small>${safetyButton}</span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
+  if (state.safetyOpen !== desktop.id || !safety.text) return row;
+  return `${row}<div class="safety-check"><p>Abra Configurações &gt; Remoto no computador. O número de segurança deste celular precisa ser igual a este.</p><div class="safety-actions"><button class="text-button" data-safety-mismatch="${escapeHtml(desktop.id)}">Não confere</button><button class="text-button accent" data-safety-ok="${escapeHtml(desktop.id)}">Confere</button></div></div>`;
 }
 
 function renderPushControl() {
@@ -1125,6 +1154,23 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-forget]").forEach((button) => {
     button.addEventListener("click", () => { state.forgetPending = button.dataset.forget; render(); });
+  });
+  app.querySelectorAll("[data-safety]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.safetyOpen = state.safetyOpen === button.dataset.safety ? null : button.dataset.safety;
+      render();
+    });
+  });
+  app.querySelectorAll("[data-safety-ok]").forEach((button) => {
+    button.addEventListener("click", () => {
+      markSafetyChecked(button.dataset.safetyOk).then(render, (error) => setError(error.message));
+    });
+  });
+  app.querySelectorAll("[data-safety-mismatch]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.safetyOpen = null;
+      setError("Os números não conferem. Esqueça este computador e pareie de novo pelo QR do Orbit.");
+    });
   });
   app.querySelectorAll("[data-forget-cancel]").forEach((button) => {
     button.addEventListener("click", () => { state.forgetPending = null; render(); });

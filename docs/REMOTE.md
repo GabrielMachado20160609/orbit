@@ -143,6 +143,17 @@ públicos/URLs dos desktops pareados.
   confirmação). Esquecer não revoga o aparelho no desktop; para isso use
   **Revogar** em Configurações > Remoto.
 
+### Número de segurança
+
+Cada par computador + celular tem um número de segurança de 16 dígitos
+(`1234-5678-9012-3456`), calculado das duas chaves públicas. Ele aparece em
+**Configurações > Remoto** no desktop, embaixo de cada dispositivo pareado, e em
+**Ajustes > Computadores** no celular. Tocar no número no celular abre a
+conferência: **Confere** marca o computador como conferido neste aparelho;
+**Não confere** avisa para esquecer o computador e parear de novo, porque
+números diferentes indicam chaves trocadas no caminho. A conferência é opcional
+e local: nada é enviado ao relay.
+
 ## Testes do cliente web
 
 O teste unitário Rust determinístico grava os vetores de paridade em
@@ -345,5 +356,5 @@ identidade do desktop (chave privada), dispositivos pareados e a preferência
 ## Pendências
 
 - Persistência opcional das inscrições push (hoje só em memória).
-- Verificação do *safety number* e renomeação de dispositivos.
+- Renomeação de dispositivos.
 - TLS nativo opcional no relay e métricas.

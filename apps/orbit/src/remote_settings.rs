@@ -364,7 +364,15 @@ fn view_devices<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
     for device in state.devices() {
         col = col.push(device_row(state, device, tokens));
     }
-    col.into()
+    col.push(
+        label(
+            "Para conferir a conexão, o número de segurança deve ser igual ao do celular em Ajustes > Computadores.",
+            tokens,
+        )
+        .size(10)
+        .color(tokens.text_muted),
+    )
+    .into()
 }
 
 fn device_row<'a>(
@@ -392,15 +400,33 @@ fn device_row<'a>(
             },
             6.0
         ),
-        column![
-            text(device.name.as_str())
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_primary),
-            label(subtitle, tokens).size(10).color(tokens.text_muted),
-        ]
-        .spacing(1)
-        .width(Length::Fill),
+        {
+            let mut info = column![
+                text(device.name.as_str())
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary),
+                label(subtitle, tokens).size(10).color(tokens.text_muted),
+            ]
+            .spacing(1)
+            .width(Length::Fill);
+            if let Some(number) = state.safety_number(device) {
+                info = info.push(
+                    row![
+                        label("Número de segurança", tokens)
+                            .size(10)
+                            .color(tokens.text_muted),
+                        text(number)
+                            .size(10)
+                            .font(Font::MONOSPACE)
+                            .color(tokens.text_secondary),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            info
+        },
         button(
             row![
                 icons::icon(Icon::Trash, 11.0, tokens.danger),

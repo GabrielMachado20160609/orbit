@@ -28,8 +28,8 @@ use orbit_core::remote::{
 };
 use orbit_core::{AgentStatus, RemoteConfig, SessionId, Workspace};
 use orbit_remote_client::{
-    to_ws_endpoint, ClientError, DesktopEvent, DesktopHandle, DesktopIdentity, PairedDevice,
-    PairingOffer, PushReason,
+    decode_key_b64, safety_number, to_ws_endpoint, ClientError, DesktopEvent, DesktopHandle,
+    DesktopIdentity, PairedDevice, PairingOffer, PushReason,
 };
 use qrcode::{Color as QrColor, EcLevel, QrCode};
 use serde::{Deserialize, Serialize};
@@ -315,6 +315,14 @@ impl RemoteState {
 
     pub fn is_enabled(&self) -> bool {
         self.settings.is_enabled()
+    }
+
+    /// Safety number shared with `device`, for comparing with the number the
+    /// phone shows (None while there is no identity or the stored key is bad).
+    pub fn safety_number(&self, device: &PairedDevice) -> Option<String> {
+        let identity = self.settings.identity.as_ref()?;
+        let device_pub = decode_key_b64(&device.public_key_b64).ok()?;
+        Some(safety_number(&identity.public_key_bytes(), &device_pub))
     }
 
     pub fn devices(&self) -> &[PairedDevice] {
@@ -1235,6 +1243,29 @@ mod tests {
         assert!(state.devices().is_empty());
         assert!(RemoteState::load(&dir).devices().is_empty());
         assert!(state.shared_devices.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn safety_number_matches_the_phone_and_needs_identity_and_valid_key() {
+        let dir = temp_dir("safety");
+        let mut state = RemoteState::load(&dir);
+        let phone = orbit_remote_client::DeviceIdentity::from_secret_bytes([2u8; 32]);
+        let mut paired = device("d1", "Celular");
+        paired.public_key_b64 = phone.public_key_b64();
+        assert_eq!(state.safety_number(&paired), None);
+
+        let desktop = DesktopIdentity::from_secret_bytes([1u8; 32]);
+        state.settings.identity = Some(desktop.clone());
+        let number = state.safety_number(&paired).unwrap();
+        assert_eq!(
+            number,
+            safety_number(&desktop.public_key_bytes(), &phone.public_key_bytes())
+        );
+        assert_eq!(number.len(), 19);
+
+        paired.public_key_b64 = "nao-e-chave".to_string();
+        assert_eq!(state.safety_number(&paired), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

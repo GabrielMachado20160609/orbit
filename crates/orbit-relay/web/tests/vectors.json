@@ -11,7 +11,8 @@
     "device_id": "f80fbd1c5cea8f98df4941bb83c1fc85",
     "m2d_key": "wV19ry-J7J28dBBoSc17PmD9log2WXiXm_Z-8y6vPH8",
     "m2d_nonce_prefix": "8BbRYQ==",
-    "pairing_proof": "N1M8GC3o1fk5rKbJlDUDN6eIVDCCN4mfq52Ah3ZBHmU"
+    "pairing_proof": "N1M8GC3o1fk5rKbJlDUDN6eIVDCCN4mfq52Ah3ZBHmU",
+    "safety_number": "7544-0757-9690-6793"
   },
   "inputs": {
     "desktop_ephemeral_secret": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",

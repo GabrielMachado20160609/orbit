@@ -10,6 +10,7 @@ import {
   identityId,
   pairingProof,
   publicKey,
+  safetyNumber,
 } from "../crypto.js";
 
 const vectors = JSON.parse(
@@ -98,4 +99,13 @@ test("decrypt rejects duplicate and modified ciphertexts", () => {
   const bytes = decodeBase64(second);
   bytes[bytes.length - 1] ^= 1;
   assert.throws(() => device.decryptBytes(encodeBase64(bytes)), /decrypt|authenticate|tag/i);
+});
+
+test("safety number matches Rust and depends on both keys", () => {
+  const desktopPublic = publicKey(decodeBase64(inputs.desktop_secret));
+  const devicePublic = publicKey(decodeBase64(inputs.device_secret));
+  const number = safetyNumber(desktopPublic, devicePublic);
+  assert.equal(number, expected.safety_number);
+  assert.match(number, /^\d{4}-\d{4}-\d{4}-\d{4}$/);
+  assert.notEqual(safetyNumber(devicePublic, desktopPublic), number);
 });

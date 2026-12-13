@@ -1008,6 +1008,7 @@ mod tests {
             "expected": {
                 "desktop_id": desktop.id(),
                 "device_id": device.id(),
+                "safety_number": safety_number(&desktop.public_key_bytes(), &device.public_key_bytes()),
                 "auth_proof": encode_key_b64(&auth_proof),
                 "pairing_proof": encode_key_b64(&pairing_proof),
                 "d2m_key": encode_key_b64(&d2m_key),

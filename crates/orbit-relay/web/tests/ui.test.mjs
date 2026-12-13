@@ -11,6 +11,7 @@ import {
   parseBlocks,
   pickAutoDesktop,
   reconnectDelay,
+  safetyLine,
   relativeTime,
   runProgress,
   runStatusInfo,
@@ -174,4 +175,17 @@ test("connectionLabel covers connected, reconnecting, revoked and offline", () =
   assert.equal(connectionLabel({ reconnecting: true }), "Reconectando…");
   assert.equal(connectionLabel({ revoked: true, reconnecting: true }), "Acesso revogado no desktop");
   assert.equal(connectionLabel(), "Sem conexão");
+});
+
+test("safetyLine marks only the number that was compared", () => {
+  assert.deepEqual(safetyLine("", "1111-2222-3333-4444"), { text: "", verified: false });
+  assert.deepEqual(safetyLine("1111-2222-3333-4444", undefined), {
+    text: "1111-2222-3333-4444",
+    verified: false,
+  });
+  assert.deepEqual(safetyLine("1111-2222-3333-4444", "1111-2222-3333-4444"), {
+    text: "1111-2222-3333-4444 · conferido",
+    verified: true,
+  });
+  assert.equal(safetyLine("1111-2222-3333-4444", "9999-2222-3333-4444").verified, false);
 });

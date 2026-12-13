@@ -7,6 +7,7 @@ import {
 } from "./vendor/noble-crypto.js";
 
 const ID_DOMAIN = utf8("orbit-id-v1");
+const SAFETY_DOMAIN = utf8("orbit-safety-v1");
 const AUTH_DOMAIN = utf8("orbit-relay-auth-v1");
 const PAIRING_DOMAIN = utf8("orbit-pairing-proof-v1");
 const E2EE_SALT_DOMAIN = utf8("orbit-e2ee-salt-v1");
@@ -69,6 +70,18 @@ export function publicKey(secret) {
 
 export function identityId(publicKeyBytes) {
   return bytesToHex(sha256(concat(ID_DOMAIN, asKey(publicKeyBytes))).subarray(0, 16));
+}
+
+// Same digits as `safety_number` in orbit-remote-client: four groups of four
+// taken from the first 16 bytes of SHA-256(domain || desktop || device).
+export function safetyNumber(desktopPublic, devicePublic) {
+  const digest = sha256(concat(SAFETY_DOMAIN, asKey(desktopPublic), asKey(devicePublic)));
+  const view = new DataView(digest.buffer, digest.byteOffset, 16);
+  const groups = [];
+  for (let offset = 0; offset < 16; offset += 4) {
+    groups.push(String(view.getUint32(offset, false) % 10000).padStart(4, "0"));
+  }
+  return groups.join("-");
 }
 
 export function createIdentity() {
