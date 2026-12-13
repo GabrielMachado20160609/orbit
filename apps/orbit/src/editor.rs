@@ -58,6 +58,16 @@ pub struct SearchMatch {
     pub len_chars: usize,
 }
 
+/// Maximo de passos de "desfazer substituicao" guardados por arquivo.
+const MAX_REPLACE_UNDO: usize = 20;
+
+/// Buffer e cursor antes de uma substituicao, para `Ctrl+Z` desfazer de uma vez.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplaceSnapshot {
+    text: String,
+    cursor: (usize, usize),
+}
+
 /// State of an open text file tab in Orbit's built-in editor.
 pub struct EditorDocument {
     pub id: FileId,
@@ -75,6 +85,12 @@ pub struct EditorDocument {
     pub find_matches: Vec<SearchMatch>,
     pub find_current: Option<usize>,
     pub find_input_id: text_input::Id,
+    /// Linha de substituicao da barra de busca aberta.
+    pub replace_open: bool,
+    pub replace_text: String,
+    pub replace_input_id: text_input::Id,
+    /// Estados antes de cada substituicao; qualquer outra edicao esvazia a pilha.
+    replace_undo: Vec<ReplaceSnapshot>,
     pub highlight_line: Option<usize>,
     pub status_notice: Option<String>,
     /// Last known vertical scroll offset of the editor viewport (px).
@@ -154,6 +170,10 @@ impl EditorDocument {
             find_matches: Vec::new(),
             find_current: None,
             find_input_id: text_input::Id::unique(),
+            replace_open: false,
+            replace_text: String::new(),
+            replace_input_id: text_input::Id::unique(),
+            replace_undo: Vec::new(),
             highlight_line: None,
             status_notice: None,
             viewport_y: 0.0,
@@ -261,6 +281,7 @@ impl EditorDocument {
         let is_edit = action.is_edit();
         self.content.perform(action);
         if is_edit {
+            self.replace_undo.clear();
             self.dirty = self.serialize_text() != self.saved_text;
             self.status_notice = None;
             if self.find_open && !self.find_query.is_empty() {
@@ -427,6 +448,95 @@ impl EditorDocument {
         )
     }
 
+    pub fn toggle_replace(&mut self) {
+        self.replace_open = !self.replace_open;
+    }
+
+    pub fn set_replace_text(&mut self, text: String) {
+        self.replace_text = text;
+    }
+
+    /// Texto do buffer com `\n` entre as linhas (sem converter o fim de linha do arquivo).
+    fn buffer_text(&self) -> String {
+        self.content
+            .lines()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn push_replace_undo(&mut self) {
+        let snapshot = ReplaceSnapshot {
+            text: self.buffer_text(),
+            cursor: self.cursor_position(),
+        };
+        self.replace_undo.push(snapshot);
+        if self.replace_undo.len() > MAX_REPLACE_UNDO {
+            self.replace_undo.remove(0);
+        }
+    }
+
+    /// Troca o buffer inteiro, poe o cursor em `cursor` e atualiza alterado e ocorrencias.
+    fn set_buffer(
+        &mut self,
+        text: &str,
+        cursor: (usize, usize),
+        line_height_px: f32,
+    ) -> scrollable::AbsoluteOffset {
+        self.content = text_editor::Content::with_text(text);
+        self.dirty = self.serialize_text() != self.saved_text;
+        let (line, col) = clamp_cursor(text, cursor);
+        let offset = self.goto_line_and_col(line + 1, Some(col + 1), 0, line_height_px);
+        if self.find_open && !self.find_query.is_empty() {
+            self.recompute_matches();
+        }
+        offset
+    }
+
+    /// Substitui a ocorrencia atual e seleciona a proxima. Devolve o deslocamento para rolar.
+    pub fn replace_current(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
+        let idx = self.find_current?;
+        let m = *self.find_matches.get(idx)?;
+        self.push_replace_undo();
+        let text = self.buffer_text();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let replaced = replace_matches(&lines, &[m], &self.replace_text).join("\n");
+        let after_col = m.col_char + self.replace_text.chars().count();
+        let offset = self.set_buffer(&replaced, (m.line, after_col), line_height_px);
+        self.status_notice = None;
+        if self.find_matches.is_empty() {
+            return Some(offset);
+        }
+        // Continua da posicao logo depois do texto novo, como nos outros editores.
+        let next = next_match_from(&self.find_matches, m.line, after_col);
+        self.find_current = Some(next);
+        self.focus_current_match(line_height_px).or(Some(offset))
+    }
+
+    /// Substitui todas as ocorrencias num unico passo de desfazer. Devolve quantas trocou.
+    pub fn replace_all(&mut self, line_height_px: f32) -> usize {
+        let count = self.find_matches.len();
+        if count == 0 {
+            return 0;
+        }
+        self.push_replace_undo();
+        let cursor = self.cursor_position();
+        let text = self.buffer_text();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let replaced = replace_matches(&lines, &self.find_matches, &self.replace_text).join("\n");
+        self.set_buffer(&replaced, cursor, line_height_px);
+        self.status_notice = Some(replacement_count_label(count));
+        count
+    }
+
+    /// Volta o buffer para antes da ultima substituicao, se nada foi editado depois dela.
+    pub fn undo_replace(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
+        let snapshot = self.replace_undo.pop()?;
+        let offset = self.set_buffer(&snapshot.text, snapshot.cursor, line_height_px);
+        self.status_notice = Some("Substituição desfeita".to_string());
+        Some(offset)
+    }
+
     /// Unique sorted 0-based line indices that contain at least one search match.
     pub fn match_lines(&self) -> Vec<usize> {
         let mut lines = Vec::new();
@@ -473,6 +583,70 @@ pub fn scroll_offset_for_line(
     let context_line = target_line.saturating_sub(4);
     let y = (context_line as f32) * line_height_px.max(12.0);
     scrollable::AbsoluteOffset { x: 0.0, y }
+}
+
+/// Troca as ocorrencias `matches` (ordenadas e sem sobreposicao, como as de
+/// [`find_text_matches`]) por `replacement`. Colunas e tamanhos contam caracteres.
+pub fn replace_matches(lines: &[&str], matches: &[SearchMatch], replacement: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut pending = matches.iter().peekable();
+    for (line_idx, line) in lines.iter().enumerate() {
+        let mut here: Vec<&SearchMatch> = Vec::new();
+        while let Some(m) = pending.peek() {
+            if m.line < line_idx {
+                pending.next();
+            } else if m.line == line_idx {
+                here.push(pending.next().expect("peeked"));
+            } else {
+                break;
+            }
+        }
+        if here.is_empty() {
+            out.push((*line).to_string());
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let mut new_line = String::with_capacity(line.len());
+        let mut pos = 0usize;
+        for m in here {
+            let start = m.col_char.min(chars.len());
+            if start < pos {
+                continue;
+            }
+            let end = (start + m.len_chars).min(chars.len());
+            new_line.extend(&chars[pos..start]);
+            new_line.push_str(replacement);
+            pos = end;
+        }
+        new_line.extend(&chars[pos..]);
+        out.push(new_line);
+    }
+    out
+}
+
+/// Mantem o cursor dentro do texto: ultima linha e fim da linha como limites.
+pub fn clamp_cursor(text: &str, cursor: (usize, usize)) -> (usize, usize) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line = cursor.0.min(lines.len().saturating_sub(1));
+    let len = lines.get(line).map_or(0, |l| l.chars().count());
+    (line, cursor.1.min(len))
+}
+
+/// Indice da primeira ocorrencia em ou depois de (`line`, `col`), voltando ao inicio no fim.
+pub fn next_match_from(matches: &[SearchMatch], line: usize, col: usize) -> usize {
+    matches
+        .iter()
+        .position(|m| (m.line, m.col_char) >= (line, col))
+        .unwrap_or(0)
+}
+
+/// "1 substituição" / "40 substituições".
+pub fn replacement_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 substituição".to_string()
+    } else {
+        format!("{count} substituições")
+    }
 }
 
 /// Pure text search across lines returning all non-overlapping occurrences.
@@ -1276,6 +1450,105 @@ mod tests {
         assert!(EditorDocument::from_file(bin).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_matches_handles_several_per_line_unicode_and_empty() {
+        use super::{find_text_matches, replace_matches};
+        let lines = ["foo bar foo", "ação foo-ação", "nada"];
+        let matches = find_text_matches(&lines, "foo", true);
+        assert_eq!(
+            replace_matches(&lines, &matches, "baz"),
+            vec!["baz bar baz", "ação baz-ação", "nada"]
+        );
+        let accents = find_text_matches(&lines, "AÇÃO", false);
+        assert_eq!(accents.len(), 2);
+        assert_eq!(
+            replace_matches(&lines, &accents, ""),
+            vec!["foo bar foo", " foo-", "nada"]
+        );
+        // Substituto que contem o termo nao entra em laco.
+        let matches = find_text_matches(&["aa"], "a", true);
+        assert_eq!(replace_matches(&["aa"], &matches, "aa"), vec!["aaaa"]);
+        assert_eq!(replace_matches(&["x"], &[], "y"), vec!["x"]);
+    }
+
+    #[test]
+    fn next_match_and_cursor_clamp() {
+        use super::{clamp_cursor, next_match_from, replacement_count_label, SearchMatch};
+        let m = |line, col_char| SearchMatch {
+            line,
+            col_char,
+            len_chars: 1,
+        };
+        let matches = [m(0, 2), m(1, 0), m(1, 5)];
+        assert_eq!(next_match_from(&matches, 0, 3), 1);
+        assert_eq!(next_match_from(&matches, 1, 5), 2);
+        assert_eq!(next_match_from(&matches, 1, 6), 0);
+        assert_eq!(clamp_cursor("ab\ncde", (1, 9)), (1, 3));
+        assert_eq!(clamp_cursor("ab\ncde", (7, 1)), (1, 1));
+        assert_eq!(clamp_cursor("", (3, 3)), (0, 0));
+        assert_eq!(replacement_count_label(1), "1 substituição");
+        assert_eq!(replacement_count_label(40), "40 substituições");
+    }
+
+    #[test]
+    fn replace_all_is_one_undo_step_and_marks_the_file_changed() {
+        use super::EditorDocument;
+        let text: String = (0..20).map(|i| format!("valor {i} = valor\n")).collect();
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.txt"), &text);
+        doc.open_find();
+        doc.set_find_query("valor".to_string());
+        assert_eq!(doc.find_matches.len(), 40);
+        doc.set_replace_text("total".to_string());
+
+        assert_eq!(doc.replace_all(18.0), 40);
+        assert_eq!(doc.status_notice.as_deref(), Some("40 substituições"));
+        assert!(doc.is_dirty());
+        assert!(doc.serialize_text().starts_with("total 0 = total\n"));
+        assert!(doc.find_matches.is_empty());
+
+        assert!(doc.undo_replace(18.0).is_some());
+        assert_eq!(doc.serialize_text(), text);
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.find_matches.len(), 40);
+        assert!(doc.undo_replace(18.0).is_none());
+    }
+
+    #[test]
+    fn replace_current_respects_case_and_moves_on() {
+        use super::EditorDocument;
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.txt"), "Foo foo\nfoo\n");
+        doc.open_find();
+        doc.toggle_find_case_sensitive();
+        doc.set_find_query("foo".to_string());
+        assert_eq!(doc.find_matches.len(), 2);
+        doc.set_replace_text("bar".to_string());
+        assert!(doc.replace_current(18.0).is_some());
+        assert_eq!(doc.serialize_text(), "Foo bar\nfoo\n");
+        // A proxima ocorrencia e a da linha seguinte.
+        assert_eq!(doc.find_current, Some(0));
+        assert_eq!(doc.find_matches[0].line, 1);
+        doc.replace_current(18.0);
+        assert_eq!(doc.serialize_text(), "Foo bar\nbar\n");
+        // Cada substituicao avulsa e um passo; dois desfazer voltam ao original.
+        doc.undo_replace(18.0);
+        doc.undo_replace(18.0);
+        assert_eq!(doc.serialize_text(), "Foo foo\nfoo\n");
+    }
+
+    #[test]
+    fn typing_after_a_replace_drops_its_undo() {
+        use super::EditorDocument;
+        use iced::widget::text_editor::{Action, Edit};
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.txt"), "a a\n");
+        doc.open_find();
+        doc.set_find_query("a".to_string());
+        doc.set_replace_text("b".to_string());
+        assert_eq!(doc.replace_all(18.0), 2);
+        doc.perform(Action::Edit(Edit::Insert('x')));
+        assert!(doc.undo_replace(18.0).is_none());
+        assert!(doc.serialize_text().contains('x'));
     }
 
     #[test]

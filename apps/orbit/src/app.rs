@@ -569,6 +569,14 @@ pub enum Message {
     EditorFindNext,
     EditorFindPrev,
     EditorFindToggleCase,
+    /// Mostra ou esconde a linha de substituicao da busca do editor.
+    EditorToggleReplace,
+    EditorReplaceChanged(String),
+    /// Substitui a ocorrencia atual e vai para a proxima.
+    EditorReplaceOne,
+    EditorReplaceAll,
+    /// `Ctrl+Z`: desfaz a ultima substituicao, se nada foi editado depois.
+    EditorUndoReplace,
     DirtyCloseSaveAndProceed,
     DirtyCloseDiscardAndProceed,
     DirtyCloseCancel,
@@ -2939,6 +2947,37 @@ impl OrbitApp {
                         return scrollable::scroll_to(scroll_id, offset);
                     }
                 }
+            }
+            Message::EditorToggleReplace => {
+                if let Some(doc) = self.active_editor_mut() {
+                    doc.toggle_replace();
+                    if doc.replace_open {
+                        return text_input::focus(doc.replace_input_id.clone());
+                    }
+                    return text_input::focus(doc.find_input_id.clone());
+                }
+            }
+            Message::EditorReplaceChanged(value) => {
+                if let Some(doc) = self.active_editor_mut() {
+                    doc.set_replace_text(value);
+                }
+            }
+            Message::EditorReplaceOne => {
+                return self.editor_replace_step(|doc, lh| doc.replace_current(lh));
+            }
+            Message::EditorReplaceAll => {
+                return self.editor_replace_step(|doc, lh| {
+                    (doc.replace_all(lh) > 0)
+                        .then(|| doc.cursor_scroll_adjustment(lh, EDITOR_PADDING_TOP))
+                        .flatten()
+                        .or(Some(scrollable::AbsoluteOffset {
+                            x: 0.0,
+                            y: doc.viewport_y,
+                        }))
+                });
+            }
+            Message::EditorUndoReplace => {
+                return self.editor_replace_step(|doc, lh| doc.undo_replace(lh));
             }
             Message::DirtyCloseSaveAndProceed => {
                 return self.resolve_dirty_close(true);
@@ -8631,7 +8670,10 @@ impl OrbitApp {
             )))
             .highlight(&doc.syntax_token, syntax_theme)
             .on_action(move |action| Message::EditorAction(file_id, action))
-            .key_binding(editor_key_binding)
+            .key_binding({
+                let find_open = doc.find_open;
+                move |press| editor_key_binding(press, find_open)
+            })
             .style(theme::code_editor_transparent_style);
 
         let band = crate::editor::CurrentLineBand {
@@ -8710,54 +8752,104 @@ impl OrbitApp {
             .style(theme::nav_item_button(doc.find_case_sensitive))
             .on_press(Message::EditorFindToggleCase);
 
-            let find_bar = container(
-                row![
-                    icons::icon(Icon::Search, 14.0, tokens.accent),
-                    text_input("Buscar no arquivo...", &doc.find_query)
-                        .id(doc.find_input_id.clone())
-                        .on_input(Message::EditorFindQueryChanged)
-                        .on_submit(Message::EditorFindSubmit)
-                        .font(tokens.font_regular())
-                        .padding([6, 10])
-                        .size(13)
-                        .width(Length::Fixed(280.0))
-                        .style(theme::command_input_style),
-                    case_btn,
-                    container(ui_text(count_text, tokens).size(11).color(
-                        if !doc.find_query.is_empty() && doc.find_matches.is_empty() {
-                            tokens.warning
-                        } else {
-                            tokens.text_secondary
-                        }
-                    ),)
-                    .padding([3, 8])
-                    .style(theme::shortcut_badge),
-                    button(icons::icon(Icon::ChevronUp, 13.0, tokens.text_secondary))
-                        .padding([5, 7])
-                        .style(theme::secondary_button)
-                        .on_press(Message::EditorFindPrev),
-                    button(icons::icon(Icon::ChevronDown, 13.0, tokens.text_secondary))
-                        .padding([5, 7])
-                        .style(theme::secondary_button)
-                        .on_press(Message::EditorFindNext),
-                    horizontal_space(),
-                    ui_text(
-                        "Enter: Próximo · Shift+Enter: Anterior · Esc: Fechar",
-                        tokens
-                    )
-                    .size(11)
-                    .color(tokens.text_muted),
-                    button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
-                        .padding([5, 6])
-                        .style(theme::icon_ghost_button)
-                        .on_press(Message::EditorCloseFind),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 12])
-            .width(Length::Fill)
-            .style(theme::editor_find_bar);
+            let replace_toggle = button(icons::icon(
+                if doc.replace_open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                12.0,
+                tokens.text_secondary,
+            ))
+            .padding([5, 4])
+            .style(theme::icon_ghost_button)
+            .on_press(Message::EditorToggleReplace);
+
+            let find_row = row![
+                replace_toggle,
+                icons::icon(Icon::Search, 14.0, tokens.accent),
+                text_input("Buscar no arquivo...", &doc.find_query)
+                    .id(doc.find_input_id.clone())
+                    .on_input(Message::EditorFindQueryChanged)
+                    .on_submit(Message::EditorFindSubmit)
+                    .font(tokens.font_regular())
+                    .padding([6, 10])
+                    .size(13)
+                    .width(Length::Fixed(280.0))
+                    .style(theme::command_input_style),
+                case_btn,
+                container(ui_text(count_text, tokens).size(11).color(
+                    if !doc.find_query.is_empty() && doc.find_matches.is_empty() {
+                        tokens.warning
+                    } else {
+                        tokens.text_secondary
+                    }
+                ),)
+                .padding([3, 8])
+                .style(theme::shortcut_badge),
+                button(icons::icon(Icon::ChevronUp, 13.0, tokens.text_secondary))
+                    .padding([5, 7])
+                    .style(theme::secondary_button)
+                    .on_press(Message::EditorFindPrev),
+                button(icons::icon(Icon::ChevronDown, 13.0, tokens.text_secondary))
+                    .padding([5, 7])
+                    .style(theme::secondary_button)
+                    .on_press(Message::EditorFindNext),
+                horizontal_space(),
+                ui_text(
+                    "Enter: Próximo · Shift+Enter: Anterior · Esc: Fechar",
+                    tokens
+                )
+                .size(11)
+                .color(tokens.text_muted),
+                button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                    .padding([5, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::EditorCloseFind),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            let mut find_rows = column![find_row].spacing(6);
+            if doc.replace_open {
+                let has_matches = !doc.find_matches.is_empty();
+                let small = |label: String| text(label).size(12).font(tokens.font_regular());
+                let replace_all_label = if has_matches {
+                    format!("Substituir tudo ({})", doc.find_matches.len())
+                } else {
+                    "Substituir tudo".to_string()
+                };
+                find_rows = find_rows.push(
+                    row![
+                        // Alinha o campo com o de busca (seta + lupa).
+                        horizontal_space().width(Length::Fixed(42.0)),
+                        text_input("Substituir por...", &doc.replace_text)
+                            .id(doc.replace_input_id.clone())
+                            .on_input(Message::EditorReplaceChanged)
+                            .on_submit(Message::EditorReplaceOne)
+                            .font(tokens.font_regular())
+                            .padding([6, 10])
+                            .size(13)
+                            .width(Length::Fixed(280.0))
+                            .style(theme::command_input_style),
+                        button(small("Substituir".to_string()))
+                            .padding([5, 10])
+                            .style(theme::secondary_button)
+                            .on_press_maybe(has_matches.then_some(Message::EditorReplaceOne)),
+                        button(small(replace_all_label))
+                            .padding([5, 10])
+                            .style(theme::secondary_button)
+                            .on_press_maybe(has_matches.then_some(Message::EditorReplaceAll)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+
+            let find_bar = container(find_rows)
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(theme::editor_find_bar);
 
             col = col.push(
                 column![find_bar, horizontal_rule(1).style(theme::subtle_rule)].width(Length::Fill),
@@ -15660,6 +15752,29 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Roda uma substituicao (ou o desfazer dela) no editor ativo e rola ate o resultado.
+    /// `step` devolve `None` quando nada mudou.
+    fn editor_replace_step(
+        &mut self,
+        step: impl FnOnce(&mut EditorDocument, f32) -> Option<scrollable::AbsoluteOffset>,
+    ) -> Task<Message> {
+        let lh = self.editor_line_height();
+        let Some(file_id) = self.active_file_id() else {
+            return Task::none();
+        };
+        let Some(doc) = self.editors.get_mut(&file_id) else {
+            return Task::none();
+        };
+        let Some(offset) = step(doc, lh) else {
+            return Task::none();
+        };
+        let scroll_id = doc.scroll_id.clone();
+        if self.lsp_files.contains_key(&file_id) {
+            self.lsp_pending.insert(file_id);
+        }
+        scrollable::scroll_to(scroll_id, offset)
+    }
+
     fn open_find_in_active_editor(&mut self) -> Task<Message> {
         let lh = self.editor_line_height();
         let Some(doc) = self.active_editor_mut() else {
@@ -18269,12 +18384,28 @@ async fn index_workspace_files(root: PathBuf) -> (PathBuf, Vec<WorkspaceFileEntr
 
 /// Key bindings for the code editor: app shortcuts (Ctrl+S, Ctrl+F, Ctrl+W, Ctrl+P, ...)
 /// are left to the global listener, and Tab inserts four spaces.
-fn editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+/// `Ctrl+Z` (`Cmd+Z` no macOS) sem Shift nem Alt.
+fn is_undo_press(key: &Key, modifiers: keyboard::Modifiers) -> bool {
+    (modifiers.control() || modifiers.command())
+        && !modifiers.shift()
+        && !modifiers.alt()
+        && matches!(key.as_ref(), Key::Character(c) if c.eq_ignore_ascii_case("z"))
+}
+
+/// Com a busca aberta, o `Ctrl+Z` fica com o listener da barra (que tambem cobre os campos
+/// de busca e substituicao), para nao desfazer duas vezes.
+fn editor_key_binding(
+    press: text_editor::KeyPress,
+    find_open: bool,
+) -> Option<text_editor::Binding<Message>> {
     if press.status != text_editor::Status::Focused {
         return None;
     }
     if match_shortcut(&press.key, &press.key, press.modifiers).is_some() {
         return None;
+    }
+    if is_undo_press(&press.key, press.modifiers) {
+        return (!find_open).then_some(text_editor::Binding::Custom(Message::EditorUndoReplace));
     }
     if let Key::Named(Named::Tab) = press.key.as_ref() {
         if press.modifiers.is_empty() {
@@ -18552,6 +18683,8 @@ fn listen_editor_find_events(
             }
             match key {
                 Key::Named(Named::Escape) => Some(Message::EditorCloseFind),
+                // Com a busca aberta, o editor deixa o `Ctrl+Z` para ca (ver `editor_key_binding`).
+                _ if is_undo_press(&key, modifiers) => Some(Message::EditorUndoReplace),
                 Key::Named(Named::F3) if modifiers.shift() => Some(Message::EditorFindPrev),
                 Key::Named(Named::F3) => Some(Message::EditorFindNext),
                 _ => None,
@@ -19657,6 +19790,18 @@ mod tests {
         assert!(out.len() < 5);
     }
     use super::*;
+
+    #[test]
+    fn undo_press_is_plain_ctrl_z() {
+        let z = Key::Character("z".into());
+        let ctrl = keyboard::Modifiers::CTRL;
+        assert!(is_undo_press(&z, ctrl));
+        assert!(is_undo_press(&Key::Character("Z".into()), ctrl));
+        assert!(!is_undo_press(&z, ctrl | keyboard::Modifiers::SHIFT));
+        assert!(!is_undo_press(&z, ctrl | keyboard::Modifiers::ALT));
+        assert!(!is_undo_press(&z, keyboard::Modifiers::default()));
+        assert!(!is_undo_press(&Key::Character("y".into()), ctrl));
+    }
 
     #[test]
     fn formats_dynamic_window_title_for_all_states() {
