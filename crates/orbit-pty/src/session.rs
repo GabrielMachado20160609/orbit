@@ -93,6 +93,8 @@ pub struct ShellConfig {
     pub cols: u16,
     pub rows: u16,
     pub shell_integration: bool,
+    /// Extra environment variables for the child process.
+    pub extra_env: Vec<(String, String)>,
 }
 
 impl ShellConfig {
@@ -111,6 +113,7 @@ impl ShellConfig {
             cols: 120,
             rows: 32,
             shell_integration: true,
+            extra_env: Vec::new(),
         }
     }
 
@@ -140,6 +143,7 @@ impl ShellConfig {
             cols: 120,
             rows: 32,
             shell_integration: false,
+            extra_env: Vec::new(),
         }
     }
 
@@ -151,6 +155,12 @@ impl ShellConfig {
 
     pub fn with_shell_integration(mut self, enabled: bool) -> Self {
         self.shell_integration = enabled;
+        self
+    }
+
+    /// Add environment variables to the child process.
+    pub fn with_extra_env(mut self, vars: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.extra_env.extend(vars);
         self
     }
 }
@@ -269,6 +279,9 @@ impl LocalPtySession {
             }
         }
         for (key, val) in &extra_env {
+            cmd.env(key, val);
+        }
+        for (key, val) in &config.extra_env {
             cmd.env(key, val);
         }
 
@@ -694,6 +707,55 @@ mod tests {
     }
 
     #[test]
+    fn shell_config_extra_env_builder_accumulates() {
+        let cfg = ShellConfig::for_cwd(".")
+            .with_extra_env([("A".to_string(), "1".to_string())])
+            .with_extra_env([("B".to_string(), "2".to_string())]);
+        assert_eq!(
+            cfg.extra_env,
+            vec![("A".into(), "1".into()), ("B".into(), "2".into())]
+        );
+        assert!(ShellConfig::for_cwd(".").extra_env.is_empty());
+        assert!(ShellConfig::for_agent("claude", ".").extra_env.is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn extra_env_reaches_the_child_process() {
+        let cfg = ShellConfig {
+            program: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "printf 'V=%s' \"$ORBIT_PROJECT_VAULTS\"".to_string(),
+            ],
+            cwd: PathBuf::from("/tmp"),
+            cols: 80,
+            rows: 24,
+            shell_integration: false,
+            extra_env: Vec::new(),
+        }
+        .with_extra_env([("ORBIT_PROJECT_VAULTS".to_string(), "/v1:/v2".to_string())]);
+        let session = LocalPtySession::spawn(cfg).expect("should spawn sh");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut out = Vec::new();
+        while std::time::Instant::now() < deadline
+            && !String::from_utf8_lossy(&out).contains("V=/v1:/v2")
+        {
+            for ev in session.drain_events() {
+                if let PtyEvent::Output(bytes, _) = ev {
+                    out.extend(bytes);
+                }
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            String::from_utf8_lossy(&out).contains("V=/v1:/v2"),
+            "child output: {:?}",
+            String::from_utf8_lossy(&out)
+        );
+    }
+
+    #[test]
     fn shell_exit_emits_exited_event_and_finishes_reader() {
         let cfg = ShellConfig::for_cwd(".").with_size(80, 24);
         let session = LocalPtySession::spawn(cfg).expect("should spawn local shell PTY");
@@ -737,6 +799,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shell_integration: true,
+            extra_env: Vec::new(),
         };
 
         let session = LocalPtySession::spawn(cfg).expect("should spawn bash with integration");

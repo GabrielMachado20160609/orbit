@@ -67,6 +67,7 @@ pub fn explain_prompt(
     output: &str,
     exit_code: Option<i32>,
     cwd: Option<&str>,
+    vault_context: Option<&str>,
 ) -> String {
     let (masked_cmd, _) = mask_secrets(&clean_text(command.trim()));
     let (masked_out, _) = mask_secrets(&clean_text(output.trim_end()));
@@ -98,11 +99,25 @@ pub fn explain_prompt(
         prompt.push_str(&tail);
         prompt.push_str("\n```");
     }
+    append_vault_context(&mut prompt, vault_context);
     prompt
 }
 
+/// Anotações de referência do projeto (vaults mapeados), quando houver.
+fn append_vault_context(prompt: &mut String, vault_context: Option<&str>) {
+    if let Some(ctx) = vault_context.map(str::trim).filter(|c| !c.is_empty()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&clean_text(ctx));
+    }
+}
+
 /// Pergunta para transformar uma descrição num único comando de shell.
-pub fn generate_prompt(description: &str, shell: &str, cwd: Option<&str>) -> String {
+pub fn generate_prompt(
+    description: &str,
+    shell: &str,
+    cwd: Option<&str>,
+    vault_context: Option<&str>,
+) -> String {
     let mut prompt = format!(
         "Responda apenas com um único comando de {shell} que faça o pedido abaixo, numa linha só, \
          sem explicação, sem comentários e sem blocos de código. Não execute nada.\n"
@@ -111,6 +126,7 @@ pub fn generate_prompt(description: &str, shell: &str, cwd: Option<&str>) -> Str
         prompt.push_str(&format!("Pasta atual: {}\n", clean_text(cwd)));
     }
     prompt.push_str(&format!("Pedido: {}", clean_text(description.trim())));
+    append_vault_context(&mut prompt, vault_context);
     prompt
 }
 
@@ -342,6 +358,8 @@ pub struct BlockAi {
     provider: Option<(AgentKind, PathBuf)>,
     cwd: Option<PathBuf>,
     shell: String,
+    /// Anotações dos vaults mapeados ao projeto, anexadas aos prompts (opcional).
+    vault_context: Option<String>,
     input: String,
     /// Descrição que gerou o comando mostrado; mudar o texto pede um novo comando.
     asked: String,
@@ -353,6 +371,11 @@ pub struct BlockAi {
 impl BlockAi {
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Define as anotações de referência do projeto usadas na próxima pergunta.
+    pub fn set_vault_context(&mut self, context: Option<String>) {
+        self.vault_context = context;
     }
 
     /// Abre a explicação de um bloco que falhou e já manda a pergunta.
@@ -374,7 +397,13 @@ impl BlockAi {
             block,
             command: clean_text(command.trim()),
         });
-        let prompt = explain_prompt(command, output, exit_code, cwd.as_deref());
+        let prompt = explain_prompt(
+            command,
+            output,
+            exit_code,
+            cwd.as_deref(),
+            self.vault_context.as_deref(),
+        );
         self.ask(prompt)
     }
 
@@ -461,7 +490,12 @@ impl BlockAi {
                 }
                 self.asked = description.clone();
                 let cwd = self.cwd.as_ref().map(|p| p.display().to_string());
-                let prompt = generate_prompt(&description, &self.shell, cwd.as_deref());
+                let prompt = generate_prompt(
+                    &description,
+                    &self.shell,
+                    cwd.as_deref(),
+                    self.vault_context.as_deref(),
+                );
                 return (Outcome::None, self.ask(prompt));
             }
             Msg::Finished(gen, res) => {
@@ -750,7 +784,7 @@ mod tests {
         // Token falso montado em tempo de execução para não parecer segredo no código.
         let token = format!("ghp_{}", "x".repeat(36));
         output.push_str(&format!("erro: token {token} recusado\n"));
-        let prompt = explain_prompt("git push", &output, Some(1), Some("/tmp/repo"));
+        let prompt = explain_prompt("git push", &output, Some(1), Some("/tmp/repo"), None);
         assert!(prompt.contains("Código de saída: 1"));
         assert!(prompt.contains("Pasta: /tmp/repo"));
         assert!(prompt.contains("git push"));
@@ -809,6 +843,21 @@ mod tests {
         let (out, _) = ai.update(Msg::Submit);
         assert_eq!(out, Outcome::Insert(session, "ls -la".into()));
         assert!(!ai.is_open());
+    }
+
+    #[test]
+    fn prompts_carry_vault_context_only_when_given() {
+        let ctx = "## Anotações de referência (Obsidian)\n- /vault";
+        let with = explain_prompt("ls", "erro", Some(2), None, Some(ctx));
+        assert!(with.ends_with(ctx));
+        assert_eq!(
+            explain_prompt("ls", "erro", Some(2), None, None),
+            explain_prompt("ls", "erro", Some(2), None, Some("   "))
+        );
+        let gen = generate_prompt("listar", "bash", None, Some(ctx));
+        assert!(gen.contains("Pedido: listar"));
+        assert!(gen.ends_with(ctx));
+        assert!(!generate_prompt("listar", "bash", None, None).contains("Obsidian"));
     }
 
     #[test]

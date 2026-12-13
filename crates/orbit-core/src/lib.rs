@@ -58,10 +58,11 @@ pub use lsp::{
     LspSeverity, DEFAULT_LSP_DEBOUNCE,
 };
 pub use notes::{
-    create_note_in_vault, decode_orbit_note_url, ensure_daily_note, ensure_project_note,
-    extract_frontmatter_and_body, extract_tags, extract_wikilinks, parse_wikilink_inner,
-    preprocess_markdown_for_render, split_wikilink_target_and_heading, Backlink, NoteMeta,
-    VaultIndex, WikiLink, ORBIT_NOTE_SCHEME,
+    build_ai_vault_context, create_note_in_vault, decode_orbit_note_url, ensure_daily_note,
+    ensure_project_note, extract_frontmatter_and_body, extract_tags, extract_wikilinks,
+    parse_wikilink_inner, preprocess_markdown_for_render, split_wikilink_target_and_heading,
+    vault_paths_equal, Backlink, NoteMeta, VaultIndex, VaultTreeKind, VaultTreeRow, WikiLink,
+    ORBIT_NOTE_SCHEME,
 };
 pub use orchestrator::{orchestrator_providers, resolve_active_provider, OrchestratorProvider};
 pub use orchestrator_history::{
@@ -72,8 +73,8 @@ pub use orchestrator_manual::{
     model_options, resolve_subtask_model, ManualEntry, ManualProfile, OrchestratorMode,
 };
 pub use orchestrator_plan::{
-    headless_command, model_for, parse_plan, planning_prompt, ModelChoice, Plan, PlanError,
-    PlanSubtask, TaskTier,
+    headless_command, model_for, parse_plan, planning_prompt, with_vault_context, ModelChoice,
+    Plan, PlanError, PlanSubtask, TaskTier,
 };
 pub use orchestrator_run::{
     can_rerun, consolidate_results, dependency_levels, display_output_line, format_duration,
@@ -120,7 +121,7 @@ pub use theme_import::{
     ThemeImportResult, ALL_EXPORT_FORMATS,
 };
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -510,6 +511,9 @@ pub struct Workspace {
     /// Last time the workspace was opened; drives the welcome screen's recents order and age.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened_at: Option<DateTime<Utc>>,
+    /// Obsidian vaults the user mapped to this project as AI reference (opt-in).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_vaults: Vec<PathBuf>,
 }
 
 impl Workspace {
@@ -523,7 +527,31 @@ impl Workspace {
             azure_devops: AzureDevOpsConfig::default(),
             created_at: Utc::now(),
             last_opened_at: Some(Utc::now()),
+            linked_vaults: Vec::new(),
         }
+    }
+
+    /// Whether `path` is mapped as a reference vault (case-insensitive on Windows).
+    pub fn has_linked_vault(&self, path: &Path) -> bool {
+        self.linked_vaults
+            .iter()
+            .any(|v| vault_paths_equal(v, path))
+    }
+
+    /// Map `path` to this project. Returns `false` when it was already mapped.
+    pub fn link_vault(&mut self, path: &Path) -> bool {
+        if self.has_linked_vault(path) {
+            return false;
+        }
+        self.linked_vaults.push(path.to_path_buf());
+        true
+    }
+
+    /// Remove the mapping for `path`. Returns `true` when something was removed.
+    pub fn unlink_vault(&mut self, path: &Path) -> bool {
+        let before = self.linked_vaults.len();
+        self.linked_vaults.retain(|v| !vault_paths_equal(v, path));
+        self.linked_vaults.len() != before
     }
 
     pub fn add_session(&mut self, title: impl Into<String>, kind: SessionKind) -> SessionId {
@@ -716,5 +744,42 @@ mod tests {
         block.finish_at_with_duration(Some(0), start, Some(1_000));
         assert_eq!(block.format_duration(start), "1ms");
         assert_eq!(format_duration_ms(3_720_000), "1h 02m");
+    }
+
+    #[test]
+    fn workspace_linked_vaults_are_deduplicated_and_removable() {
+        let mut ws = Workspace::new("Orbit", "/tmp/orbit");
+        assert!(ws.linked_vaults.is_empty());
+        let vault = PathBuf::from("/notes/Vault");
+        assert!(ws.link_vault(&vault));
+        assert!(!ws.link_vault(&vault));
+        assert!(ws.has_linked_vault(&vault));
+        assert!(!ws.has_linked_vault(Path::new("/notes/Outro")));
+        assert_eq!(ws.linked_vaults.len(), 1);
+        #[cfg(windows)]
+        {
+            assert!(ws.has_linked_vault(Path::new("/NOTES/vault")));
+            assert!(!ws.link_vault(Path::new("/NOTES/vault")));
+        }
+        assert!(ws.unlink_vault(&vault));
+        assert!(!ws.unlink_vault(&vault));
+        assert!(ws.linked_vaults.is_empty());
+    }
+
+    #[test]
+    fn workspace_linked_vaults_serde_is_backward_compatible() {
+        let mut ws = Workspace::new("Orbit", "/tmp/orbit");
+        let json = serde_json::to_string(&ws).unwrap();
+        assert!(!json.contains("linked_vaults"), "empty list is not written");
+
+        // state.json written before the field existed still loads.
+        let old: Workspace = serde_json::from_str(&json).unwrap();
+        assert!(old.linked_vaults.is_empty());
+
+        ws.link_vault(Path::new("/notes/Vault"));
+        let json = serde_json::to_string(&ws).unwrap();
+        assert!(json.contains("linked_vaults"));
+        let back: Workspace = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.linked_vaults, vec![PathBuf::from("/notes/Vault")]);
     }
 }

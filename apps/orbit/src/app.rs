@@ -20,7 +20,7 @@ use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, markdown, mouse_area, pane_grid,
     pick_list, row, scrollable, stack, text, text_editor, text_input, toggler, tooltip,
-    vertical_rule, vertical_space, Space,
+    vertical_rule, vertical_space, Column, Space,
 };
 use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
@@ -34,19 +34,19 @@ use orbit_core::command_history;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
 use orbit_core::orchestrator_advisor::{AdvisorSettings, Role, Usage};
 use orbit_core::{
-    decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
-    duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
-    normalize_theme_id, orchestrator_providers, persist_blocks, rename_user_theme,
-    resolve_active_provider, resolve_existing_dir, save_as_new_theme, save_user_theme,
-    suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig, BackgroundScope,
-    BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor,
-    KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
-    OrchestratorMode, ParsedPathLink, PersistedSession, PersistedState, PersistedTab,
-    PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
-    ResolvedTheme, Session, SessionId, SessionKind, TaskTier, TerminalCursorStyle, ThemeCatalog,
-    ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext,
-    DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
-    SUPPORTED_BACKGROUND_EXTENSIONS,
+    build_ai_vault_context, decode_orbit_note_url, delete_user_theme, detect_agents,
+    detect_git_remote_in_dir, duplicate_theme, export_theme, import_themes_from_path,
+    import_themes_from_str, normalize_theme_id, orchestrator_providers, persist_blocks,
+    rename_user_theme, resolve_active_provider, resolve_existing_dir, save_as_new_theme,
+    save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
+    BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode,
+    GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry, ManualProfile,
+    ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink, PersistedSession, PersistedState,
+    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
+    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, TaskTier, TerminalCursorStyle,
+    ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace,
+    WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -592,6 +592,9 @@ pub enum Message {
     SettingsSetPrimaryVault(usize),
     NotesSearchChanged(String),
     NotesToggleTag(String),
+    NotesToggleFolder(PathBuf),
+    NotesSelectVault(Option<usize>),
+    NotesToggleLinkVault(usize),
     NotesClearTagFilter,
     NotesSelectNote(PathBuf),
     NotesCloseActiveNote,
@@ -886,6 +889,13 @@ struct PendingSessionRestore {
 
 /// A project task runs in the focused session only when it is a live shell;
 /// otherwise (agent tab, no session) a new shell tab is opened first.
+/// Short name of a vault: its folder name.
+fn vault_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 fn needs_new_shell_tab(active_kind: Option<SessionKind>, has_pty: bool) -> bool {
     !(active_kind == Some(SessionKind::Shell) && has_pty)
 }
@@ -1063,6 +1073,7 @@ impl OrbitApp {
                     azure_devops: pws.azure_devops,
                     created_at: Utc::now(),
                     last_opened_at: pws.last_opened_at,
+                    linked_vaults: pws.linked_vaults,
                 };
                 let mut tab_mgr = TabManager::new();
 
@@ -1982,6 +1993,15 @@ impl OrbitApp {
                             .clone()
                             .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
                         cfg = cfg.with_advisor(settings, &providers);
+                    }
+                    let vaults = self.active_linked_vaults();
+                    if !vaults.is_empty() {
+                        let name = self
+                            .active_workspace()
+                            .map(|w| w.name.clone())
+                            .unwrap_or_default();
+                        let context = build_ai_vault_context(&vaults, &name, Some(&task), 6000);
+                        cfg = cfg.with_vault_context(context, vaults);
                     }
                     self.orchestrator.start(cfg, task, providers);
                 }
@@ -3054,10 +3074,23 @@ impl OrbitApp {
             Message::SettingsVaultFolderPicked(None) => {}
             Message::SettingsRemoveVault(idx) => {
                 if idx < self.config.vaults.len() {
-                    self.config.vaults.remove(idx);
+                    let removed = self.config.vaults.remove(idx);
+                    // No dead reference: drop the vault from every project that mapped it.
+                    let mut unlinked = false;
+                    for ws in &mut self.workspaces {
+                        unlinked |= ws.unlink_vault(&removed);
+                    }
+                    if unlinked {
+                        self.persist_state();
+                    }
                     self.settings_vault_error = None;
                     self.persist_config();
                     self.notes.rescan(&self.config.vaults);
+                    self.notes.selected_vault = match self.notes.selected_vault {
+                        Some(i) if i == idx => None,
+                        Some(i) if i > idx => Some(i - 1),
+                        other => other,
+                    };
                 }
             }
             Message::SettingsSetPrimaryVault(idx) => {
@@ -3066,6 +3099,11 @@ impl OrbitApp {
                     self.config.vaults.insert(0, vault);
                     self.persist_config();
                     self.notes.rescan(&self.config.vaults);
+                    self.notes.selected_vault = match self.notes.selected_vault {
+                        Some(i) if i == idx => Some(0),
+                        Some(i) if i < idx => Some(i + 1),
+                        other => other,
+                    };
                 }
             }
             Message::NotesSearchChanged(query) => {
@@ -3073,6 +3111,15 @@ impl OrbitApp {
             }
             Message::NotesToggleTag(tag) => {
                 self.notes.toggle_tag_filter(&tag);
+            }
+            Message::NotesToggleFolder(path) => {
+                self.notes.toggle_folder(path);
+            }
+            Message::NotesSelectVault(vault) => {
+                self.notes.select_vault(vault);
+            }
+            Message::NotesToggleLinkVault(idx) => {
+                self.toggle_link_vault(idx);
             }
             Message::NotesClearTagFilter => {
                 self.notes.selected_tag = None;
@@ -3136,7 +3183,11 @@ impl OrbitApp {
                 self.notes.error = None;
             }
             Message::NotesSubmitCreate => {
-                if let Err(err) = self.notes.submit_create_note(&self.config.vaults) {
+                let target = self.notes_target_vault();
+                if let Err(err) = self
+                    .notes
+                    .submit_create_note(&self.config.vaults, target.as_deref())
+                {
                     self.notes.error = Some(err);
                 }
                 self.sync_terminal_focus();
@@ -6637,6 +6688,22 @@ impl OrbitApp {
             }
         };
         body = body.push(row![input, action].spacing(8).align_y(Alignment::Center));
+        if let Some(ws) = self
+            .active_workspace()
+            .filter(|w| !w.linked_vaults.is_empty())
+        {
+            let names: Vec<String> = ws.linked_vaults.iter().map(|v| vault_label(v)).collect();
+            body = body.push(
+                row![
+                    icons::icon(Icon::Link, 11.0, tokens.text_muted),
+                    ui_text(format!("Referência: {}", names.join(", ")), tokens)
+                        .size(11)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
         if !can_run {
             body = body.push(
                 ui_text(
@@ -10038,6 +10105,26 @@ impl OrbitApp {
                     );
                 }
 
+                if let Some(ws) = self.active_workspace() {
+                    let linked = ws.has_linked_vault(vault_path);
+                    entry_row = entry_row.push(
+                        button(
+                            ui_text(
+                                if linked {
+                                    "Mapeado ao projeto"
+                                } else {
+                                    "Usar neste projeto"
+                                },
+                                tokens,
+                            )
+                            .size(10),
+                        )
+                        .padding([2, 6])
+                        .style(theme::choice_button(linked))
+                        .on_press(Message::NotesToggleLinkVault(idx)),
+                    );
+                }
+
                 entry_row = entry_row.push(
                     button(icons::icon(Icon::Trash, 12.0, tokens.text_muted))
                         .padding([4, 6])
@@ -10103,6 +10190,29 @@ impl OrbitApp {
             .color(tokens.text_muted),
         ]
         .spacing(8);
+
+        if let Some(ws) = self.active_workspace() {
+            vaults_col = vaults_col.push(
+                container(
+                    column![
+                        text(format!("REFERÊNCIA DA IA EM {}", ws.name.to_uppercase()))
+                            .size(10)
+                            .font(tokens.font_semibold())
+                            .color(tokens.text_muted),
+                        ui_text(
+                            "Vaults mapeados ao projeto ativo servem de referência para o Orquestrador, os agentes, o Block AI e Corrigir com agente. Use o botão de cada vault acima.",
+                            tokens,
+                        )
+                        .size(11)
+                        .color(tokens.text_muted),
+                    ]
+                    .spacing(4),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(theme::shortcut_badge),
+            );
+        }
 
         if let Some(ref err) = self.settings_vault_error {
             vaults_col =
@@ -12544,6 +12654,7 @@ impl OrbitApp {
                 project_links: ws.project_links.clone(),
                 azure_devops: ws.azure_devops.clone(),
                 last_opened_at: ws.last_opened_at,
+                linked_vaults: ws.linked_vaults.clone(),
             });
         }
 
@@ -12778,6 +12889,8 @@ impl OrbitApp {
         };
         let output = term.extract_block_output(block_id).unwrap_or_default();
         let provider = self.block_ai_provider();
+        let vault_context = self.active_vault_context(Some(&block.command), 2500);
+        self.block_ai.set_vault_context(vault_context);
         self.palette.close();
         let task = self.block_ai.open_explain(
             provider,
@@ -12809,6 +12922,8 @@ impl OrbitApp {
             .or_else(|| self.active_workspace().map(|ws| ws.cwd.clone()));
         let shell = block_ai::shell_label(self.config.normalized_default_shell());
         let provider = self.block_ai_provider();
+        let vault_context = self.active_vault_context(None, 2500);
+        self.block_ai.set_vault_context(vault_context);
         self.palette.close();
         let task = self.block_ai.open_generate(provider, sid, cwd, shell);
         self.sync_terminal_focus();
@@ -12824,11 +12939,15 @@ impl OrbitApp {
             return;
         };
         let output = term.extract_block_output(block_id).unwrap_or_default();
+        let (command, exit_code, block_cwd) =
+            (block.command.clone(), block.exit_code, block.cwd.clone());
+        let vault_context = self.active_vault_context(Some(&command), 2500);
         let prompt = build_fix_prompt(
-            &block.command,
+            &command,
             &output,
-            block.exit_code,
-            block.cwd.as_deref(),
+            exit_code,
+            block_cwd.as_deref(),
+            vault_context.as_deref(),
         );
         let Some(workspace_id) = self
             .workspaces
@@ -14307,8 +14426,19 @@ impl OrbitApp {
                 &session.agent_options,
             ));
         }
+        let vaults = self.active_linked_vaults();
+        if !vaults.is_empty() {
+            let context = self.active_vault_context(None, 2000);
+            args.extend(agent_resume::vault_launch_args(
+                kind,
+                &vaults,
+                context.as_deref(),
+                mode,
+            ));
+        }
         let config = ShellConfig::for_agent_with_args(program_str, args, cwd)
-            .with_size(size.cols, size.rows);
+            .with_size(size.cols, size.rows)
+            .with_extra_env(agent_resume::vault_env(&vaults));
         let waker = self.make_pty_waker();
 
         match LocalPtySession::spawn_with_waker(config, Some(waker)) {
@@ -15787,8 +15917,9 @@ impl OrbitApp {
     fn add_vault_path(&mut self, path: PathBuf) {
         let canonical = dunce::canonicalize(&path).unwrap_or(path);
         if !canonical.is_dir() {
-            self.settings_vault_error =
-                Some(format!("Pasta não encontrada: {}", canonical.display()));
+            let msg = format!("Pasta não encontrada: {}", canonical.display());
+            self.notes.error = Some(msg.clone());
+            self.settings_vault_error = Some(msg);
             return;
         }
         let exists = self.config.vaults.iter().any(|existing| {
@@ -15804,14 +15935,40 @@ impl OrbitApp {
             }
         });
         if exists {
+            self.notes.error = Some("Este vault já está configurado".to_string());
             self.settings_vault_error = Some("Este vault já está configurado".to_string());
             return;
         }
         self.config.vaults.push(canonical);
         self.settings_vault_input.clear();
         self.settings_vault_error = None;
+        self.notes.error = None;
         self.persist_config();
         self.notes.rescan(&self.config.vaults);
+    }
+
+    /// Vault where new notes go (sidebar filter, project mapping, then primary vault).
+    fn notes_target_vault(&self) -> Option<PathBuf> {
+        let linked = self
+            .active_workspace()
+            .map(|w| w.linked_vaults.as_slice())
+            .unwrap_or(&[]);
+        self.notes.target_vault(&self.config.vaults, linked)
+    }
+
+    /// Map (or unmap) configured vault `idx` as AI reference of the active project.
+    fn toggle_link_vault(&mut self, idx: usize) {
+        let Some(vault) = self.config.vaults.get(idx).cloned() else {
+            return;
+        };
+        let Some(ws) = self.active_workspace_mut() else {
+            self.notes.error = Some("Abra um projeto para mapear o vault".to_string());
+            return;
+        };
+        if !ws.unlink_vault(&vault) {
+            ws.link_vault(&vault);
+        }
+        self.persist_state();
     }
 
     fn open_project_note_in_panel(&mut self) {
@@ -15822,7 +15979,11 @@ impl OrbitApp {
             .map(|w| w.name.clone())
             .unwrap_or_else(|| "Projeto".to_string());
         self.notes.set_open(true);
-        match self.notes.open_project_note(&ws_name, &self.config.vaults) {
+        let target = self.notes_target_vault();
+        match self
+            .notes
+            .open_project_note(&ws_name, &self.config.vaults, target.as_deref())
+        {
             Ok(_) => {
                 self.persist_state();
             }
@@ -15838,7 +15999,11 @@ impl OrbitApp {
         self.active_activity = ActivityItem::Notes;
         self.open_tool_tab(ToolTabKind::Notes);
         self.notes.set_open(true);
-        match self.notes.open_daily_note(&self.config.vaults) {
+        let target = self.notes_target_vault();
+        match self
+            .notes
+            .open_daily_note(&self.config.vaults, target.as_deref())
+        {
             Ok(_) => {
                 self.persist_state();
             }
@@ -15868,6 +16033,10 @@ impl OrbitApp {
                 .padding([3, 7])
                 .style(theme::secondary_button)
                 .on_press(Message::NotesOpenDailyNote),
+            button(icons::icon(Icon::FolderPlus, 12.0, tokens.text_secondary))
+                .padding([4, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::SettingsPickVaultFolder),
             button(icons::icon(Icon::Plus, 12.0, tokens.text_secondary))
                 .padding([4, 5])
                 .style(theme::icon_ghost_button)
@@ -15962,6 +16131,10 @@ impl OrbitApp {
             panel_col = panel_col.push(create_row);
         }
 
+        if let Some(bar) = self.view_notes_vault_bar() {
+            panel_col = panel_col.push(bar);
+        }
+
         let search_input = text_input(
             "Buscar notas (nome ou conteúdo)...",
             &self.notes.search_query,
@@ -15976,7 +16149,7 @@ impl OrbitApp {
         panel_col = panel_col.push(search_input);
 
         // Tags filter bar
-        let all_tags = self.notes.index().tags();
+        let all_tags = self.notes.visible_tags();
         if !all_tags.is_empty() {
             let mut tags_row = row![].spacing(4).align_y(Alignment::Center);
             if let Some(ref active_tag) = self.notes.selected_tag {
@@ -16030,27 +16203,261 @@ impl OrbitApp {
             );
         }
 
-        // Filtered notes list
+        let browsing =
+            self.notes.search_query.trim().is_empty() && self.notes.selected_tag.is_none();
+        let notes_list_col = if browsing {
+            self.view_notes_tree()
+        } else {
+            self.view_notes_flat_list()
+        };
+
+        let list_height = Length::Fill;
+        panel_col = panel_col.push(
+            scrollable(notes_list_col)
+                .height(list_height)
+                .width(Length::Fill)
+                .style(theme::subtle_scrollbar),
+        );
+
+        container(panel_col.padding(12).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
+    }
+
+    /// Vault chips (2+ vaults) and the toggle that maps the vault in scope to the project's AI.
+    fn view_notes_vault_bar(&self) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let vaults = &self.config.vaults;
+        if vaults.is_empty() {
+            return None;
+        }
+        let ws = self.active_workspace();
+        let mut bar = column![].spacing(6);
+
+        if vaults.len() > 1 {
+            let mut chips = row![button(ui_text("Todos", tokens).size(10))
+                .padding([2, 6])
+                .style(theme::choice_button(self.notes.selected_vault.is_none()))
+                .on_press(Message::NotesSelectVault(None))]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            for (idx, vault) in vaults.iter().enumerate() {
+                let linked = ws.is_some_and(|w| w.has_linked_vault(vault));
+                let mut label = row![ui_text(vault_label(vault), tokens).size(10)]
+                    .spacing(4)
+                    .align_y(Alignment::Center);
+                if linked {
+                    let dot = tokens.accent;
+                    label = label.push(
+                        container(Space::new(Length::Fixed(5.0), Length::Fixed(5.0))).style(
+                            move |_: &Theme| container::Style {
+                                background: Some(iced::Background::Color(dot)),
+                                border: iced::Border {
+                                    radius: 2.5.into(),
+                                    ..iced::Border::default()
+                                },
+                                ..Default::default()
+                            },
+                        ),
+                    );
+                }
+                chips = chips.push(
+                    button(label)
+                        .padding([2, 6])
+                        .style(theme::choice_button(self.notes.selected_vault == Some(idx)))
+                        .on_press(Message::NotesSelectVault(Some(idx))),
+                );
+            }
+            bar = bar.push(
+                scrollable(chips)
+                    .direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                    ))
+                    .width(Length::Fill)
+                    .style(theme::subtle_scrollbar),
+            );
+        }
+
+        let in_scope = self
+            .notes
+            .selected_vault
+            .or((vaults.len() == 1).then_some(0))
+            .filter(|&i| i < vaults.len());
+        if let (Some(idx), Some(ws)) = (in_scope, ws) {
+            let linked = ws.has_linked_vault(&vaults[idx]);
+            let btn = button(
+                row![
+                    icons::icon(
+                        Icon::Link,
+                        11.0,
+                        if linked {
+                            tokens.accent
+                        } else {
+                            tokens.text_secondary
+                        },
+                    ),
+                    ui_text(
+                        if linked {
+                            "Na IA do projeto"
+                        } else {
+                            "Usar na IA do projeto"
+                        },
+                        tokens,
+                    )
+                    .size(10),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 7])
+            .style(theme::choice_button(linked))
+            .on_press(Message::NotesToggleLinkVault(idx));
+            bar = bar.push(tooltip(
+                btn,
+                container(
+                    ui_text(
+                        format!("Referência de notas para a IA em {}", ws.name),
+                        tokens,
+                    )
+                    .size(11),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            ));
+        }
+        Some(bar.into())
+    }
+
+    /// Folder tree of the vaults (same look as the file explorer).
+    fn view_notes_tree(&self) -> Column<'_, Message> {
+        let tokens = self.active_tokens;
+        let rows = self.notes.tree_rows();
+        let active_path = self.notes.active_note_path();
+        let row_height = DensityMetrics::for_density(self.config.block_density).tree_row_height;
+        let mut col = column![].spacing(2);
+        if rows.is_empty() {
+            return col.push(
+                ui_text("Nenhuma nota neste vault.", tokens)
+                    .size(11)
+                    .color(tokens.text_muted),
+            );
+        }
+        for item in rows {
+            let is_note = item.kind == VaultTreeKind::Note;
+            let is_active = is_note && active_path.is_some_and(|p| p == item.path.as_path());
+            let indent = (item.depth as f32) * 14.0;
+            let chevron: Element<'_, Message> = if is_note {
+                Space::with_width(Length::Fixed(12.0)).into()
+            } else {
+                icons::icon(
+                    if item.is_expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    12.0,
+                    tokens.text_muted,
+                )
+            };
+            let icon_kind = if is_note {
+                Icon::FileMarkdown
+            } else if item.is_expanded {
+                Icon::FolderOpen
+            } else {
+                Icon::Folder
+            };
+            let icon_color = if is_active {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            };
+            let label = if is_note {
+                if item.title.is_empty() {
+                    item.name.clone()
+                } else {
+                    item.title.clone()
+                }
+            } else {
+                item.name.clone()
+            };
+            let mut content = row![
+                Space::with_width(Length::Fixed(indent)),
+                chevron,
+                icons::icon(icon_kind, 14.0, icon_color),
+                text(label)
+                    .size(12)
+                    .font(if is_active || item.kind == VaultTreeKind::VaultRoot {
+                        tokens.font_medium()
+                    } else {
+                        tokens.font_regular()
+                    })
+                    .color(if is_active {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    })
+                    .wrapping(Wrapping::None),
+                horizontal_space(),
+            ]
+            .spacing(6)
+            .height(Length::Fill)
+            .align_y(Alignment::Center);
+            if !is_note {
+                content = content.push(
+                    text(item.note_count.to_string())
+                        .size(10)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                );
+            }
+            let on_click = if is_note {
+                Message::NotesSelectNote(item.path.clone())
+            } else {
+                Message::NotesToggleFolder(item.path.clone())
+            };
+            col = col.push(
+                button(content)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(row_height))
+                    .padding([0, 6])
+                    .style(theme::explorer_row_button(is_active))
+                    .on_press(on_click),
+            );
+        }
+        col
+    }
+
+    /// Flat list ranked by relevance (search or tag filter active).
+    fn view_notes_flat_list(&self) -> Column<'_, Message> {
+        let tokens = self.active_tokens;
         let filtered = self.notes.filtered_notes();
         let active_path = self.notes.active_note_path();
-        let mut notes_list_col = column![].spacing(2);
+        let multi_vault = self.config.vaults.len() > 1;
+        let mut col = column![].spacing(2);
         if filtered.is_empty() {
-            notes_list_col = notes_list_col.push(
+            return col.push(
                 ui_text("Nenhuma nota encontrada.", tokens)
                     .size(11)
                     .color(tokens.text_muted),
             );
-        } else {
-            for note in filtered.iter().take(120) {
-                let is_active = active_path.is_some_and(|p| p == note.path.as_path());
-                let sub_label = if note.tags.is_empty() {
-                    note.relative_path.clone()
-                } else {
-                    let tags_preview: Vec<String> =
-                        note.tags.iter().take(3).map(|t| format!("#{t}")).collect();
-                    format!("{}  {}", note.relative_path, tags_preview.join(" "))
-                };
-                let item = button(
+        }
+        for note in filtered.iter().take(120) {
+            let is_active = active_path.is_some_and(|p| p == note.path.as_path());
+            let mut sub_label = if multi_vault {
+                format!("{} / {}", vault_label(&note.vault_root), note.relative_path)
+            } else {
+                note.relative_path.clone()
+            };
+            if !note.tags.is_empty() {
+                let tags_preview: Vec<String> =
+                    note.tags.iter().take(3).map(|t| format!("#{t}")).collect();
+                sub_label = format!("{sub_label}  {}", tags_preview.join(" "));
+            }
+            col = col.push(
+                button(
                     column![
                         text(note.title.clone())
                             .size(12)
@@ -16067,24 +16474,10 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .padding([5, 8])
                 .style(theme::nav_item_button(is_active))
-                .on_press(Message::NotesSelectNote(note.path.clone()));
-                notes_list_col = notes_list_col.push(item);
-            }
+                .on_press(Message::NotesSelectNote(note.path.clone())),
+            );
         }
-
-        let list_height = Length::Fill;
-        panel_col = panel_col.push(
-            scrollable(notes_list_col)
-                .height(list_height)
-                .width(Length::Fill)
-                .style(theme::subtle_scrollbar),
-        );
-
-        container(panel_col.padding(12).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::sidebar_container)
-            .into()
+        col
     }
 
     fn view_notes_stage(&self) -> Element<'_, Message> {
@@ -16691,6 +17084,30 @@ impl OrbitApp {
         self.workspaces
             .iter()
             .find(|w| w.id == self.active_workspace)
+    }
+
+    /// Vaults mapped to the active project that still exist on disk.
+    fn active_linked_vaults(&self) -> Vec<PathBuf> {
+        self.active_workspace()
+            .map(|w| {
+                w.linked_vaults
+                    .iter()
+                    .filter(|v| v.is_dir())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Reference-notes block for AI prompts of the active project (`None` when no vault is
+    /// mapped or nothing was found).
+    fn active_vault_context(&self, query: Option<&str>, max_chars: usize) -> Option<String> {
+        let vaults = self.active_linked_vaults();
+        if vaults.is_empty() {
+            return None;
+        }
+        let name = self.active_workspace().map(|w| w.name.clone())?;
+        build_ai_vault_context(&vaults, &name, query, max_chars)
     }
 
     fn active_workspace_mut(&mut self) -> Option<&mut Workspace> {

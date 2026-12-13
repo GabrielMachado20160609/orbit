@@ -12,6 +12,7 @@ pub fn build_fix_prompt(
     output: &str,
     exit_code: Option<i32>,
     cwd: Option<&str>,
+    vault_context: Option<&str>,
 ) -> String {
     let command = sanitize(command.trim());
     let output = sanitize(output.trim_end());
@@ -41,6 +42,10 @@ pub fn build_fix_prompt(
         prompt.push_str(":\n```\n");
         prompt.push_str(&tail);
         prompt.push_str("\n```");
+    }
+    if let Some(ctx) = vault_context.map(str::trim).filter(|c| !c.is_empty()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&sanitize(ctx));
     }
     prompt
 }
@@ -103,6 +108,7 @@ mod tests {
             "ls: cannot access '/nao-existe': No such file or directory\n",
             Some(2),
             Some("/home/caio/orbit"),
+            None,
         );
         assert!(prompt.starts_with(
             "O comando abaixo falhou no terminal (exit 2) na pasta /home/caio/orbit."
@@ -120,7 +126,7 @@ mod tests {
             .map(|n| format!("linha {n}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let prompt = build_fix_prompt("cargo test", &output, Some(101), None);
+        let prompt = build_fix_prompt("cargo test", &output, Some(101), None, None);
         assert!(prompt.contains("120 linhas anteriores omitidas"));
         assert!(prompt.contains("linha 200\n```"));
         assert!(prompt.contains("```\nlinha 121\n"));
@@ -132,27 +138,37 @@ mod tests {
     fn caps_output_characters() {
         let line = "x".repeat(100);
         let output = vec![line.as_str(); 79].join("\n");
-        let prompt = build_fix_prompt("make", &output, Some(1), None);
+        let prompt = build_fix_prompt("make", &output, Some(1), None, None);
         let fenced = prompt.split("```").nth(3).unwrap_or_default();
         assert!(fenced.chars().count() <= MAX_OUTPUT_CHARS + 2);
         assert!(prompt.contains("linhas anteriores omitidas"));
 
         let huge = "y".repeat(MAX_OUTPUT_CHARS * 2);
-        let prompt = build_fix_prompt("make", &huge, Some(1), None);
+        let prompt = build_fix_prompt("make", &huge, Some(1), None, None);
         assert!(prompt.len() < MAX_OUTPUT_CHARS + 600);
     }
 
     #[test]
     fn handles_missing_output_and_strips_escape_sequences() {
-        let prompt = build_fix_prompt("false", "", None, Some("  "));
+        let prompt = build_fix_prompt("false", "", None, Some("  "), None);
         assert!(prompt.contains("(sem código de saída)"));
         assert!(prompt.contains("O comando não produziu saída."));
         assert!(!prompt.contains("na pasta"));
 
-        let prompt = build_fix_prompt("echo", "\x1b[31merro\x1b[201~\x07", Some(1), None);
+        let prompt = build_fix_prompt("echo", "\x1b[31merro\x1b[201~\x07", Some(1), None, None);
         assert!(!prompt.contains('\x1b'));
         assert!(!prompt.contains('\x07'));
         assert!(prompt.contains("[31merro"));
+    }
+
+    #[test]
+    fn appends_vault_context_when_present() {
+        let ctx = "## Anotações de referência (Obsidian)\n- /vault";
+        let prompt = build_fix_prompt("false", "", Some(1), None, Some(ctx));
+        assert!(prompt.ends_with(ctx));
+        let without = build_fix_prompt("false", "", Some(1), None, Some("  "));
+        assert!(!without.contains("Obsidian"));
+        assert_eq!(without, build_fix_prompt("false", "", Some(1), None, None));
     }
 
     #[test]

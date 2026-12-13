@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -6,7 +7,7 @@ use iced::widget::{markdown, text_editor};
 use orbit_core::{
     atomic_write, create_note_in_vault, ensure_daily_note, ensure_project_note,
     preprocess_markdown_for_render, split_wikilink_target_and_heading, Backlink, NoteMeta,
-    VaultIndex,
+    VaultIndex, VaultTreeRow,
 };
 
 /// State for Orbit's Obsidian vault notes panel.
@@ -15,6 +16,9 @@ pub struct NotesPanel {
     index: VaultIndex,
     pub search_query: String,
     pub selected_tag: Option<String>,
+    /// Vault filter of the sidebar (index into the configured vaults); `None` = all.
+    pub selected_vault: Option<usize>,
+    expanded_folders: HashSet<PathBuf>,
     active_note_path: Option<PathBuf>,
     active_heading: Option<String>,
     active_content: String,
@@ -31,11 +35,14 @@ pub struct NotesPanel {
 impl NotesPanel {
     pub fn new(vaults: &[PathBuf], open: bool) -> Self {
         let index = VaultIndex::scan(vaults);
+        let expanded_folders = index.vaults().iter().cloned().collect();
         Self {
             open,
             index,
             search_query: String::new(),
             selected_tag: None,
+            selected_vault: None,
+            expanded_folders,
             active_note_path: None,
             active_heading: None,
             active_content: String::new(),
@@ -95,12 +102,105 @@ impl NotesPanel {
     }
 
     pub fn filtered_notes(&self) -> Vec<&NoteMeta> {
+        self.index.search_in_vault(
+            &self.search_query,
+            self.selected_tag.as_deref(),
+            self.selected_vault,
+        )
+    }
+
+    /// Tags (with counts) of the vault currently selected in the sidebar.
+    pub fn visible_tags(&self) -> Vec<(String, usize)> {
+        self.index.tags_for_vault(self.selected_vault)
+    }
+
+    /// Visible rows of the folder tree for the current vault filter and expanded folders.
+    pub fn tree_rows(&self) -> Vec<VaultTreeRow> {
         self.index
-            .search(&self.search_query, self.selected_tag.as_deref())
+            .tree_rows(self.selected_vault, &self.expanded_folders)
+    }
+
+    #[cfg(test)]
+    pub fn is_folder_expanded(&self, path: &Path) -> bool {
+        self.expanded_folders
+            .iter()
+            .any(|p| orbit_core::vault_paths_equal(p, path))
+    }
+
+    /// Expand a collapsed folder (or vault root), collapse an expanded one.
+    pub fn toggle_folder(&mut self, path: PathBuf) {
+        let before = self.expanded_folders.len();
+        self.expanded_folders
+            .retain(|p| !orbit_core::vault_paths_equal(p, &path));
+        if self.expanded_folders.len() == before {
+            self.expanded_folders.insert(path);
+        }
+    }
+
+    /// Expand every folder between the vault root and `note_path` so the note is visible.
+    pub fn expand_ancestors_for_note(&mut self, note_path: &Path) {
+        let Some(meta) = self.index.note_by_path(note_path) else {
+            return;
+        };
+        let root = meta.vault_root.clone();
+        let mut current = meta.path.parent().map(Path::to_path_buf);
+        while let Some(dir) = current {
+            self.expanded_folders.insert(dir.clone());
+            if orbit_core::vault_paths_equal(&dir, &root) {
+                break;
+            }
+            current = dir.parent().map(Path::to_path_buf);
+        }
+        self.expanded_folders.insert(root);
+    }
+
+    /// Filter the sidebar to one vault (`None` = all); also expands that vault.
+    pub fn select_vault(&mut self, vault: Option<usize>) {
+        self.selected_vault = vault.filter(|&i| i < self.index.vaults().len());
+        if let Some(root) = self
+            .selected_vault
+            .and_then(|i| self.index.vaults().get(i))
+            .cloned()
+        {
+            self.expanded_folders.insert(root);
+        }
+        // A tag from another vault would leave an empty list.
+        if let Some(tag) = self.selected_tag.clone() {
+            if !self.visible_tags().iter().any(|(t, _)| *t == tag) {
+                self.selected_tag = None;
+            }
+        }
+    }
+
+    /// Vault where new notes go: the sidebar filter, then the first vault mapped to the
+    /// project, then the primary vault.
+    pub fn target_vault(&self, vaults: &[PathBuf], linked: &[PathBuf]) -> Option<PathBuf> {
+        self.selected_vault
+            .and_then(|i| vaults.get(i))
+            .or_else(|| {
+                linked
+                    .iter()
+                    .find_map(|l| vaults.iter().find(|v| orbit_core::vault_paths_equal(v, l)))
+            })
+            .or_else(|| vaults.first())
+            .cloned()
     }
 
     pub fn rescan(&mut self, vaults: &[PathBuf]) {
+        let known: Vec<PathBuf> = self.index.vaults().to_vec();
         self.index = VaultIndex::scan(vaults);
+        // New vaults start expanded; folders the user collapsed stay collapsed.
+        for root in self.index.vaults() {
+            if !known.iter().any(|k| orbit_core::vault_paths_equal(k, root)) {
+                self.expanded_folders.insert(root.clone());
+            }
+        }
+        if self
+            .selected_vault
+            .is_some_and(|i| i >= self.index.vaults().len())
+        {
+            self.selected_vault = None;
+        }
         if let Some(ref tag) = self.selected_tag {
             if !self.index.tags().iter().any(|(t, _)| t == tag) {
                 self.selected_tag = None;
@@ -130,7 +230,8 @@ impl NotesPanel {
         let content = fs::read_to_string(&path)
             .map_err(|err| format!("Não foi possível ler {}: {err}", path.display()))?;
         let canonical = dunce::canonicalize(&path).unwrap_or(path);
-        self.active_note_path = Some(canonical);
+        self.active_note_path = Some(canonical.clone());
+        self.expand_ancestors_for_note(&canonical);
         self.active_heading = heading.filter(|h| !h.trim().is_empty());
         self.active_content = content;
         self.rebuild_markdown_preview();
@@ -209,8 +310,9 @@ impl NotesPanel {
         &mut self,
         workspace_name: &str,
         vaults: &[PathBuf],
+        target_vault: Option<&Path>,
     ) -> Result<(PathBuf, bool), String> {
-        let Some(primary) = vaults.first() else {
+        let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return Err("Configure ao menos um vault em Configurações primeiro".to_string());
         };
         let (path, created) = ensure_project_note(primary, workspace_name)
@@ -228,8 +330,12 @@ impl NotesPanel {
         Ok((path, created))
     }
 
-    pub fn open_daily_note(&mut self, vaults: &[PathBuf]) -> Result<(PathBuf, bool), String> {
-        let Some(primary) = vaults.first() else {
+    pub fn open_daily_note(
+        &mut self,
+        vaults: &[PathBuf],
+        target_vault: Option<&Path>,
+    ) -> Result<(PathBuf, bool), String> {
+        let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return Err("Configure ao menos um vault em Configurações primeiro".to_string());
         };
         let today = Local::now().date_naive();
@@ -261,8 +367,12 @@ impl NotesPanel {
         self.new_note_input.clear();
     }
 
-    pub fn submit_create_note(&mut self, vaults: &[PathBuf]) -> Result<PathBuf, String> {
-        let Some(primary) = vaults.first() else {
+    pub fn submit_create_note(
+        &mut self,
+        vaults: &[PathBuf],
+        target_vault: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return Err("Configure ao menos um vault em Configurações primeiro".to_string());
         };
         let raw_name = self.new_note_input.trim().to_string();
@@ -288,5 +398,159 @@ impl NotesPanel {
     fn rebuild_markdown_preview(&mut self) {
         let processed = preprocess_markdown_for_render(&self.active_content);
         self.markdown_items = markdown::parse(&processed).collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::VaultTreeKind;
+
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(tag: &str) -> Self {
+            let p =
+                std::env::temp_dir().join(format!("orbit-panel-{tag}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn write(&self, rel: &str, body: &str) {
+            let f = self.0.join(rel);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, body).unwrap();
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn two_vaults() -> (Temp, Temp) {
+        let a = Temp::new("a");
+        let b = Temp::new("b");
+        a.write("Projects/Orbit.md", "# Orbit\n#alfa");
+        a.write("Raiz.md", "# Raiz");
+        b.write("Ideias/Nova.md", "# Nova\n#beta");
+        (a, b)
+    }
+
+    #[test]
+    fn starts_with_vault_roots_expanded() {
+        let (a, b) = two_vaults();
+        let panel = NotesPanel::new(&[a.0.clone(), b.0.clone()], true);
+        let rows = panel.tree_rows();
+        let roots = rows
+            .iter()
+            .filter(|r| r.kind == VaultTreeKind::VaultRoot)
+            .count();
+        assert_eq!(roots, 2);
+        assert!(rows
+            .iter()
+            .all(|r| r.kind != VaultTreeKind::VaultRoot || r.is_expanded));
+    }
+
+    #[test]
+    fn toggle_folder_expands_and_collapses() {
+        let (a, _b) = two_vaults();
+        let mut panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        let folder = panel
+            .tree_rows()
+            .into_iter()
+            .find(|r| r.kind == VaultTreeKind::Folder)
+            .unwrap();
+        assert!(!panel.is_folder_expanded(&folder.path));
+        panel.toggle_folder(folder.path.clone());
+        assert!(panel.is_folder_expanded(&folder.path));
+        assert!(panel
+            .tree_rows()
+            .iter()
+            .any(|r| r.kind == VaultTreeKind::Note && r.name == "Orbit"));
+        panel.toggle_folder(folder.path.clone());
+        assert!(!panel.is_folder_expanded(&folder.path));
+    }
+
+    #[test]
+    fn opening_a_note_reveals_it_in_the_tree() {
+        let (a, _b) = two_vaults();
+        let mut panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        let note = a.0.join("Projects/Orbit.md");
+        panel.open_note(note, None).unwrap();
+        assert!(panel
+            .tree_rows()
+            .iter()
+            .any(|r| r.kind == VaultTreeKind::Note && r.name == "Orbit"));
+    }
+
+    #[test]
+    fn vault_filter_lists_only_that_vault_without_root_node() {
+        let (a, b) = two_vaults();
+        let mut panel = NotesPanel::new(&[a.0.clone(), b.0.clone()], true);
+        panel.select_vault(Some(1));
+        let rows = panel.tree_rows();
+        assert!(rows.iter().all(|r| r.kind != VaultTreeKind::VaultRoot));
+        assert!(rows.iter().all(|r| r.vault_index == 1));
+        assert_eq!(panel.filtered_notes().len(), 1);
+        assert_eq!(panel.visible_tags(), vec![("beta".to_string(), 1)]);
+        panel.select_vault(Some(9));
+        assert_eq!(panel.selected_vault, None);
+    }
+
+    #[test]
+    fn selecting_a_vault_clears_a_tag_from_another_vault() {
+        let (a, b) = two_vaults();
+        let mut panel = NotesPanel::new(&[a.0.clone(), b.0.clone()], true);
+        panel.toggle_tag_filter("alfa");
+        panel.select_vault(Some(1));
+        assert_eq!(panel.selected_tag, None);
+    }
+
+    #[test]
+    fn target_vault_prefers_filter_then_project_then_primary() {
+        let (a, b) = two_vaults();
+        let vaults = vec![a.0.clone(), b.0.clone()];
+        let mut panel = NotesPanel::new(&vaults, true);
+        assert_eq!(panel.target_vault(&vaults, &[]), Some(a.0.clone()));
+        assert_eq!(
+            panel.target_vault(&vaults, std::slice::from_ref(&b.0)),
+            Some(b.0.clone())
+        );
+        panel.select_vault(Some(0));
+        assert_eq!(
+            panel.target_vault(&vaults, std::slice::from_ref(&b.0)),
+            Some(a.0.clone())
+        );
+        assert_eq!(panel.target_vault(&[], &[]), None);
+    }
+
+    #[test]
+    fn create_note_goes_to_the_target_vault() {
+        let (a, b) = two_vaults();
+        let vaults = vec![a.0.clone(), b.0.clone()];
+        let mut panel = NotesPanel::new(&vaults, true);
+        panel.new_note_input = "Rascunho".to_string();
+        let path = panel
+            .submit_create_note(&vaults, Some(b.0.as_path()))
+            .unwrap();
+        assert!(path.starts_with(dunce::canonicalize(&b.0).unwrap()));
+        assert!(!a.0.join("Rascunho.md").exists());
+        panel.new_note_input = "Outro".to_string();
+        let path = panel.submit_create_note(&vaults, None).unwrap();
+        assert!(path.starts_with(dunce::canonicalize(&a.0).unwrap()));
+    }
+
+    #[test]
+    fn rescan_keeps_collapsed_folders_and_expands_new_vaults() {
+        let (a, b) = two_vaults();
+        let mut panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        let root = panel.index().vaults()[0].clone();
+        panel.toggle_folder(root.clone());
+        panel.rescan(std::slice::from_ref(&a.0));
+        assert!(!panel.is_folder_expanded(&root));
+        panel.rescan(&[a.0.clone(), b.0.clone()]);
+        let new_root = panel.index().vaults()[1].clone();
+        assert!(panel.is_folder_expanded(&new_root));
     }
 }

@@ -667,6 +667,9 @@ pub struct PersistedWorkspace {
     /// Last time this workspace was opened, used by the welcome screen's "Recentes".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened_at: Option<DateTime<Utc>>,
+    /// Vaults mapped to this project as AI reference.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_vaults: Vec<PathBuf>,
 }
 
 impl Default for PersistedWorkspace {
@@ -680,6 +683,7 @@ impl Default for PersistedWorkspace {
             project_links: Vec::new(),
             azure_devops: AzureDevOpsConfig::default(),
             last_opened_at: None,
+            linked_vaults: Vec::new(),
         }
     }
 }
@@ -1611,6 +1615,7 @@ theme = "dark"
                         project: "platform".to_string(),
                     },
                     last_opened_at: None,
+                    linked_vaults: Vec::new(),
                 },
                 PersistedWorkspace {
                     id: ws2_id,
@@ -1638,6 +1643,7 @@ theme = "dark"
                     project_links: Vec::new(),
                     azure_devops: AzureDevOpsConfig::default(),
                     last_opened_at: None,
+                    linked_vaults: Vec::new(),
                 },
             ],
         };
@@ -1841,6 +1847,7 @@ theme = "dark"
                 project_links: Vec::new(),
                 azure_devops: AzureDevOpsConfig::default(),
                 last_opened_at: None,
+                linked_vaults: Vec::new(),
             }],
         };
 
@@ -1889,5 +1896,22 @@ theme = "dark"
         assert_eq!(legacy_loaded.workspaces[0].tabs[0].file_path, None);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persisted_workspace_linked_vaults_round_trip_and_default() {
+        let legacy = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"Orbit","root_path":"/o","active_tab_index":null,"tabs":[]}"#;
+        let ws: PersistedWorkspace = serde_json::from_str(legacy).unwrap();
+        assert!(ws.linked_vaults.is_empty());
+        assert!(!serde_json::to_string(&ws)
+            .unwrap()
+            .contains("linked_vaults"));
+
+        let mut ws = ws;
+        ws.linked_vaults = vec![PathBuf::from("/notes/Vault")];
+        let json = serde_json::to_string(&ws).unwrap();
+        let back: PersistedWorkspace = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.linked_vaults, vec![PathBuf::from("/notes/Vault")]);
+        assert_eq!(back.sanitized().linked_vaults.len(), 1);
     }
 }

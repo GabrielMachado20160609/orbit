@@ -131,6 +131,18 @@ pub fn headless_command(
 }
 
 /// Prompt (PT-BR) asking the planner for a JSON-only decomposition.
+/// Append the project's reference-vault context (see `build_ai_vault_context`) to a prompt,
+/// capped at `max_chars` characters of context. No-op when there is no context.
+pub fn with_vault_context(prompt: &str, context: Option<&str>, max_chars: usize) -> String {
+    match context.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(ctx) => format!(
+            "{prompt}\n\n{}",
+            crate::notes::truncate_chars(ctx, max_chars)
+        ),
+        None => prompt.to_string(),
+    }
+}
+
 pub fn planning_prompt(task: &str, providers: &[OrchestratorProvider]) -> String {
     let available: Vec<String> = providers
         .iter()
@@ -453,5 +465,16 @@ mod tests {
             st("4", "light", r#""2","3""#),
         ]);
         assert!(parse_plan(&raw).is_ok());
+    }
+
+    #[test]
+    fn with_vault_context_appends_capped_context_only_when_present() {
+        assert_eq!(with_vault_context("tarefa", None, 100), "tarefa");
+        assert_eq!(with_vault_context("tarefa", Some("  "), 100), "tarefa");
+        let out = with_vault_context("tarefa", Some("## Notas\n- a"), 100);
+        assert_eq!(out, "tarefa\n\n## Notas\n- a");
+        let capped = with_vault_context("t", Some(&"ação ".repeat(50)), 20);
+        assert_eq!(capped.chars().count(), "t\n\n".len() + 20);
+        assert!(capped.ends_with('…'));
     }
 }

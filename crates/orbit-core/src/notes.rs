@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -84,6 +84,75 @@ pub struct Backlink {
     pub source_relative_path: String,
     pub heading: Option<String>,
     pub context: String,
+}
+
+/// Kind of node in the flattened vault tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultTreeKind {
+    VaultRoot,
+    Folder,
+    Note,
+}
+
+/// One visible row of the vault tree (see [`VaultIndex::tree_rows`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultTreeRow {
+    pub kind: VaultTreeKind,
+    pub depth: usize,
+    /// Vault folder name, folder name or note stem.
+    pub name: String,
+    /// Vault root, folder or note path (the key used by the expanded set).
+    pub path: PathBuf,
+    pub vault_index: usize,
+    pub is_expanded: bool,
+    /// Notes below this vault root or folder (recursive); 0 for notes.
+    pub note_count: usize,
+    /// Path inside the vault using `/` (empty for vault roots).
+    pub relative_path: String,
+    /// Note title (empty for vault roots and folders).
+    pub title: String,
+}
+
+#[derive(Default)]
+struct FolderNode {
+    name: String,
+    children: Vec<FolderNode>,
+    notes: Vec<usize>,
+}
+
+impl FolderNode {
+    fn insert(&mut self, folders: &[&str], note_idx: usize) {
+        let Some((first, rest)) = folders.split_first() else {
+            self.notes.push(note_idx);
+            return;
+        };
+        let pos = match self.children.iter().position(|c| c.name == *first) {
+            Some(pos) => pos,
+            None => {
+                self.children.push(FolderNode {
+                    name: (*first).to_string(),
+                    ..FolderNode::default()
+                });
+                self.children.len() - 1
+            }
+        };
+        self.children[pos].insert(rest, note_idx);
+    }
+
+    fn count(&self) -> usize {
+        self.notes.len() + self.children.iter().map(FolderNode::count).sum::<usize>()
+    }
+}
+
+fn vault_display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Path equality used for vaults and folders (case-insensitive on Windows).
+pub fn vault_paths_equal(a: &Path, b: &Path) -> bool {
+    paths_equal(a, b)
 }
 
 /// In-memory index of one or more Obsidian vaults.
@@ -253,6 +322,138 @@ impl VaultIndex {
         &self.tags
     }
 
+    /// Tags with counts restricted to one vault (`None` = all vaults).
+    pub fn tags_for_vault(&self, vault_filter: Option<usize>) -> Vec<(String, usize)> {
+        let Some(vault) = vault_filter else {
+            return self.tags.clone();
+        };
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for note in self.notes.iter().filter(|n| n.vault_index == vault) {
+            for tag in &note.tags {
+                *counts.entry(tag.clone()).or_insert(0) += 1;
+            }
+        }
+        counts.into_iter().collect()
+    }
+
+    /// Flattened folder tree of the vaults, ready to render. With 2+ vaults and no filter each
+    /// vault is a root node; otherwise the children of the vault root start at depth 0.
+    /// Folders come first (case-insensitive), then notes. Only the children of folders present
+    /// in `expanded_folders` are listed.
+    pub fn tree_rows(
+        &self,
+        vault_filter: Option<usize>,
+        expanded_folders: &HashSet<PathBuf>,
+    ) -> Vec<VaultTreeRow> {
+        let is_expanded = |path: &Path| expanded_folders.iter().any(|p| paths_equal(p, path));
+        let show_roots = vault_filter.is_none() && self.vaults.len() > 1;
+        let mut rows = Vec::new();
+        for (vault_index, vault_root) in self.vaults.iter().enumerate() {
+            if vault_filter.is_some_and(|v| v != vault_index) {
+                continue;
+            }
+            let mut root = FolderNode::default();
+            for (idx, note) in self.notes.iter().enumerate() {
+                if note.vault_index != vault_index {
+                    continue;
+                }
+                let mut segments: Vec<&str> = note.relative_path.split('/').collect();
+                segments.pop();
+                root.insert(&segments, idx);
+            }
+            let mut depth = 0;
+            if show_roots {
+                let expanded = is_expanded(vault_root);
+                rows.push(VaultTreeRow {
+                    kind: VaultTreeKind::VaultRoot,
+                    depth: 0,
+                    name: vault_display_name(vault_root),
+                    path: vault_root.clone(),
+                    vault_index,
+                    is_expanded: expanded,
+                    note_count: root.count(),
+                    relative_path: String::new(),
+                    title: String::new(),
+                });
+                if !expanded {
+                    continue;
+                }
+                depth = 1;
+            }
+            self.emit_folder(
+                &root,
+                vault_index,
+                vault_root,
+                "",
+                depth,
+                &is_expanded,
+                &mut rows,
+            );
+        }
+        rows
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_folder(
+        &self,
+        node: &FolderNode,
+        vault_index: usize,
+        folder_path: &Path,
+        relative: &str,
+        depth: usize,
+        is_expanded: &dyn Fn(&Path) -> bool,
+        rows: &mut Vec<VaultTreeRow>,
+    ) {
+        let mut folders: Vec<&FolderNode> = node.children.iter().collect();
+        folders.sort_by_key(|f| f.name.to_lowercase());
+        for child in folders {
+            let path = folder_path.join(&child.name);
+            let rel = if relative.is_empty() {
+                child.name.clone()
+            } else {
+                format!("{relative}/{}", child.name)
+            };
+            let expanded = is_expanded(&path);
+            rows.push(VaultTreeRow {
+                kind: VaultTreeKind::Folder,
+                depth,
+                name: child.name.clone(),
+                path: path.clone(),
+                vault_index,
+                is_expanded: expanded,
+                note_count: child.count(),
+                relative_path: rel.clone(),
+                title: String::new(),
+            });
+            if expanded {
+                self.emit_folder(
+                    child,
+                    vault_index,
+                    &path,
+                    &rel,
+                    depth + 1,
+                    is_expanded,
+                    rows,
+                );
+            }
+        }
+        let mut notes: Vec<&NoteMeta> = node.notes.iter().map(|&i| &self.notes[i]).collect();
+        notes.sort_by_key(|n| (n.title.to_lowercase(), n.stem.to_lowercase()));
+        for note in notes {
+            rows.push(VaultTreeRow {
+                kind: VaultTreeKind::Note,
+                depth,
+                name: note.stem.clone(),
+                path: note.path.clone(),
+                vault_index,
+                is_expanded: false,
+                note_count: 0,
+                relative_path: note.relative_path.clone(),
+                title: note.title.clone(),
+            });
+        }
+    }
+
     pub fn note_by_path(&self, path: &Path) -> Option<&NoteMeta> {
         let canonical = canonicalize_or_clone(path);
         self.notes
@@ -320,6 +521,16 @@ impl VaultIndex {
     /// nota sobe quando as palavras estão no título ou no nome (exato, início, início de
     /// palavra), depois no caminho e nas tags, e por fim no corpo (mais vezes, mais pontos).
     pub fn search(&self, query: &str, tag_filter: Option<&str>) -> Vec<&NoteMeta> {
+        self.search_in_vault(query, tag_filter, None)
+    }
+
+    /// Like [`VaultIndex::search`], restricted to one vault (`None` = all vaults).
+    pub fn search_in_vault(
+        &self,
+        query: &str,
+        tag_filter: Option<&str>,
+        vault_filter: Option<usize>,
+    ) -> Vec<&NoteMeta> {
         let query_folded = crate::text_fold::fold(query.trim());
         let tokens: Vec<&str> = query_folded.split_whitespace().collect();
         let normalized_tag = tag_filter
@@ -330,6 +541,9 @@ impl VaultIndex {
             .notes
             .iter()
             .filter(|note| {
+                if vault_filter.is_some_and(|v| note.vault_index != v) {
+                    return false;
+                }
                 if let Some(ref tag) = normalized_tag {
                     if !note.tags.iter().any(|t| t == tag) {
                         return false;
@@ -734,6 +948,122 @@ pub fn decode_orbit_note_url(url: &str) -> Option<(String, Option<String>)> {
         }
     }
     None
+}
+
+/// Truncate to at most `max` chars on a char boundary (appending `…` within the limit).
+pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out: String = text.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Build a compact Markdown block with the vaults mapped to a project so an AI agent can use
+/// them as reference. Only existing vaults are scanned; returns `None` when there is nothing to
+/// show. The result never exceeds `max_chars` characters.
+pub fn build_ai_vault_context(
+    vaults: &[PathBuf],
+    workspace_name: &str,
+    query: Option<&str>,
+    max_chars: usize,
+) -> Option<String> {
+    if max_chars == 0 {
+        return None;
+    }
+    let existing: Vec<PathBuf> = vaults.iter().filter(|v| v.is_dir()).cloned().collect();
+    if existing.is_empty() {
+        return None;
+    }
+    let index = VaultIndex::scan(&existing);
+    if index.notes().is_empty() {
+        return None;
+    }
+
+    let mut out = String::from("## Anotações de referência (Obsidian)\n\n");
+    out.push_str(&format!(
+        "Vaults mapeados ao projeto \"{}\" (abra qualquer arquivo completo pelo caminho):\n",
+        workspace_name.trim()
+    ));
+    for vault in index.vaults() {
+        out.push_str(&format!("- {}\n", vault.display()));
+    }
+
+    // Índice: no máximo 50 notas e um terço do orçamento.
+    let index_budget = max_chars / 3;
+    let mut listing = String::from("\nÍndice de notas:\n");
+    let total = index.notes().len();
+    for note in index.notes().iter().take(50) {
+        let mut line = format!("- {} - {}", note.relative_path, note.title);
+        if !note.tags.is_empty() {
+            let tags: Vec<String> = note.tags.iter().map(|t| format!("#{t}")).collect();
+            line.push_str(&format!(" [{}]", tags.join(" ")));
+        }
+        line.push('\n');
+        if listing.chars().count() + line.chars().count() > index_budget {
+            break;
+        }
+        listing.push_str(&line);
+    }
+    if total > 50 {
+        listing.push_str(&format!("- ... e mais {} notas\n", total - 50));
+    }
+    out.push_str(&listing);
+
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut sections: Vec<(String, &NoteMeta)> = Vec::new();
+    let name_lower = workspace_name.trim().to_lowercase();
+    if !name_lower.is_empty() {
+        let project_rel = format!(
+            "projects/{}.md",
+            sanitize_note_filename(workspace_name, "Projeto").to_lowercase()
+        );
+        let project_note = index.notes().iter().find(|n| {
+            n.relative_path.to_lowercase() == project_rel
+                || n.stem.to_lowercase() == name_lower
+                || n.title.to_lowercase() == name_lower
+        });
+        if let Some(note) = project_note {
+            seen.push(note.path.clone());
+            sections.push(("Nota do projeto".to_string(), note));
+        }
+    }
+    if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+        for note in index.search(q, None).into_iter().take(8) {
+            if sections.len() >= 5 {
+                break;
+            }
+            if seen.iter().any(|p| paths_equal(p, &note.path)) {
+                continue;
+            }
+            seen.push(note.path.clone());
+            sections.push(("Nota relevante".to_string(), note));
+        }
+    }
+
+    let mut used = out.chars().count();
+    for (label, note) in sections {
+        let remaining = max_chars.saturating_sub(used);
+        // Cabeçalho + algum conteúdo: não vale a pena abrir seção sem espaço.
+        if remaining < 120 {
+            break;
+        }
+        let Ok(content) = fs::read_to_string(&note.path) else {
+            continue;
+        };
+        let (_, body) = extract_frontmatter_and_body(&content);
+        let header = format!("\n### {label}: {}\n", note.relative_path);
+        let body_budget = remaining.saturating_sub(header.chars().count() + 1);
+        let section = format!("{header}{}\n", truncate_chars(body.trim(), body_budget));
+        used += section.chars().count();
+        out.push_str(&section);
+    }
+
+    Some(truncate_chars(&out, max_chars))
 }
 
 /// Ensure the workspace's project note exists at `<primary_vault>/Projects/<workspace>.md`.
@@ -1252,5 +1582,235 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         assert_eq!(backlinks.len(), 2);
         assert!(backlinks.iter().any(|b| b.source_path == source));
         assert!(backlinks.iter().any(|b| b.source_path == accents));
+    }
+
+    fn expanded(paths: &[&PathBuf]) -> HashSet<PathBuf> {
+        paths.iter().map(|p| (*p).clone()).collect()
+    }
+
+    fn row_names(rows: &[VaultTreeRow]) -> Vec<(usize, &str)> {
+        rows.iter().map(|r| (r.depth, r.name.as_str())).collect()
+    }
+
+    #[test]
+    fn tree_single_vault_has_no_root_and_sorts_folders_before_notes() {
+        let v = TempDir::new("tree1");
+        v.write("zeta.md", "# Zeta");
+        v.write("Alpha.md", "# Alpha");
+        v.write("beta/Nota B.md", "# Nota B");
+        v.write("Acima/Fundo/Deep.md", "# Deep");
+        let index = VaultIndex::scan(std::slice::from_ref(&v.path));
+        let root = index.vaults()[0].clone();
+        let all: HashSet<PathBuf> = [
+            root.join("Acima"),
+            root.join("Acima/Fundo"),
+            root.join("beta"),
+        ]
+        .into_iter()
+        .collect();
+        let rows = index.tree_rows(None, &all);
+        assert_eq!(
+            row_names(&rows),
+            vec![
+                (0, "Acima"),
+                (1, "Fundo"),
+                (2, "Deep"),
+                (0, "beta"),
+                (1, "Nota B"),
+                (0, "Alpha"),
+                (0, "zeta"),
+            ]
+        );
+        assert_eq!(rows[0].kind, VaultTreeKind::Folder);
+        assert_eq!(rows[0].note_count, 1);
+        assert_eq!(rows[0].relative_path, "Acima");
+        assert_eq!(rows[1].relative_path, "Acima/Fundo");
+        assert_eq!(rows[2].kind, VaultTreeKind::Note);
+        assert_eq!(rows[2].relative_path, "Acima/Fundo/Deep.md");
+        assert_eq!(rows[2].title, "Deep");
+    }
+
+    #[test]
+    fn tree_collapsed_folders_hide_children_and_expansion_reveals_them() {
+        let v = TempDir::new("tree2");
+        v.write("Pasta/Interna/N.md", "# N");
+        v.write("Raiz.md", "# Raiz");
+        let index = VaultIndex::scan(std::slice::from_ref(&v.path));
+        let root = index.vaults()[0].clone();
+        let collapsed = index.tree_rows(None, &HashSet::new());
+        assert_eq!(row_names(&collapsed), vec![(0, "Pasta"), (0, "Raiz")]);
+        assert!(!collapsed[0].is_expanded);
+        assert_eq!(collapsed[0].note_count, 1);
+
+        let open = index.tree_rows(None, &expanded(&[&root.join("Pasta")]));
+        assert_eq!(
+            row_names(&open),
+            vec![(0, "Pasta"), (1, "Interna"), (0, "Raiz")]
+        );
+        assert!(open[0].is_expanded);
+    }
+
+    #[test]
+    fn tree_multiple_vaults_show_expandable_roots_and_filter_removes_them() {
+        let v1 = TempDir::new("tree3a");
+        let v2 = TempDir::new("tree3b");
+        v1.write("A.md", "# A");
+        v2.write("Sub/B.md", "# B");
+        let index = VaultIndex::scan(&[v1.path.clone(), v2.path.clone()]);
+        let r1 = index.vaults()[0].clone();
+        let r2 = index.vaults()[1].clone();
+
+        let rows = index.tree_rows(None, &HashSet::new());
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.kind == VaultTreeKind::VaultRoot));
+        assert!(rows.iter().all(|r| r.depth == 0 && !r.is_expanded));
+        assert_eq!(rows[0].path, r1);
+        assert_eq!(rows[1].note_count, 1);
+        assert_eq!(rows[0].name, r1.file_name().unwrap().to_string_lossy());
+
+        let rows = index.tree_rows(None, &expanded(&[&r1, &r2]));
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.depth, r.vault_index))
+                .collect::<Vec<_>>(),
+            vec![(0, 0), (1, 0), (0, 1), (1, 1)]
+        );
+
+        let rows = index.tree_rows(Some(1), &HashSet::new());
+        assert_eq!(row_names(&rows), vec![(0, "Sub")]);
+        assert_eq!(rows[0].vault_index, 1);
+    }
+
+    #[test]
+    fn search_and_tags_can_be_restricted_to_a_vault() {
+        let v1 = TempDir::new("flt1");
+        let v2 = TempDir::new("flt2");
+        v1.write("Uno.md", "# Uno\n#comum #so1\nplaneta");
+        v2.write("Dos.md", "# Dos\n#comum\nplaneta");
+        let index = VaultIndex::scan(&[v1.path.clone(), v2.path.clone()]);
+        assert_eq!(index.search("planeta", None).len(), 2);
+        assert_eq!(index.search_in_vault("planeta", None, None).len(), 2);
+        let only2 = index.search_in_vault("planeta", None, Some(1));
+        assert_eq!(only2.len(), 1);
+        assert_eq!(only2[0].title, "Dos");
+        assert!(index
+            .search_in_vault("planeta", Some("so1"), Some(1))
+            .is_empty());
+        assert_eq!(index.tags_for_vault(None), index.tags().to_vec());
+        assert_eq!(
+            index.tags_for_vault(Some(0)),
+            vec![("comum".to_string(), 1), ("so1".to_string(), 1)]
+        );
+        assert_eq!(
+            index.tags_for_vault(Some(1)),
+            vec![("comum".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn ai_context_is_none_without_existing_vaults_or_notes() {
+        assert_eq!(build_ai_vault_context(&[], "P", None, 1000), None);
+        let missing = std::env::temp_dir().join(format!("orbit-nao-existe-{}", Uuid::new_v4()));
+        assert_eq!(build_ai_vault_context(&[missing], "P", None, 1000), None);
+        let empty = TempDir::new("ctx-empty");
+        assert_eq!(
+            build_ai_vault_context(std::slice::from_ref(&empty.path), "P", None, 1000),
+            None
+        );
+        let v = TempDir::new("ctx-zero");
+        v.write("A.md", "# A");
+        assert_eq!(
+            build_ai_vault_context(std::slice::from_ref(&v.path), "P", None, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn ai_context_lists_vaults_index_project_note_and_relevant_notes() {
+        let v = TempDir::new("ctx-main");
+        v.write(
+            "Projects/Orbit.md",
+            "---\ntags: [x]\n---\n# Orbit\n\nDecisão central do projeto.",
+        );
+        v.write(
+            "Redes/Proxy.md",
+            "# Proxy\n#infra\n\nConfigurar proxy corporativo.",
+        );
+        v.write("Outra.md", "# Outra\n\nNada a ver.");
+        let missing = v.path.join("nao-existe");
+        let ctx = build_ai_vault_context(&[v.path.clone(), missing], "Orbit", Some("proxy"), 4000)
+            .unwrap();
+        assert!(ctx.starts_with("## Anotações de referência (Obsidian)"));
+        let root = canonicalize_or_clone(&v.path);
+        assert!(ctx.contains(&root.display().to_string()));
+        assert!(!ctx.contains("nao-existe"));
+        assert!(ctx.contains("- Projects/Orbit.md - Orbit"));
+        assert!(ctx.contains("- Redes/Proxy.md - Proxy [#infra]"));
+        assert!(ctx.contains("### Nota do projeto: Projects/Orbit.md"));
+        assert!(ctx.contains("Decisão central do projeto."));
+        assert!(!ctx.contains("tags: [x]"));
+        assert!(ctx.contains("### Nota relevante: Redes/Proxy.md"));
+        assert!(ctx.contains("Configurar proxy corporativo."));
+        assert!(!ctx.contains("Nada a ver."));
+        assert!(
+            ctx.find("Nota do projeto").unwrap() < ctx.find("Nota relevante").unwrap(),
+            "project note comes first"
+        );
+        assert!(ctx.chars().count() <= 4000);
+    }
+
+    #[test]
+    fn ai_context_matches_project_note_by_title_case_insensitively() {
+        let v = TempDir::new("ctx-title");
+        v.write("Docs/qualquer.md", "# Meu Projeto\n\nConteudo especial.");
+        let ctx = build_ai_vault_context(std::slice::from_ref(&v.path), "meu projeto", None, 3000)
+            .unwrap();
+        assert!(ctx.contains("Nota do projeto: Docs/qualquer.md"));
+        assert!(ctx.contains("Conteudo especial."));
+    }
+
+    #[test]
+    fn ai_context_never_exceeds_max_chars_with_multibyte_text() {
+        let v = TempDir::new("ctx-utf8");
+        let body = "ação ñ 日本語 😀 ".repeat(400);
+        v.write("Projects/Acentuação.md", &format!("# Acentuação\n\n{body}"));
+        for n in 1..400 {
+            let ctx = build_ai_vault_context(
+                std::slice::from_ref(&v.path),
+                "Acentuação",
+                Some("ação"),
+                n,
+            );
+            if let Some(ctx) = ctx {
+                assert!(
+                    ctx.chars().count() <= n,
+                    "n={n} len={}",
+                    ctx.chars().count()
+                );
+            }
+        }
+        let ctx = build_ai_vault_context(std::slice::from_ref(&v.path), "Acentuação", None, 1500)
+            .unwrap();
+        assert!(ctx.chars().count() <= 1500);
+        assert!(ctx.contains("日本語"));
+    }
+
+    #[test]
+    fn ai_context_limits_the_index_to_fifty_notes() {
+        let v = TempDir::new("ctx-many");
+        for i in 0..60 {
+            v.write(&format!("n{i:02}.md"), &format!("# Nota {i}"));
+        }
+        let ctx = build_ai_vault_context(std::slice::from_ref(&v.path), "X", None, 20_000).unwrap();
+        assert_eq!(ctx.matches("\n- n").count(), 50);
+        assert!(ctx.contains("e mais 10 notas"));
+    }
+
+    #[test]
+    fn truncate_chars_respects_boundaries() {
+        assert_eq!(truncate_chars("abc", 5), "abc");
+        assert_eq!(truncate_chars("ação", 3), "aç…");
+        assert_eq!(truncate_chars("ação", 0), "");
+        assert_eq!(truncate_chars("😀😀😀", 2), "😀…");
     }
 }

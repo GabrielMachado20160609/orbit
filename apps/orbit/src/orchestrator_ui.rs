@@ -121,6 +121,10 @@ pub struct RunnerConfig {
     pub manual: Option<ManualSetup>,
     /// ADVISOR mode: executor and advisor models. `None` = not in ADVISOR.
     pub advisor: Option<AdvisorSetup>,
+    /// Reference notes from the vaults mapped to the project (opt-in), appended to prompts.
+    pub vault_context: Option<String>,
+    /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
+    pub linked_vaults: Vec<PathBuf>,
 }
 
 /// ADVISOR-mode selection carried by a run.
@@ -142,6 +146,28 @@ pub struct ManualSetup {
 }
 
 impl RunnerConfig {
+    /// Attach the project's reference-vault context and the vault paths.
+    pub fn with_vault_context(mut self, context: Option<String>, vaults: Vec<PathBuf>) -> Self {
+        self.vault_context = context;
+        self.linked_vaults = vaults;
+        self
+    }
+
+    /// Prompt with the vault context appended (`max_chars` of context).
+    fn prompt_with_vaults(&self, prompt: &str, max_chars: usize) -> String {
+        orbit_core::with_vault_context(prompt, self.vault_context.as_deref(), max_chars)
+    }
+
+    /// Export `ORBIT_PROJECT_VAULTS` (OS path list) to a spawned process.
+    fn apply_vault_env(&self, cmd: &mut Command) {
+        if self.linked_vaults.is_empty() {
+            return;
+        }
+        if let Ok(joined) = std::env::join_paths(&self.linked_vaults) {
+            cmd.env("ORBIT_PROJECT_VAULTS", joined);
+        }
+    }
+
     /// Switch this run to MANUAL mode. In fake mode every provider counts as
     /// available so the table can be exercised without installed CLIs.
     pub fn with_manual(
@@ -217,6 +243,8 @@ impl RunnerConfig {
                 fake_cmd,
                 manual: None,
                 advisor: None,
+                vault_context: None,
+                linked_vaults: Vec::new(),
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -227,6 +255,8 @@ impl RunnerConfig {
                 fake_cmd,
                 manual: None,
                 advisor: None,
+                vault_context: None,
+                linked_vaults: Vec::new(),
             }),
         }
     }
@@ -313,14 +343,17 @@ impl RunnerConfig {
                 .arg(script)
                 .env("ORBIT_ADVISOR_POINT", point.id())
                 .env("ORBIT_ADVISOR_PROMPT", prompt);
+            self.apply_vault_env(&mut c);
             return c;
         }
         let (kind, model) = self
             .advisor_model()
             .unwrap_or_else(|| (self.kind, model_for(self.kind, TaskTier::Heavy)));
-        let (_, args) = headless_command(kind, &model, prompt);
+        let prompt = self.prompt_with_vaults(prompt, 3000);
+        let (_, args) = headless_command(kind, &model, &prompt);
         let mut c = Command::new(self.program_for(kind));
         c.args(args);
+        self.apply_vault_env(&mut c);
         c
     }
 
@@ -345,12 +378,15 @@ impl RunnerConfig {
             c.env("ORBIT_SUBTASK_ID", &t.id)
                 .env("ORBIT_SUBTASK_TIER", t.tier.id())
                 .env("ORBIT_SUBTASK_PROMPT", &t.prompt);
+            self.apply_vault_env(&mut c);
             c
         } else {
             let (kind, model) = self.resolve_model(&t.id, t.tier);
-            let (_, args) = headless_command(kind, &model, &t.prompt);
+            let prompt = self.prompt_with_vaults(&t.prompt, 2000);
+            let (_, args) = headless_command(kind, &model, &prompt);
             let mut c = Command::new(self.program_for(kind));
             c.args(args);
+            self.apply_vault_env(&mut c);
             c
         }
     }
@@ -560,11 +596,12 @@ fn spawn_planner(
                 .map_err(|e| format!("nao foi possivel ler {}: {e}", path.display()))
                 .and_then(|raw| parse_plan(&raw).map_err(|e| e.to_string()))
         } else {
-            let prompt = planning_prompt(&task, &providers);
+            let prompt = cfg.prompt_with_vaults(&planning_prompt(&task, &providers), 6000);
             let (kind, model) = cfg.planner_model();
             let (_, args) = headless_command(kind, &model, &prompt);
             let mut cmd = Command::new(cfg.program_for(kind));
             cmd.args(args);
+            cfg.apply_vault_env(&mut cmd);
             let stdout = Arc::new(Mutex::new(String::new()));
             let stderr = Arc::new(Mutex::new(String::new()));
             let (o, e) = (stdout.clone(), stderr.clone());
@@ -2707,6 +2744,8 @@ mod tests {
             fake_cmd: Some(cmd.to_string()),
             manual: None,
             advisor: None,
+            vault_context: None,
+            linked_vaults: Vec::new(),
         }
     }
 
@@ -2742,6 +2781,47 @@ mod tests {
         let p = std::env::temp_dir().join(format!("orbit-orch-{name}-{}.json", std::process::id()));
         std::fs::write(&p, json).unwrap();
         p
+    }
+
+    #[test]
+    fn vault_context_is_exported_and_appended_to_prompts() {
+        let vaults = vec![PathBuf::from("/v/a"), PathBuf::from("/v/b")];
+        let cfg = fake_cfg(
+            "printf '%s' \"$ORBIT_PROJECT_VAULTS\"",
+            Path::new("/nao-usado"),
+        )
+        .with_vault_context(Some("## Notas\n- x".into()), vaults.clone());
+        let t = PlanSubtask {
+            id: "1".into(),
+            title: String::new(),
+            prompt: "p".into(),
+            tier: TaskTier::Light,
+            reason: String::new(),
+            depends_on: Vec::new(),
+            changes_code: false,
+        };
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let code = run_process(
+            cfg.subtask_command(&t),
+            &std::env::temp_dir(),
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+            Arc::new(move |_, s| l.lock().unwrap().push(s)),
+        );
+        assert_eq!(code, Some(0));
+        let joined = std::env::join_paths(&vaults).unwrap();
+        assert_eq!(
+            lines.lock().unwrap().clone(),
+            vec![joined.to_string_lossy().to_string()]
+        );
+        assert_eq!(
+            cfg.prompt_with_vaults("tarefa", 100),
+            "tarefa\n\n## Notas\n- x"
+        );
+        let plain = fake_cfg("true", Path::new("/nao-usado"));
+        assert_eq!(plain.prompt_with_vaults("tarefa", 100), "tarefa");
+        assert!(plain.linked_vaults.is_empty());
     }
 
     #[test]
@@ -2889,6 +2969,8 @@ mod tests {
             fake_cmd: None,
             manual: None,
             advisor: None,
+            vault_context: None,
+            linked_vaults: Vec::new(),
         };
         let providers = orbit_core::orchestrator_providers(&[
             orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
@@ -2969,6 +3051,8 @@ mod tests {
             fake_cmd: None,
             manual: None,
             advisor: None,
+            vault_context: None,
+            linked_vaults: Vec::new(),
         }
         .with_advisor(settings, &providers);
         let t = PlanSubtask {

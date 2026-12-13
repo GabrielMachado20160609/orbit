@@ -42,6 +42,47 @@ pub fn launch_args(kind: AgentKind, session_id: Uuid, mode: LaunchMode) -> Vec<S
     }
 }
 
+/// Extra CLI arguments that expose the project's reference vaults to the agent. Only Claude
+/// Code supports them: `--add-dir` per vault and, for a new conversation, a compact
+/// `--append-system-prompt` with the notes context (kept short for the Windows command line).
+pub fn vault_launch_args(
+    kind: AgentKind,
+    vaults: &[PathBuf],
+    context: Option<&str>,
+    mode: LaunchMode,
+) -> Vec<String> {
+    if kind != AgentKind::Claude || vaults.is_empty() {
+        return Vec::new();
+    }
+    let mut args = Vec::new();
+    for vault in vaults {
+        args.push("--add-dir".to_string());
+        args.push(vault.to_string_lossy().into_owned());
+    }
+    if mode == LaunchMode::New {
+        if let Some(ctx) = context.map(str::trim).filter(|c| !c.is_empty()) {
+            args.push("--append-system-prompt".to_string());
+            args.push(ctx.to_string());
+        }
+    }
+    args
+}
+
+/// Environment exported to agent tabs: `ORBIT_PROJECT_VAULTS` with the vault paths joined by
+/// the OS path-list separator. Empty when no vault is mapped.
+pub fn vault_env(vaults: &[PathBuf]) -> Vec<(String, String)> {
+    if vaults.is_empty() {
+        return Vec::new();
+    }
+    match std::env::join_paths(vaults) {
+        Ok(joined) => vec![(
+            "ORBIT_PROJECT_VAULTS".to_string(),
+            joined.to_string_lossy().into_owned(),
+        )],
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Whether the CLI for `kind` can resume a conversation Orbit started.
 pub fn supports_resume(kind: AgentKind) -> bool {
     matches!(kind, AgentKind::Claude)
@@ -162,5 +203,46 @@ mod tests {
             Some(home.join(".claude"))
         );
         assert_eq!(resolve_claude_config_dir(None, None), None);
+    }
+
+    #[test]
+    fn vault_args_only_for_claude_with_vaults() {
+        let vaults = vec![PathBuf::from("/v/a"), PathBuf::from("/v/b")];
+        assert!(
+            vault_launch_args(AgentKind::Codex, &vaults, Some("x"), LaunchMode::New).is_empty()
+        );
+        assert!(vault_launch_args(AgentKind::Claude, &[], Some("x"), LaunchMode::New).is_empty());
+        assert_eq!(
+            vault_launch_args(AgentKind::Claude, &vaults, Some(" ctx "), LaunchMode::New),
+            vec![
+                "--add-dir",
+                "/v/a",
+                "--add-dir",
+                "/v/b",
+                "--append-system-prompt",
+                "ctx"
+            ]
+        );
+    }
+
+    #[test]
+    fn vault_args_skip_system_prompt_on_restore_or_empty_context() {
+        let vaults = vec![PathBuf::from("/v/a")];
+        let restore =
+            vault_launch_args(AgentKind::Claude, &vaults, Some("ctx"), LaunchMode::Restore);
+        assert_eq!(restore, vec!["--add-dir", "/v/a"]);
+        let empty = vault_launch_args(AgentKind::Claude, &vaults, Some("  "), LaunchMode::New);
+        assert_eq!(empty, vec!["--add-dir", "/v/a"]);
+    }
+
+    #[test]
+    fn vault_env_joins_paths_with_os_separator() {
+        assert!(vault_env(&[]).is_empty());
+        let vaults = vec![PathBuf::from("/v/a"), PathBuf::from("/v/b")];
+        let env = vault_env(&vaults);
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "ORBIT_PROJECT_VAULTS");
+        let split: Vec<PathBuf> = std::env::split_paths(&env[0].1).collect();
+        assert_eq!(split, vaults);
     }
 }
