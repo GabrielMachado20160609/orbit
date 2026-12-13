@@ -309,6 +309,7 @@ impl BlockTracker {
                 self.current_cwd = Some(cwd.clone());
                 (false, false, Some(cwd))
             }
+            Osc133Event::Notify { .. } => (false, false, None),
             Osc133Event::Progress { state, percent } => {
                 self.progress =
                     (state != ProgressState::Hidden).then_some(CommandProgress { state, percent });

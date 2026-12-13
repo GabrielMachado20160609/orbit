@@ -14196,6 +14196,7 @@ impl OrbitApp {
         let ids: Vec<SessionId> = self.ptys.keys().copied().collect();
         let mut exited_sessions = Vec::new();
         let mut finished_commands: Vec<(SessionId, String, StdDuration, Option<i32>)> = Vec::new();
+        let mut terminal_notifications: Vec<(SessionId, Option<String>, String)> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
 
@@ -14219,6 +14220,9 @@ impl OrbitApp {
                     PtyEvent::Output(chunk, at) => {
                         raw_bytes.extend_from_slice(&chunk);
                         raw_chunks.push((DateTime::<Utc>::from(at), chunk));
+                    }
+                    PtyEvent::Osc133(Osc133Event::Notify { title, body }) => {
+                        terminal_notifications.push((session_id, title, body));
                     }
                     PtyEvent::Osc133(osc_event) => {
                         // Feed OSC 133 events in parallel to orbit-core blocks (used by M2).
@@ -14319,6 +14323,21 @@ impl OrbitApp {
 
             for reply in term_writebacks {
                 self.write_to_pty(session_id, &reply);
+            }
+        }
+
+        for (sid, title, body) in terminal_notifications {
+            let in_view = self.session_in_view(sid);
+            let tab_title = self.session_tab_title(sid);
+            if let Some(n) = self.notifier.terminal_message(
+                sid,
+                title.as_deref(),
+                &body,
+                &tab_title,
+                in_view,
+                Instant::now(),
+            ) {
+                crate::notify::deliver(n);
             }
         }
 
@@ -14942,6 +14961,33 @@ impl OrbitApp {
                 }
             }
         }
+    }
+
+    /// A aba da sessao esta diante do usuario: na janela destacada em foco ou na aba ativa da
+    /// janela principal em foco.
+    fn session_in_view(&self, sid: SessionId) -> bool {
+        if let Some((_, detached)) = self.detached.focused() {
+            return self
+                .workspace_tabs
+                .get(&detached.workspace)
+                .and_then(|tabs| tabs.tab_by_id(detached.tab))
+                .is_some_and(|tab| tab.contains_session(sid).is_some());
+        }
+        self.window_focused
+            && !self.window_hidden
+            && self
+                .active_tab()
+                .is_some_and(|tab| tab.contains_session(sid).is_some())
+    }
+
+    /// Nome da aba que contem a sessao, para o aviso dizer de onde veio.
+    fn session_tab_title(&self, sid: SessionId) -> String {
+        self.workspace_tabs
+            .values()
+            .flat_map(TabManager::tabs)
+            .find(|tab| tab.contains_session(sid).is_some())
+            .map(|tab| self.tab_display_title(tab))
+            .unwrap_or_else(|| self.session_display_title(sid, "Terminal"))
     }
 
     /// Notifica (uma vez) quando um agente passa a aguardar voce ou encerra.
@@ -18609,7 +18655,10 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
                 }
             }
         }
-        Osc133Event::CommandStart | Osc133Event::CommandLine(_) | Osc133Event::Progress { .. } => {}
+        Osc133Event::CommandStart
+        | Osc133Event::CommandLine(_)
+        | Osc133Event::Progress { .. }
+        | Osc133Event::Notify { .. } => {}
         Osc133Event::CommandExecuted { command } => {
             if let Some(cmd) = command {
                 session.start_block(cmd);

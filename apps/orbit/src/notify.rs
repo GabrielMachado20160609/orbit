@@ -13,6 +13,10 @@ pub const LONG_COMMAND_THRESHOLD: Duration = Duration::from_secs(10);
 /// Intervalo minimo entre notificacoes da mesma sessao.
 pub const COOLDOWN: Duration = Duration::from_secs(3);
 const COMMAND_MAX_CHARS: usize = 60;
+/// Mesmo texto de `OSC 9`/`OSC 777` dentro desta janela e descartado.
+pub const TERMINAL_DEDUP_WINDOW: Duration = Duration::from_secs(5);
+/// Intervalo minimo entre avisos de `OSC 9`/`OSC 777` com textos diferentes na mesma sessao.
+pub const TERMINAL_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Conteudo pronto para entrega.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +30,8 @@ pub struct Notification {
 pub struct Notifier {
     last_sent: HashMap<SessionId, Instant>,
     agent_prev: HashMap<SessionId, AgentStatus>,
+    /// Ultimo aviso pedido pelo programa (`OSC 9`/`OSC 777`): texto e quando saiu.
+    terminal_last: HashMap<SessionId, (String, Instant)>,
 }
 
 impl Notifier {
@@ -90,10 +96,38 @@ impl Notifier {
         })
     }
 
+    /// Aviso pedido pelo programa via `OSC 9` ou `OSC 777;notify`. So sai quando a aba nao esta
+    /// em vista (`in_view` falso); o mesmo texto em menos de 5 s e textos diferentes em menos
+    /// de 1 s sao descartados.
+    pub fn terminal_message(
+        &mut self,
+        sid: SessionId,
+        title: Option<&str>,
+        body: &str,
+        tab_title: &str,
+        in_view: bool,
+        now: Instant,
+    ) -> Option<Notification> {
+        if in_view {
+            return None;
+        }
+        let key = format!("{}\u{1f}{body}", title.unwrap_or_default());
+        if let Some((last, at)) = self.terminal_last.get(&sid) {
+            let elapsed = now.saturating_duration_since(*at);
+            if elapsed < TERMINAL_MIN_INTERVAL || (*last == key && elapsed < TERMINAL_DEDUP_WINDOW)
+            {
+                return None;
+            }
+        }
+        self.terminal_last.insert(sid, (key, now));
+        Some(terminal_notification(title, body, tab_title))
+    }
+
     /// Esquece uma sessao fechada.
     pub fn forget(&mut self, sid: SessionId) {
         self.last_sent.remove(&sid);
         self.agent_prev.remove(&sid);
+        self.terminal_last.remove(&sid);
     }
 }
 
@@ -115,6 +149,25 @@ pub fn command_notification(
     Notification {
         title,
         body: format!("{shown} · {}", format_duration(duration)),
+    }
+}
+
+/// Texto do aviso de `OSC 9`/`OSC 777`: o titulo do programa (ou o nome da aba) e o corpo,
+/// sempre com o nome da aba para saber de onde veio.
+pub fn terminal_notification(title: Option<&str>, body: &str, tab_title: &str) -> Notification {
+    match title {
+        Some(title) => Notification {
+            title: title.to_string(),
+            body: if body.is_empty() {
+                tab_title.to_string()
+            } else {
+                format!("{body} · {tab_title}")
+            },
+        },
+        None => Notification {
+            title: tab_title.to_string(),
+            body: body.to_string(),
+        },
     }
 }
 
@@ -199,6 +252,100 @@ mod tests {
 
     fn sid() -> SessionId {
         SessionId::new_v4()
+    }
+
+    #[test]
+    fn terminal_message_only_when_tab_is_not_in_view() {
+        let mut n = Notifier::default();
+        let s = sid();
+        let t = Instant::now();
+        assert!(n
+            .terminal_message(s, Some("Teste"), "ok", "bash", true, t)
+            .is_none());
+        let got = n
+            .terminal_message(s, Some("Teste"), "ok", "bash", false, t)
+            .expect("aba em segundo plano notifica");
+        assert_eq!(got.title, "Teste");
+        assert_eq!(got.body, "ok · bash");
+    }
+
+    #[test]
+    fn terminal_message_dedups_same_text_for_five_seconds() {
+        let mut n = Notifier::default();
+        let s = sid();
+        let t = Instant::now();
+        assert!(n
+            .terminal_message(s, None, "pronto", "build", false, t)
+            .is_some());
+        assert!(n
+            .terminal_message(
+                s,
+                None,
+                "pronto",
+                "build",
+                false,
+                t + Duration::from_secs(3)
+            )
+            .is_none());
+        assert!(n
+            .terminal_message(
+                s,
+                None,
+                "pronto",
+                "build",
+                false,
+                t + Duration::from_millis(4_999)
+            )
+            .is_none());
+        assert!(n
+            .terminal_message(
+                s,
+                None,
+                "pronto",
+                "build",
+                false,
+                t + Duration::from_secs(5)
+            )
+            .is_some());
+        // Other sessions keep their own window.
+        assert!(n
+            .terminal_message(sid(), None, "pronto", "build", false, t)
+            .is_some());
+    }
+
+    #[test]
+    fn terminal_message_rate_limits_different_texts() {
+        let mut n = Notifier::default();
+        let s = sid();
+        let t = Instant::now();
+        assert!(n.terminal_message(s, None, "um", "x", false, t).is_some());
+        assert!(n
+            .terminal_message(s, None, "dois", "x", false, t + Duration::from_millis(500))
+            .is_none());
+        assert!(n
+            .terminal_message(s, None, "tres", "x", false, t + Duration::from_secs(1))
+            .is_some());
+        // A shared title does not make different bodies equal.
+        assert!(n
+            .terminal_message(
+                s,
+                Some("CI"),
+                "tres",
+                "x",
+                false,
+                t + Duration::from_secs(2)
+            )
+            .is_some());
+    }
+
+    #[test]
+    fn terminal_notification_names_the_tab() {
+        let plain = terminal_notification(None, "build finished", "cargo: orbit");
+        assert_eq!(plain.title, "cargo: orbit");
+        assert_eq!(plain.body, "build finished");
+        let titled = terminal_notification(Some("Deploy"), "", "ssh: prod");
+        assert_eq!(titled.title, "Deploy");
+        assert_eq!(titled.body, "ssh: prod");
     }
 
     #[test]

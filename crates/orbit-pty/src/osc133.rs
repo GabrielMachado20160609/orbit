@@ -23,8 +23,60 @@ pub enum Osc133Event {
         state: ProgressState,
         percent: Option<u8>,
     },
+    /// `OSC 9 ; <msg>` (iTerm2) or `OSC 777 ; notify ; <title> ; <body>` (urxvt) - Desktop
+    /// notification requested by the program. Text is already sanitized and bounded.
+    Notify { title: Option<String>, body: String },
     /// Plain text output stripped of ANSI CSI escape codes.
     Text(String),
+}
+
+/// Payloads above this size (title + body, in bytes) are ignored instead of truncated.
+pub const MAX_NOTIFY_PAYLOAD: usize = 512;
+
+/// Parse `OSC 9 ; <msg>` as a notification. ConEmu sub-commands (`9;1`, `9;4;...`) start with
+/// a number and are not notifications.
+fn parse_osc9_notification(rest: &[&[u8]]) -> Option<Osc133Event> {
+    let first = rest.first()?;
+    if !first.is_empty() && first.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let raw = rest.join(&b';');
+    notify_event(None, &raw)
+}
+
+/// Parse `OSC 777 ; notify ; <title> ; <body>`.
+fn parse_osc777_notification(rest: &[&[u8]]) -> Option<Osc133Event> {
+    if rest.first().copied()? != b"notify" {
+        return None;
+    }
+    let title = rest.get(1).copied().unwrap_or_default();
+    let body = rest.get(2..).map(|r| r.join(&b';')).unwrap_or_default();
+    if title.len() + body.len() > MAX_NOTIFY_PAYLOAD {
+        return None;
+    }
+    let title = clean_notify_text(title);
+    notify_event((!title.is_empty()).then_some(title), &body)
+}
+
+fn notify_event(title: Option<String>, body: &[u8]) -> Option<Osc133Event> {
+    let extra = title.as_ref().map_or(0, String::len);
+    if body.len() + extra > MAX_NOTIFY_PAYLOAD {
+        return None;
+    }
+    let body = clean_notify_text(body);
+    if body.is_empty() && title.is_none() {
+        return None;
+    }
+    Some(Osc133Event::Notify { title, body })
+}
+
+/// Lossy UTF-8, control characters dropped, whitespace collapsed.
+fn clean_notify_text(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// State of an `OSC 9 ; 4` progress report.
@@ -197,7 +249,10 @@ impl Perform for EventCollector {
         let event = match params[0] {
             b"133" | b"633" => parse_semantic_osc(params[0], &params[1..]),
             b"7" => parse_osc7_cwd(params[1]).map(Osc133Event::CwdChanged),
-            b"9" => parse_osc9_progress(&params[1..]),
+            b"9" => {
+                parse_osc9_progress(&params[1..]).or_else(|| parse_osc9_notification(&params[1..]))
+            }
+            b"777" => parse_osc777_notification(&params[1..]),
             _ => None,
         };
 
@@ -570,6 +625,7 @@ mod tests {
             .feed_markers_with_offsets(bytes)
             .into_iter()
             .map(|l| l.event)
+            .filter(|e| matches!(e, Osc133Event::Progress { .. }))
             .collect()
     }
 
@@ -638,6 +694,75 @@ mod tests {
                 percent: Some(55)
             }]
         );
+    }
+
+    fn notifications(bytes: &[u8]) -> Vec<(Option<String>, String)> {
+        Osc133Parser::new()
+            .feed_markers_with_offsets(bytes)
+            .into_iter()
+            .filter_map(|e| match e.event {
+                Osc133Event::Notify { title, body } => Some((title, body)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn osc9_and_osc777_become_notifications() {
+        assert_eq!(
+            notifications(b"\x1b]9;build finished\x07"),
+            vec![(None, "build finished".to_string())]
+        );
+        // Semicolons inside an OSC 9 message are part of the text.
+        assert_eq!(
+            notifications(b"\x1b]9;a;b c\x1b\\"),
+            vec![(None, "a;b c".to_string())]
+        );
+        assert_eq!(
+            notifications(b"\x1b]777;notify;Teste;ok\x07"),
+            vec![(Some("Teste".to_string()), "ok".to_string())]
+        );
+        assert_eq!(
+            notifications(b"\x1b]777;notify;Deploy;fase 1; fase 2\x07"),
+            vec![(Some("Deploy".to_string()), "fase 1; fase 2".to_string())]
+        );
+        assert_eq!(
+            notifications(b"\x1b]777;notify;So titulo\x07"),
+            vec![(Some("So titulo".to_string()), String::new())]
+        );
+    }
+
+    #[test]
+    fn notification_edge_cases_are_ignored_or_cleaned() {
+        // ConEmu sub-commands and progress are not notifications.
+        assert!(notifications(b"\x1b]9;4;1;50\x07").is_empty());
+        assert!(notifications(b"\x1b]9;1;500\x07").is_empty());
+        // Other OSC 777 verbs, empty payloads.
+        assert!(notifications(b"\x1b]777;precmd\x07").is_empty());
+        assert!(notifications(b"\x1b]777;notify;;\x07").is_empty());
+        assert!(notifications(b"\x1b]9;   \x07").is_empty());
+        // Runs of whitespace collapse, invalid UTF-8 is replaced.
+        assert_eq!(
+            notifications(b"\x1b]9;  linha    um \x07"),
+            vec![(None, "linha um".to_string())]
+        );
+        assert_eq!(clean_notify_text(b"a\tb\nc\x1bd"), "a b c d");
+        assert_eq!(
+            notifications(b"\x1b]9;ok\xff\x07"),
+            vec![(None, "ok\u{fffd}".to_string())]
+        );
+    }
+
+    #[test]
+    fn notification_payload_over_limit_is_dropped() {
+        let at_limit = format!("\x1b]9;{}\x07", "a".repeat(MAX_NOTIFY_PAYLOAD));
+        assert_eq!(notifications(at_limit.as_bytes()).len(), 1);
+        let over = format!("\x1b]9;{}\x07", "a".repeat(MAX_NOTIFY_PAYLOAD + 1));
+        assert!(notifications(over.as_bytes()).is_empty());
+        let title = "t".repeat(300);
+        let body = "b".repeat(250);
+        let over777 = format!("\x1b]777;notify;{title};{body}\x07");
+        assert!(notifications(over777.as_bytes()).is_empty());
     }
 
     #[test]
