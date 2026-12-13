@@ -17,6 +17,8 @@ pub enum Command {
     ToggleAgentInbox,
     LaunchAgent(AgentKind),
     ConnectSsh(String),
+    /// Agente cadastrado em Configurações > Agentes, pelo id.
+    LaunchCustomAgent(String),
     RescanAgents,
     ClosePane,
     SplitVertical,
@@ -67,9 +69,18 @@ pub enum Command {
     OpenProjectLinks,
     ReloadLinkRules,
     CheckForUpdates,
-    OpenProjectLink { name: String, url: String },
-    RunProjectTask { name: String, command: String },
-    OpenWorkspaceFile { path: PathBuf, line: Option<usize> },
+    OpenProjectLink {
+        name: String,
+        url: String,
+    },
+    RunProjectTask {
+        name: String,
+        command: String,
+    },
+    OpenWorkspaceFile {
+        path: PathBuf,
+        line: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -607,6 +618,19 @@ pub fn project_task_command_descriptor(task: &ProjectTask) -> CommandDescriptor 
     }
 }
 
+fn custom_agent_descriptor(id: &str, name: &str) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::LaunchCustomAgent(id.to_string()),
+        title: Cow::Owned(format!("Abrir agente: {name}")),
+        category: Cow::Borrowed("Agents"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "open launch agent iniciar personalizado custom {id}"
+        )),
+        task_source: None,
+    }
+}
+
 /// Build the full command list combining built-in commands, direct launchers for detected
 /// local agents, workspace project links, and `Tema: <nome>` entries for every loaded theme.
 pub fn build_commands(
@@ -891,6 +915,7 @@ pub struct CommandPalette {
     selected_index: usize,
     input_id: text_input::Id,
     detected_agents: Vec<DetectedAgent>,
+    custom_agents: Vec<(String, String)>,
     themes: Vec<ThemePaletteEntry>,
     project_links: Vec<ProjectLink>,
     project_tasks: Vec<ProjectTask>,
@@ -913,6 +938,7 @@ impl CommandPalette {
             selected_index: 0,
             input_id: text_input::Id::unique(),
             detected_agents: Vec::new(),
+            custom_agents: Vec::new(),
             themes: Vec::new(),
             project_links: Vec::new(),
             project_tasks: Vec::new(),
@@ -931,6 +957,21 @@ impl CommandPalette {
         );
         self.commands
             .extend(self.ssh_targets.iter().map(ssh_command_descriptor));
+        let at = self
+            .commands
+            .iter()
+            .position(|c| matches!(c.command, Command::LaunchAgent(_)))
+            .or_else(|| {
+                self.commands
+                    .iter()
+                    .position(|c| c.command == Command::OpenAgentPicker)
+                    .map(|i| i + 1)
+            })
+            .unwrap_or(self.commands.len());
+        for (offset, (id, name)) in self.custom_agents.iter().enumerate() {
+            self.commands
+                .insert(at + offset, custom_agent_descriptor(id, name));
+        }
         let len = self.filtered_commands().len();
         if len == 0 {
             self.selected_index = 0;
@@ -943,6 +984,14 @@ impl CommandPalette {
     pub fn set_ssh_targets(&mut self, targets: Vec<orbit_core::ssh::SshTarget>) {
         if self.ssh_targets != targets {
             self.ssh_targets = targets;
+            self.rebuild_commands();
+        }
+    }
+
+    /// Agentes cadastrados (id, nome) que aparecem como "Abrir agente: <nome>".
+    pub fn set_custom_agents(&mut self, agents: Vec<(String, String)>) {
+        if self.custom_agents != agents {
+            self.custom_agents = agents;
             self.rebuild_commands();
         }
     }

@@ -48,6 +48,7 @@ use orbit_term::{encode_paste, GridSize, TermEvent};
 
 use crate::agent_inbox;
 use crate::agent_options;
+use crate::agents_settings;
 use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
@@ -105,12 +106,14 @@ pub enum SettingsSection {
     Terminal,
     Notes,
     Remote,
+    Agents,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 4] = [
+    const ALL: [SettingsSection; 5] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
+        SettingsSection::Agents,
         SettingsSection::Notes,
         SettingsSection::Remote,
     ];
@@ -121,6 +124,7 @@ impl SettingsSection {
             SettingsSection::Terminal => "Terminal",
             SettingsSection::Notes => "Notas",
             SettingsSection::Remote => "Remoto",
+            SettingsSection::Agents => "Agentes",
         }
     }
 
@@ -132,6 +136,7 @@ impl SettingsSection {
             }
             SettingsSection::Notes => "Vaults Obsidian usados em notas e daily notes.",
             SettingsSection::Remote => "Orbit Remoto: parear e controlar o celular.",
+            SettingsSection::Agents => "CLIs de agente detectados e cadastrados por você.",
         }
     }
 }
@@ -139,7 +144,7 @@ impl SettingsSection {
 /// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
-    use SettingsSection::{Appearance as A, Notes as N, Remote as R, Terminal as T};
+    use SettingsSection::{Agents as G, Appearance as A, Notes as N, Remote as R, Terminal as T};
     &[
         E {
             section: A,
@@ -267,6 +272,18 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Notificações push",
             description: "Avisos no celular pareado.",
             keywords: "push celular notificacao notificacoes",
+        },
+        E {
+            section: G,
+            label: "Agentes detectados no PATH",
+            description: "Claude Code, Codex, Gemini e agy encontrados neste computador.",
+            keywords: "agentes cli path detectar reescanear claude codex gemini agy",
+        },
+        E {
+            section: G,
+            label: "Agentes personalizados",
+            description: "Cadastrar um CLI próprio que aparece no iniciador de agentes.",
+            keywords: "agente personalizado custom cadastrar adicionar comando cli aider",
         },
     ]
 };
@@ -517,6 +534,8 @@ pub enum Message {
     SshSettings(ssh_settings::SshSettingsMsg),
     SettingsAddVault,
     SettingsPickVaultFolder,
+    AgentsSettings(agents_settings::Msg),
+    LaunchCustomAgent(String),
     SettingsVaultFolderPicked(Option<PathBuf>),
     SettingsRemoveVault(usize),
     SettingsSetPrimaryVault(usize),
@@ -734,6 +753,9 @@ pub struct OrbitApp {
     update_notice_gen: u64,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
+    /// Agentes cadastrados com o programa resolvido no PATH (atualizado ao reescanear).
+    custom_agent_paths: Vec<(orbit_core::custom_agents::CustomAgent, Option<PathBuf>)>,
+    agents_form: agents_settings::AgentsForm,
     agent_trackers: HashMap<SessionId, AgentStateMachine>,
     notifier: crate::notify::Notifier,
     agent_picker_open: bool,
@@ -778,6 +800,7 @@ struct PendingSessionRestore {
     session_id: SessionId,
     kind: SessionKind,
     agent_kind: Option<AgentKind>,
+    custom_agent: Option<String>,
     cwd: PathBuf,
     blocks: Vec<CommandBlock>,
 }
@@ -986,6 +1009,7 @@ impl OrbitApp {
                                     kind: psess.kind,
                                     agent_kind: psess.agent_kind,
                                     agent_options: psess.agent_options.clone(),
+                                    custom_agent: psess.custom_agent.clone(),
                                     cwd: sess_cwd.clone(),
                                     blocks: restored_blocks.clone(),
                                     active_block_id: None,
@@ -998,6 +1022,7 @@ impl OrbitApp {
                                     session_id: psess.id,
                                     kind: psess.kind,
                                     agent_kind: psess.agent_kind,
+                                    custom_agent: psess.custom_agent,
                                     cwd: sess_cwd,
                                     blocks: restored_blocks,
                                 });
@@ -1148,6 +1173,8 @@ impl OrbitApp {
             update_notice_gen: 0,
             palette,
             detected_agents,
+            custom_agent_paths: Vec::new(),
+            agents_form: agents_settings::AgentsForm::default(),
             agent_trackers: HashMap::new(),
             notifier: crate::notify::Notifier::default(),
             agent_picker_open: false,
@@ -1190,6 +1217,9 @@ impl OrbitApp {
         };
 
         app.refresh_active_workspace_links_state();
+        app.config.custom_agents =
+            orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
+        app.refresh_custom_agents();
 
         for item in pending_restores {
             match item.kind {
@@ -1203,7 +1233,11 @@ impl OrbitApp {
                     app.restore_session_scrollback(item.session_id);
                 }
                 SessionKind::Agent => {
-                    app.restore_agent_runtime(item.session_id, item.agent_kind, item.cwd);
+                    if let Some(custom) = item.custom_agent {
+                        app.start_custom_agent_runtime(item.session_id, &custom, item.cwd);
+                    } else {
+                        app.restore_agent_runtime(item.session_id, item.agent_kind, item.cwd);
+                    }
                 }
             }
         }
@@ -2154,6 +2188,12 @@ impl OrbitApp {
                         let kind = agent.kind;
                         return self.launch_from_picker(kind);
                     }
+                } else if let Some((agent, Some(_))) = self
+                    .custom_agent_paths
+                    .get(self.agent_picker_selected - self.detected_agents.len())
+                {
+                    let id = agent.id.clone();
+                    self.launch_custom_agent(&id);
                 }
             }
             Message::AgentPickerToggleIsolation => {
@@ -2174,6 +2214,17 @@ impl OrbitApp {
                     self.block_notice = Some(format!("Não foi possível isolar o agente: {err}"));
                 }
             },
+            Message::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
+            Message::AgentsSettings(msg) => {
+                if agents_settings::update(
+                    &mut self.agents_form,
+                    msg,
+                    &mut self.config.custom_agents,
+                ) {
+                    self.persist_config();
+                    self.refresh_custom_agents();
+                }
+            }
             Message::LaunchAgent(kind) => {
                 return self.launch_from_picker(kind);
             }
@@ -9342,6 +9393,14 @@ impl OrbitApp {
             .spacing(16)
             .into(),
             SettingsSection::Notes => column![vaults_section].spacing(10).into(),
+            SettingsSection::Agents => agents_settings::view_section(
+                &self.agents_form,
+                &self.custom_agent_paths,
+                &self.detected_agents,
+                tokens,
+                self.appearance.font_for_style(false, false),
+            )
+            .map(Message::AgentsSettings),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
             )
@@ -9672,7 +9731,12 @@ impl OrbitApp {
             .detected_agents
             .iter()
             .filter(|a| a.is_available())
-            .count();
+            .count()
+            + self
+                .custom_agent_paths
+                .iter()
+                .filter(|(_, p)| p.is_some())
+                .count();
 
         let header = row![
             container(icons::icon(Icon::Agent, 16.0, tokens.accent))
@@ -9793,6 +9857,56 @@ impl OrbitApp {
             list = list.push(item_btn);
         }
 
+        let builtin_count = self.detected_agents.len();
+        for (offset, (agent, path)) in self.custom_agent_paths.iter().enumerate() {
+            let available = path.is_some();
+            let is_selected = available && builtin_count + offset == self.agent_picker_selected;
+            let program = agent.program_and_args().map(|(p, _)| p).unwrap_or_default();
+            let title_line = row![
+                status_dot(
+                    if available {
+                        tokens.success
+                    } else {
+                        tokens.text_muted
+                    },
+                    7.0
+                ),
+                text(&agent.name)
+                    .size(13)
+                    .font(tokens.font_medium())
+                    .color(if available {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    }),
+                container(text(program).size(10).font(FONT_REGULAR))
+                    .padding([1, 6])
+                    .style(theme::shortcut_badge),
+                horizontal_space(),
+                container(ui_text("Personalizado", tokens).size(10))
+                    .padding([2, 7])
+                    .style(theme::status_badge(tokens.text_muted)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            let detail = text(if available {
+                agent.command.clone()
+            } else {
+                "Programa não encontrado".to_string()
+            })
+            .size(11)
+            .font(FONT_REGULAR)
+            .color(tokens.text_muted);
+            let mut item_btn = button(column![title_line, detail].spacing(4))
+                .width(Length::Fill)
+                .padding([10, 12])
+                .style(theme::agent_picker_item_button(is_selected, available));
+            if available {
+                item_btn = item_btn.on_press(Message::LaunchCustomAgent(agent.id.clone()));
+            }
+            list = list.push(item_btn);
+        }
+
         let footer = row![
             ui_text("Setas: Navegar", tokens)
                 .size(11)
@@ -9813,7 +9927,7 @@ impl OrbitApp {
             ui_text(
                 format!(
                     "{available_count}/{} detectados",
-                    self.detected_agents.len()
+                    self.detected_agents.len() + self.custom_agent_paths.len()
                 ),
                 tokens,
             )
@@ -10084,6 +10198,7 @@ impl OrbitApp {
             Command::ToggleAgentInbox => self.toggle_agent_inbox(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
             Command::ConnectSsh(name) => self.connect_ssh(&name),
+            Command::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
             Command::RescanAgents => self.rescan_agents(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
@@ -11503,6 +11618,7 @@ impl OrbitApp {
                             kind: session.kind,
                             agent_kind: session.agent_kind,
                             agent_options: session.agent_options.clone(),
+                            custom_agent: session.custom_agent.clone(),
                             cwd: session.cwd.clone(),
                             display_mode,
                             blocks,
@@ -12850,24 +12966,149 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
+    /// Resolve no PATH os agentes cadastrados e atualiza a paleta.
+    fn refresh_custom_agents(&mut self) {
+        self.custom_agent_paths = self
+            .config
+            .custom_agents
+            .iter()
+            .map(|a| (a.clone(), a.resolve()))
+            .collect();
+        self.palette.set_custom_agents(
+            self.custom_agent_paths
+                .iter()
+                .filter(|(_, path)| path.is_some())
+                .map(|(a, _)| (a.id.clone(), a.name.clone()))
+                .collect(),
+        );
+    }
+
+    /// Abre numa aba nova um agente cadastrado em Configurações > Agentes.
+    fn launch_custom_agent(&mut self, id: &str) {
+        self.agent_picker_open = false;
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        let Some(agent) = self
+            .config
+            .custom_agents
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some((session_id, cwd)) = self.active_workspace_mut().map(|ws| {
+            (
+                ws.add_custom_agent_session(&agent.id, &agent.name),
+                ws.cwd.clone(),
+            )
+        }) else {
+            return;
+        };
+        self.session_display_modes
+            .insert(session_id, DisplayMode::Raw);
+        self.start_custom_agent_runtime(session_id, &agent.id, cwd);
+        let ws_id = self.active_workspace;
+        self.workspace_tabs
+            .entry(ws_id)
+            .or_default()
+            .open_tab(session_id, agent.name.clone());
+        self.sync_terminal_focus();
+        self.persist_state();
+    }
+
+    /// Roda o comando do agente cadastrado `id` no terminal da sessao; sem ele, explica no
+    /// proprio terminal. A conversa sempre comeca do zero (o Orbit nao conhece a CLI).
+    fn start_custom_agent_runtime(&mut self, session_id: SessionId, id: &str, cwd: PathBuf) {
+        let size = self.last_grid_size;
+        let mut term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
+        let agent = self
+            .config
+            .custom_agents
+            .iter()
+            .find(|a| a.id == id)
+            .cloned();
+        let launch = agent
+            .as_ref()
+            .and_then(|a| Some((a.resolve()?, a.program_and_args()?.1)));
+        let failure = match (&agent, launch) {
+            (Some(agent), Some((path, args))) => {
+                let config = ShellConfig::for_agent_with_args(
+                    path.to_string_lossy().into_owned(),
+                    args,
+                    cwd,
+                )
+                .with_size(size.cols, size.rows);
+                match LocalPtySession::spawn_with_waker(config, Some(self.make_pty_waker())) {
+                    Ok(pty) => {
+                        self.session_shells.insert(session_id, agent.name.clone());
+                        self.ptys.insert(session_id, pty);
+                        None
+                    }
+                    Err(err) => Some(format!(
+                        "[agente] Não foi possível iniciar '{}': {err}",
+                        agent.name
+                    )),
+                }
+            }
+            (Some(agent), None) => Some(format!(
+                "[agente] Programa de '{}' não encontrado: {}",
+                agent.name, agent.command
+            )),
+            (None, _) => {
+                Some("[agente] Este agente foi removido de Configurações > Agentes.".to_string())
+            }
+        };
+        if let Some(message) = failure {
+            let _ = term.feed(format!("{message}\r\n").as_bytes());
+            self.session_status
+                .insert(session_id, AgentStatus::Exited.description().to_string());
+        }
+        self.terminals.insert(session_id, term);
+    }
+
     fn rescan_agents(&mut self) {
+        self.refresh_custom_agents();
         self.detected_agents = detect_agents();
         self.palette.set_detected_agents(&self.detected_agents);
-        if !self
+        let builtin_count = self.detected_agents.len();
+        let custom_ok = |i: usize| {
+            i.checked_sub(builtin_count)
+                .and_then(|j| self.custom_agent_paths.get(j))
+                .is_some_and(|(_, p)| p.is_some())
+        };
+        let selected = self.agent_picker_selected;
+        let builtin_ok = self
             .detected_agents
-            .get(self.agent_picker_selected)
-            .is_some_and(DetectedAgent::is_available)
-        {
-            self.agent_picker_selected = first_available_agent_index(&self.detected_agents);
+            .get(selected)
+            .is_some_and(DetectedAgent::is_available);
+        if !builtin_ok && !custom_ok(selected) {
+            let first_builtin = self
+                .detected_agents
+                .iter()
+                .position(DetectedAgent::is_available);
+            let first_custom = (builtin_count..builtin_count + self.custom_agent_paths.len())
+                .find(|&i| custom_ok(i));
+            self.agent_picker_selected = first_builtin
+                .or(first_custom)
+                .unwrap_or_else(|| first_available_agent_index(&self.detected_agents));
         }
     }
 
     fn move_agent_picker_selection(&mut self, delta: isize) {
+        let builtin_count = self.detected_agents.len();
         let available_indices: Vec<usize> = self
             .detected_agents
             .iter()
             .enumerate()
             .filter_map(|(i, a)| a.is_available().then_some(i))
+            .chain(
+                self.custom_agent_paths
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (_, p))| p.is_some().then_some(builtin_count + i)),
+            )
             .collect();
         if available_indices.is_empty() {
             return;

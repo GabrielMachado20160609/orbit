@@ -2,6 +2,7 @@
 
 mod agent_inbox;
 mod agent_options;
+mod agents_settings;
 mod app;
 mod background;
 mod block_ai;
