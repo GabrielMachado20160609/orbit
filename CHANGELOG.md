@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-12
+
+### Added
+- **Agentes**: modelo e esforco por aba, seletor de modelo com busca, agentes lado a lado em grade, icone do agente ativo, inbox de atencao, agentes CLI personalizados, consumo de tokens do Claude Code e do Codex.
+- **Orquestrador**: parar e reexecutar uma etapa do grafo.
+- **Terminal**: imagens pelo protocolo Kitty graphics, cursor configuravel, foco segue o mouse (opcional), restaurar abas ao reabrir, scrollback compactado, mover aba para outra janela, previa rapida de link (Shift+clique).
+- **Editor**: previa de Markdown, JSON e CSV; visualizador de imagens.
+- **Busca**: sem acentos e por relevancia, busca nas Configuracoes, Ctrl+R entre abas fechadas.
+- **Conexoes**: SSH salvas na paleta e em Configuracoes, painel Docker, numero de seguranca no Orbit Remoto, reconexao automatica no celular.
+- **Projeto**: arquivo LICENSE (MIT); estudos de assinatura digital e de contraste AA.
+
 ## [0.30.0] - 2026-12-12
 
 ### Added
