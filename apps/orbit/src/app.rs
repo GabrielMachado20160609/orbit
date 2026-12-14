@@ -613,7 +613,7 @@ pub enum Message {
     /// Substitui a ocorrencia atual e vai para a proxima.
     EditorReplaceOne,
     EditorReplaceAll,
-    /// `Ctrl+Z`: desfaz a ultima substituicao, se nada foi editado depois.
+    /// `Ctrl+Z`: desfaz a ultima colagem de link ou substituicao, se nada foi editado depois.
     EditorUndoReplace,
     DirtyCloseSaveAndProceed,
     DirtyCloseDiscardAndProceed,
@@ -706,6 +706,13 @@ pub enum Message {
     NotesCloseActiveNote,
     NotesToggleEdit(bool),
     NotesEditorAction(text_editor::Action),
+    /// `Ctrl+V` no editor de notas: lê o clipboard e cola (URL sobre seleção vira link).
+    NotesPaste,
+    NotesPasteText(Option<String>),
+    NotesUndoLinkPaste,
+    /// `Ctrl+V` num arquivo Markdown do editor nativo.
+    EditorPaste(FileId),
+    EditorPasteText(FileId, Option<String>),
     ComposerAction(text_editor::Action),
     ComposerSend,
     ComposerClose,
@@ -3185,6 +3192,13 @@ impl OrbitApp {
                 });
             }
             Message::EditorUndoReplace => {
+                // A ultima colagem de link e a ultima substituicao nunca convivem (cada uma
+                // limpa a outra), entao um so `Ctrl+Z` serve as duas.
+                if let Some(doc) = self.active_editor_mut() {
+                    if doc.undo_link_paste() {
+                        return Task::none();
+                    }
+                }
                 return self.editor_replace_step(|doc, lh| doc.undo_replace(lh));
             }
             Message::DirtyCloseSaveAndProceed => {
@@ -3605,6 +3619,22 @@ impl OrbitApp {
             Message::NotesEditorAction(action) => {
                 self.notes.apply_editor_action(action);
             }
+            Message::NotesPaste => return iced::clipboard::read().map(Message::NotesPasteText),
+            Message::NotesPasteText(Some(text)) => self.notes.paste_text(&text),
+            Message::NotesPasteText(None) => {}
+            Message::NotesUndoLinkPaste => {
+                self.notes.undo_link_paste();
+            }
+            Message::EditorPaste(file_id) => {
+                return iced::clipboard::read()
+                    .map(move |text| Message::EditorPasteText(file_id, text));
+            }
+            Message::EditorPasteText(file_id, Some(text)) => {
+                if let Some(doc) = self.editors.get_mut(&file_id) {
+                    doc.paste_text(&text);
+                }
+            }
+            Message::EditorPasteText(_, None) => {}
             Message::NotesSaveActive => {
                 if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
                     self.notes.error = Some(err);
@@ -9138,6 +9168,7 @@ impl OrbitApp {
         .into_element();
 
         let syntax_theme = syntax_theme_for_tokens(&tokens);
+        let markdown = crate::markdown_paste::is_markdown_path(&doc.path);
         let editor_widget = text_editor(&doc.content)
             .placeholder("Arquivo vazio...")
             .font(font)
@@ -9160,7 +9191,7 @@ impl OrbitApp {
             .on_action(move |action| Message::EditorAction(file_id, action))
             .key_binding({
                 let find_open = doc.find_open;
-                move |press| editor_key_binding(press, find_open)
+                move |press| editor_key_binding(press, find_open, markdown.then_some(file_id))
             })
             .style(theme::code_editor_transparent_style);
 
@@ -18624,6 +18655,7 @@ impl OrbitApp {
                     .height(Length::Fill)
                     .highlight("md", syntax_theme)
                     .on_action(Message::NotesEditorAction)
+                    .key_binding(notes_editor_key_binding)
                     .style(theme::code_editor_style);
 
                 panel_col = panel_col.push(note_editor);
@@ -19620,13 +19652,20 @@ fn is_undo_press(key: &Key, modifiers: keyboard::Modifiers) -> bool {
 }
 
 /// Com a busca aberta, o `Ctrl+Z` fica com o listener da barra (que tambem cobre os campos
-/// de busca e substituicao), para nao desfazer duas vezes.
+/// de busca e substituicao), para nao desfazer duas vezes. `markdown` traz o arquivo quando
+/// ele e Markdown: la o `Ctrl+V` passa pelo app (URL sobre selecao vira link).
 fn editor_key_binding(
     press: text_editor::KeyPress,
     find_open: bool,
+    markdown: Option<FileId>,
 ) -> Option<text_editor::Binding<Message>> {
     if press.status != text_editor::Status::Focused {
         return None;
+    }
+    if let Some(file_id) = markdown {
+        if crate::markdown_paste::is_link_paste_press(&press) {
+            return Some(text_editor::Binding::Custom(Message::EditorPaste(file_id)));
+        }
     }
     if match_shortcut(&press.key, &press.key, press.modifiers)
         .is_some_and(|sc| !sc.is_text_editing_conflict())
@@ -19644,6 +19683,21 @@ fn editor_key_binding(
             ]));
         }
         return None;
+    }
+    text_editor::Binding::from_key_press(press)
+}
+
+/// Teclas do editor de notas: `Ctrl+V` passa pelo app (URL sobre seleção vira link) e
+/// `Ctrl+Z` desfaz essa colagem; o resto segue o padrão do iced.
+fn notes_editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    if press.status != text_editor::Status::Focused {
+        return None;
+    }
+    if crate::markdown_paste::is_link_paste_press(&press) {
+        return Some(text_editor::Binding::Custom(Message::NotesPaste));
+    }
+    if crate::markdown_paste::is_undo_press(&press) {
+        return Some(text_editor::Binding::Custom(Message::NotesUndoLinkPaste));
     }
     text_editor::Binding::from_key_press(press)
 }

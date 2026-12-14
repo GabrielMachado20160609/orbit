@@ -100,6 +100,8 @@ pub struct EditorDocument {
     /// `Some` quando o buffer é virtual (sem arquivo em disco): título exibido na aba.
     virtual_title: Option<String>,
     dirty: bool,
+    /// Desfazer da última colagem de URL que virou link Markdown.
+    link_paste_undo: Option<crate::markdown_paste::LinkPasteUndo>,
 }
 
 impl EditorDocument {
@@ -180,6 +182,7 @@ impl EditorDocument {
             viewport_h: 0.0,
             virtual_title: None,
             dirty: false,
+            link_paste_undo: None,
         };
         doc.saved_text = doc.serialize_text();
         doc
@@ -282,11 +285,36 @@ impl EditorDocument {
         self.content.perform(action);
         if is_edit {
             self.replace_undo.clear();
-            self.dirty = self.serialize_text() != self.saved_text;
-            self.status_notice = None;
-            if self.find_open && !self.find_query.is_empty() {
-                self.recompute_matches();
-            }
+            self.link_paste_undo = None;
+            self.after_edit();
+        }
+    }
+
+    /// Cola `clipboard`; em Markdown, sobre uma seleção, uma URL vira `[texto](url)`.
+    pub fn paste_text(&mut self, clipboard: &str) {
+        let markdown = crate::markdown_paste::is_markdown_path(&self.path);
+        self.replace_undo.clear();
+        self.link_paste_undo = crate::markdown_paste::paste(&mut self.content, clipboard, markdown);
+        self.after_edit();
+    }
+
+    /// Desfaz a colagem de link logo anterior. `false` quando não há o que desfazer.
+    pub fn undo_link_paste(&mut self) -> bool {
+        let Some(undo) = self.link_paste_undo.take() else {
+            return false;
+        };
+        if !crate::markdown_paste::undo(&mut self.content, &undo) {
+            return false;
+        }
+        self.after_edit();
+        true
+    }
+
+    fn after_edit(&mut self) {
+        self.dirty = self.serialize_text() != self.saved_text;
+        self.status_notice = None;
+        if self.find_open && !self.find_query.is_empty() {
+            self.recompute_matches();
         }
     }
 
@@ -466,6 +494,7 @@ impl EditorDocument {
     }
 
     fn push_replace_undo(&mut self) {
+        self.link_paste_undo = None;
         let snapshot = ReplaceSnapshot {
             text: self.buffer_text(),
             cursor: self.cursor_position(),
@@ -1549,6 +1578,43 @@ mod tests {
         doc.perform(Action::Edit(Edit::Insert('x')));
         assert!(doc.undo_replace(18.0).is_none());
         assert!(doc.serialize_text().contains('x'));
+    }
+
+    #[test]
+    fn link_paste_and_replace_drop_each_others_undo() {
+        use super::EditorDocument;
+        use iced::widget::text_editor::{Action, Motion};
+        let select_first_word = |doc: &mut EditorDocument| {
+            doc.content.perform(Action::Move(Motion::DocumentStart));
+            for _ in 0..4 {
+                doc.content.perform(Action::Select(Motion::Right));
+            }
+        };
+
+        // Substituir depois de colar um link: o Ctrl+Z volta a substituicao, nao a colagem.
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
+        select_first_word(&mut doc);
+        doc.paste_text("https://x.io");
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
+        doc.open_find();
+        doc.set_find_query("aqui".to_string());
+        doc.set_replace_text("ali".to_string());
+        assert_eq!(doc.replace_all(18.0), 1);
+        assert!(!doc.undo_link_paste());
+        assert!(doc.undo_replace(18.0).is_some());
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
+
+        // Colar um link depois de substituir: o Ctrl+Z volta a colagem, nao a substituicao.
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
+        doc.open_find();
+        doc.set_find_query("aqui".to_string());
+        doc.set_replace_text("ali".to_string());
+        assert_eq!(doc.replace_all(18.0), 1);
+        select_first_word(&mut doc);
+        doc.paste_text("https://x.io");
+        assert!(doc.undo_replace(18.0).is_none());
+        assert!(doc.undo_link_paste());
+        assert_eq!(doc.serialize_text(), "docs ali\n");
     }
 
     #[test]

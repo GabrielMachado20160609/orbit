@@ -43,6 +43,8 @@ pub struct NotesPanel {
     markdown_items: Vec<markdown::Item>,
     editing: bool,
     pub editor_content: text_editor::Content,
+    /// Desfazer da última colagem de URL que virou link Markdown.
+    link_paste_undo: Option<crate::markdown_paste::LinkPasteUndo>,
     editor_dirty: bool,
     pub creating_note: bool,
     pub new_note_input: String,
@@ -68,6 +70,7 @@ impl NotesPanel {
             markdown_items: Vec::new(),
             editing: false,
             editor_content: text_editor::Content::new(),
+            link_paste_undo: None,
             editor_dirty: false,
             creating_note: false,
             new_note_input: String::new(),
@@ -304,10 +307,34 @@ impl NotesPanel {
         let is_edit = action.is_edit();
         self.editor_content.perform(action);
         if is_edit {
-            self.editor_dirty = true;
-            self.notice = None;
-            self.error = None;
+            self.link_paste_undo = None;
+            self.mark_edited();
         }
+    }
+
+    /// Cola no editor da nota; sobre uma seleção, uma URL vira `[texto](url)`.
+    pub fn paste_text(&mut self, clipboard: &str) {
+        self.link_paste_undo =
+            crate::markdown_paste::paste(&mut self.editor_content, clipboard, true);
+        self.mark_edited();
+    }
+
+    /// Desfaz a colagem de link logo anterior.
+    pub fn undo_link_paste(&mut self) -> bool {
+        let Some(undo) = self.link_paste_undo.take() else {
+            return false;
+        };
+        let undone = crate::markdown_paste::undo(&mut self.editor_content, &undo);
+        if undone {
+            self.mark_edited();
+        }
+        undone
+    }
+
+    fn mark_edited(&mut self) {
+        self.editor_dirty = true;
+        self.notice = None;
+        self.error = None;
     }
 
     pub fn save_active_note(&mut self, vaults: &[PathBuf]) -> Result<(), String> {

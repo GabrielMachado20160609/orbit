@@ -32,6 +32,7 @@ mod keep_awake;
 mod keyboard_focus;
 mod link_peek;
 mod links;
+mod markdown_paste;
 mod notes_panel;
 mod notify;
 mod orchestrator_ui;
