@@ -402,8 +402,8 @@ pub const DARK: ThemeTokens = ThemeTokens {
     border_strong: rgb(41, 42, 44),
     border_active: rgb(123, 147, 255),
     text_primary: rgb(237, 237, 239),
-    text_secondary: rgb(161, 163, 169),
-    text_muted: rgb(108, 111, 118),
+    text_secondary: rgb(174, 176, 181),
+    text_muted: rgb(128, 131, 137),
     accent: rgb(123, 147, 255),
     accent_hover: rgb(149, 168, 255),
     accent_pressed: rgb(102, 128, 240),
@@ -448,8 +448,8 @@ pub const LIGHT: ThemeTokens = ThemeTokens {
     border_strong: rgb(227, 227, 227),
     border_active: rgb(69, 96, 230),
     text_primary: rgb(23, 24, 26),
-    text_secondary: rgb(93, 96, 102),
-    text_muted: rgb(141, 144, 150),
+    text_secondary: rgb(71, 73, 78),
+    text_muted: rgb(106, 109, 115),
     accent: rgb(69, 96, 230),
     accent_hover: rgb(58, 83, 209),
     accent_pressed: rgb(47, 69, 184),
@@ -2248,13 +2248,24 @@ mod tests {
                 "{name}: text_primary on bg_sidebar contrast {primary_sidebar:.2} < 10.0"
             );
 
-            // Metadata follows the approved fg-3 token, which is intentionally lower contrast
-            // than body text; keep it above 3:1 without silently changing the design value.
-            let muted_root = contrast_ratio(t.text_muted, t.bg_root);
-            assert!(
-                muted_root >= 3.0,
-                "{name}: text_muted on bg_root contrast {muted_root:.2} < 3.0"
-            );
+            // WCAG AA (4.5:1) for secondary and muted text on every background they sit on.
+            for (bg_name, bg) in [
+                ("bg_root", t.bg_root),
+                ("bg_chrome", t.bg_chrome),
+                ("bg_surface", t.bg_surface),
+                ("bg_input", t.bg_input),
+            ] {
+                for (text_name, text) in [
+                    ("text_secondary", t.text_secondary),
+                    ("text_muted", t.text_muted),
+                ] {
+                    let ratio = contrast_ratio(text, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name}: {text_name} on {bg_name} contrast {ratio:.2} < 4.5"
+                    );
+                }
+            }
 
             let accent_btn = contrast_ratio(t.on_accent, t.accent);
             assert!(
@@ -2267,6 +2278,17 @@ mod tests {
                 warn_btn >= 4.2,
                 "{name}: on_warning on warning contrast {warn_btn:.2} < 4.2"
             );
+        }
+    }
+
+    #[test]
+    fn fallback_tokens_match_the_builtin_theme_text_colors() {
+        let catalog = ThemeCatalog::builtins_only();
+        for (id, fallback) in [("orbit-dark", DARK), ("orbit-light", LIGHT)] {
+            let resolved = ThemeTokens::from_resolved(catalog.find(id).unwrap());
+            assert_eq!(resolved.text_primary, fallback.text_primary, "{id}");
+            assert_eq!(resolved.text_secondary, fallback.text_secondary, "{id}");
+            assert_eq!(resolved.text_muted, fallback.text_muted, "{id}");
         }
     }
 

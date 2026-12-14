@@ -1296,8 +1296,8 @@ fn builtin_orbit_dark() -> ThemeFile {
         },
         text: ThemeTextConfig {
             primary: HexColor::rgb(0xED, 0xED, 0xEF),   // fg
-            secondary: HexColor::rgb(0xA1, 0xA3, 0xA9), // fg-2
-            muted: HexColor::rgb(0x6C, 0x6F, 0x76),     // fg-3
+            secondary: HexColor::rgb(0xAE, 0xB0, 0xB5), // fg-2 (docs/CONTRAST-AA.md, opcao C)
+            muted: HexColor::rgb(0x80, 0x83, 0x89),     // fg-3, AA >= 4.5 em todas as superficies
         },
         accent: ThemeAccentConfig {
             base: HexColor::rgb(0x7B, 0x93, 0xFF),
@@ -1367,8 +1367,8 @@ fn builtin_orbit_light() -> ThemeFile {
         },
         text: ThemeTextConfig {
             primary: HexColor::rgb(0x17, 0x18, 0x1A),
-            secondary: HexColor::rgb(0x5D, 0x60, 0x66),
-            muted: HexColor::rgb(0x8D, 0x90, 0x96),
+            secondary: HexColor::rgb(0x47, 0x49, 0x4E), // docs/CONTRAST-AA.md, opcao C
+            muted: HexColor::rgb(0x6A, 0x6D, 0x73),     // AA >= 4.5 em todas as superficies
         },
         accent: ThemeAccentConfig {
             base: HexColor::rgb(0x45, 0x60, 0xE6),
@@ -1412,12 +1412,28 @@ fn builtin_orbit_light() -> ThemeFile {
     }
 }
 
-/// Legacy factory definition for a built-in theme ID, used to detect untouched seeded files.
-fn legacy_builtin_theme_file(id: &str) -> Option<ThemeFile> {
+/// Orbit Dark with the minimal v2 tokens as shipped before the WCAG AA text fix.
+fn legacy_orbit_dark_v2() -> ThemeFile {
+    let mut file = builtin_orbit_dark();
+    file.text.secondary = HexColor::rgb(0xA1, 0xA3, 0xA9);
+    file.text.muted = HexColor::rgb(0x6C, 0x6F, 0x76);
+    file
+}
+
+/// Orbit Light with the minimal v2 tokens as shipped before the WCAG AA text fix.
+fn legacy_orbit_light_v2() -> ThemeFile {
+    let mut file = builtin_orbit_light();
+    file.text.secondary = HexColor::rgb(0x5D, 0x60, 0x66);
+    file.text.muted = HexColor::rgb(0x8D, 0x90, 0x96);
+    file
+}
+
+/// Legacy factory definitions for a built-in theme ID, used to detect untouched seeded files.
+fn legacy_builtin_theme_files(id: &str) -> Vec<ThemeFile> {
     match id {
-        "orbit-dark" => Some(legacy_orbit_dark_v1()),
-        "orbit-light" => Some(legacy_orbit_light_v1()),
-        _ => None,
+        "orbit-dark" => vec![legacy_orbit_dark_v1(), legacy_orbit_dark_v2()],
+        "orbit-light" => vec![legacy_orbit_light_v1(), legacy_orbit_light_v2()],
+        _ => Vec::new(),
     }
 }
 
@@ -1425,8 +1441,10 @@ fn legacy_builtin_theme_file(id: &str) -> Option<ThemeFile> {
 ///
 /// User-edited files never match exactly, so customizations are always preserved.
 fn migrate_legacy_builtin(id: &str, parsed: &ThemeFile) -> Option<ThemeFile> {
-    let legacy = legacy_builtin_theme_file(id)?;
-    if &legacy == parsed {
+    if legacy_builtin_theme_files(id)
+        .iter()
+        .any(|legacy| legacy == parsed)
+    {
         builtin_theme_file(id)
     } else {
         None
@@ -1936,16 +1954,9 @@ mod tests {
                 "{id}: text_primary on bg_sidebar contrast {primary_sidebar:.2} < 9.0"
             );
             let muted_root = resolved.text_muted.contrast_ratio(resolved.bg_root);
-            // Orbit Dark/Light follow the minimal layout spec: `fg-3` is reserved for metadata
-            // (labels, shortcuts) and intentionally sits lower than body text.
-            let muted_min = if matches!(id, "orbit-dark" | "orbit-light") {
-                3.0
-            } else {
-                4.5
-            };
             assert!(
-                muted_root >= muted_min,
-                "{id}: text_muted on bg_root contrast {muted_root:.2} < {muted_min}"
+                muted_root >= WCAG_AA_TEXT,
+                "{id}: text_muted on bg_root contrast {muted_root:.2} < {WCAG_AA_TEXT}"
             );
             let accent_btn = resolved.on_accent.contrast_ratio(resolved.accent);
             assert!(
@@ -2179,8 +2190,8 @@ bright_white = "#ffffff"
         assert_eq!(dark.bg_root.to_hex(), "#111214");
         assert_eq!(dark.bg_surface.to_hex(), "#18191c");
         assert_eq!(dark.text_primary.to_hex(), "#ededef");
-        assert_eq!(dark.text_secondary.to_hex(), "#a1a3a9");
-        assert_eq!(dark.text_muted.to_hex(), "#6c6f76");
+        assert_eq!(dark.text_secondary.to_hex(), "#aeb0b5");
+        assert_eq!(dark.text_muted.to_hex(), "#808389");
         assert_eq!(dark.accent.to_hex(), "#7b93ff");
         assert_eq!(dark.success.to_hex(), "#4cc38a");
         assert_eq!(dark.danger.to_hex(), "#f2616d");
@@ -2194,9 +2205,98 @@ bright_white = "#ffffff"
         assert_eq!(light.bg_chrome.to_hex(), "#efefed");
         assert_eq!(light.bg_root.to_hex(), "#ffffff");
         assert_eq!(light.text_primary.to_hex(), "#17181a");
+        assert_eq!(light.text_secondary.to_hex(), "#47494e");
+        assert_eq!(light.text_muted.to_hex(), "#6a6d73");
         assert_eq!(light.accent.to_hex(), "#4560e6");
         assert_eq!(light.on_accent.to_hex(), "#ffffff");
         assert_eq!(light.danger.to_hex(), "#d63a4b");
+    }
+
+    /// Minimum WCAG 2.x contrast for normal-size text (level AA).
+    const WCAG_AA_TEXT: f32 = 4.5;
+
+    #[test]
+    fn wcag_contrast_ratio_matches_reference_values() {
+        let black = HexColor::rgb(0, 0, 0);
+        let white = HexColor::rgb(255, 255, 255);
+        assert!((black.contrast_ratio(white) - 21.0).abs() < 0.01);
+        assert!((white.contrast_ratio(black) - 21.0).abs() < 0.01);
+        assert!((white.contrast_ratio(white) - 1.0).abs() < 0.001);
+        // #767676 on white is the classic "just passes AA" gray (4.54:1).
+        let gray = HexColor::rgb(0x76, 0x76, 0x76);
+        assert!((gray.contrast_ratio(white) - 4.54).abs() < 0.01);
+        assert!(HexColor::rgb(0x77, 0x77, 0x77).contrast_ratio(white) < WCAG_AA_TEXT);
+    }
+
+    #[test]
+    fn every_builtin_theme_meets_wcag_aa_for_text_on_all_text_backgrounds() {
+        for (id, file) in builtin_theme_files() {
+            for is_dark in [true, false] {
+                let resolved = file.resolve(id.to_string(), is_dark, None);
+                let backgrounds = [
+                    ("bg_root", resolved.bg_root),
+                    ("bg_chrome", resolved.bg_chrome),
+                    ("bg_sidebar", resolved.bg_sidebar),
+                    ("bg_surface", resolved.bg_surface),
+                    ("bg_input", resolved.bg_input),
+                ];
+                let texts = [
+                    ("text_primary", resolved.text_primary),
+                    ("text_secondary", resolved.text_secondary),
+                    ("text_muted", resolved.text_muted),
+                ];
+                for (text_name, text) in texts {
+                    for (bg_name, bg) in backgrounds {
+                        let ratio = text.contrast_ratio(bg);
+                        assert!(
+                            ratio >= WCAG_AA_TEXT,
+                            "{id}: {text_name} on {bg_name} contrast {ratio:.2} < {WCAG_AA_TEXT}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn muted_text_stays_distinct_from_secondary_text() {
+        // The AA fix must keep three readable text levels (docs/CONTRAST-AA.md, option C).
+        for (id, file) in builtin_theme_files() {
+            let resolved = file.resolve(id.to_string(), true, None);
+            let gap = resolved.text_secondary.contrast_ratio(resolved.text_muted);
+            assert!(gap >= 1.3, "{id}: secondary vs muted gap {gap:.2} < 1.3");
+        }
+    }
+
+    #[test]
+    fn untouched_pre_aa_seed_is_migrated_to_the_aa_tokens() {
+        let dir = temp_themes_dir("migrate-aa");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("orbit-dark.toml"),
+            legacy_orbit_dark_v2().to_documented_toml().unwrap(),
+        )
+        .unwrap();
+        let mut edited_light = legacy_orbit_light_v2();
+        edited_light.colors.bg = HexColor::rgb(0xFA, 0xFA, 0xFA);
+        fs::write(
+            dir.join("orbit-light.toml"),
+            edited_light.to_documented_toml().unwrap(),
+        )
+        .unwrap();
+
+        let catalog = ThemeCatalog::load_from_dir(&dir);
+        let dark = catalog.find("orbit-dark").unwrap();
+        assert_eq!(dark.text_muted.to_hex(), "#808389");
+        let rewritten = fs::read_to_string(dir.join("orbit-dark.toml")).unwrap();
+        assert_eq!(
+            ThemeFile::from_toml_str(&rewritten).unwrap(),
+            builtin_orbit_dark()
+        );
+        // A file the user edited keeps its own values, including the old muted token.
+        let light = catalog.find("orbit-light").unwrap();
+        assert_eq!(light.text_muted.to_hex(), "#8d9096");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,6 +1,8 @@
 # Estudo: contraste AA em todos os temas
 
-Status: proposta para decisão do Caio. Nada foi alterado no código; este documento só mede e propõe.
+Status: aplicado com a opção C (recomendada). Orbit Dark usa muted `#808389` e secondary `#aeb0b5`; Orbit Light usa muted `#6a6d73` e secondary `#47494e`. Os temas semeados que o usuário não editou são migrados ao abrir o app.
+
+O teste `every_builtin_theme_meets_wcag_aa_for_text_on_all_text_backgrounds` (`crates/orbit-core/src/theme.rs`) exige 4.5:1 para primary, secondary e muted sobre root, chrome, sidebar, surface e input em todos os temas embutidos. As medições abaixo são do estudo original.
 
 ## Resumo
 

@@ -28,6 +28,7 @@ mod history_search;
 mod icons;
 mod image_viewer;
 mod keep_awake;
+mod keyboard_focus;
 mod link_peek;
 mod links;
 mod notes_panel;
