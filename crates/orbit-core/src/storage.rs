@@ -74,6 +74,9 @@ pub struct AppConfig {
     pub default_shell: Option<String>,
     #[serde(default)]
     pub vaults: Vec<PathBuf>,
+    /// Nota de um vault usada como template de novas notas; `None` cria a nota em branco.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes_template: Option<PathBuf>,
     #[serde(default)]
     pub background: BackgroundImageConfig,
     #[serde(default)]
@@ -316,6 +319,7 @@ impl Default for AppConfig {
             theme: ThemeSelection::dark(),
             default_shell: None,
             vaults: Vec::new(),
+            notes_template: None,
             background: BackgroundImageConfig::default(),
             remote: RemoteConfig::default(),
             accent: None,
@@ -1252,6 +1256,23 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn notes_template_is_optional_and_stays_out_of_file() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\nvaults = [\"/n\"]\n",
+        )
+        .expect("old config without notes_template");
+        assert_eq!(old.notes_template, None);
+        let text = toml::to_string(&old).expect("serialize");
+        assert!(!text.contains("notes_template"), "{text}");
+        let with = AppConfig {
+            notes_template: Some(PathBuf::from("/n/Templates/Nota.md")),
+            ..AppConfig::default()
+        };
+        let back: AppConfig = toml::from_str(&toml::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.notes_template, with.notes_template);
+    }
+
+    #[test]
     fn inherit_cwd_defaults_true_and_stays_out_of_file() {
         let old: AppConfig = toml::from_str(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
@@ -1440,6 +1461,7 @@ host = "-oProxyCommand=x"
             theme: ThemeSelection::new("nordic-frost"),
             default_shell: Some("/bin/zsh".to_string()),
             vaults: vec![PathBuf::from("/notes/main"), PathBuf::from("/notes/work")],
+            notes_template: Some(PathBuf::from("/notes/main/Templates/Nota.md")),
             background: BackgroundImageConfig {
                 path: Some(PathBuf::from("/wallpapers/nebula.png")),
                 mode: crate::BackgroundFitMode::Contain,
@@ -1511,6 +1533,7 @@ host = "-oProxyCommand=x"
                 PathBuf::from(" /vault/a "),
                 PathBuf::from("/vault/a"),
             ],
+            notes_template: None,
             background: BackgroundImageConfig {
                 path: Some(PathBuf::from("   ")),
                 opacity: -0.5,

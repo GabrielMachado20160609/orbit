@@ -1105,9 +1105,70 @@ pub fn ensure_daily_note(primary_vault: &Path, date: NaiveDate) -> io::Result<(P
     Ok((canonicalize_or_clone(&path), true))
 }
 
+/// Tamanho máximo de um template de nota lido do vault.
+pub const MAX_NOTE_TEMPLATE_BYTES: u64 = 256 * 1024;
+
+/// Preenche um template de nota: `{{date}}` (AAAA-MM-DD), `{{time}}` (HH:MM) e `{{title}}`.
+/// Espaços dentro das chaves são aceitos (`{{ title }}`); outros marcadores ficam como estão.
+pub fn render_note_template(template: &str, title: &str, now: chrono::NaiveDateTime) -> String {
+    let mut out = String::with_capacity(template.len() + title.len());
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        };
+        let key = after[..close].trim();
+        let value = match key {
+            "date" => Some(now.format("%Y-%m-%d").to_string()),
+            "time" => Some(now.format("%H:%M").to_string()),
+            "title" => Some(title.to_string()),
+            _ => None,
+        };
+        match value {
+            Some(value) if !after[..close].contains(['{', '\n']) => out.push_str(&value),
+            _ => out.push_str(&rest[open..open + 2 + close + 2]),
+        }
+        rest = &after[close + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Conteúdo inicial de uma nota nova: o template preenchido, ou só o título.
+pub fn initial_note_content(
+    template: Option<&str>,
+    title: &str,
+    now: chrono::NaiveDateTime,
+) -> String {
+    match template {
+        Some(template) => render_note_template(template, title, now),
+        None => format!("# {title}\n\n"),
+    }
+}
+
+/// Lê o template de `path` para novas notas. `None` quando ele não existe, não é texto ou é
+/// grande demais; a nota nasce em branco nesse caso.
+pub fn read_note_template(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_NOTE_TEMPLATE_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// Create a new Markdown note inside `primary_vault` from a user-entered name or relative path
 /// (e.g. `Arquitetura` or `Ideias/Nova Feature`). Rejects path traversal and absolute paths.
-pub fn create_note_in_vault(primary_vault: &Path, raw_name: &str) -> io::Result<PathBuf> {
+/// A new note starts from `template` (see [`render_note_template`]) when one is given.
+pub fn create_note_in_vault(
+    primary_vault: &Path,
+    raw_name: &str,
+    template: Option<&str>,
+) -> io::Result<PathBuf> {
     let trimmed = raw_name.trim().replace('\\', "/");
     let trimmed = trimmed.trim_matches('/');
     if trimmed.is_empty() {
@@ -1152,7 +1213,8 @@ pub fn create_note_in_vault(primary_vault: &Path, raw_name: &str) -> io::Result<
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "Nova Nota".to_string());
-        fs::write(&full_path, format!("# {title}\n\n"))?;
+        let now = chrono::Local::now().naive_local();
+        fs::write(&full_path, initial_note_content(template, &title, now))?;
     }
 
     Ok(canonicalize_or_clone(&full_path))
@@ -1538,10 +1600,10 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         let (_, d_created2) = ensure_daily_note(&vault.path, date).unwrap();
         assert!(!d_created2);
 
-        let custom = create_note_in_vault(&vault.path, "Ideias/Nova Feature").unwrap();
+        let custom = create_note_in_vault(&vault.path, "Ideias/Nova Feature", None).unwrap();
         assert!(custom.is_file());
-        assert!(create_note_in_vault(&vault.path, "../fora").is_err());
-        assert!(create_note_in_vault(&vault.path, "   ").is_err());
+        assert!(create_note_in_vault(&vault.path, "../fora", None).is_err());
+        assert!(create_note_in_vault(&vault.path, "   ", None).is_err());
     }
 
     #[test]
@@ -1812,5 +1874,72 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         assert_eq!(truncate_chars("ação", 3), "aç…");
         assert_eq!(truncate_chars("ação", 0), "");
         assert_eq!(truncate_chars("😀😀😀", 2), "😀…");
+    }
+
+    fn at(h: u32, m: u32) -> chrono::NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 13)
+            .unwrap()
+            .and_hms_opt(h, m, 5)
+            .unwrap()
+    }
+
+    #[test]
+    fn renders_note_template_placeholders() {
+        let t = "---\ncriado: {{date}} {{time}}\n---\n# {{ title }}\n\n{{title}} e {{outro}}\n";
+        assert_eq!(
+            render_note_template(t, "Reunião", at(9, 7)),
+            "---\ncriado: 2026-12-13 09:07\n---\n# Reunião\n\nReunião e {{outro}}\n"
+        );
+        // Chaves soltas ou sem fechamento ficam intactas.
+        assert_eq!(render_note_template("a {{date", "t", at(0, 0)), "a {{date");
+        assert_eq!(render_note_template("}} {{}}", "t", at(0, 0)), "}} {{}}");
+        assert_eq!(
+            render_note_template("{{ {{title}}", "X", at(0, 0)),
+            "{{ {{title}}"
+        );
+        assert_eq!(render_note_template("", "t", at(0, 0)), "");
+        // O título não é reprocessado como template.
+        assert_eq!(
+            render_note_template("{{title}}", "{{date}}", at(0, 0)),
+            "{{date}}"
+        );
+    }
+
+    #[test]
+    fn initial_content_with_and_without_template() {
+        assert_eq!(initial_note_content(None, "Nova", at(1, 2)), "# Nova\n\n");
+        assert_eq!(
+            initial_note_content(Some("{{date}} - {{title}}"), "Nova", at(1, 2)),
+            "2026-12-13 - Nova"
+        );
+    }
+
+    #[test]
+    fn creates_note_from_template_and_reads_template_file() {
+        let vault = TempDir::new("template");
+        let tpl = vault.path.join("Templates/Padrao.md");
+        fs::create_dir_all(tpl.parent().unwrap()).unwrap();
+        fs::write(&tpl, "# {{title}}\n\ntags: #inbox\n").unwrap();
+        let template = read_note_template(&tpl).unwrap();
+        let path = create_note_in_vault(&vault.path, "Ideias/Plano", Some(&template)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# Plano\n\ntags: #inbox\n"
+        );
+        // Nota existente não é sobrescrita.
+        create_note_in_vault(&vault.path, "Ideias/Plano", Some("outro")).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# Plano\n\ntags: #inbox\n"
+        );
+        // Template ausente, binário ou grande demais: sem template.
+        assert!(read_note_template(&vault.path.join("nao-existe.md")).is_none());
+        assert!(read_note_template(&vault.path).is_none());
+        let bin = vault.path.join("bin.md");
+        fs::write(&bin, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(read_note_template(&bin).is_none());
+        let big = vault.path.join("big.md");
+        fs::write(&big, "x".repeat(MAX_NOTE_TEMPLATE_BYTES as usize + 1)).unwrap();
+        assert!(read_note_template(&big).is_none());
     }
 }

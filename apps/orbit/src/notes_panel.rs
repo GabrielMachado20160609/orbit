@@ -371,20 +371,66 @@ impl NotesPanel {
         &mut self,
         vaults: &[PathBuf],
         target_vault: Option<&Path>,
+        template: Option<&str>,
     ) -> Result<PathBuf, String> {
         let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return Err("Configure ao menos um vault em Configurações primeiro".to_string());
         };
         let raw_name = self.new_note_input.trim().to_string();
-        let path = create_note_in_vault(primary, &raw_name)
+        let path = create_note_in_vault(primary, &raw_name, template)
             .map_err(|err| format!("Erro ao criar nota: {err}"))?;
         self.creating_note = false;
         self.new_note_input.clear();
+        self.open_created_note(vaults, path)
+    }
+
+    fn open_created_note(&mut self, vaults: &[PathBuf], path: PathBuf) -> Result<PathBuf, String> {
         self.index = VaultIndex::scan(vaults);
         self.open_note(path.clone(), None)?;
         self.set_editing(true);
         self.notice = Some("Nota criada".to_string());
         Ok(path)
+    }
+
+    /// Abre `[[link]]`; quando a nota ainda não existe, cria no vault de destino (com o
+    /// template, se houver) e abre para edição, como no Obsidian.
+    pub fn open_or_create_wikilink(
+        &mut self,
+        raw_target: &str,
+        vaults: &[PathBuf],
+        target_vault: Option<&Path>,
+        template: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        let (target, _) = split_wikilink_target_and_heading(raw_target);
+        let missing = !target.trim().is_empty()
+            && !self.index.vaults().is_empty()
+            && self.index.resolve_wikilink(&target).is_none();
+        if !missing {
+            return self.open_wikilink(raw_target);
+        }
+        let Some(vault) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
+            return self.open_wikilink(raw_target);
+        };
+        let path = create_note_in_vault(vault, &target, template)
+            .map_err(|err| format!("Erro ao criar [[{target}]]: {err}"))?;
+        self.open_created_note(vaults, path)
+    }
+
+    /// Notas que podem servir de template, para o seletor em Configurações > Notas.
+    pub fn template_choices(&self) -> Vec<TemplateChoice> {
+        let multi_vault = self.index.vaults().len() > 1;
+        let mut choices: Vec<TemplateChoice> = self
+            .index
+            .notes()
+            .iter()
+            .map(|note| TemplateChoice {
+                label: template_label(note, multi_vault),
+                path: Some(note.path.clone()),
+            })
+            .collect();
+        choices.sort_by_key(|c| c.label.to_lowercase());
+        choices.insert(0, TemplateChoice::none());
+        choices
     }
 
     pub fn toggle_tag_filter(&mut self, tag: &str) {
@@ -398,6 +444,59 @@ impl NotesPanel {
     fn rebuild_markdown_preview(&mut self) {
         let processed = preprocess_markdown_for_render(&self.active_content);
         self.markdown_items = markdown::parse(&processed).collect();
+    }
+}
+
+/// Opção do seletor de template de novas notas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateChoice {
+    pub path: Option<PathBuf>,
+    pub label: String,
+}
+
+impl TemplateChoice {
+    pub fn none() -> Self {
+        Self {
+            path: None,
+            label: "Nenhum (nota em branco)".to_string(),
+        }
+    }
+
+    /// A opção para o caminho salvo na configuração (mesmo que a nota tenha sumido).
+    pub fn for_path(path: Option<&Path>, choices: &[TemplateChoice]) -> Self {
+        let Some(path) = path else {
+            return Self::none();
+        };
+        choices
+            .iter()
+            .find(|c| c.path.as_deref() == Some(path))
+            .cloned()
+            .unwrap_or_else(|| Self {
+                path: Some(path.to_path_buf()),
+                label: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            })
+    }
+}
+
+impl std::fmt::Display for TemplateChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn template_label(note: &NoteMeta, multi_vault: bool) -> String {
+    if multi_vault {
+        let vault = note
+            .vault_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        format!("{vault}/{}", note.relative_path)
+    } else {
+        note.relative_path.clone()
     }
 }
 
@@ -532,12 +631,12 @@ mod tests {
         let mut panel = NotesPanel::new(&vaults, true);
         panel.new_note_input = "Rascunho".to_string();
         let path = panel
-            .submit_create_note(&vaults, Some(b.0.as_path()))
+            .submit_create_note(&vaults, Some(b.0.as_path()), None)
             .unwrap();
         assert!(path.starts_with(dunce::canonicalize(&b.0).unwrap()));
         assert!(!a.0.join("Rascunho.md").exists());
         panel.new_note_input = "Outro".to_string();
-        let path = panel.submit_create_note(&vaults, None).unwrap();
+        let path = panel.submit_create_note(&vaults, None, None).unwrap();
         assert!(path.starts_with(dunce::canonicalize(&a.0).unwrap()));
     }
 
@@ -552,5 +651,63 @@ mod tests {
         panel.rescan(&[a.0.clone(), b.0.clone()]);
         let new_root = panel.index().vaults()[1].clone();
         assert!(panel.is_folder_expanded(&new_root));
+    }
+
+    #[test]
+    fn missing_wikilink_creates_note_from_template() {
+        let (a, b) = two_vaults();
+        let vaults = vec![a.0.clone(), b.0.clone()];
+        let mut panel = NotesPanel::new(&vaults, true);
+        // Nota existente apenas abre.
+        let raiz = panel
+            .open_or_create_wikilink("Raiz", &vaults, None, Some("x"))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&raiz).unwrap(), "# Raiz");
+        assert!(!panel.is_editing());
+        // Nota inexistente nasce do template no vault de destino e abre em edição.
+        let path = panel
+            .open_or_create_wikilink(
+                "Ideias/Plano#Seção",
+                &vaults,
+                Some(b.0.as_path()),
+                Some("# {{title}}\n"),
+            )
+            .unwrap();
+        assert!(path.starts_with(dunce::canonicalize(&b.0).unwrap()));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# Plano\n");
+        assert!(panel.is_editing());
+        assert!(panel.index().resolve_wikilink("Plano").is_some());
+        // Sem template: nota em branco com o título.
+        let blank = panel
+            .open_or_create_wikilink("Solta", &vaults, None, None)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&blank).unwrap(), "# Solta\n\n");
+        // Caminho fora do vault é recusado.
+        assert!(panel
+            .open_or_create_wikilink("../fora", &vaults, None, None)
+            .is_err());
+    }
+
+    #[test]
+    fn template_choices_list_notes_after_none() {
+        let (a, _b) = two_vaults();
+        let panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        let choices = panel.template_choices();
+        let labels: Vec<&str> = choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["Nenhum (nota em branco)", "Projects/Orbit.md", "Raiz.md"]
+        );
+        assert_eq!(
+            TemplateChoice::for_path(None, &choices),
+            TemplateChoice::none()
+        );
+        let saved = choices[2].path.clone().unwrap();
+        assert_eq!(
+            TemplateChoice::for_path(Some(&saved), &choices).label,
+            "Raiz.md"
+        );
+        let gone = TemplateChoice::for_path(Some(Path::new("/x/Sumiu.md")), &choices);
+        assert_eq!(gone.label, "Sumiu.md");
     }
 }

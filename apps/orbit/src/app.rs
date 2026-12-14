@@ -646,6 +646,7 @@ pub enum Message {
 
     // Notes / Obsidian Vaults
     SettingsVaultInputChanged(String),
+    SettingsNotesTemplate(crate::notes_panel::TemplateChoice),
     SshSettings(ssh_settings::SshSettingsMsg),
     SettingsAddVault,
     SettingsPickVaultFolder,
@@ -3173,6 +3174,7 @@ impl OrbitApp {
             }
             Message::ExplorerInlineSubmit => match self.explorer.commit_inline_action() {
                 Ok(InlineActionOutcome::CreatedFile(path)) => {
+                    self.apply_note_template_to_new_file(&path);
                     return self.open_file_in_active_workspace(path, None, None);
                 }
                 Ok(InlineActionOutcome::Renamed { old_path, new_path }) => {
@@ -3290,6 +3292,10 @@ impl OrbitApp {
                 self.settings_vault_input = val;
                 self.settings_vault_error = None;
             }
+            Message::SettingsNotesTemplate(choice) => {
+                self.config.notes_template = choice.path;
+                self.persist_config();
+            }
             Message::SettingsAddVault => {
                 let raw = self.settings_vault_input.trim().to_string();
                 if raw.is_empty() {
@@ -3400,7 +3406,14 @@ impl OrbitApp {
                             Some(ref h) if !h.is_empty() => format!("{target}#{h}"),
                             _ => target,
                         };
-                        if let Err(err) = self.notes.open_wikilink(&raw) {
+                        let target = self.notes_target_vault();
+                        let template = self.note_template_text();
+                        if let Err(err) = self.notes.open_or_create_wikilink(
+                            &raw,
+                            &self.config.vaults,
+                            target.as_deref(),
+                            template.as_deref(),
+                        ) {
                             self.notes.error = Some(err);
                         }
                     }
@@ -3427,10 +3440,12 @@ impl OrbitApp {
             }
             Message::NotesSubmitCreate => {
                 let target = self.notes_target_vault();
-                if let Err(err) = self
-                    .notes
-                    .submit_create_note(&self.config.vaults, target.as_deref())
-                {
+                let template = self.note_template_text();
+                if let Err(err) = self.notes.submit_create_note(
+                    &self.config.vaults,
+                    target.as_deref(),
+                    template.as_deref(),
+                ) {
                     self.notes.error = Some(err);
                 }
                 self.sync_terminal_focus();
@@ -10678,6 +10693,54 @@ impl OrbitApp {
             .width(Length::Fill)
             .style(theme::settings_section_card);
 
+        let template_choices = self.notes.template_choices();
+        let current_template = crate::notes_panel::TemplateChoice::for_path(
+            self.config.notes_template.as_deref(),
+            &template_choices,
+        );
+        let template_missing = self
+            .config
+            .notes_template
+            .as_deref()
+            .is_some_and(|p| orbit_core::read_note_template(p).is_none());
+        let mut template_col = column![
+            text("TEMPLATE DE NOVAS NOTAS")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            pick_list(
+                template_choices,
+                Some(current_template),
+                Message::SettingsNotesTemplate,
+            )
+            .text_size(12)
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(theme::settings_pick_list)
+            .menu_style(theme::settings_pick_menu),
+            ui_text(
+                "Novas notas (botão +, explorador ou link para nota inexistente) nascem com o template. {{date}}, {{time}} e {{title}} são preenchidos.",
+                tokens,
+            )
+            .size(11)
+            .color(tokens.text_muted),
+        ]
+        .spacing(8);
+        if template_missing {
+            template_col = template_col.push(
+                ui_text(
+                    "Template não encontrado: novas notas nascem em branco.",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.warning),
+            );
+        }
+        let template_section = container(template_col)
+            .padding(12)
+            .width(Length::Fill)
+            .style(theme::settings_section_card);
+
         let section_content: Element<'_, Message> = match self.settings_section {
             SettingsSection::Appearance => column![
                 theme_block,
@@ -10706,7 +10769,7 @@ impl OrbitApp {
             ]
             .spacing(16)
             .into(),
-            SettingsSection::Notes => column![vaults_section].spacing(10).into(),
+            SettingsSection::Notes => column![vaults_section, template_section].spacing(10).into(),
             SettingsSection::Agents => agents_settings::view_section(
                 &self.agents_form,
                 &self.custom_agent_paths,
@@ -16849,6 +16912,44 @@ impl OrbitApp {
         self.notes.error = None;
         self.persist_config();
         self.notes.rescan(&self.config.vaults);
+    }
+
+    /// Texto do template de novas notas configurado, se ele ainda existir.
+    fn note_template_text(&self) -> Option<String> {
+        self.config
+            .notes_template
+            .as_deref()
+            .and_then(orbit_core::read_note_template)
+    }
+
+    /// Um `.md` vazio criado pelo explorador dentro de um vault nasce do template de notas.
+    fn apply_note_template_to_new_file(&mut self, path: &Path) {
+        let is_md = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        if !is_md
+            || !self.config.vaults.iter().any(|v| path.starts_with(v))
+            || std::fs::metadata(path).map_or(true, |m| m.len() > 0)
+        {
+            return;
+        }
+        let Some(template) = self.note_template_text() else {
+            return;
+        };
+        let title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let body = orbit_core::initial_note_content(
+            Some(&template),
+            &title,
+            chrono::Local::now().naive_local(),
+        );
+        if let Err(err) = orbit_core::atomic_write(path, body.as_bytes()) {
+            self.explorer
+                .set_error(format!("Nota criada sem o template: {err}"));
+        }
     }
 
     /// Vault where new notes go (sidebar filter, project mapping, then primary vault).
