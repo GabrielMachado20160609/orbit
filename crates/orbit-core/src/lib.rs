@@ -65,11 +65,12 @@ pub use lsp::{
     LspSeverity, DEFAULT_LSP_DEBOUNCE,
 };
 pub use notes::{
-    build_ai_vault_context, create_note_in_vault, decode_orbit_note_url, ensure_daily_note,
-    ensure_project_note, extract_frontmatter_and_body, extract_tags, extract_wikilinks,
-    initial_note_content, parse_wikilink_inner, preprocess_markdown_for_render, read_note_template,
+    apply_tag_rename, build_ai_vault_context, clean_tag_name, create_note_in_vault,
+    decode_orbit_note_url, ensure_daily_note, ensure_project_note, extract_frontmatter_and_body,
+    extract_tags, extract_wikilinks, initial_note_content, notes_with_tag, parse_wikilink_inner,
+    preprocess_markdown_for_render, read_note_template, rename_tag_in_content,
     render_note_template, split_wikilink_target_and_heading, vault_paths_equal, Backlink, NoteMeta,
-    VaultIndex, VaultTreeKind, VaultTreeRow, WikiLink, ORBIT_NOTE_SCHEME,
+    TagRenameOutcome, VaultIndex, VaultTreeKind, VaultTreeRow, WikiLink, ORBIT_NOTE_SCHEME,
 };
 pub use orchestrator::{orchestrator_providers, resolve_active_provider, OrchestratorProvider};
 pub use orchestrator_history::{

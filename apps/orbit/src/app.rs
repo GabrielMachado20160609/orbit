@@ -697,6 +697,11 @@ pub enum Message {
     NotesSelectVault(Option<usize>),
     NotesToggleLinkVault(usize),
     NotesClearTagFilter,
+    NotesBeginTagRename,
+    NotesTagRenameFromChanged(String),
+    NotesTagRenameToChanged(String),
+    NotesConfirmTagRename,
+    NotesCancelTagRename,
     NotesSelectNote(PathBuf),
     NotesCloseActiveNote,
     NotesToggleEdit(bool),
@@ -3556,6 +3561,31 @@ impl OrbitApp {
             }
             Message::NotesClearTagFilter => {
                 self.notes.selected_tag = None;
+            }
+            Message::NotesBeginTagRename => {
+                return self.begin_tag_rename();
+            }
+            Message::NotesTagRenameFromChanged(value) => {
+                if let Some(form) = self.notes.tag_rename.as_mut() {
+                    form.from = value;
+                }
+            }
+            Message::NotesTagRenameToChanged(value) => {
+                if let Some(form) = self.notes.tag_rename.as_mut() {
+                    form.to = value;
+                }
+            }
+            Message::NotesConfirmTagRename => {
+                match self.notes.confirm_tag_rename(&self.config.vaults) {
+                    Ok(notice) => {
+                        self.notes.notice = Some(notice);
+                        self.notes.error = None;
+                    }
+                    Err(err) => self.notes.error = Some(err),
+                }
+            }
+            Message::NotesCancelTagRename => {
+                self.notes.cancel_tag_rename();
             }
             Message::NotesSelectNote(path) => {
                 if let Err(err) = self.notes.open_note(path, None) {
@@ -12385,6 +12415,9 @@ impl OrbitApp {
                 self.notes.begin_create_note();
                 task = text_input::focus(text_input::Id::new("orbit-notes-new-input"));
             }
+            Command::RenameTag => {
+                task = self.begin_tag_rename();
+            }
             Command::OpenProjectLinks => {
                 self.open_project_links_modal();
             }
@@ -17820,6 +17853,20 @@ impl OrbitApp {
     }
 
     /// Map (or unmap) configured vault `idx` as AI reference of the active project.
+    /// Opens the notes panel with the rename form for the tag filter in use (or empty).
+    fn begin_tag_rename(&mut self) -> Task<Message> {
+        self.active_activity = ActivityItem::Notes;
+        self.open_tool_tab(ToolTabKind::Notes);
+        self.notes.set_open(true);
+        self.notes.begin_tag_rename(None);
+        let field = if self.notes.selected_tag.is_some() {
+            "orbit-notes-tag-rename-to"
+        } else {
+            "orbit-notes-tag-rename-from"
+        };
+        text_input::focus(text_input::Id::new(field))
+    }
+
     fn toggle_link_vault(&mut self, idx: usize) {
         let Some(vault) = self.config.vaults.get(idx).cloned() else {
             return;
@@ -18029,6 +18076,21 @@ impl OrbitApp {
                     .style(theme::choice_button(true))
                     .on_press(Message::NotesClearTagFilter),
                 );
+                if self.notes.tag_rename.is_none() {
+                    tags_row = tags_row.push(
+                        tooltip(
+                            button(icons::icon(Icon::Edit, 10.0, tokens.text_muted))
+                                .padding([3, 5])
+                                .style(theme::icon_ghost_button)
+                                .on_press(Message::NotesBeginTagRename),
+                            container(ui_text("Renomear tag", tokens).size(11))
+                                .padding([4, 8])
+                                .style(theme::tooltip_box),
+                            tooltip::Position::Bottom,
+                        )
+                        .gap(4),
+                    );
+                }
             }
             for (tag, count) in all_tags.iter().take(18) {
                 if self.notes.selected_tag.as_deref() == Some(tag.as_str()) {
@@ -18049,6 +18111,10 @@ impl OrbitApp {
                     .width(Length::Fill)
                     .style(theme::subtle_scrollbar),
             );
+        }
+
+        if let Some(form) = self.view_notes_tag_rename() {
+            panel_col = panel_col.push(form);
         }
 
         if let Some(ref err) = self.notes.error {
@@ -18087,6 +18153,77 @@ impl OrbitApp {
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
+    }
+
+    /// Inline form of "Renomear tag": current tag, new name, how many notes change, confirm.
+    fn view_notes_tag_rename(&self) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let form = self.notes.tag_rename.as_ref()?;
+        let preview = self.notes.tag_rename_preview()?;
+        let field = |placeholder: &'static str, value: &str, id: &'static str| {
+            text_input(placeholder, value)
+                .id(text_input::Id::new(id))
+                .font(tokens.font_regular())
+                .padding([5, 8])
+                .size(12)
+                .width(Length::Fill)
+                .style(theme::command_input_style)
+        };
+        let (hint, hint_color, confirm) = match &preview {
+            crate::notes_panel::TagRenamePreview::Ready { count, .. } => (
+                if *count == 1 {
+                    "1 nota vai ser alterada".to_string()
+                } else {
+                    format!("{count} notas vão ser alteradas")
+                },
+                tokens.text_secondary,
+                Some(Message::NotesConfirmTagRename),
+            ),
+            crate::notes_panel::TagRenamePreview::Blocked(reason) => {
+                (reason.clone(), tokens.text_muted, None)
+            }
+        };
+        let mut to_field = field("Novo nome", &form.to, "orbit-notes-tag-rename-to")
+            .on_input(Message::NotesTagRenameToChanged);
+        if let Some(msg) = confirm.clone() {
+            to_field = to_field.on_submit(msg);
+        }
+        let content = column![
+            row![
+                icons::icon(Icon::Edit, 11.0, tokens.text_muted),
+                ui_text("Renomear tag", tokens)
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            field("Tag atual", &form.from, "orbit-notes-tag-rename-from")
+                .on_input(Message::NotesTagRenameFromChanged),
+            to_field,
+            ui_text(hint, tokens).size(11).color(hint_color),
+            row![
+                horizontal_space(),
+                button(ui_text("Cancelar", tokens).size(11))
+                    .padding([4, 9])
+                    .style(theme::secondary_button)
+                    .on_press(Message::NotesCancelTagRename),
+                button(ui_text("Renomear", tokens).size(11))
+                    .padding([4, 9])
+                    .style(theme::primary_button)
+                    .on_press_maybe(confirm),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6);
+        Some(
+            container(content)
+                .padding(8)
+                .width(Length::Fill)
+                .style(theme::settings_section_card)
+                .into(),
+        )
     }
 
     /// Vault chips (2+ vaults) and the toggle that maps the vault in scope to the project's AI.

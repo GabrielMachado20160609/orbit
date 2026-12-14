@@ -1373,6 +1373,261 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Cleans a tag typed by the user (`#Projetos/Orbit ` → `Projetos/Orbit`), keeping its case.
+/// `None` when it can't be a tag: empty, starts with a digit or has spaces or symbols.
+pub fn clean_tag_name(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().trim_start_matches('#').trim().trim_matches('/');
+    let first = cleaned.chars().next()?;
+    if !is_tag_start_char(first) || !cleaned.chars().all(is_tag_char) || cleaned.contains("//") {
+        return None;
+    }
+    Some(cleaned.to_string())
+}
+
+/// New spelling of `candidate` when it is `old` or a child of it (`old/x`), else `None`.
+/// `old_lower` must already be lowercase; `new` keeps the case the user typed.
+fn renamed_tag(candidate: &str, old_lower: &str, new: &str) -> Option<String> {
+    let lower = candidate.to_lowercase();
+    if lower == old_lower {
+        return Some(new.to_string());
+    }
+    let prefix = format!("{old_lower}/");
+    if lower.starts_with(&prefix) {
+        let rest: String = candidate.chars().skip(old_lower.chars().count()).collect();
+        return Some(format!("{new}{rest}"));
+    }
+    None
+}
+
+/// Renames every tag token of a YAML value (`a, b`, `[a, "#b"]` or a list item).
+fn rename_tags_in_yaml_value(value: &str, old_lower: &str, new: &str) -> Option<String> {
+    let is_separator = |c: char| matches!(c, ',' | ' ' | '\t' | '[' | ']' | '"' | '\'' | ';');
+    let mut out = String::with_capacity(value.len());
+    let mut changed = false;
+    let mut token_start: Option<usize> = None;
+    let flush = |out: &mut String, token: &str, changed: &mut bool| {
+        let hashes = token.len() - token.trim_start_matches('#').len();
+        let core = &token[hashes..];
+        let renamed = (!core.is_empty() && core.chars().all(is_tag_char))
+            .then(|| renamed_tag(core, old_lower, new))
+            .flatten();
+        match renamed {
+            Some(new_core) => {
+                out.push_str(&token[..hashes]);
+                out.push_str(&new_core);
+                *changed = true;
+            }
+            None => out.push_str(token),
+        }
+    };
+    for (idx, ch) in value.char_indices() {
+        if is_separator(ch) || ch == '\r' || ch == '\n' {
+            if let Some(start) = token_start.take() {
+                flush(&mut out, &value[start..idx], &mut changed);
+            }
+            out.push(ch);
+        } else if token_start.is_none() {
+            token_start = Some(idx);
+        }
+    }
+    if let Some(start) = token_start {
+        flush(&mut out, &value[start..], &mut changed);
+    }
+    changed.then_some(out)
+}
+
+/// Rewrites `tags:` / `tag:` in the frontmatter, in the same forms [`extract_tags`] reads.
+fn rename_frontmatter_tags(fm: &str, old_lower: &str, new: &str) -> Option<String> {
+    let mut out = String::with_capacity(fm.len());
+    let mut changed = false;
+    let mut in_tags_list = false;
+    for line in fm.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out.push_str(line);
+            continue;
+        }
+        if in_tags_list {
+            if trimmed.starts_with('-') {
+                let dash = line.find('-').unwrap_or(0);
+                let (head, value) = line.split_at(dash + 1);
+                out.push_str(head);
+                match rename_tags_in_yaml_value(value, old_lower, new) {
+                    Some(v) => {
+                        out.push_str(&v);
+                        changed = true;
+                    }
+                    None => out.push_str(value),
+                }
+                continue;
+            }
+            in_tags_list = false;
+        }
+        if let Some((key, rest)) = line.split_once(':') {
+            let key_clean = key.trim().to_ascii_lowercase();
+            if key_clean == "tags" || key_clean == "tag" {
+                if rest.trim().is_empty() {
+                    in_tags_list = true;
+                } else if let Some(v) = rename_tags_in_yaml_value(rest, old_lower, new) {
+                    out.push_str(key);
+                    out.push(':');
+                    out.push_str(&v);
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    changed.then_some(out)
+}
+
+/// Rewrites inline `#tags` of the body, skipping fenced and inline code like [`extract_tags`].
+fn rename_inline_tags(body: &str, old_lower: &str, new: &str) -> Option<String> {
+    let mut out = String::with_capacity(body.len());
+    let mut changed = false;
+    let mut in_fence = false;
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        let mut copied = 0usize;
+        let mut i = 0;
+        let mut in_inline_code = false;
+        while i < chars.len() {
+            let (byte_idx, ch) = chars[i];
+            if ch == '`' {
+                in_inline_code = !in_inline_code;
+                i += 1;
+                continue;
+            }
+            if in_inline_code {
+                i += 1;
+                continue;
+            }
+            if ch == '#' {
+                let prev_ok = i == 0 || {
+                    let prev = chars[i - 1].1;
+                    prev.is_whitespace() || matches!(prev, '(' | '[' | '{' | ',' | ';')
+                };
+                if prev_ok && i + 1 < chars.len() && is_tag_start_char(chars[i + 1].1) {
+                    let start = byte_idx + ch.len_utf8();
+                    let mut j = i + 1;
+                    let mut end = start;
+                    while j < chars.len() && is_tag_char(chars[j].1) {
+                        end = chars[j].0 + chars[j].1.len_utf8();
+                        j += 1;
+                    }
+                    if let Some(renamed) = renamed_tag(&line[start..end], old_lower, new) {
+                        out.push_str(&line[copied..start]);
+                        out.push_str(&renamed);
+                        copied = end;
+                        changed = true;
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out.push_str(&line[copied..]);
+    }
+    changed.then_some(out)
+}
+
+/// Renames tag `old` (and its children `old/x`) to `new` in the frontmatter and the inline
+/// `#tags` of one note. Code blocks and inline code are left alone. `None` when nothing changes.
+pub fn rename_tag_in_content(content: &str, old: &str, new: &str) -> Option<String> {
+    let old_lower = clean_tag_name(old)?.to_lowercase();
+    let new = clean_tag_name(new)?;
+    let base = content.as_ptr() as usize;
+    let (frontmatter, body) = extract_frontmatter_and_body(content);
+    let body_start = body.as_ptr() as usize - base;
+    let mut out = String::with_capacity(content.len() + 16);
+    let mut changed = false;
+    match frontmatter {
+        Some(fm) => {
+            let fm_start = fm.as_ptr() as usize - base;
+            let fm_end = fm_start + fm.len();
+            out.push_str(&content[..fm_start]);
+            match rename_frontmatter_tags(fm, &old_lower, &new) {
+                Some(v) => {
+                    out.push_str(&v);
+                    changed = true;
+                }
+                None => out.push_str(fm),
+            }
+            out.push_str(&content[fm_end..body_start]);
+        }
+        None => out.push_str(&content[..body_start]),
+    }
+    match rename_inline_tags(body, &old_lower, &new) {
+        Some(v) => {
+            out.push_str(&v);
+            changed = true;
+        }
+        None => out.push_str(body),
+    }
+    (changed && out != content).then_some(out)
+}
+
+/// Notes of the index that carry `old` or one of its children (`old/x`), optionally only in
+/// one vault. This is the preview count shown before a rename.
+pub fn notes_with_tag(index: &VaultIndex, old: &str, vault_filter: Option<usize>) -> Vec<PathBuf> {
+    let Some(old_lower) = clean_tag_name(old).map(|t| t.to_lowercase()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{old_lower}/");
+    index
+        .notes()
+        .iter()
+        .filter(|n| vault_filter.is_none_or(|v| n.vault_index == v))
+        .filter(|n| {
+            n.tags
+                .iter()
+                .any(|t| *t == old_lower || t.starts_with(&prefix))
+        })
+        .map(|n| n.path.clone())
+        .collect()
+}
+
+/// Result of renaming a tag across notes.
+#[derive(Debug, Default)]
+pub struct TagRenameOutcome {
+    pub changed: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// Renames the tag in each file, writing atomically only the files that change.
+pub fn apply_tag_rename(paths: &[PathBuf], old: &str, new: &str) -> TagRenameOutcome {
+    let mut outcome = TagRenameOutcome::default();
+    for path in paths {
+        let content = match fs::read_to_string(path) {
+            Ok(c) => c,
+            Err(err) => {
+                outcome.failed.push((path.clone(), err.to_string()));
+                continue;
+            }
+        };
+        let Some(updated) = rename_tag_in_content(&content, old, new) else {
+            continue;
+        };
+        match crate::storage::atomic_write(path, updated.as_bytes()) {
+            Ok(()) => outcome.changed.push(path.clone()),
+            Err(err) => outcome.failed.push((path.clone(), err.to_string())),
+        }
+    }
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1941,5 +2196,136 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         let big = vault.path.join("big.md");
         fs::write(&big, "x".repeat(MAX_NOTE_TEMPLATE_BYTES as usize + 1)).unwrap();
         assert!(read_note_template(&big).is_none());
+    }
+
+    #[test]
+    fn cleans_tag_names_typed_by_the_user() {
+        assert_eq!(
+            clean_tag_name(" #Projetos/Orbit "),
+            Some("Projetos/Orbit".into())
+        );
+        assert_eq!(clean_tag_name("ui-ux"), Some("ui-ux".into()));
+        assert_eq!(clean_tag_name("a/"), Some("a".into()));
+        assert_eq!(clean_tag_name(""), None);
+        assert_eq!(clean_tag_name("#"), None);
+        assert_eq!(clean_tag_name("2024"), None);
+        assert_eq!(clean_tag_name("duas palavras"), None);
+        assert_eq!(clean_tag_name("a//b"), None);
+        assert_eq!(clean_tag_name("a.b"), None);
+    }
+
+    #[test]
+    fn renames_tag_in_frontmatter_forms() {
+        let list = "---\ntitle: X\ntags:\n  - Rust\n  - outra\n  - \"rust/async\"\n---\nCorpo\n";
+        assert_eq!(
+            rename_tag_in_content(list, "rust", "linguagem").unwrap(),
+            "---\ntitle: X\ntags:\n  - linguagem\n  - outra\n  - \"linguagem/async\"\n---\nCorpo\n"
+        );
+        let array = "---\ntags: [Alpha, beta, \"#Gamma\"]\n---\n";
+        assert_eq!(
+            rename_tag_in_content(array, "gamma", "delta").unwrap(),
+            "---\ntags: [Alpha, beta, \"#delta\"]\n---\n"
+        );
+        let scalar = "---\ntag: beta, alpha\r\nother: beta\r\n---\r\n";
+        assert_eq!(
+            rename_tag_in_content(scalar, "beta", "b2").unwrap(),
+            "---\ntag: b2, alpha\r\nother: beta\r\n---\r\n"
+        );
+        // A chave `tags:` fora do frontmatter ou outra chave não é mexida.
+        assert_eq!(
+            rename_tag_in_content("---\ntitle: beta\n---\nbeta\n", "beta", "x"),
+            None
+        );
+    }
+
+    #[test]
+    fn renames_inline_tags_with_hierarchy_and_keeps_similar_tags() {
+        let content = "Texto #orbit e #Orbit/fase2, (#orbit) #orbital #orbit-ui #outro/orbit\n";
+        assert_eq!(
+            rename_tag_in_content(content, "#orbit", "Projeto").unwrap(),
+            "Texto #Projeto e #Projeto/fase2, (#Projeto) #orbital #orbit-ui #outro/orbit\n"
+        );
+        // Só filhos: renomear `orbit/fase2` não toca `orbit`.
+        assert_eq!(
+            rename_tag_in_content(content, "orbit/fase2", "orbit/f2").unwrap(),
+            "Texto #orbit e #orbit/f2, (#orbit) #orbital #orbit-ui #outro/orbit\n"
+        );
+    }
+
+    #[test]
+    fn rename_skips_code_blocks_inline_code_and_headings() {
+        let content = "\
+# rust heading
+Uso #rust aqui e `#rust` inline e a#rust colado.
+
+```bash
+echo #rust
+```
+~~~
+#rust
+~~~
+Fim #rust.
+";
+        assert_eq!(
+            rename_tag_in_content(content, "rust", "rs").unwrap(),
+            "\
+# rust heading
+Uso #rs aqui e `#rust` inline e a#rust colado.
+
+```bash
+echo #rust
+```
+~~~
+#rust
+~~~
+Fim #rs.
+"
+        );
+        assert_eq!(rename_tag_in_content("sem tags\n", "rust", "rs"), None);
+        assert_eq!(rename_tag_in_content("#rust\n", "rust", "rust"), None);
+        assert_eq!(rename_tag_in_content("#rust\n", "rust", "2 x"), None);
+        assert_eq!(
+            rename_tag_in_content("#rust e #rúst\n", "rust", "Rust").unwrap(),
+            "#Rust e #rúst\n"
+        );
+    }
+
+    #[test]
+    fn previews_and_applies_tag_rename_across_vault() {
+        let vault = TempDir::new("rename-tag");
+        let a = vault.write("A.md", "---\ntags: [orbit]\n---\n# A\n");
+        let b = vault.write("Pasta/B.md", "# B\n\nCom #orbit/fase2 e `#orbit`.\n");
+        vault.write("C.md", "# C\n\n#orbital apenas\n");
+        let code_only = vault.write("D.md", "# D\n\n```\n#orbit\n```\n");
+        let index = VaultIndex::scan(std::slice::from_ref(&vault.path));
+
+        let mut affected = notes_with_tag(&index, "orbit", None);
+        affected.sort();
+        let mut expected = vec![a.clone(), b.clone()];
+        expected.sort();
+        assert_eq!(affected, expected);
+        assert!(!affected.contains(&code_only));
+        assert!(notes_with_tag(&index, "orbit", Some(3)).is_empty());
+        assert!(notes_with_tag(&index, "nada valido", None).is_empty());
+
+        let outcome = apply_tag_rename(&affected, "orbit", "projeto");
+        assert_eq!(outcome.changed.len(), 2);
+        assert!(outcome.failed.is_empty());
+        assert_eq!(
+            fs::read_to_string(&a).unwrap(),
+            "---\ntags: [projeto]\n---\n# A\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&b).unwrap(),
+            "# B\n\nCom #projeto/fase2 e `#orbit`.\n"
+        );
+        let index = VaultIndex::scan(std::slice::from_ref(&vault.path));
+        let tags: Vec<&str> = index.tags().iter().map(|(t, _)| t.as_str()).collect();
+        assert!(tags.contains(&"projeto") && tags.contains(&"projeto/fase2"));
+        assert!(!tags.contains(&"orbit"));
+
+        let missing = vault.path.join("sumiu.md");
+        let outcome = apply_tag_rename(&[missing], "orbit", "x");
+        assert_eq!(outcome.failed.len(), 1);
     }
 }

@@ -5,10 +5,28 @@ use std::path::{Path, PathBuf};
 use chrono::Local;
 use iced::widget::{markdown, text_editor};
 use orbit_core::{
-    atomic_write, create_note_in_vault, ensure_daily_note, ensure_project_note,
-    preprocess_markdown_for_render, split_wikilink_target_and_heading, Backlink, NoteMeta,
-    VaultIndex, VaultTreeRow,
+    apply_tag_rename, atomic_write, clean_tag_name, create_note_in_vault, ensure_daily_note,
+    ensure_project_note, notes_with_tag, preprocess_markdown_for_render,
+    split_wikilink_target_and_heading, Backlink, NoteMeta, VaultIndex, VaultTreeRow,
 };
+
+/// Inline form that renames a tag across the notes in scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagRenameForm {
+    pub from: String,
+    pub to: String,
+}
+
+/// What the rename form can do right now: rename `count` notes, or why it can't.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagRenamePreview {
+    Ready {
+        from: String,
+        to: String,
+        count: usize,
+    },
+    Blocked(String),
+}
 
 /// State for Orbit's Obsidian vault notes panel.
 pub struct NotesPanel {
@@ -28,6 +46,7 @@ pub struct NotesPanel {
     editor_dirty: bool,
     pub creating_note: bool,
     pub new_note_input: String,
+    pub tag_rename: Option<TagRenameForm>,
     pub notice: Option<String>,
     pub error: Option<String>,
 }
@@ -52,6 +71,7 @@ impl NotesPanel {
             editor_dirty: false,
             creating_note: false,
             new_note_input: String::new(),
+            tag_rename: None,
             notice: None,
             error: None,
         }
@@ -441,6 +461,90 @@ impl NotesPanel {
         }
     }
 
+    /// Opens the rename form for `tag`, or for the tag filter in use.
+    pub fn begin_tag_rename(&mut self, tag: Option<&str>) {
+        let from = tag
+            .map(str::to_string)
+            .or_else(|| self.selected_tag.clone())
+            .unwrap_or_default();
+        self.tag_rename = Some(TagRenameForm {
+            to: from.clone(),
+            from,
+        });
+        self.notice = None;
+        self.error = None;
+    }
+
+    pub fn cancel_tag_rename(&mut self) {
+        self.tag_rename = None;
+    }
+
+    /// Notes in scope (the vault filter, or every vault) that the form would change.
+    pub fn tag_rename_preview(&self) -> Option<TagRenamePreview> {
+        let form = self.tag_rename.as_ref()?;
+        let Some(from) = clean_tag_name(&form.from) else {
+            return Some(TagRenamePreview::Blocked(
+                "Escolha a tag que vai ser renomeada".to_string(),
+            ));
+        };
+        let Some(to) = clean_tag_name(&form.to) else {
+            return Some(TagRenamePreview::Blocked(
+                "Novo nome inválido: use letras, números, - _ e /".to_string(),
+            ));
+        };
+        if from.to_lowercase() == to.to_lowercase() {
+            return Some(TagRenamePreview::Blocked(
+                "Digite um nome diferente do atual".to_string(),
+            ));
+        }
+        let count = notes_with_tag(&self.index, &from, self.selected_vault).len();
+        if count == 0 {
+            return Some(TagRenamePreview::Blocked(format!(
+                "Nenhuma nota com #{}",
+                from.to_lowercase()
+            )));
+        }
+        Some(TagRenamePreview::Ready { from, to, count })
+    }
+
+    /// Renames the tag in every affected note (atomic writes), re-scans the vaults and keeps
+    /// the filter and the open note in step with the new name.
+    pub fn confirm_tag_rename(&mut self, vaults: &[PathBuf]) -> Result<String, String> {
+        let Some(TagRenamePreview::Ready { from, to, .. }) = self.tag_rename_preview() else {
+            return Err("Nada para renomear".to_string());
+        };
+        let affected = notes_with_tag(&self.index, &from, self.selected_vault);
+        let active = self.active_note_path.clone();
+        let active_affected = active.as_ref().is_some_and(|p| affected.contains(p));
+        if active_affected && self.editor_dirty {
+            return Err("Salve a nota aberta antes de renomear a tag".to_string());
+        }
+        let outcome = apply_tag_rename(&affected, &from, &to);
+        let old_lower = from.to_lowercase();
+        if let Some(selected) = self.selected_tag.clone() {
+            self.selected_tag = Some(renamed_filter(&selected, &old_lower, &to.to_lowercase()));
+        }
+        // The re-scan reloads the open note from disk; keep the editor open if it was.
+        let editing = self.editing;
+        self.rescan(vaults);
+        if editing && self.active_note_path.is_some() && self.active_note_path == active {
+            self.set_editing(true);
+        }
+        self.tag_rename = None;
+        let mut message = format!(
+            "#{old_lower} renomeada para #{} em {} nota(s)",
+            to.to_lowercase(),
+            outcome.changed.len()
+        );
+        if !outcome.failed.is_empty() {
+            message.push_str(&format!(
+                "; {} nota(s) não puderam ser alteradas",
+                outcome.failed.len()
+            ));
+        }
+        Ok(message)
+    }
+
     fn rebuild_markdown_preview(&mut self) {
         let processed = preprocess_markdown_for_render(&self.active_content);
         self.markdown_items = markdown::parse(&processed).collect();
@@ -497,6 +601,17 @@ fn template_label(note: &NoteMeta, multi_vault: bool) -> String {
         format!("{vault}/{}", note.relative_path)
     } else {
         note.relative_path.clone()
+    }
+}
+
+/// Tag filter after a rename: `old` becomes `new`, `old/x` becomes `new/x`.
+fn renamed_filter(selected: &str, old_lower: &str, new_lower: &str) -> String {
+    if selected == old_lower {
+        return new_lower.to_string();
+    }
+    match selected.strip_prefix(old_lower) {
+        Some(rest) if rest.starts_with('/') => format!("{new_lower}{rest}"),
+        _ => selected.to_string(),
     }
 }
 
@@ -709,5 +824,82 @@ mod tests {
         );
         let gone = TemplateChoice::for_path(Some(Path::new("/x/Sumiu.md")), &choices);
         assert_eq!(gone.label, "Sumiu.md");
+    }
+
+    #[test]
+    fn tag_rename_form_previews_and_renames_in_scope() {
+        let v = Temp::new("tag-rename");
+        v.write("A.md", "# A\n\n#orbit e #orbit/fase2\n");
+        v.write("B.md", "---\ntags: [orbit]\n---\n# B\n");
+        v.write("C.md", "# C\n\n#outra\n");
+        let vaults = vec![v.0.clone()];
+        let mut panel = NotesPanel::new(&vaults, true);
+        panel.selected_tag = Some("orbit/fase2".into());
+        panel.begin_tag_rename(Some("orbit"));
+        assert_eq!(
+            panel.tag_rename_preview(),
+            Some(TagRenamePreview::Blocked(
+                "Digite um nome diferente do atual".into()
+            ))
+        );
+        panel.tag_rename.as_mut().unwrap().to = "duas palavras".into();
+        assert!(matches!(
+            panel.tag_rename_preview(),
+            Some(TagRenamePreview::Blocked(_))
+        ));
+        panel.tag_rename.as_mut().unwrap().to = "#Projeto".into();
+        assert_eq!(
+            panel.tag_rename_preview(),
+            Some(TagRenamePreview::Ready {
+                from: "orbit".into(),
+                to: "Projeto".into(),
+                count: 2
+            })
+        );
+
+        // Nota aberta com edição não salva bloqueia a troca.
+        let a = panel
+            .index()
+            .notes()
+            .iter()
+            .find(|n| n.stem == "A")
+            .unwrap()
+            .path
+            .clone();
+        panel.open_note(a.clone(), None).unwrap();
+        panel.set_editing(true);
+        panel.apply_editor_action(text_editor::Action::Edit(text_editor::Edit::Insert('x')));
+        assert!(panel.confirm_tag_rename(&vaults).is_err());
+        panel.set_editing(false);
+        panel.open_note(a.clone(), None).unwrap();
+
+        let notice = panel.confirm_tag_rename(&vaults).unwrap();
+        assert_eq!(notice, "#orbit renomeada para #projeto em 2 nota(s)");
+        assert!(panel.tag_rename.is_none());
+        assert_eq!(panel.selected_tag.as_deref(), Some("projeto/fase2"));
+        assert_eq!(
+            fs::read_to_string(v.0.join("A.md")).unwrap(),
+            "# A\n\n#Projeto e #Projeto/fase2\n"
+        );
+        let tags: Vec<String> = panel.visible_tags().into_iter().map(|(t, _)| t).collect();
+        assert!(tags.contains(&"projeto".to_string()));
+        assert!(!tags.contains(&"orbit".to_string()));
+
+        panel.begin_tag_rename(Some("sumiu"));
+        panel.tag_rename.as_mut().unwrap().to = "x".into();
+        assert_eq!(
+            panel.tag_rename_preview(),
+            Some(TagRenamePreview::Blocked("Nenhuma nota com #sumiu".into()))
+        );
+        panel.cancel_tag_rename();
+        assert!(panel.tag_rename_preview().is_none());
+    }
+
+    #[test]
+    fn renamed_filter_follows_hierarchy() {
+        assert_eq!(renamed_filter("orbit", "orbit", "p"), "p");
+        assert_eq!(renamed_filter("orbit/x", "orbit", "p"), "p/x");
+        assert_eq!(renamed_filter("orbital", "orbit", "p"), "orbital");
+        assert_eq!(renamed_filter("outra", "orbit", "p"), "outra");
     }
 }
