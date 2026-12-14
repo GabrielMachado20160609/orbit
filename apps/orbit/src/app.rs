@@ -94,6 +94,7 @@ use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::snippet_runner;
+use crate::tab_switcher::{MruOrder, TabSwitcher};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
     bracketed_paste_submit, build_fix_prompt, cell_metrics_for_font_size, BlockAction,
@@ -387,6 +388,12 @@ pub enum Message {
     // Tabs & Splits
     NewTab,
     SelectTab(TabId),
+    /// Alternador Ctrl+Tab: relogio do atraso, Tab/Shift+Tab, Esc, Ctrl solto e clique.
+    TabSwitcherTick,
+    TabSwitcherStep(bool),
+    TabSwitcherCancel,
+    TabSwitcherRelease,
+    TabSwitcherPick(TabId),
     CloseTab(TabId),
     FocusPane(pane_grid::Pane),
     /// Mouse entrou no corpo de um painel (foco segue o mouse, se ligado).
@@ -878,6 +885,9 @@ pub struct OrbitApp {
     lsp_diags: HashMap<FileId, Vec<LspDiagnostic>>,
     lsp_list_open: bool,
     modifiers: keyboard::Modifiers,
+    /// Abas usadas por ultimo (por workspace) e o alternador Ctrl+Tab.
+    tab_mru: MruOrder,
+    tab_switcher: TabSwitcher,
     ptys: HashMap<SessionId, LocalPtySession>,
     terminals: HashMap<SessionId, TerminalSession>,
     session_status: HashMap<SessionId, String>,
@@ -1357,6 +1367,8 @@ impl OrbitApp {
             lsp_diags: HashMap::new(),
             lsp_list_open: false,
             modifiers: keyboard::Modifiers::empty(),
+            tab_mru: MruOrder::default(),
+            tab_switcher: TabSwitcher::default(),
             ptys: HashMap::new(),
             terminals: HashMap::new(),
             session_status: HashMap::new(),
@@ -1531,6 +1543,8 @@ impl OrbitApp {
         let pty_sub = Subscription::run(pty_wakeup_stream);
         let event_sub = if self.detached.focused().is_some() {
             event::listen_with(detached::listen_detached_events)
+        } else if self.tab_switcher.is_active() {
+            event::listen_with(listen_tab_switcher_events)
         } else if self.pending_close.is_some() {
             event::listen_with(listen_close_guard_events)
         } else if self.pending_dirty_close.is_some() {
@@ -1605,6 +1619,11 @@ impl OrbitApp {
         }
         if self.has_usage_tracked_session() {
             subs.push(iced::time::every(AGENT_USAGE_INTERVAL).map(|_| Message::AgentUsageTick));
+        }
+        if self.tab_switcher.is_active() && !self.tab_switcher.is_visible() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(30)).map(|_| Message::TabSwitcherTick),
+            );
         }
         if self.needs_agent_tick() {
             subs.push(
@@ -1775,6 +1794,23 @@ impl OrbitApp {
             Message::NewTab => {
                 self.open_new_tab(SessionKind::Shell);
             }
+            Message::TabSwitcherTick => {
+                self.tab_switcher.tick(Instant::now());
+                self.sync_terminal_focus();
+            }
+            Message::TabSwitcherStep(backwards) => self.tab_switcher.step(backwards),
+            Message::TabSwitcherCancel => {
+                self.tab_switcher.cancel();
+                self.sync_terminal_focus();
+            }
+            Message::TabSwitcherRelease => {
+                self.modifiers = keyboard::Modifiers::empty();
+                return self.finish_tab_switcher();
+            }
+            Message::TabSwitcherPick(tab_id) => {
+                self.tab_switcher.select(tab_id);
+                return self.finish_tab_switcher();
+            }
             Message::SelectTab(tab_id) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab(tab_id);
@@ -1849,6 +1885,13 @@ impl OrbitApp {
             }
             Message::ClosePane(pane) => {
                 self.close_pane(pane);
+            }
+            // Ctrl+Tab segurado: alternador das abas recentes (com remapeamento sem Ctrl,
+            // segue a troca em sequencia).
+            Message::Shortcut(shortcut @ (AppShortcut::NextTab | AppShortcut::PrevTab))
+                if self.modifiers.control() =>
+            {
+                return self.press_tab_switcher(shortcut == AppShortcut::PrevTab);
             }
             Message::Shortcut(shortcut) => {
                 return self.handle_shortcut(shortcut);
@@ -1944,6 +1987,7 @@ impl OrbitApp {
                 }
                 if !focused {
                     self.modifiers = keyboard::Modifiers::empty();
+                    self.tab_switcher.cancel();
                 }
                 self.sync_terminal_focus();
             }
@@ -3176,6 +3220,10 @@ impl OrbitApp {
             }
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
+                // Ctrl solto antes de o listener do alternador assumir (toque rapido).
+                if self.tab_switcher.is_active() && !modifiers.control() {
+                    return self.finish_tab_switcher();
+                }
             }
             Message::ExplorerHover(h) => {
                 self.explorer_hovered = h;
@@ -4450,6 +4498,19 @@ impl OrbitApp {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+        }
+
+        if let Some(list) = self.view_tab_switcher() {
+            // Sobreposicao central sem escurecer o fundo nem mexer no layout.
+            let overlay = container(list)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill);
+            return stack![base, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
         }
 
         if let Some(ref pending) = self.pending_close {
@@ -12357,6 +12418,7 @@ impl OrbitApp {
             || self.new_workspace_form_open
             || self.block_ai.is_open()
             || self.snippet_runner.is_open()
+            || self.tab_switcher.is_visible()
     }
 
     fn open_settings(&mut self) -> Task<Message> {
@@ -14835,6 +14897,123 @@ impl OrbitApp {
         for (&sid, term) in &mut self.terminals {
             term.set_focused(Some(sid) == focused_session);
         }
+    }
+
+    /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
+    /// (menos durante o alternador, para a lista nao mudar enquanto se escolhe).
+    pub fn track_tab_mru(&mut self) {
+        if self.tab_switcher.is_active() {
+            return;
+        }
+        if let Some(tab) = self.active_tab().map(|t| t.id) {
+            self.tab_mru.touch(self.active_workspace, tab);
+        }
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab: abre (ou avanca) o alternador com as abas recentes.
+    fn press_tab_switcher(&mut self, backwards: bool) -> Task<Message> {
+        if !self.tab_switcher.is_active() {
+            // Abas presas em outra janela continuam na barra; a lista usa as mesmas abas.
+            let tabs: Vec<TabId> = self
+                .active_tabs()
+                .map(|m| m.tabs().iter().map(|t| t.id).collect())
+                .unwrap_or_default();
+            let items = self.tab_mru.ordered(self.active_workspace, &tabs);
+            self.tab_switcher.press(items, backwards, Instant::now());
+        } else {
+            self.tab_switcher
+                .press(Vec::new(), backwards, Instant::now());
+        }
+        self.sync_terminal_focus();
+        Task::none()
+    }
+
+    /// Ctrl solto ou clique: ativa a aba escolhida.
+    fn finish_tab_switcher(&mut self) -> Task<Message> {
+        let picked = self.tab_switcher.release();
+        self.sync_terminal_focus();
+        match picked {
+            Some(tab) if self.active_tab().is_none_or(|t| t.id != tab) => {
+                self.update(Message::SelectTab(tab))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Lista do alternador: icone do tipo, titulo e estado do agente.
+    fn view_tab_switcher(&self) -> Option<Element<'_, Message>> {
+        if !self.tab_switcher.is_visible() {
+            return None;
+        }
+        let switcher = self.tab_switcher.current()?;
+        let tabs = self.active_tabs()?;
+        let tokens = self.active_tokens;
+        let mut list = Column::new().spacing(2);
+        for (index, id) in switcher.items.iter().enumerate() {
+            let Some(tab) = tabs.tab_by_id(*id) else {
+                continue;
+            };
+            let selected = index == switcher.selected;
+            let icon = match (tab.tool_kind(), self.tab_active_agent(tab)) {
+                (Some(ToolTabKind::Notes), _) => Icon::FileMarkdown,
+                (Some(ToolTabKind::Browser), _) => Icon::Globe,
+                (Some(ToolTabKind::Orchestrator), _) => Icon::Agent,
+                (None, Some(agent)) => icons::agent_icon(agent),
+                (None, None) if tab.file_id().is_some() => Icon::FileText,
+                (None, None) => Icon::Terminal,
+            };
+            let mut line = row![
+                icons::icon(
+                    icon,
+                    14.0,
+                    if selected {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    }
+                ),
+                text(truncate_single_line(&self.tab_display_title(tab), 40))
+                    .size(12.5)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            if let Some(status) = self.tab_agent_status(tab) {
+                line = line.push(
+                    text(status.label().to_lowercase())
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(if status.is_waiting_input() {
+                            tokens.warning
+                        } else {
+                            tokens.text_muted
+                        })
+                        .wrapping(Wrapping::None),
+                );
+            }
+            list = list.push(
+                button(line)
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(theme::palette_row_button(selected))
+                    .on_press(Message::TabSwitcherPick(*id)),
+            );
+        }
+        Some(
+            container(
+                scrollable(list)
+                    .style(theme::subtle_scrollbar)
+                    .height(Length::Shrink),
+            )
+            .padding(6)
+            .width(Length::Fixed(360.0))
+            .max_height(420.0)
+            .style(theme::palette_card)
+            .into(),
+        )
     }
 
     fn resize_session(&mut self, session_id: SessionId, cols: u16, rows: u16) {
@@ -19368,6 +19547,38 @@ fn listen_explorer_inline_events(
             }
             None
         }
+        _ => None,
+    }
+}
+
+/// Alternador Ctrl+Tab aberto: Tab/Shift+Tab escolhem, Esc cancela, soltar Ctrl ativa.
+fn listen_tab_switcher_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) if !modifiers.control() => {
+            Some(Message::TabSwitcherRelease)
+        }
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyReleased {
+            key: Key::Named(Named::Control),
+            ..
+        }) => Some(Message::TabSwitcherRelease),
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
+            Key::Named(Named::Tab) => Some(Message::TabSwitcherStep(modifiers.shift())),
+            Key::Named(Named::ArrowDown) => Some(Message::TabSwitcherStep(false)),
+            Key::Named(Named::ArrowUp) => Some(Message::TabSwitcherStep(true)),
+            Key::Named(Named::Escape) => Some(Message::TabSwitcherCancel),
+            Key::Named(Named::Enter) => Some(Message::TabSwitcherRelease),
+            _ => None,
+        },
         _ => None,
     }
 }
