@@ -21,6 +21,7 @@ use orbit_core::git::{
 };
 use orbit_core::secrets::{StagedSecret, MAX_STAGED_SECRETS};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -168,19 +169,19 @@ impl Scope {
     /// Titulo da secao da lista nos escopos que nao usam os grupos.
     pub fn title(&self) -> String {
         match self {
-            Scope::Changes => "Alterações".to_string(),
-            Scope::Staged => "Preparadas".to_string(),
-            Scope::Uncommitted => "Não commitadas".to_string(),
-            Scope::AgainstBase(base) => format!("Contra {base}"),
+            Scope::Changes => tr("Alterações").to_string(),
+            Scope::Staged => tr("Preparadas").to_string(),
+            Scope::Uncommitted => tr("Não commitadas").to_string(),
+            Scope::AgainstBase(base) => trf("Contra {base}", &[("base", &base)]),
         }
     }
 
     /// Texto quando o escopo nao tem arquivos.
     pub fn empty_text(&self) -> String {
         match self {
-            Scope::Changes | Scope::Uncommitted => "Nada para commitar".to_string(),
-            Scope::Staged => "Nada preparado".to_string(),
-            Scope::AgainstBase(base) => format!("Sem diferenças contra {base}"),
+            Scope::Changes | Scope::Uncommitted => tr("Nada para commitar").to_string(),
+            Scope::Staged => tr("Nada preparado").to_string(),
+            Scope::AgainstBase(base) => trf("Sem diferenças contra {base}", &[("base", &base)]),
         }
     }
 }
@@ -339,15 +340,17 @@ impl OpOutcome {
     pub fn notice(&self) -> Option<String> {
         match self {
             OpOutcome::Changed | OpOutcome::SecretsFound(_) => None,
-            OpOutcome::Committed(oid) => Some(format!("Commit {oid} criado")),
-            OpOutcome::Switched(name) => Some(format!("Agora em {name}")),
-            OpOutcome::WorktreeAdded(path) => {
-                Some(format!("Worktree criada em {}", path.display()))
-            }
-            OpOutcome::WorktreeRemoved => Some("Worktree removida".to_string()),
-            OpOutcome::Discarded(path) => {
-                Some(format!("Alterações descartadas em {}", split_path(path).0))
-            }
+            OpOutcome::Committed(oid) => Some(trf("Commit {oid} criado", &[("oid", &oid)])),
+            OpOutcome::Switched(name) => Some(trf("Agora em {name}", &[("name", &name)])),
+            OpOutcome::WorktreeAdded(path) => Some(trf(
+                "Worktree criada em {path}",
+                &[("path", &path.display())],
+            )),
+            OpOutcome::WorktreeRemoved => Some(tr("Worktree removida").to_string()),
+            OpOutcome::Discarded(path) => Some(trf(
+                "Alterações descartadas em {dir}",
+                &[("dir", &split_path(path).0)],
+            )),
         }
     }
 }
@@ -965,7 +968,9 @@ impl GitPanel {
             }),
             |result| {
                 Msg::OpDone(
-                    result.unwrap_or_else(|| Err(GitError::Failed("Operação interrompida".into()))),
+                    result.unwrap_or_else(|| {
+                        Err(GitError::Failed(tr("Operação interrompida").into()))
+                    }),
                 )
             },
         )
@@ -988,7 +993,9 @@ impl GitPanel {
             move |result| {
                 Msg::StatusLoaded(
                     generation,
-                    result.unwrap_or_else(|| Err(GitError::Failed("Leitura interrompida".into()))),
+                    result.unwrap_or_else(|| {
+                        Err(GitError::Failed(tr("Leitura interrompida").into()))
+                    }),
                 )
             },
         )
@@ -1024,7 +1031,9 @@ impl GitPanel {
             move |result| {
                 Msg::BranchesLoaded(
                     generation,
-                    result.unwrap_or_else(|| Err(GitError::Failed("Leitura interrompida".into()))),
+                    result.unwrap_or_else(|| {
+                        Err(GitError::Failed(tr("Leitura interrompida").into()))
+                    }),
                 )
             },
         )
@@ -1061,7 +1070,9 @@ impl GitPanel {
                 Msg::ScopeFilesLoaded(
                     generation,
                     scope.clone(),
-                    result.unwrap_or_else(|| Err(GitError::Failed("Leitura interrompida".into()))),
+                    result.unwrap_or_else(|| {
+                        Err(GitError::Failed(tr("Leitura interrompida").into()))
+                    }),
                 )
             },
         )
@@ -1092,7 +1103,9 @@ impl GitPanel {
                 Msg::DiffLoaded(
                     generation,
                     sel.clone(),
-                    result.unwrap_or_else(|| Err(GitError::Failed("Leitura interrompida".into()))),
+                    result.unwrap_or_else(|| {
+                        Err(GitError::Failed(tr("Leitura interrompida").into()))
+                    }),
                 )
             },
         )
@@ -1102,7 +1115,7 @@ impl GitPanel {
         let header = self.view_header(tokens, mono);
 
         let body: Element<'_, Msg> = match &self.status {
-            None => muted_line("Lendo o repositório...", tokens).into(),
+            None => muted_line(tr("Lendo o repositório..."), tokens).into(),
             Some(Err(err)) => self.view_error(err, tokens, mono),
             Some(Ok(_)) if self.view == View::Branches => self.view_branches(tokens, mono),
             Some(Ok(status)) => row![
@@ -1180,7 +1193,7 @@ impl GitPanel {
         if matches!(&self.status, Some(Ok(_))) {
             title = title.push(horizontal_space().width(6)).push(
                 row![
-                    self.view_tab("Alterações", View::Changes, tokens),
+                    self.view_tab(tr("Alterações"), View::Changes, tokens),
                     self.view_tab("Branches", View::Branches, tokens),
                 ]
                 .spacing(2),
@@ -1249,7 +1262,7 @@ impl GitPanel {
                     .into()
             }
             None => {
-                return container(muted_line("Lendo branches...", tokens))
+                return container(muted_line(tr("Lendo branches..."), tokens))
                     .padding([24, 8])
                     .height(Length::Fixed(540.0))
                     .into()
@@ -1286,7 +1299,7 @@ impl GitPanel {
         list = list.push(
             container(
                 row![
-                    text("Branches locais")
+                    text(tr("Branches locais"))
                         .font(tokens.font_medium())
                         .size(11.5)
                         .color(tokens.text_muted),
@@ -1305,7 +1318,8 @@ impl GitPanel {
             }),
         );
         if branches.is_empty() {
-            list = list.push(container(muted_line("Nenhuma branch ainda", tokens)).padding([8, 6]));
+            list = list
+                .push(container(muted_line(tr("Nenhuma branch ainda"), tokens)).padding([8, 6]));
         }
         for branch in branches {
             let icon_color = if branch.is_head {
@@ -1340,11 +1354,11 @@ impl GitPanel {
                 );
             }
             let action: Element<'a, Msg> = if branch.is_head {
-                small_label("atual", tokens.accent, tokens)
+                small_label(tr("atual"), tokens.accent, tokens)
             } else if branch.worktree.is_some() {
-                small_label("em worktree", tokens.text_muted, tokens)
+                small_label(tr("em worktree"), tokens.text_muted, tokens)
             } else {
-                button(text("Trocar").font(tokens.font_regular()).size(12))
+                button(text(tr("Trocar")).font(tokens.font_regular()).size(12))
                     .padding([3, 10])
                     .style(theme::secondary_button)
                     .on_press_maybe((!self.busy).then(|| Msg::Run(Op::Switch(branch.name.clone()))))
@@ -1376,32 +1390,36 @@ impl GitPanel {
             .padding([6, 8])
             .style(theme::command_input_style);
         let hint: Element<'_, Msg> = match (&self.root, name.is_empty()) {
-            (Some(root), false) => text(format!(
-                "Worktree em {}",
-                git::suggested_worktree_path(root, name).display()
+            (Some(root), false) => text(trf(
+                "Worktree em {path}",
+                &[("path", &git::suggested_worktree_path(root, name).display())],
             ))
             .font(mono)
             .size(11.5)
             .color(tokens.text_muted)
             .wrapping(Wrapping::None)
             .into(),
-            _ => muted_line("A branch nova parte do commit atual.", tokens)
+            _ => muted_line(tr("A branch nova parte do commit atual."), tokens)
                 .size(11.5)
                 .into(),
         };
         column![
-            text("Nova branch")
+            text(tr("Nova branch"))
                 .font(tokens.font_medium())
                 .size(11.5)
                 .color(tokens.text_muted),
             row![
                 container(input).width(Length::Fill),
-                button(text("Criar e trocar").font(tokens.font_medium()).size(12.5))
-                    .padding([5, 12])
-                    .style(theme::primary_button)
-                    .on_press_maybe(ready.then_some(Msg::CreateBranch)),
                 button(
-                    text("Criar worktree")
+                    text(tr("Criar e trocar"))
+                        .font(tokens.font_medium())
+                        .size(12.5)
+                )
+                .padding([5, 12])
+                .style(theme::primary_button)
+                .on_press_maybe(ready.then_some(Msg::CreateBranch)),
+                button(
+                    text(tr("Criar worktree"))
                         .font(tokens.font_regular())
                         .size(12.5)
                 )
@@ -1442,9 +1460,9 @@ impl GitPanel {
             let is_here = data.here == Some(index);
             let branch_label = match &wt.branch {
                 Some(branch) => branch.clone(),
-                None if wt.bare => "repositório bare".to_string(),
-                None if wt.head.is_empty() => "sem commits".to_string(),
-                None => format!("HEAD solto em {}", wt.head),
+                None if wt.bare => tr("repositório bare").to_string(),
+                None if wt.head.is_empty() => tr("sem commits").to_string(),
+                None => trf("HEAD solto em {head}", &[("head", &wt.head)]),
             };
             let mut tags = row![text(branch_label)
                 .font(mono)
@@ -1453,16 +1471,16 @@ impl GitPanel {
                 .wrapping(Wrapping::None)]
             .spacing(8);
             if index == 0 {
-                tags = tags.push(small_label("principal", tokens.text_muted, tokens));
+                tags = tags.push(small_label(tr("principal"), tokens.text_muted, tokens));
             }
             if is_here {
-                tags = tags.push(small_label("esta", tokens.accent, tokens));
+                tags = tags.push(small_label(tr("esta"), tokens.accent, tokens));
             }
             if wt.locked {
-                tags = tags.push(small_label("travada", tokens.warning, tokens));
+                tags = tags.push(small_label(tr("travada"), tokens.warning, tokens));
             }
             if wt.prunable {
-                tags = tags.push(small_label("pasta sumiu", tokens.warning, tokens));
+                tags = tags.push(small_label(tr("pasta sumiu"), tokens.warning, tokens));
             }
             let info = column![
                 row![
@@ -1485,7 +1503,7 @@ impl GitPanel {
             let mut actions = row![].spacing(6).align_y(Alignment::Center);
             if !is_here && !wt.bare && !wt.prunable {
                 actions = actions.push(
-                    button(text("Abrir aba").font(tokens.font_regular()).size(12))
+                    button(text(tr("Abrir aba")).font(tokens.font_regular()).size(12))
                         .padding([3, 10])
                         .style(theme::secondary_button)
                         .on_press(Msg::OpenTerminal(wt.path.clone())),
@@ -1494,14 +1512,14 @@ impl GitPanel {
             if index > 0 && !is_here && !wt.locked {
                 let armed = self.confirm_remove.as_deref() == Some(wt.path.as_path());
                 let remove = if armed {
-                    button(text("Confirmar").font(tokens.font_medium()).size(12))
+                    button(text(tr("Confirmar")).font(tokens.font_medium()).size(12))
                         .padding([3, 10])
                         .style(theme::danger_button)
                         .on_press_maybe(
                             (!self.busy).then(|| Msg::Run(Op::RemoveWorktree(wt.path.clone()))),
                         )
                 } else {
-                    button(text("Remover").font(tokens.font_regular()).size(12))
+                    button(text(tr("Remover")).font(tokens.font_regular()).size(12))
                         .padding([3, 10])
                         .style(theme::danger_ghost_button)
                         .on_press_maybe((!self.busy).then(|| Msg::ArmRemove(wt.path.clone())))
@@ -1539,7 +1557,7 @@ impl GitPanel {
         }
         if matches!(err, GitError::NotInstalled) {
             col = col.push(muted_line(
-                "Instale o git e deixe-o no PATH para usar este painel.",
+                tr("Instale o git e deixe-o no PATH para usar este painel."),
                 tokens,
             ));
         }
@@ -1571,7 +1589,8 @@ impl GitPanel {
                 .into();
         }
         if status.is_clean() {
-            list = list.push(container(muted_line("Nada para commitar", tokens)).padding([12, 6]));
+            list =
+                list.push(container(muted_line(tr("Nada para commitar"), tokens)).padding([12, 6]));
         } else {
             list = list.push(self.view_list_tools(tokens, mono));
         }
@@ -1586,7 +1605,7 @@ impl GitPanel {
             any_listed = true;
             let entries = all_entries;
             let mut header = row![
-                text(group.title())
+                text(tr(group.title()))
                     .font(tokens.font_medium())
                     .size(11.5)
                     .color(tokens.text_muted),
@@ -1672,7 +1691,10 @@ impl GitPanel {
         if filtering && !any_listed {
             list = list.push(
                 container(muted_line(
-                    format!("Nenhum caminho com \u{201c}{}\u{201d}", self.filter.trim()),
+                    trf(
+                        "Nenhum caminho com “{filter}”",
+                        &[("filter", &self.filter.trim())],
+                    ),
                     tokens,
                 ))
                 .padding([12, 6]),
@@ -1681,7 +1703,7 @@ impl GitPanel {
         if status.truncated {
             list = list.push(
                 container(muted_line(
-                    "Lista cortada: há mais arquivos do que o painel mostra.",
+                    tr("Lista cortada: há mais arquivos do que o painel mostra."),
                     tokens,
                 ))
                 .padding([8, 6]),
@@ -1707,7 +1729,7 @@ impl GitPanel {
                 return list.push(container(muted_line(err.to_string(), tokens)).padding([12, 6]));
             }
             _ if self.scope.lists_from_diff() => {
-                return list.push(container(muted_line("Lendo...", tokens)).padding([12, 6]));
+                return list.push(container(muted_line(tr("Lendo..."), tokens)).padding([12, 6]));
             }
             _ => None,
         };
@@ -1781,7 +1803,7 @@ impl GitPanel {
         if files.is_some_and(|f| f.truncated) {
             list = list.push(
                 container(muted_line(
-                    "Lista cortada: há mais arquivos do que o painel mostra.",
+                    tr("Lista cortada: há mais arquivos do que o painel mostra."),
                     tokens,
                 ))
                 .padding([8, 6]),
@@ -1809,17 +1831,17 @@ impl GitPanel {
         };
         let mut bar = row![
             segment(
-                "Alterações".into(),
+                tr("Alterações").into(),
                 Scope::Changes,
                 self.scope == Scope::Changes
             ),
             segment(
-                "Preparadas".into(),
+                tr("Preparadas").into(),
                 Scope::Staged,
                 self.scope == Scope::Staged
             ),
             segment(
-                "Não commitadas".into(),
+                tr("Não commitadas").into(),
                 Scope::Uncommitted,
                 self.scope == Scope::Uncommitted
             ),
@@ -1833,7 +1855,7 @@ impl GitPanel {
         if let Some(base) = current_base {
             let active = matches!(self.scope, Scope::AgainstBase(_));
             bar = bar.push(segment(
-                format!("Contra {base}"),
+                trf("Contra {base}", &[("base", &base)]),
                 Scope::AgainstBase(base.clone()),
                 active,
             ));
@@ -1854,7 +1876,7 @@ impl GitPanel {
 
     /// Filtro rapido de caminhos e o botao que recolhe testes e gerados.
     fn view_list_tools<'a>(&self, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg> {
-        let filter = text_input("Filtrar caminhos", &self.filter)
+        let filter = text_input(tr("Filtrar caminhos"), &self.filter)
             .on_input(Msg::FilterInput)
             .font(mono)
             .size(12)
@@ -1862,7 +1884,7 @@ impl GitPanel {
             .width(Length::Fill)
             .style(theme::command_input_style);
         let toggle = button(
-            text("Recolher testes/gerados")
+            text(tr("Recolher testes/gerados"))
                 .font(tokens.font_regular())
                 .size(11.5)
                 .wrapping(Wrapping::None),
@@ -1897,7 +1919,7 @@ impl GitPanel {
         button(
             row![
                 icons::icon(chevron, 12.0, tokens.text_muted),
-                text("Testes e gerados")
+                text(tr("Testes e gerados"))
                     .font(tokens.font_regular())
                     .size(12)
                     .color(tokens.text_secondary),
@@ -1937,7 +1959,7 @@ impl GitPanel {
     ) -> Element<'a, Msg> {
         let staged = status.staged().count();
         let editor = text_editor(&self.message)
-            .placeholder("Mensagem do commit")
+            .placeholder(tr("Mensagem do commit"))
             .font(mono)
             .size(12.5)
             .padding(8)
@@ -1946,13 +1968,17 @@ impl GitPanel {
             .on_action(Msg::MessageAction)
             .style(commit_editor_style);
         let enabled = can_commit(status, &self.message.text(), self.busy);
-        let label = if self.busy { "Aguarde..." } else { "Commit" };
-        let hint = if staged == 0 {
-            "Nada preparado".to_string()
-        } else if staged == 1 {
-            "1 arquivo · Ctrl Enter".to_string()
+        let label = if self.busy {
+            tr("Aguarde...")
         } else {
-            format!("{staged} arquivos · Ctrl Enter")
+            "Commit"
+        };
+        let hint = if staged == 0 {
+            tr("Nada preparado").to_string()
+        } else if staged == 1 {
+            tr("1 arquivo · Ctrl Enter").to_string()
+        } else {
+            trf("{staged} arquivos · Ctrl Enter", &[("staged", &staged)])
         };
         let mut body = Column::new().spacing(8);
         if let Some(found) = &self.secret_warning {
@@ -2014,11 +2040,11 @@ impl GitPanel {
         let small = |label: &'a str| text(label).font(tokens.font_regular()).size(12);
         let actions = row![
             horizontal_space(),
-            button(small("Revisar"))
+            button(small(tr("Revisar")))
                 .padding([4, 10])
                 .style(theme::secondary_button)
                 .on_press_maybe((!self.busy).then_some(Msg::ReviewSecrets)),
-            button(small("Commitar mesmo assim"))
+            button(small(tr("Commitar mesmo assim")))
                 .padding([4, 10])
                 .style(theme::danger_ghost_button)
                 .on_press_maybe((!self.busy).then_some(Msg::CommitAnyway)),
@@ -2069,7 +2095,7 @@ impl GitPanel {
         match sel.side {
             DiffSide::Staged => {
                 actions = actions.push(
-                    button(small("Tirar do índice"))
+                    button(small(tr("Tirar do índice")))
                         .padding([3, 10])
                         .style(theme::secondary_button)
                         .on_press_maybe(enabled.then(|| Msg::Unapprove(sel.clone()))),
@@ -2082,9 +2108,9 @@ impl GitPanel {
                 let discard = if armed {
                     button(
                         text(if sel.side == DiffSide::Untracked {
-                            "Apagar arquivo"
+                            tr("Apagar arquivo")
                         } else {
-                            "Confirmar"
+                            tr("Confirmar")
                         })
                         .font(tokens.font_medium())
                         .size(12),
@@ -2093,13 +2119,13 @@ impl GitPanel {
                     .style(theme::danger_button)
                     .on_press_maybe(enabled.then(|| Msg::Discard(sel.clone())))
                 } else {
-                    button(small("Descartar"))
+                    button(small(tr("Descartar")))
                         .padding([3, 10])
                         .style(theme::danger_ghost_button)
                         .on_press_maybe(enabled.then(|| Msg::ArmDiscard(sel.clone())))
                 };
                 actions = actions.push(discard).push(
-                    button(text("Aprovar").font(tokens.font_medium()).size(12))
+                    button(text(tr("Aprovar")).font(tokens.font_medium()).size(12))
                         .padding([3, 12])
                         .style(theme::primary_button)
                         .on_press_maybe(enabled.then(|| Msg::Approve(sel.clone()))),
@@ -2117,14 +2143,14 @@ impl GitPanel {
     ) -> Element<'a, Msg> {
         let Some(sel) = &self.selected else {
             let msg = if self.scope == Scope::Changes && status.is_clean() {
-                "Árvore de trabalho limpa".to_string()
+                tr("Árvore de trabalho limpa").to_string()
             } else if self.scope != Scope::Changes {
                 match &self.scope_files {
-                    None if self.scope.lists_from_diff() => "Lendo...".to_string(),
+                    None if self.scope.lists_from_diff() => tr("Lendo...").to_string(),
                     _ => self.scope.empty_text(),
                 }
             } else {
-                "Selecione um arquivo".to_string()
+                tr("Selecione um arquivo").to_string()
             };
             return container(muted_line(msg, tokens)).padding([12, 16]).into();
         };
@@ -2160,11 +2186,11 @@ impl GitPanel {
         );
 
         let body: Element<'a, Msg> = match &self.diff {
-            None => muted_line("Carregando diff...", tokens).into(),
+            None => muted_line(tr("Carregando diff..."), tokens).into(),
             Some(Err(err)) => muted_line(err.to_string(), tokens).into(),
-            Some(Ok(diff)) if diff.binary => muted_line("Arquivo binário", tokens).into(),
+            Some(Ok(diff)) if diff.binary => muted_line(tr("Arquivo binário"), tokens).into(),
             Some(Ok(diff)) if diff.is_empty() => {
-                muted_line("Sem diferenças de conteúdo", tokens).into()
+                muted_line(tr("Sem diferenças de conteúdo"), tokens).into()
             }
             Some(Ok(diff)) => view_diff_lines(diff, tokens, mono),
         };
@@ -2255,7 +2281,7 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
     if diff.truncated || rendered > shown {
         col = col.push(
             container(muted_line(
-                "Diff grande: só o início aparece aqui. Use git diff no terminal para ver tudo.",
+                tr("Diff grande: só o início aparece aqui. Use git diff no terminal para ver tudo."),
                 tokens,
             ))
             .padding([8, 8]),
@@ -2270,11 +2296,11 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
 /// Rotulo do lado comparado, no canto do diff.
 pub fn side_label(side: &DiffSide) -> String {
     match side {
-        DiffSide::Staged => "Preparado".to_string(),
-        DiffSide::Unstaged => "Árvore de trabalho".to_string(),
-        DiffSide::Untracked => "Novo arquivo".to_string(),
-        DiffSide::Uncommitted => "Não commitado".to_string(),
-        DiffSide::AgainstBase(base) => format!("Contra {base}"),
+        DiffSide::Staged => tr("Preparado").to_string(),
+        DiffSide::Unstaged => tr("Árvore de trabalho").to_string(),
+        DiffSide::Untracked => tr("Novo arquivo").to_string(),
+        DiffSide::Uncommitted => tr("Não commitado").to_string(),
+        DiffSide::AgainstBase(base) => trf("Contra {base}", &[("base", &base)]),
     }
 }
 
@@ -2398,17 +2424,18 @@ fn secret_selection(secret: &StagedSecret) -> Selection {
 
 fn secret_warning_title(count: usize) -> String {
     match count {
-        1 => "Possível segredo em 1 linha preparada".to_string(),
-        n if n >= MAX_STAGED_SECRETS => {
-            format!("Possíveis segredos em {n} ou mais linhas preparadas")
-        }
-        n => format!("Possíveis segredos em {n} linhas preparadas"),
+        1 => tr("Possível segredo em 1 linha preparada").to_string(),
+        n if n >= MAX_STAGED_SECRETS => trf(
+            "Possíveis segredos em {n} ou mais linhas preparadas",
+            &[("n", &n)],
+        ),
+        n => trf("Possíveis segredos em {n} linhas preparadas", &[("n", &n)]),
     }
 }
 
 fn secret_more_label(count: usize) -> Option<String> {
     let rest = count.saturating_sub(SECRET_LINES_SHOWN);
-    (rest > 0).then(|| format!("e mais {rest}"))
+    (rest > 0).then(|| trf("e mais {rest}", &[("rest", &rest)]))
 }
 
 fn muted_line<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
@@ -2848,6 +2875,17 @@ mod tests {
         assert!(panel.bases.is_empty());
         let _ = panel.update(Msg::BasesLoaded(3, vec!["main".into()]));
         assert_eq!(panel.bases, vec!["main".to_string()]);
+    }
+
+    #[test]
+    fn group_titles_have_english_text() {
+        for group in Group::ALL {
+            assert!(crate::i18n::has_english(group.title()), "{}", group.title());
+        }
+        assert_eq!(
+            crate::i18n::translate(crate::i18n::Language::English, Group::Untracked.title()),
+            "Untracked"
+        );
     }
 
     #[test]
