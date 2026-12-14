@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::i18n::tr;
 use orbit_core::SessionId;
 
 /// Intervalo entre coletas enquanto o painel esta visivel.
@@ -256,10 +257,12 @@ pub enum EndAction {
 /// Rotulo do botao conforme o estagio (`None` = ainda nao clicado).
 pub fn end_label(stage: Option<KillStage>, now: Instant) -> &'static str {
     match stage {
-        None => "Encerrar",
-        Some(KillStage::Interrupted(at)) if now.duration_since(at) < KILL_GRACE => "Ctrl+C enviado",
+        None => tr("Encerrar"),
+        Some(KillStage::Interrupted(at)) if now.duration_since(at) < KILL_GRACE => {
+            tr("Ctrl+C enviado")
+        }
         Some(KillStage::Interrupted(_)) => "Kill",
-        Some(KillStage::ConfirmKill) => "Confirmar kill",
+        Some(KillStage::ConfirmKill) => tr("Confirmar kill"),
     }
 }
 

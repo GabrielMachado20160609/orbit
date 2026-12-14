@@ -17,6 +17,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Font, Length, Task};
 use serde::Deserialize;
 
+use crate::i18n::{fill, tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -73,12 +74,12 @@ impl ContainerState {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Running => "Em execução",
-            Self::Paused => "Pausado",
-            Self::Restarting => "Reiniciando",
-            Self::Exited => "Parado",
-            Self::Created => "Criado",
-            Self::Other => "Desconhecido",
+            Self::Running => tr("Em execução"),
+            Self::Paused => tr("Pausado"),
+            Self::Restarting => tr("Reiniciando"),
+            Self::Exited => tr("Parado"),
+            Self::Created => tr("Criado"),
+            Self::Other => tr("Desconhecido"),
         }
     }
 
@@ -266,8 +267,8 @@ pub enum DockerError {
 impl std::fmt::Display for DockerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotInstalled => write!(f, "A CLI do Docker não foi encontrada."),
-            Self::DaemonDown(_) => write!(f, "O Docker não está rodando."),
+            Self::NotInstalled => f.write_str(tr("A CLI do Docker não foi encontrada.")),
+            Self::DaemonDown(_) => f.write_str(tr("O Docker não está rodando.")),
             Self::Failed(msg) => write!(f, "{msg}"),
         }
     }
@@ -278,7 +279,7 @@ fn classify_error(stderr: &str) -> DockerError {
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .unwrap_or("O comando docker falhou.");
+        .unwrap_or(tr("O comando docker falhou."));
     let lower = stderr.to_lowercase();
     if lower.contains("cannot connect to the docker daemon")
         || lower.contains("is the docker daemon running")
@@ -314,7 +315,10 @@ fn run_docker(args: &[&str], timeout: Duration) -> Result<Output, DockerError> {
     }
     let mut child = cmd.spawn().map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => DockerError::NotInstalled,
-        _ => DockerError::Failed(format!("Não foi possível rodar o docker: {err}")),
+        _ => DockerError::Failed(trf(
+            "Não foi possível rodar o docker: {err}",
+            &[("err", &err)],
+        )),
     })?;
     let out_reader = child.stdout.take().map(spawn_reader);
     let err_reader = child.stderr.take().map(spawn_reader);
@@ -326,7 +330,7 @@ fn run_docker(args: &[&str], timeout: Duration) -> Result<Output, DockerError> {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(DockerError::Failed(
-                    "O docker demorou demais para responder.".into(),
+                    tr("O docker demorou demais para responder.").into(),
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(30)),
@@ -388,9 +392,9 @@ impl Action {
 
     fn done(self) -> &'static str {
         match self {
-            Self::Start => "iniciado",
-            Self::Stop => "parado",
-            Self::Restart => "reiniciado",
+            Self::Start => tr("{name} iniciado"),
+            Self::Stop => tr("{name} parado"),
+            Self::Restart => tr("{name} reiniciado"),
         }
     }
 }
@@ -463,7 +467,9 @@ impl DockerPanel {
         Task::perform(run_blocking(load_containers), move |result| {
             Msg::Loaded(
                 generation,
-                result.unwrap_or_else(|| Err(DockerError::Failed("Leitura interrompida.".into()))),
+                result.unwrap_or_else(|| {
+                    Err(DockerError::Failed(tr("Leitura interrompida.").into()))
+                }),
             )
         })
     }
@@ -483,7 +489,9 @@ impl DockerPanel {
             Msg::LogsLoaded(
                 generation,
                 for_id.clone(),
-                result.unwrap_or_else(|| Err(DockerError::Failed("Leitura interrompida.".into()))),
+                result.unwrap_or_else(|| {
+                    Err(DockerError::Failed(tr("Leitura interrompida.").into()))
+                }),
             )
         })
     }
@@ -609,7 +617,7 @@ impl DockerPanel {
                             action,
                             for_id.clone(),
                             result.unwrap_or_else(|| {
-                                Err(DockerError::Failed("Ação interrompida.".into()))
+                                Err(DockerError::Failed(tr("Ação interrompida.").into()))
                             }),
                         )
                     },
@@ -623,7 +631,7 @@ impl DockerPanel {
                     .unwrap_or_else(|| short_id(&id).to_string());
                 self.notice = Some(match result {
                     Ok(()) => Notice {
-                        text: format!("{name} {}", action.done()),
+                        text: fill(action.done(), &[("name", &name)]),
                         is_error: false,
                     },
                     Err(err) => Notice {
@@ -648,7 +656,7 @@ impl DockerPanel {
     pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
         let header = self.view_header(tokens, mono);
         let body: Element<'_, Msg> = match &self.containers {
-            None => container(muted_line("Lendo containers...", tokens))
+            None => container(muted_line(tr("Lendo containers..."), tokens))
                 .padding([24, 8])
                 .height(Length::Fixed(520.0))
                 .into(),
@@ -688,14 +696,17 @@ impl DockerPanel {
                 .filter(|c| c.state == ContainerState::Running)
                 .count();
             title = title.push(
-                text(format!("{running} em execução de {}", list.len()))
-                    .font(mono)
-                    .size(12)
-                    .color(tokens.text_muted),
+                text(trf(
+                    "{running} em execução de {total}",
+                    &[("running", &running), ("total", &list.len())],
+                ))
+                .font(mono)
+                .size(12)
+                .color(tokens.text_muted),
             );
         }
         let filter: Element<'_, Msg> = if matches!(&self.containers, Some(Ok(_))) {
-            text_input("Filtrar por nome ou imagem", &self.filter)
+            text_input(tr("Filtrar por nome ou imagem"), &self.filter)
                 .id(text_input::Id::new(FILTER_INPUT_ID))
                 .on_input(Msg::Filter)
                 .font(tokens.font_regular())
@@ -752,13 +763,13 @@ impl DockerPanel {
         match err {
             DockerError::NotInstalled => {
                 col = col.push(muted_line(
-                    "Instale o Docker e deixe o comando docker no PATH para usar este painel.",
+                    tr("Instale o Docker e deixe o comando docker no PATH para usar este painel."),
                     tokens,
                 ));
             }
             DockerError::DaemonDown(detail) => {
                 col = col.push(muted_line(
-                    "Abra o Docker Desktop ou inicie o serviço do Docker e atualize.",
+                    tr("Abra o Docker Desktop ou inicie o serviço do Docker e atualize."),
                     tokens,
                 ));
                 col = col.push(
@@ -781,9 +792,9 @@ impl DockerPanel {
         let mut list = Column::new().spacing(2).padding([0, 8]);
         if visible.is_empty() {
             let msg = if self.filter.trim().is_empty() {
-                "Nenhum container"
+                tr("Nenhum container")
             } else {
-                "Nenhum container com esse filtro"
+                tr("Nenhum container com esse filtro")
             };
             list = list.push(container(muted_line(msg, tokens)).padding([12, 6]));
         }
@@ -823,7 +834,7 @@ impl DockerPanel {
 
     fn view_detail(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
         let Some(c) = self.selected_container() else {
-            return container(muted_line("Selecione um container", tokens))
+            return container(muted_line(tr("Selecione um container"), tokens))
                 .padding([12, 16])
                 .into();
         };
@@ -831,9 +842,9 @@ impl DockerPanel {
         let small = |label: &'static str| text(label).font(tokens.font_regular()).size(12);
         let mut actions = row![].spacing(6).align_y(Alignment::Center);
         let toggle = if c.state.is_up() {
-            (Action::Stop, "Parar")
+            (Action::Stop, tr("Parar"))
         } else {
-            (Action::Start, "Iniciar")
+            (Action::Start, tr("Iniciar"))
         };
         actions = actions.push(
             button(small(toggle.1))
@@ -843,7 +854,7 @@ impl DockerPanel {
         );
         if c.state.is_up() {
             actions = actions.push(
-                button(small("Reiniciar"))
+                button(small(tr("Reiniciar")))
                     .padding([3, 10])
                     .style(theme::secondary_button)
                     .on_press_maybe((!busy).then(|| Msg::Run(Action::Restart, c.id.clone()))),
@@ -912,7 +923,7 @@ impl DockerPanel {
                 .font(tokens.font_medium())
                 .size(11.5)
                 .color(tokens.text_muted),
-            text(format!("últimas {LOG_TAIL} linhas"))
+            text(trf("últimas {count} linhas", &[("count", &LOG_TAIL)]))
                 .font(tokens.font_regular())
                 .size(11.5)
                 .color(tokens.text_muted),
@@ -920,9 +931,9 @@ impl DockerPanel {
         .spacing(8);
 
         let logs: Element<'_, Msg> = match &self.logs {
-            None => muted_line("Carregando logs...", tokens).into(),
+            None => muted_line(tr("Carregando logs..."), tokens).into(),
             Some(Err(err)) => muted_line(err.to_string(), tokens).into(),
-            Some(Ok(lines)) if lines.is_empty() => muted_line("Sem logs", tokens).into(),
+            Some(Ok(lines)) if lines.is_empty() => muted_line(tr("Sem logs"), tokens).into(),
             Some(Ok(lines)) => view_log_lines(lines, tokens, mono),
         };
 

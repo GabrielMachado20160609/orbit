@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Local;
+
+use crate::i18n::{tr, trf};
 use iced::widget::{markdown, text_editor};
 use orbit_core::{
     apply_tag_rename, atomic_write, clean_tag_name, create_note_in_vault, ensure_daily_note,
@@ -250,8 +252,12 @@ impl NotesPanel {
     }
 
     pub fn open_note(&mut self, path: PathBuf, heading: Option<String>) -> Result<(), String> {
-        let content = fs::read_to_string(&path)
-            .map_err(|err| format!("Não foi possível ler {}: {err}", path.display()))?;
+        let content = fs::read_to_string(&path).map_err(|err| {
+            trf(
+                "Não foi possível ler {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            )
+        })?;
         let canonical = dunce::canonicalize(&path).unwrap_or(path);
         self.active_note_path = Some(canonical.clone());
         self.expand_ancestors_for_note(&canonical);
@@ -272,18 +278,20 @@ impl NotesPanel {
                 self.active_heading = heading;
                 return Ok(self.active_note_path.clone().unwrap_or_default());
             }
-            return Err("Link de nota vazio".to_string());
+            return Err(tr("Link de nota vazio").to_string());
         }
 
         if self.index.vaults().is_empty() {
-            return Err(format!(
-                "Configure um vault em Configurações para abrir [[{raw_target}]]"
+            return Err(trf(
+                "Configure um vault em Configurações para abrir [[{target}]]",
+                &[("target", &raw_target)],
             ));
         }
 
         let Some(note) = self.index.resolve_wikilink(&target) else {
-            return Err(format!(
-                "Nota [[{raw_target}]] não encontrada nos vaults configurados"
+            return Err(trf(
+                "Nota [[{target}]] não encontrada nos vaults configurados",
+                &[("target", &raw_target)],
             ));
         };
         let path = note.path.clone();
@@ -339,17 +347,17 @@ impl NotesPanel {
 
     pub fn save_active_note(&mut self, vaults: &[PathBuf]) -> Result<(), String> {
         let Some(path) = self.active_note_path.clone() else {
-            return Err("Nenhuma nota aberta".to_string());
+            return Err(tr("Nenhuma nota aberta").to_string());
         };
         let text = self.editor_content.text();
         atomic_write(&path, text.as_bytes())
-            .map_err(|err| format!("Erro ao salvar nota: {err}"))?;
+            .map_err(|err| trf("Erro ao salvar nota: {err}", &[("err", &err)]))?;
         self.active_content = text;
         self.rebuild_markdown_preview();
         self.editor_dirty = false;
         self.index = VaultIndex::scan(vaults);
         self.error = None;
-        self.notice = Some("Nota salva".to_string());
+        self.notice = Some(tr("Nota salva").to_string());
         Ok(())
     }
 
@@ -360,16 +368,17 @@ impl NotesPanel {
         target_vault: Option<&Path>,
     ) -> Result<(PathBuf, bool), String> {
         let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
-            return Err("Configure ao menos um vault em Configurações primeiro".to_string());
+            return Err(tr("Configure ao menos um vault em Configurações primeiro").to_string());
         };
         let (path, created) = ensure_project_note(primary, workspace_name)
-            .map_err(|err| format!("Erro ao abrir nota do projeto: {err}"))?;
+            .map_err(|err| trf("Erro ao abrir nota do projeto: {err}", &[("err", &err)]))?;
         self.index = VaultIndex::scan(vaults);
         self.open_note(path.clone(), None)?;
         if created {
             self.set_editing(true);
-            self.notice = Some(format!(
-                "Nota do projeto criada: Projects/{workspace_name}.md"
+            self.notice = Some(trf(
+                "Nota do projeto criada: Projects/{name}.md",
+                &[("name", &workspace_name)],
             ));
         } else {
             self.notice = None;
@@ -383,18 +392,18 @@ impl NotesPanel {
         target_vault: Option<&Path>,
     ) -> Result<(PathBuf, bool), String> {
         let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
-            return Err("Configure ao menos um vault em Configurações primeiro".to_string());
+            return Err(tr("Configure ao menos um vault em Configurações primeiro").to_string());
         };
         let today = Local::now().date_naive();
         let (path, created) = ensure_daily_note(primary, today)
-            .map_err(|err| format!("Erro ao abrir nota diária: {err}"))?;
+            .map_err(|err| trf("Erro ao abrir nota diária: {err}", &[("err", &err)]))?;
         self.index = VaultIndex::scan(vaults);
         self.open_note(path.clone(), None)?;
         if created {
             self.set_editing(true);
-            self.notice = Some(format!(
-                "Daily note criada: Daily/{}.md",
-                today.format("%Y-%m-%d")
+            self.notice = Some(trf(
+                "Daily note criada: Daily/{date}.md",
+                &[("date", &today.format("%Y-%m-%d"))],
             ));
         } else {
             self.notice = None;
@@ -421,11 +430,11 @@ impl NotesPanel {
         template: Option<&str>,
     ) -> Result<PathBuf, String> {
         let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
-            return Err("Configure ao menos um vault em Configurações primeiro".to_string());
+            return Err(tr("Configure ao menos um vault em Configurações primeiro").to_string());
         };
         let raw_name = self.new_note_input.trim().to_string();
         let path = create_note_in_vault(primary, &raw_name, template)
-            .map_err(|err| format!("Erro ao criar nota: {err}"))?;
+            .map_err(|err| trf("Erro ao criar nota: {err}", &[("err", &err)]))?;
         self.creating_note = false;
         self.new_note_input.clear();
         self.open_created_note(vaults, path)
@@ -435,7 +444,7 @@ impl NotesPanel {
         self.index = VaultIndex::scan(vaults);
         self.open_note(path.clone(), None)?;
         self.set_editing(true);
-        self.notice = Some("Nota criada".to_string());
+        self.notice = Some(tr("Nota criada").to_string());
         Ok(path)
     }
 
@@ -458,8 +467,12 @@ impl NotesPanel {
         let Some(vault) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return self.open_wikilink(raw_target);
         };
-        let path = create_note_in_vault(vault, &target, template)
-            .map_err(|err| format!("Erro ao criar [[{target}]]: {err}"))?;
+        let path = create_note_in_vault(vault, &target, template).map_err(|err| {
+            trf(
+                "Erro ao criar [[{target}]]: {err}",
+                &[("target", &target), ("err", &err)],
+            )
+        })?;
         self.open_created_note(vaults, path)
     }
 
@@ -511,24 +524,24 @@ impl NotesPanel {
         let form = self.tag_rename.as_ref()?;
         let Some(from) = clean_tag_name(&form.from) else {
             return Some(TagRenamePreview::Blocked(
-                "Escolha a tag que vai ser renomeada".to_string(),
+                tr("Escolha a tag que vai ser renomeada").to_string(),
             ));
         };
         let Some(to) = clean_tag_name(&form.to) else {
             return Some(TagRenamePreview::Blocked(
-                "Novo nome inválido: use letras, números, - _ e /".to_string(),
+                tr("Novo nome inválido: use letras, números, - _ e /").to_string(),
             ));
         };
         if from.to_lowercase() == to.to_lowercase() {
             return Some(TagRenamePreview::Blocked(
-                "Digite um nome diferente do atual".to_string(),
+                tr("Digite um nome diferente do atual").to_string(),
             ));
         }
         let count = notes_with_tag(&self.index, &from, self.selected_vault).len();
         if count == 0 {
-            return Some(TagRenamePreview::Blocked(format!(
-                "Nenhuma nota com #{}",
-                from.to_lowercase()
+            return Some(TagRenamePreview::Blocked(trf(
+                "Nenhuma nota com #{tag}",
+                &[("tag", &from.to_lowercase())],
             )));
         }
         Some(TagRenamePreview::Ready { from, to, count })
@@ -538,13 +551,13 @@ impl NotesPanel {
     /// the filter and the open note in step with the new name.
     pub fn confirm_tag_rename(&mut self, vaults: &[PathBuf]) -> Result<String, String> {
         let Some(TagRenamePreview::Ready { from, to, .. }) = self.tag_rename_preview() else {
-            return Err("Nada para renomear".to_string());
+            return Err(tr("Nada para renomear").to_string());
         };
         let affected = notes_with_tag(&self.index, &from, self.selected_vault);
         let active = self.active_note_path.clone();
         let active_affected = active.as_ref().is_some_and(|p| affected.contains(p));
         if active_affected && self.editor_dirty {
-            return Err("Salve a nota aberta antes de renomear a tag".to_string());
+            return Err(tr("Salve a nota aberta antes de renomear a tag").to_string());
         }
         let outcome = apply_tag_rename(&affected, &from, &to);
         let old_lower = from.to_lowercase();
@@ -558,15 +571,18 @@ impl NotesPanel {
             self.set_editing(true);
         }
         self.tag_rename = None;
-        let mut message = format!(
-            "#{old_lower} renomeada para #{} em {} nota(s)",
-            to.to_lowercase(),
-            outcome.changed.len()
+        let mut message = trf(
+            "#{old} renomeada para #{new} em {count} nota(s)",
+            &[
+                ("old", &old_lower),
+                ("new", &to.to_lowercase()),
+                ("count", &outcome.changed.len()),
+            ],
         );
         if !outcome.failed.is_empty() {
-            message.push_str(&format!(
-                "; {} nota(s) não puderam ser alteradas",
-                outcome.failed.len()
+            message.push_str(&trf(
+                "; {count} nota(s) não puderam ser alteradas",
+                &[("count", &outcome.failed.len())],
             ));
         }
         Ok(message)
@@ -589,7 +605,7 @@ impl TemplateChoice {
     pub fn none() -> Self {
         Self {
             path: None,
-            label: "Nenhum (nota em branco)".to_string(),
+            label: tr("Nenhum (nota em branco)").to_string(),
         }
     }
 

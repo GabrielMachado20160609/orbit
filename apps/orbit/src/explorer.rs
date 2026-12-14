@@ -6,6 +6,7 @@ use std::process::Command;
 use iced::widget::text_input;
 use ignore::WalkBuilder;
 
+use crate::i18n::{tr, trf};
 use crate::icons::Icon;
 
 /// Directories always hidden from the file explorer even without a `.gitignore` entry.
@@ -221,10 +222,16 @@ pub struct ExplorerEntry {
 /// Results are sorted directories-first, then alphabetically (case-insensitive).
 pub fn list_directory(dir: &Path) -> Result<Vec<ExplorerEntry>, String> {
     if !dir.exists() {
-        return Err(format!("Diretório não encontrado: {}", dir.display()));
+        return Err(trf(
+            "Diretório não encontrado: {path}",
+            &[("path", &dir.display())],
+        ));
     }
     if !dir.is_dir() {
-        return Err(format!("Não é um diretório: {}", dir.display()));
+        return Err(trf(
+            "Não é um diretório: {path}",
+            &[("path", &dir.display())],
+        ));
     }
 
     let mut entries = Vec::new();
@@ -281,13 +288,13 @@ fn sort_entries(entries: &mut [ExplorerEntry]) {
 pub fn validate_entry_name(raw: &str) -> Result<&str, String> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err("Informe um nome válido.".to_string());
+        return Err(tr("Informe um nome válido.").to_string());
     }
     if name == "." || name == ".." {
-        return Err("Nome reservado não permitido.".to_string());
+        return Err(tr("Nome reservado não permitido.").to_string());
     }
     if name.contains('/') || name.contains('\\') || name.contains('\0') {
-        return Err("O nome não pode conter separadores de caminho.".to_string());
+        return Err(tr("O nome não pode conter separadores de caminho.").to_string());
     }
     Ok(name)
 }
@@ -297,9 +304,17 @@ pub fn create_file_in(parent: &Path, name: &str) -> Result<PathBuf, String> {
     let name = validate_entry_name(name)?;
     let target = parent.join(name);
     if target.exists() {
-        return Err(format!("Já existe um item chamado '{name}'."));
+        return Err(trf(
+            "Já existe um item chamado '{name}'.",
+            &[("name", &name)],
+        ));
     }
-    fs::File::create(&target).map_err(|e| format!("Falha ao criar arquivo '{name}': {e}"))?;
+    fs::File::create(&target).map_err(|e| {
+        trf(
+            "Falha ao criar arquivo '{name}': {err}",
+            &[("name", &name), ("err", &e)],
+        )
+    })?;
     Ok(target)
 }
 
@@ -308,9 +323,17 @@ pub fn create_dir_in(parent: &Path, name: &str) -> Result<PathBuf, String> {
     let name = validate_entry_name(name)?;
     let target = parent.join(name);
     if target.exists() {
-        return Err(format!("Já existe um item chamado '{name}'."));
+        return Err(trf(
+            "Já existe um item chamado '{name}'.",
+            &[("name", &name)],
+        ));
     }
-    fs::create_dir(&target).map_err(|e| format!("Falha ao criar pasta '{name}': {e}"))?;
+    fs::create_dir(&target).map_err(|e| {
+        trf(
+            "Falha ao criar pasta '{name}': {err}",
+            &[("name", &name), ("err", &e)],
+        )
+    })?;
     Ok(target)
 }
 
@@ -318,22 +341,30 @@ pub fn create_dir_in(parent: &Path, name: &str) -> Result<PathBuf, String> {
 pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     let new_name = validate_entry_name(new_name)?;
     let Some(parent) = path.parent() else {
-        return Err("Não é possível renomear o diretório raiz.".to_string());
+        return Err(tr("Não é possível renomear o diretório raiz.").to_string());
     };
     let target = parent.join(new_name);
     if target == path {
         return Ok(target);
     }
     if target.exists() {
-        return Err(format!("Já existe um item chamado '{new_name}'."));
+        return Err(trf(
+            "Já existe um item chamado '{name}'.",
+            &[("name", &new_name)],
+        ));
     }
-    fs::rename(path, &target).map_err(|e| format!("Falha ao renomear para '{new_name}': {e}"))?;
+    fs::rename(path, &target).map_err(|e| {
+        trf(
+            "Falha ao renomear para '{name}': {err}",
+            &[("name", &new_name), ("err", &e)],
+        )
+    })?;
     Ok(target)
 }
 
 /// Move `path` to the OS recycle bin / trash.
 pub fn trash_entry(path: &Path) -> Result<(), String> {
-    trash::delete(path).map_err(|e| format!("Falha ao mover para a lixeira: {e}"))
+    trash::delete(path).map_err(|e| trf("Falha ao mover para a lixeira: {err}", &[("err", &e)]))
 }
 
 /// Inline input action active inside the explorer sidebar.
@@ -347,9 +378,9 @@ pub enum ExplorerInlineAction {
 impl ExplorerInlineAction {
     pub fn placeholder(&self) -> &'static str {
         match self {
-            Self::NewFile { .. } => "nome-do-arquivo.rs",
-            Self::NewFolder { .. } => "nome-da-pasta",
-            Self::Rename { .. } => "novo-nome",
+            Self::NewFile { .. } => tr("nome-do-arquivo.rs"),
+            Self::NewFolder { .. } => tr("nome-da-pasta"),
+            Self::Rename { .. } => tr("novo-nome"),
         }
     }
 }

@@ -17,10 +17,12 @@ pub use orbit_core::Language;
 use orbit_core::UiLanguage;
 
 mod en_chrome;
+mod en_panels;
 mod en_settings;
 
 /// Catálogos em inglês, um por área da interface: (português, inglês).
-const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[en_settings::ENTRIES, en_chrome::ENTRIES];
+const ENGLISH_CATALOGS: &[&[(&str, &str)]] =
+    &[en_settings::ENTRIES, en_chrome::ENTRIES, en_panels::ENTRIES];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
@@ -222,7 +224,10 @@ mod tests {
                 let at = offset + pos;
                 offset = at + marker.len();
                 let before = source[..at].chars().next_back();
-                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+                // `crate::i18n::tr(` conta; `outro::tr(` e `meu_tr(` não.
+                let qualified = source[..at].ends_with("i18n::");
+                if !qualified && before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
+                {
                     continue;
                 }
                 let rest = source[offset..].trim_start();
@@ -276,11 +281,12 @@ mod tests {
 
     #[test]
     fn literal_scanner_reads_escapes_and_continued_lines() {
-        let source = "x(tr(\"Linha \\\"um\\\"\")); y = trf(\n    \"Olá {nome}, \\\n     tudo bem\",\n &[]); attr(\"não\"); meu_tr(\"não\");";
+        let source = "x(tr(\"Linha \\\"um\\\"\")); y = trf(\n    \"Olá {nome}, \\\n     tudo bem\",\n &[]); attr(\"não\"); meu_tr(\"não\"); crate::i18n::tr(\"Sim\"); outro::tr(\"não\");";
         assert_eq!(
             translated_literals(source),
             vec![
                 "Linha \"um\"".to_string(),
+                "Sim".to_string(),
                 "Olá {nome}, tudo bem".to_string()
             ]
         );

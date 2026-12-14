@@ -17,6 +17,7 @@ use iced::widget::{
 use iced::{event, Alignment, Element, Event, Font, Length, Task};
 use orbit_core::azure_boards::{self, Iteration, StateGroup, WorkItem};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -80,8 +81,9 @@ pub mod credential {
 
     #[cfg(not(windows))]
     pub fn save(_org: &str, _secret: &str) -> Result<(), String> {
-        Err(format!(
-            "O Gerenciador de Credenciais só existe no Windows. Aqui, defina {ENV_VAR} no ambiente."
+        Err(crate::i18n::trf(
+            "O Gerenciador de Credenciais só existe no Windows. Aqui, defina {var} no ambiente.",
+            &[("var", &ENV_VAR)],
         ))
     }
 
@@ -151,8 +153,9 @@ pub mod credential {
             if ok == 0 {
                 // SAFETY: lê o erro da chamada anterior nesta thread.
                 let code = unsafe { GetLastError() };
-                Err(format!(
-                    "Não foi possível salvar no Gerenciador de Credenciais (erro {code})."
+                Err(crate::i18n::trf(
+                    "Não foi possível salvar no Gerenciador de Credenciais (erro {code}).",
+                    &[("code", &code)],
                 ))
             } else {
                 Ok(())
@@ -164,7 +167,10 @@ pub mod credential {
             // SAFETY: `name` é UTF-16 terminado em zero e vive durante a chamada.
             let ok = unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) };
             if ok == 0 {
-                Err("Não foi possível remover o token do Gerenciador de Credenciais.".to_string())
+                Err(crate::i18n::tr(
+                    "Não foi possível remover o token do Gerenciador de Credenciais.",
+                )
+                .to_string())
             } else {
                 Ok(())
             }
@@ -201,7 +207,9 @@ fn get(client: &reqwest::blocking::Client, url: String, auth: &str) -> Result<St
         .header("Authorization", auth)
         .header("Accept", "application/json")
         .send()
-        .map_err(|e| FetchError::Other(format!("Sem conexão com o Azure DevOps: {e}")))?;
+        .map_err(|e| {
+            FetchError::Other(trf("Sem conexão com o Azure DevOps: {err}", &[("err", &e)]))
+        })?;
     let status = resp.status().as_u16();
     let is_json = resp
         .headers()
@@ -217,8 +225,12 @@ fn get(client: &reqwest::blocking::Client, url: String, auth: &str) -> Result<St
     if !(200..300).contains(&status) {
         return Err(FetchError::Other(azure_boards::http_error_message(status)));
     }
-    resp.text()
-        .map_err(|e| FetchError::Other(format!("Resposta incompleta do Azure DevOps: {e}")))
+    resp.text().map_err(|e| {
+        FetchError::Other(trf(
+            "Resposta incompleta do Azure DevOps: {err}",
+            &[("err", &e)],
+        ))
+    })
 }
 
 /// Lê o token, busca o sprint atual e os itens dele. Roda fora da thread da interface.
@@ -387,7 +399,9 @@ impl AzurePanel {
                     Msg::Loaded(
                         gen,
                         res.unwrap_or_else(|| {
-                            Err(FetchError::Other("A busca foi interrompida.".to_string()))
+                            Err(FetchError::Other(
+                                tr("A busca foi interrompida.").to_string(),
+                            ))
                         }),
                     )
                 },
@@ -546,27 +560,27 @@ impl AzurePanel {
 
         let body: Element<'_, Msg> = match &self.phase {
             Phase::NotConfigured => message_block(
-                "Projeto do Azure DevOps não configurado",
-                "Informe a organização e o projeto deste workspace em Links do projeto.",
-                Some(("Abrir Links do projeto", Msg::OpenProjectLinks)),
+                tr("Projeto do Azure DevOps não configurado"),
+                tr("Informe a organização e o projeto deste workspace em Links do projeto."),
+                Some((tr("Abrir Links do projeto"), Msg::OpenProjectLinks)),
                 tokens,
             ),
             Phase::NeedToken => self.view_token_form(tokens),
-            Phase::Loading => message_block("Carregando o sprint atual...", "", None, tokens),
+            Phase::Loading => message_block(tr("Carregando o sprint atual..."), "", None, tokens),
             Phase::Failed {
                 message,
                 unauthorized,
             } => {
                 let mut col = column![message_block(
-                    "Não foi possível carregar o sprint",
+                    tr("Não foi possível carregar o sprint"),
                     message,
-                    Some(("Tentar de novo", Msg::Refresh)),
+                    Some((tr("Tentar de novo"), Msg::Refresh)),
                     tokens,
                 )];
                 if *unauthorized && self.source == Some(credential::Source::Stored) {
                     col = col.push(
                         container(
-                            button(text("Trocar token").size(12))
+                            button(text(tr("Trocar token")).size(12))
                                 .padding([4, 10])
                                 .style(theme::secondary_button)
                                 .on_press(Msg::ForgetToken),
@@ -579,8 +593,8 @@ impl AzurePanel {
             Phase::Loaded(Sprint {
                 iteration: None, ..
             }) => message_block(
-                "Nenhum sprint em andamento",
-                "O time padrão do projeto não tem uma iteração com a data de hoje.",
+                tr("Nenhum sprint em andamento"),
+                tr("O time padrão do projeto não tem uma iteração com a data de hoje."),
                 None,
                 tokens,
             ),
@@ -588,20 +602,20 @@ impl AzurePanel {
         };
 
         let source_label = match self.source {
-            Some(credential::Source::Stored) => "Token no Gerenciador de Credenciais",
-            Some(credential::Source::Env) => "Token da variável AZURE_DEVOPS_EXT_PAT",
+            Some(credential::Source::Stored) => tr("Token no Gerenciador de Credenciais"),
+            Some(credential::Source::Env) => tr("Token da variável AZURE_DEVOPS_EXT_PAT"),
             None => "",
         };
         let mut footer = row![
-            text("↑↓: Navegar")
+            text(tr("↑↓: Navegar"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
-            text("Enter: Abrir no navegador")
+            text(tr("Enter: Abrir no navegador"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
-            text("Esc: Fechar")
+            text(tr("Esc: Fechar"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
@@ -616,7 +630,7 @@ impl AzurePanel {
         .align_y(Alignment::Center);
         if self.source == Some(credential::Source::Stored) {
             footer = footer.push(
-                button(text("Esquecer").size(11))
+                button(text(tr("Esquecer")).size(11))
                     .padding([2, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Msg::ForgetToken),
@@ -643,7 +657,7 @@ impl AzurePanel {
     fn view_token_form(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(10).padding([10, 6]);
         col = col.push(
-            text("Conecte um token de acesso pessoal (PAT)")
+            text(tr("Conecte um token de acesso pessoal (PAT)"))
                 .size(13)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary),
@@ -651,9 +665,9 @@ impl AzurePanel {
         if credential::store_available() {
             col = col
                 .push(
-                    text(format!(
-                        "Gere um PAT em dev.azure.com/{} com permissão de leitura em Work Items. Ele fica só no Gerenciador de Credenciais do Windows, nunca em arquivo.",
-                        self.org
+                    text(trf(
+                        "Gere um PAT em dev.azure.com/{org} com permissão de leitura em Work Items. Ele fica só no Gerenciador de Credenciais do Windows, nunca em arquivo.",
+                        &[("org", &self.org)],
                     ))
                     .size(12)
                     .font(tokens.font_regular())
@@ -661,7 +675,7 @@ impl AzurePanel {
                 )
                 .push(
                     row![
-                        text_input("Cole o PAT aqui", &self.token_input)
+                        text_input(tr("Cole o PAT aqui"), &self.token_input)
                             .id(text_input::Id::new(TOKEN_ID))
                             .secure(true)
                             .on_input(Msg::TokenInput)
@@ -670,7 +684,7 @@ impl AzurePanel {
                             .padding([8, 10])
                             .size(13)
                             .style(theme::command_input_style),
-                        button(text("Salvar").size(12).font(tokens.font_medium()))
+                        button(text(tr("Salvar")).size(12).font(tokens.font_medium()))
                             .padding([7, 12])
                             .style(theme::primary_button)
                             .on_press_maybe(
@@ -682,9 +696,9 @@ impl AzurePanel {
                 );
         } else {
             col = col.push(
-                text(format!(
-                    "Neste sistema o Orbit não guarda o token. Defina {} no ambiente antes de abrir o Orbit, com um PAT de leitura em Work Items.",
-                    credential::ENV_VAR
+                text(trf(
+                    "Neste sistema o Orbit não guarda o token. Defina {var} no ambiente antes de abrir o Orbit, com um PAT de leitura em Work Items.",
+                    &[("var", &credential::ENV_VAR)],
                 ))
                 .size(12)
                 .font(tokens.font_regular())
@@ -705,14 +719,17 @@ impl AzurePanel {
     ) -> Element<'a, Msg> {
         let search = row![
             icons::icon(Icon::Search, 13.0, tokens.text_muted),
-            text_input("Filtrar por título, #id, pessoa ou estado...", &self.query)
-                .id(text_input::Id::new(SEARCH_ID))
-                .on_input(Msg::Query)
-                .on_submit(Msg::Accept)
-                .font(tokens.font_regular())
-                .padding([7, 10])
-                .size(13)
-                .style(theme::command_input_style),
+            text_input(
+                tr("Filtrar por título, #id, pessoa ou estado..."),
+                &self.query
+            )
+            .id(text_input::Id::new(SEARCH_ID))
+            .on_input(Msg::Query)
+            .on_submit(Msg::Accept)
+            .font(tokens.font_regular())
+            .padding([7, 10])
+            .size(13)
+            .style(theme::command_input_style),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -721,15 +738,15 @@ impl AzurePanel {
         let mut list = Column::new().spacing(2);
         if sprint.items.is_empty() {
             list = list.push(message_block(
-                "Sprint sem itens",
-                "Nenhum work item está nesta iteração.",
+                tr("Sprint sem itens"),
+                tr("Nenhum work item está nesta iteração."),
                 None,
                 tokens,
             ));
         } else if visible.is_empty() {
             list = list.push(message_block(
-                "Nada encontrado",
-                "Tente outras palavras.",
+                tr("Nada encontrado"),
+                tr("Tente outras palavras."),
                 None,
                 tokens,
             ));
@@ -745,7 +762,7 @@ impl AzurePanel {
                     .count();
                 list = list.push(
                     container(
-                        text(format!("{} · {count}", group.label()))
+                        text(format!("{} · {count}", tr(group.label())))
                             .size(11)
                             .font(tokens.font_medium())
                             .color(tokens.text_muted),
@@ -894,10 +911,22 @@ fn fold(s: &str) -> String {
         .collect()
 }
 
-/// "1 a 14 de dez", "28 de nov a 11 de dez" ou `None` sem datas.
+/// "1 a 14 de dez", "28 de nov a 11 de dez" ou `None` sem datas, no idioma da interface.
 pub fn sprint_range_label(start: Option<&str>, finish: Option<&str>) -> Option<String> {
+    sprint_range_label_in(crate::i18n::language(), start, finish)
+}
+
+/// Em inglês: "Dec 1 to 14", "Nov 28 to Dec 11".
+fn sprint_range_label_in(
+    language: crate::i18n::Language,
+    start: Option<&str>,
+    finish: Option<&str>,
+) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez",
+    ];
+    const MONTHS_EN: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let parse = |s: &str| -> Option<(u32, usize)> {
         let mut parts = s.split('-');
@@ -908,10 +937,13 @@ pub fn sprint_range_label(start: Option<&str>, finish: Option<&str>) -> Option<S
     };
     let (sd, sm) = parse(start?)?;
     let (fd, fm) = parse(finish?)?;
-    Some(if sm == fm {
-        format!("{sd} a {fd} de {}", MONTHS[fm])
-    } else {
-        format!("{sd} de {} a {fd} de {}", MONTHS[sm], MONTHS[fm])
+    Some(match language {
+        crate::i18n::Language::English if sm == fm => format!("{} {sd} to {fd}", MONTHS_EN[fm]),
+        crate::i18n::Language::English => {
+            format!("{} {sd} to {} {fd}", MONTHS_EN[sm], MONTHS_EN[fm])
+        }
+        _ if sm == fm => format!("{sd} a {fd} de {}", MONTHS[fm]),
+        _ => format!("{sd} de {} a {fd} de {}", MONTHS[sm], MONTHS[fm]),
     })
 }
 
@@ -1035,5 +1067,43 @@ mod tests {
         );
         assert_eq!(sprint_range_label(None, Some("2026-12-11")), None);
         assert_eq!(credential::target(" Acme "), "Orbit:AzureDevOps:acme");
+    }
+
+    #[test]
+    fn sprint_range_in_english() {
+        use crate::i18n::Language;
+        assert_eq!(
+            sprint_range_label_in(Language::English, Some("2026-12-01"), Some("2026-12-14")),
+            Some("Dec 1 to 14".to_string())
+        );
+        assert_eq!(
+            sprint_range_label_in(Language::English, Some("2026-11-28"), Some("2026-12-11")),
+            Some("Nov 28 to Dec 11".to_string())
+        );
+        assert_eq!(
+            sprint_range_label_in(Language::Portuguese, Some("2026-11-28"), Some("2026-12-11")),
+            Some("28 de nov a 11 de dez".to_string())
+        );
+        assert_eq!(
+            sprint_range_label_in(Language::English, None, Some("2026-12-11")),
+            None
+        );
+    }
+
+    #[test]
+    fn state_group_labels_have_english() {
+        for group in [
+            StateGroup::ToDo,
+            StateGroup::Doing,
+            StateGroup::Review,
+            StateGroup::Done,
+            StateGroup::Other,
+        ] {
+            assert!(
+                crate::i18n::has_english(group.label()),
+                "{:?}",
+                group.label()
+            );
+        }
     }
 }
