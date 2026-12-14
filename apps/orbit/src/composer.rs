@@ -11,6 +11,8 @@ use iced::widget::text_editor;
 use orbit_core::SessionId;
 use orbit_term::{encode_paste, TermMode};
 
+use crate::bang_command::{self, ComposerInput, LocalOutput, LocalRun};
+
 pub struct ComposerState {
     /// Sessao cujo compositor esta aberto (o overlay so aparece se for a sessao ativa).
     open: Option<SessionId>,
@@ -24,6 +26,18 @@ pub struct ComposerState {
     dismissed: bool,
     /// Pasta dos rascunhos em disco (`<id da sessao>.txt`); `None` desliga a persistencia.
     drafts_dir: Option<PathBuf>,
+    /// Comandos `!` de cada sessao de agente, cuja saida vai na proxima mensagem.
+    local_runs: HashMap<SessionId, Vec<LocalRun>>,
+    next_run_id: u64,
+}
+
+/// Envio do compositor de uma sessao de agente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentSubmission {
+    /// Bytes para o PTY do agente (mensagem, com o contexto dos comandos locais).
+    Pty(SessionId, Vec<u8>),
+    /// Comando `!` para rodar localmente: (sessao, id da execucao, comando).
+    Local(SessionId, u64, String),
 }
 
 pub const MAX_SUGGESTIONS: usize = 6;
@@ -48,6 +62,8 @@ impl ComposerState {
             active: 0,
             dismissed: false,
             drafts_dir: None,
+            local_runs: HashMap::new(),
+            next_run_id: 0,
         }
     }
 
@@ -236,6 +252,7 @@ impl ComposerState {
 
     /// Descarta o rascunho de uma sessao encerrada.
     pub fn forget(&mut self, session: SessionId) {
+        self.local_runs.remove(&session);
         self.drafts.remove(&session);
         self.write_draft(session, "");
         if self.open == Some(session) {
@@ -252,11 +269,78 @@ impl ComposerState {
         if text.trim().is_empty() {
             return None;
         }
+        self.clear_draft(session);
+        self.open = None;
+        Some((session, submission_bytes(&text, mode)))
+    }
+
+    fn clear_draft(&mut self, session: SessionId) {
         self.drafts.remove(&session);
         self.write_draft(session, "");
-        self.open = None;
         self.content = text_editor::Content::new();
-        Some((session, submission_bytes(&text, mode)))
+    }
+
+    /// Envio numa sessao de agente: `!cmd` vira execucao local (o compositor fica aberto para
+    /// ver a saida); qualquer outra mensagem leva antes a saida dos comandos ja terminados.
+    pub fn take_agent_submission(&mut self, mode: TermMode) -> Option<AgentSubmission> {
+        let session = self.open?;
+        let text = trim_text(&self.content.text());
+        if text.trim().is_empty() {
+            return None;
+        }
+        match bang_command::parse_composer_input(&text) {
+            ComposerInput::Empty => None,
+            ComposerInput::Local(command) => {
+                self.clear_draft(session);
+                self.next_run_id += 1;
+                let id = self.next_run_id;
+                self.local_runs
+                    .entry(session)
+                    .or_default()
+                    .push(LocalRun::new(id, command.clone()));
+                Some(AgentSubmission::Local(session, id, command))
+            }
+            ComposerInput::Message(message) => {
+                let runs = self.local_runs.remove(&session).unwrap_or_default();
+                let (done, running): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| !r.running);
+                if !running.is_empty() {
+                    self.local_runs.insert(session, running);
+                }
+                let full = bang_command::message_with_context(&done, &message);
+                self.clear_draft(session);
+                self.open = None;
+                Some(AgentSubmission::Pty(session, submission_bytes(&full, mode)))
+            }
+        }
+    }
+
+    /// Comandos `!` pendentes de `session` (rodando ou aguardando a proxima mensagem).
+    pub fn local_runs(&self, session: SessionId) -> &[LocalRun] {
+        self.local_runs.get(&session).map_or(&[], Vec::as_slice)
+    }
+
+    /// Guarda o resultado de um comando `!`. Ignora execucoes ja removidas.
+    pub fn finish_local(&mut self, session: SessionId, id: u64, result: LocalOutput) {
+        if let Some(run) = self
+            .local_runs
+            .get_mut(&session)
+            .and_then(|runs| runs.iter_mut().find(|r| r.id == id))
+        {
+            run.output = result.output;
+            run.exit_code = result.exit_code;
+            run.timed_out = result.timed_out;
+            run.running = false;
+        }
+    }
+
+    /// Tira um comando `!` do contexto da proxima mensagem.
+    pub fn remove_local(&mut self, session: SessionId, id: u64) {
+        if let Some(runs) = self.local_runs.get_mut(&session) {
+            runs.retain(|r| r.id != id);
+            if runs.is_empty() {
+                self.local_runs.remove(&session);
+            }
+        }
     }
 
     fn stash(&mut self) {
@@ -681,5 +765,91 @@ mod tests {
         c.forget(sid);
         assert!(!file.exists(), "sessao encerrada limpa o disco");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bang_runs_locally_and_its_output_rides_on_the_next_message() {
+        let mut c = ComposerState::new();
+        let sid = Uuid::new_v4();
+        c.open(sid);
+        c.insert_text("!git status");
+        let Some(AgentSubmission::Local(s, id, cmd)) = c.take_agent_submission(TermMode::empty())
+        else {
+            panic!("esperava comando local");
+        };
+        assert_eq!((s, cmd.as_str()), (sid, "git status"));
+        // O compositor continua aberto e vazio, com a execucao pendente.
+        assert!(c.is_open_for(sid));
+        assert_eq!(c.draft(sid), "");
+        assert!(c.local_runs(sid)[0].running);
+        c.finish_local(
+            sid,
+            id,
+            LocalOutput {
+                output: "On branch main".into(),
+                exit_code: Some(0),
+                timed_out: false,
+            },
+        );
+        c.insert_text("o que mudou?");
+        let Some(AgentSubmission::Pty(_, bytes)) = c.take_agent_submission(TermMode::empty())
+        else {
+            panic!("esperava mensagem");
+        };
+        let sent = String::from_utf8(bytes).unwrap();
+        assert!(sent.starts_with("Saída do comando local `git status` (exit 0):"));
+        assert!(sent.contains("On branch main"));
+        assert!(sent.trim_end().ends_with("o que mudou?"));
+        // O contexto vai uma vez so.
+        assert!(c.local_runs(sid).is_empty());
+        assert!(!c.is_open_for(sid));
+    }
+
+    #[test]
+    fn escaped_bang_goes_to_the_agent_and_empty_bang_does_nothing() {
+        let mut c = ComposerState::new();
+        let sid = Uuid::new_v4();
+        c.open(sid);
+        c.insert_text("!");
+        assert_eq!(c.take_agent_submission(TermMode::empty()), None);
+        assert_eq!(c.draft(sid), "!");
+        c.content = text_editor::Content::with_text("\\!lista");
+        let Some(AgentSubmission::Pty(_, bytes)) = c.take_agent_submission(TermMode::empty())
+        else {
+            panic!("esperava mensagem");
+        };
+        assert_eq!(bytes, b"!lista\r");
+    }
+
+    #[test]
+    fn running_commands_wait_for_a_later_message_and_can_be_removed() {
+        let mut c = ComposerState::new();
+        let sid = Uuid::new_v4();
+        c.open(sid);
+        c.insert_text("!sleep 10");
+        let Some(AgentSubmission::Local(_, id, _)) = c.take_agent_submission(TermMode::empty())
+        else {
+            panic!("esperava comando local");
+        };
+        c.insert_text("oi");
+        let Some(AgentSubmission::Pty(_, bytes)) = c.take_agent_submission(TermMode::empty())
+        else {
+            panic!("esperava mensagem");
+        };
+        assert_eq!(bytes, b"oi\r");
+        assert_eq!(c.local_runs(sid).len(), 1);
+        c.remove_local(sid, id);
+        assert!(c.local_runs(sid).is_empty());
+        // Resultado de uma execucao removida e ignorado.
+        c.finish_local(
+            sid,
+            id,
+            LocalOutput {
+                output: String::new(),
+                exit_code: Some(0),
+                timed_out: false,
+            },
+        );
+        assert!(c.local_runs(sid).is_empty());
     }
 }

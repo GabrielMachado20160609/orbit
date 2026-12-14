@@ -678,6 +678,10 @@ pub enum Message {
     ComposerAction(text_editor::Action),
     ComposerSend,
     ComposerClose,
+    /// Comando `!` do compositor do agente terminou: (sessao, execucao, resultado).
+    ComposerLocalFinished(SessionId, u64, Option<crate::bang_command::LocalOutput>),
+    ComposerLocalRemove(SessionId, u64),
+    ComposerLocalCopy(SessionId, u64),
     ComposerSuggestionNext,
     ComposerSuggestionPrev,
     ComposerSuggestionAccept,
@@ -3853,7 +3857,29 @@ impl OrbitApp {
                     .and_then(|id| self.terminals.get(&id))
                     .map(|t| t.emulator().mode())
                     .unwrap_or_default();
-                if let Some((session_id, payload)) = self.composer.take_submission(mode) {
+                // Numa sessao de agente, `!cmd` roda localmente e nao vai ao modelo.
+                let agent = self
+                    .composer
+                    .open_session()
+                    .is_some_and(|id| self.is_agent_session(id));
+                let submission = if agent {
+                    match self.composer.take_agent_submission(mode) {
+                        Some(crate::composer::AgentSubmission::Local(session_id, id, command)) => {
+                            // O compositor segue aberto e com foco para a proxima mensagem.
+                            return Task::batch([
+                                self.run_composer_local(session_id, id, command),
+                                focus_code_editor(),
+                            ]);
+                        }
+                        Some(crate::composer::AgentSubmission::Pty(session_id, payload)) => {
+                            Some((session_id, payload))
+                        }
+                        None => None,
+                    }
+                } else {
+                    self.composer.take_submission(mode)
+                };
+                if let Some((session_id, payload)) = submission {
                     if let Some(term) = self.terminals.get_mut(&session_id) {
                         term.scroll_to_bottom();
                         term.clear_selection();
@@ -3864,6 +3890,28 @@ impl OrbitApp {
                     }
                     self.write_to_pty(session_id, &payload);
                     self.sync_terminal_focus();
+                }
+            }
+            Message::ComposerLocalFinished(session_id, id, result) => {
+                let result = result.unwrap_or_else(|| crate::bang_command::LocalOutput {
+                    output: "O comando foi interrompido".to_string(),
+                    exit_code: None,
+                    timed_out: false,
+                });
+                self.composer.finish_local(session_id, id, result);
+            }
+            Message::ComposerLocalRemove(session_id, id) => {
+                self.composer.remove_local(session_id, id);
+            }
+            Message::ComposerLocalCopy(session_id, id) => {
+                if let Some(run) = self
+                    .composer
+                    .local_runs(session_id)
+                    .iter()
+                    .find(|r| r.id == id)
+                {
+                    self.block_notice = Some("Saída copiada".to_string());
+                    return iced::clipboard::write(run.output.clone());
                 }
             }
             Message::SendInterrupt => {
@@ -8656,9 +8704,119 @@ impl OrbitApp {
             .into()
     }
 
+    /// Roda um comando `!` do compositor no diretorio da sessao, fora da thread da interface.
+    fn run_composer_local(
+        &mut self,
+        session_id: SessionId,
+        id: u64,
+        command: String,
+    ) -> Task<Message> {
+        let cwd = self
+            .session_ref(session_id)
+            .map(|s| s.cwd.clone())
+            .filter(|p| p.is_dir())
+            .or_else(|| self.active_workspace_root())
+            .unwrap_or_else(std::env::temp_dir);
+        Task::perform(
+            git_panel::run_blocking(move || {
+                crate::bang_command::run_local_command(
+                    &cwd,
+                    &command,
+                    crate::bang_command::LOCAL_COMMAND_TIMEOUT,
+                )
+            }),
+            move |result| Message::ComposerLocalFinished(session_id, id, result),
+        )
+    }
+
+    /// Cartoes dos comandos `!` da sessao, acima do compositor.
+    fn view_composer_local_runs(&self, session: SessionId) -> Option<Element<'_, Message>> {
+        let runs = self.composer.local_runs(session);
+        if runs.is_empty() {
+            return None;
+        }
+        let tokens = self.active_tokens;
+        let mono = self.appearance.font_for_style(false, false);
+        let mut col = column![].spacing(6);
+        for run in runs {
+            let status_color = if run.running {
+                tokens.accent
+            } else if run.failed() {
+                tokens.danger
+            } else {
+                tokens.text_muted
+            };
+            let mut header = row![
+                icons::icon(Icon::Terminal, 12.0, tokens.text_muted),
+                text(truncate_single_line(&run.command, 80))
+                    .font(mono)
+                    .size(12.5)
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None),
+                text(run.status_label())
+                    .size(11.5)
+                    .font(tokens.font_regular())
+                    .color(status_color)
+                    .wrapping(Wrapping::None),
+                horizontal_space(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if !run.running {
+                header = header.push(
+                    tooltip(
+                        button(icons::icon(Icon::Copy, 12.0, tokens.text_muted))
+                            .padding(3)
+                            .style(theme::icon_ghost_button)
+                            .on_press(Message::ComposerLocalCopy(session, run.id)),
+                        container(ui_text("Copiar saída", tokens).size(11)).padding([4, 8]),
+                        tooltip::Position::Top,
+                    )
+                    .style(theme::tooltip_box),
+                );
+            }
+            header = header.push(
+                tooltip(
+                    button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                        .padding(3)
+                        .style(theme::icon_ghost_button)
+                        .on_press(Message::ComposerLocalRemove(session, run.id)),
+                    container(ui_text("Não enviar ao agente", tokens).size(11)).padding([4, 8]),
+                    tooltip::Position::Top,
+                )
+                .style(theme::tooltip_box),
+            );
+            let mut card = column![header].spacing(6);
+            if !run.output.trim().is_empty() {
+                card = card.push(
+                    scrollable(
+                        text(run.output.trim_end().to_string())
+                            .font(mono)
+                            .size(12)
+                            .color(tokens.text_secondary),
+                    )
+                    .style(theme::subtle_scrollbar)
+                    .height(Length::Shrink),
+                );
+            }
+            col = col.push(
+                container(card)
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .max_height(180.0)
+                    .style(theme::composer_suggestions_card),
+            );
+        }
+        Some(col.into())
+    }
+
     fn view_composer(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let list_open = self.composer.list_open();
+        let agent_session = self
+            .composer
+            .open_session()
+            .filter(|id| self.is_agent_session(*id));
         let editor = text_editor(&self.composer.content)
             .placeholder("Escreva o prompt...")
             .font(self.appearance.font_for_style(false, false))
@@ -8668,7 +8826,14 @@ impl OrbitApp {
             .key_binding(move |press| composer_key_binding(press, list_open))
             .on_action(Message::ComposerAction)
             .style(theme::composer_editor_style);
-        let hint = ui_text("Ctrl Enter envia · Esc fecha", tokens)
+        let hint_text = match agent_session {
+            Some(id) if !self.composer.local_runs(id).is_empty() => {
+                "Ctrl Enter envia com a saída como contexto · !comando roda local · Esc fecha"
+            }
+            Some(_) => "Ctrl Enter envia · !comando roda local · Esc fecha",
+            None => "Ctrl Enter envia · Esc fecha",
+        };
+        let hint = ui_text(hint_text, tokens)
             .size(11.5)
             .color(tokens.text_muted);
         let card = container(
@@ -8686,6 +8851,9 @@ impl OrbitApp {
         .width(Length::Fill)
         .style(theme::composer_card);
         let mut stack_col = column![].spacing(8);
+        if let Some(runs) = agent_session.and_then(|id| self.view_composer_local_runs(id)) {
+            stack_col = stack_col.push(runs);
+        }
         if list_open {
             stack_col = stack_col.push(self.view_composer_suggestions());
         }

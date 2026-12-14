@@ -7,6 +7,7 @@ mod agents_settings;
 mod app;
 mod azure_panel;
 mod background;
+mod bang_command;
 mod block_ai;
 mod block_markdown;
 mod browser;
