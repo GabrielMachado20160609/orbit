@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-14
+
+### Added
+- **Idioma (i18n)**: traducao para ingles das telas de agentes (visoes de agente, caixa de entrada de pedidos e acoes, seletor de modelo e esforco e aviso de agente ausente no PATH), do orquestrador (estados das subtarefas, niveis, status do plano, pontos e papeis do modo Advisor, rotulos de esforco e telas do plano) e da IA do terminal (textos da interface e prompts enviados ao agente para responder no idioma escolhido).
+- **Idioma (i18n)**: traducao para ingles do editor (erros ao abrir e salvar, barra de busca e substituicao, contagem de substituicoes e seletor de arquivo), abrir arquivo rapido (`Ctrl+P`), busca global (`Ctrl+Shift+F`), historico de comandos (`Ctrl+R`, incluindo tempos relativos), previas (arquivos JSON/CSV/SVG, visualizador de imagem, PDF e previa de links), comandos locais com `!` (rotulos de estado e bloco de contexto) e avisos na janela principal (linhas compactadas, copia como Markdown e arquivo nao encontrado).
+
 ## [0.43.0] - 2026-12-13
 
 ### Added
