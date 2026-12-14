@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-13
+
+### Added
+- **Idioma (i18n)**: traducao para ingles dos paineis de explorador de arquivos, processos (rotulos de encerramento e confirmacao de kill), Docker (estados, acoes iniciar/parar/reiniciar, avisos, contagem de containers e logs), Azure DevOps (telas de credencial, grupos de estado e intervalo da sprint com meses em ingles) e notas (avisos, erros, renomeacao de tags e telas do painel), alem de cobertura de testes para chamadas qualificadas `crate::i18n::tr`.
+- **Git**: recolhimento de arquivos de teste (`*_test.*`, `*.test.*`, `*.spec.*`, `tests/`) e gerados (lockfiles e `*.snap`) sob uma linha expansivel "Testes e gerados (N)" no painel Git, mantendo o codigo no topo de cada grupo, com preferencia persistida em `config.toml` (`git_collapse_generated`, ligada por padrao) e filtro por caminho que tambem encontra arquivos recolhidos.
+
 ## [0.42.0] - 2026-12-13
 
 ### Added
