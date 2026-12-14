@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use orbit_core::{AgentStatus, SessionId};
 
+use crate::i18n::{tr, trf};
+
 /// Duracao minima (inclusive) para notificar o fim de um comando.
 pub const LONG_COMMAND_THRESHOLD: Duration = Duration::from_secs(10);
 /// Intervalo minimo entre notificacoes da mesma sessao.
@@ -80,10 +82,10 @@ impl Notifier {
         }
         let title = match (prev, status) {
             (AgentStatus::Running | AgentStatus::Idle, AgentStatus::WaitingInput) => {
-                "Agente aguarda você"
+                tr("Agente aguarda você")
             }
             (AgentStatus::Running | AgentStatus::WaitingInput, AgentStatus::Exited) => {
-                "Agente encerrado"
+                tr("Agente encerrado")
             }
             _ => return None,
         };
@@ -143,8 +145,8 @@ pub fn command_notification(
         shown.push('…');
     }
     let title = match exit_code {
-        Some(code) if code != 0 => format!("Comando falhou (código {code})"),
-        _ => "Comando concluído".to_string(),
+        Some(code) if code != 0 => trf("Comando falhou (código {code})", &[("code", &code)]),
+        _ => tr("Comando concluído").to_string(),
     };
     Notification {
         title,
@@ -186,7 +188,7 @@ fn format_duration(d: Duration) -> String {
 pub fn sample() -> Notification {
     Notification {
         title: "Orbit".to_string(),
-        body: "Notificações funcionando.".to_string(),
+        body: tr("Notificações funcionando.").to_string(),
     }
 }
 

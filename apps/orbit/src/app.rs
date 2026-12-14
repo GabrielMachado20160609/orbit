@@ -17539,7 +17539,7 @@ impl OrbitApp {
                 }
             }
             BrowserRoute::SystemFallback { notify } => {
-                let lead = notify.then(|| WEBVIEW2_MISSING_NOTICE.to_string());
+                let lead = notify.then(|| tr(WEBVIEW2_MISSING_NOTICE).to_string());
                 self.open_in_system_browser(normalized_url, lead);
             }
             BrowserRoute::System => self.open_in_system_browser(normalized_url, None),

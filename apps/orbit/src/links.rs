@@ -1,25 +1,27 @@
+use crate::i18n::{tr, trf};
+
 /// Normalize a user-entered project URL so schemes are explicit (`https://` default)
 /// and only safe web schemes (`http://`, `https://`) are accepted.
 pub fn normalize_web_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("URL não pode ficar vazia".to_string());
+        return Err(tr("URL não pode ficar vazia").to_string());
     }
     if trimmed.contains(char::is_whitespace) {
-        return Err("URL não pode conter espaços".to_string());
+        return Err(tr("URL não pode conter espaços").to_string());
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return Ok(trimmed.to_string());
     }
     if lower.contains("://") {
-        return Err("Apenas URLs http:// ou https:// são suportadas".to_string());
+        return Err(tr("Apenas URLs http:// ou https:// são suportadas").to_string());
     }
     // Reject non-http schemes like `javascript:...` or `mailto:...` while still allowing `localhost:3000`.
     let before_slash = trimmed.split('/').next().unwrap_or(trimmed);
     if let Some((_, after_colon)) = before_slash.split_once(':') {
         if after_colon.is_empty() || !after_colon.chars().all(|c| c.is_ascii_digit()) {
-            return Err("Apenas URLs http:// ou https:// são suportadas".to_string());
+            return Err(tr("Apenas URLs http:// ou https:// são suportadas").to_string());
         }
     }
     Ok(format!("https://{trimmed}"))
@@ -47,16 +49,16 @@ impl SuspiciousLink {
     pub fn reason(self) -> &'static str {
         match self {
             SuspiciousLink::NonHttpScheme => {
-                "O link não usa http/https; abrir entrega o endereço a outro aplicativo do sistema."
+                tr("O link não usa http/https; abrir entrega o endereço a outro aplicativo do sistema.")
             }
             SuspiciousLink::Userinfo => {
-                "O link tem userinfo antes do @: o host real é o que vem depois do @, não o nome antes dele."
+                tr("O link tem userinfo antes do @: o host real é o que vem depois do @, não o nome antes dele.")
             }
             SuspiciousLink::StrangeHost => {
-                "O host do link é incomum (punycode, caracteres não-ASCII ou codificados) e pode imitar um site conhecido."
+                tr("O host do link é incomum (punycode, caracteres não-ASCII ou codificados) e pode imitar um site conhecido.")
             }
             SuspiciousLink::MisleadingText => {
-                "O texto do link mostra um endereço, mas o destino real é outro site."
+                tr("O texto do link mostra um endereço, mas o destino real é outro site.")
             }
         }
     }
@@ -228,9 +230,14 @@ pub fn open_url_after_confirmation(url: &str) -> Result<(), String> {
         || is_blocked_link_scheme(trimmed)
         || link_scheme(trimmed).is_none()
     {
-        return Err("Apenas URLs http:// ou https:// são suportadas".to_string());
+        return Err(tr("Apenas URLs http:// ou https:// são suportadas").to_string());
     }
-    open::that_detached(trimmed).map_err(|err| format!("Não foi possível abrir {trimmed}: {err}"))
+    open::that_detached(trimmed).map_err(|err| {
+        trf(
+            "Não foi possível abrir {url}: {err}",
+            &[("url", &trimmed), ("err", &err)],
+        )
+    })
 }
 
 /// Centralized URL opener for Orbit.
@@ -242,8 +249,12 @@ pub fn open_url(url: &str, external: bool) -> Result<(), String> {
     let normalized = normalize_web_url(url)?;
     // Reserved for M13 integrated browser routing.
     let _ = external;
-    open::that_detached(&normalized)
-        .map_err(|err| format!("Não foi possível abrir {normalized}: {err}"))
+    open::that_detached(&normalized).map_err(|err| {
+        trf(
+            "Não foi possível abrir {url}: {err}",
+            &[("url", &normalized), ("err", &err)],
+        )
+    })
 }
 
 #[cfg(test)]

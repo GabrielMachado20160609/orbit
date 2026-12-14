@@ -14,6 +14,8 @@ use std::time::SystemTime;
 
 use orbit_core::git::BlameLine;
 
+use crate::i18n::{tr, trf};
+
 /// Arquivos guardados no cache antes de ele ser esvaziado.
 const MAX_CACHED_FILES: usize = 32;
 
@@ -113,24 +115,24 @@ pub fn relative_age(then_unix: i64, now_unix: i64) -> String {
     let secs = now_unix.saturating_sub(then_unix).max(0);
     const DAY: i64 = 86_400;
     match secs {
-        0..=59 => "agora".to_string(),
-        60..=3_599 => format!("há {} min", secs / 60),
-        3_600..=86_399 => format!("há {} h", secs / 3_600),
-        _ if secs < 30 * DAY => format!("há {} d", secs / DAY),
+        0..=59 => tr("agora").to_string(),
+        60..=3_599 => trf("há {n} min", &[("n", &(secs / 60))]),
+        3_600..=86_399 => trf("há {n} h", &[("n", &(secs / 3_600))]),
+        _ if secs < 30 * DAY => trf("há {n} d", &[("n", &(secs / DAY))]),
         _ if secs < 365 * DAY => {
             let months = secs / (30 * DAY);
             if months == 1 {
-                "há 1 mês".to_string()
+                tr("há 1 mês").to_string()
             } else {
-                format!("há {months} meses")
+                trf("há {months} meses", &[("months", &months)])
             }
         }
         _ => {
             let years = secs / (365 * DAY);
             if years == 1 {
-                "há 1 ano".to_string()
+                tr("há 1 ano").to_string()
             } else {
-                format!("há {years} anos")
+                trf("há {years} anos", &[("years", &years)])
             }
         }
     }
@@ -139,10 +141,10 @@ pub fn relative_age(then_unix: i64, now_unix: i64) -> String {
 /// Texto exibido no cabeçalho do editor: `Caio · há 3 d · a1b2c3d título`.
 pub fn blame_label(line: &BlameLine, now_unix: i64) -> String {
     if line.is_uncommitted() {
-        return "Não commitado".to_string();
+        return tr("Não commitado").to_string();
     }
     let author = if line.author.trim().is_empty() {
-        "Autor desconhecido"
+        tr("Autor desconhecido")
     } else {
         line.author.trim()
     };

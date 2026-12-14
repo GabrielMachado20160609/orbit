@@ -7,7 +7,7 @@ use iced::widget::{button, column, container, horizontal_rule, horizontal_space,
 use iced::{Alignment, Element, Length};
 use orbit_core::storage::CloseConfirmMode;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -26,8 +26,8 @@ pub enum Activity {
 impl Activity {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Agent => "agente ativo",
-            Self::Command => "comando em execução",
+            Self::Agent => tr("agente ativo"),
+            Self::Command => tr("comando em execução"),
         }
     }
 }
@@ -116,20 +116,20 @@ pub enum CloseChoice {
 
 fn heading<T, P, W>(pending: &PendingClose<T, P, W>) -> &'static str {
     match pending.target {
-        Target::Window(_) => "Fechar o Orbit?",
-        Target::Pane(_) => "Fechar painel?",
-        Target::Tab(_) => "Fechar aba?",
+        Target::Window(_) => tr("Fechar o Orbit?"),
+        Target::Pane(_) => tr("Fechar painel?"),
+        Target::Tab(_) => tr("Fechar aba?"),
     }
 }
 
 fn body<T, P, W>(pending: &PendingClose<T, P, W>) -> &'static str {
     let any_busy = pending.affected.iter().any(|a| a.activity.is_some());
     if !any_busy {
-        "Todas as abas abertas serão fechadas."
+        tr("Todas as abas abertas serão fechadas.")
     } else if matches!(pending.target, Target::Window(_)) {
-        "O que ainda roda nestas abas será encerrado."
+        tr("O que ainda roda nestas abas será encerrado.")
     } else {
-        "O que ainda roda aqui será encerrado."
+        tr("O que ainda roda aqui será encerrado.")
     }
 }
 
@@ -168,7 +168,7 @@ pub fn view<T, P, W>(
     let hidden = pending.affected.len().saturating_sub(MAX_LISTED);
     if hidden > 0 {
         list = list.push(
-            text(format!("e mais {hidden}"))
+            text(trf("e mais {hidden}", &[("hidden", &hidden)]))
                 .size(11.5)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
@@ -176,13 +176,13 @@ pub fn view<T, P, W>(
     }
 
     let actions = row![
-        button(text("Cancelar").size(12).font(tokens.font_regular()))
+        button(text(tr("Cancelar")).size(12).font(tokens.font_regular()))
             .padding([7, 12])
             .style(theme::secondary_button)
             .on_press(CloseChoice::Cancel),
         horizontal_space(),
         button(
-            text("Fechar mesmo assim")
+            text(tr("Fechar mesmo assim"))
                 .size(12)
                 .font(tokens.font_medium())
         )

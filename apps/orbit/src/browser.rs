@@ -460,7 +460,7 @@ impl NativeBrowser {
         #[cfg(not(all(feature = "browser", target_os = "windows")))]
         {
             let _ = url;
-            Err("Navegador integrado indisponível neste build".to_string())
+            Err(crate::i18n::tr("Navegador integrado indisponível neste build").to_string())
         }
     }
 
@@ -475,7 +475,7 @@ impl NativeBrowser {
         }
         #[cfg(not(all(feature = "browser", target_os = "windows")))]
         {
-            Err("Navegador integrado indisponível neste build".to_string())
+            Err(crate::i18n::tr("Navegador integrado indisponível neste build").to_string())
         }
     }
 
@@ -490,7 +490,7 @@ impl NativeBrowser {
         }
         #[cfg(not(all(feature = "browser", target_os = "windows")))]
         {
-            Err("Navegador integrado indisponível neste build".to_string())
+            Err(crate::i18n::tr("Navegador integrado indisponível neste build").to_string())
         }
     }
 
@@ -577,6 +577,7 @@ mod embedded_windows {
     use wry::{Rect, WebView, WebViewBuilder};
 
     use super::{BrowserEvent, Viewport};
+    use crate::i18n::{tr, trf};
 
     /// The main Orbit window, by its `HWND`.
     struct ParentWindow(NonZeroIsize);
@@ -636,14 +637,17 @@ mod embedded_windows {
             events: &Arc<Mutex<VecDeque<BrowserEvent>>>,
         ) -> Result<(), String> {
             if let Some(webview) = &self.webview {
-                return webview
-                    .load_url(url)
-                    .map_err(|err| format!("Falha ao abrir {url}: {err}"));
+                return webview.load_url(url).map_err(|err| {
+                    trf(
+                        "Falha ao abrir {url}: {err}",
+                        &[("url", &url), ("err", &err)],
+                    )
+                });
             }
             let parent = self
                 .parent
                 .map(ParentWindow)
-                .ok_or_else(|| "Janela principal ainda não está pronta".to_string())?;
+                .ok_or_else(|| tr("Janela principal ainda não está pronta").to_string())?;
 
             let nav_events = Arc::clone(events);
             let title_events = Arc::clone(events);
@@ -660,7 +664,7 @@ mod embedded_windows {
                     push_event(&title_events, BrowserEvent::TitleChanged(title));
                 })
                 .build_as_child(&parent)
-                .map_err(|err| format!("WebView2 indisponível ({err})"))?;
+                .map_err(|err| trf("WebView2 indisponível ({err})", &[("err", &err)]))?;
             self.webview = Some(webview);
             self.visible = false;
             push_event(events, BrowserEvent::WindowShown);
@@ -671,8 +675,8 @@ mod embedded_windows {
             match &self.webview {
                 Some(webview) => webview
                     .reload()
-                    .map_err(|err| format!("Falha ao recarregar: {err}")),
-                None => Err("Nenhuma página aberta".to_string()),
+                    .map_err(|err| trf("Falha ao recarregar: {err}", &[("err", &err)])),
+                None => Err(tr("Nenhuma página aberta").to_string()),
             }
         }
 
@@ -736,6 +740,7 @@ mod native_windows {
     use wry::WebViewBuilder;
 
     use super::BrowserEvent;
+    use crate::i18n::{tr, trf};
 
     const BROWSER_ICON_RGBA: &[u8] = include_bytes!("../../../assets/icons/orbit-64.rgba");
     const BROWSER_ICON_DIM: u32 = 64;
@@ -789,20 +794,20 @@ mod native_windows {
             let proxy = self
                 .proxy
                 .as_ref()
-                .ok_or_else(|| "Janela do navegador ainda não está aberta".to_string())?;
+                .ok_or_else(|| tr("Janela do navegador ainda não está aberta").to_string())?;
             proxy
                 .send_event(BrowserCommand::Reload)
-                .map_err(|_| "Falha ao recarregar navegador integrado".to_string())
+                .map_err(|_| tr("Falha ao recarregar navegador integrado").to_string())
         }
 
         pub fn show(&self) -> Result<(), String> {
             let proxy = self
                 .proxy
                 .as_ref()
-                .ok_or_else(|| "Janela do navegador ainda não está aberta".to_string())?;
+                .ok_or_else(|| tr("Janela do navegador ainda não está aberta").to_string())?;
             proxy
                 .send_event(BrowserCommand::Show)
-                .map_err(|_| "Falha ao focar janela do navegador".to_string())
+                .map_err(|_| tr("Falha ao focar janela do navegador").to_string())
         }
 
         pub fn hide(&self) {
@@ -841,7 +846,12 @@ mod native_windows {
                 .spawn(move || {
                     run_browser_thread(initial_url, ready_tx, events);
                 })
-                .map_err(|err| format!("Não foi possível iniciar thread do navegador: {err}"))?;
+                .map_err(|err| {
+                    trf(
+                        "Não foi possível iniciar thread do navegador: {err}",
+                        &[("err", &err)],
+                    )
+                })?;
 
             match ready_rx.recv_timeout(Duration::from_secs(10)) {
                 Ok(Ok(proxy)) => {
@@ -855,7 +865,7 @@ mod native_windows {
                 }
                 Err(_) => {
                     let _ = handle.join();
-                    Err("Tempo esgotado ao inicializar WebView2".to_string())
+                    Err(tr("Tempo esgotado ao inicializar WebView2").to_string())
                 }
             }
         }
@@ -892,7 +902,10 @@ mod native_windows {
         {
             Ok(win) => win,
             Err(err) => {
-                let _ = ready_tx.send(Err(format!("Falha ao criar janela do navegador: {err}")));
+                let _ = ready_tx.send(Err(trf(
+                    "Falha ao criar janela do navegador: {err}",
+                    &[("err", &err)],
+                )));
                 return;
             }
         };
@@ -912,8 +925,9 @@ mod native_windows {
         {
             Ok(wv) => wv,
             Err(err) => {
-                let _ = ready_tx.send(Err(format!(
-                    "WebView2 indisponível ({err}); usando navegador do sistema"
+                let _ = ready_tx.send(Err(trf(
+                    "WebView2 indisponível ({err}); usando navegador do sistema",
+                    &[("err", &err)],
                 )));
                 return;
             }
@@ -940,7 +954,10 @@ mod native_windows {
                         if let Err(err) = webview.load_url(&url) {
                             push_event(
                                 &events,
-                                BrowserEvent::Error(format!("Falha ao abrir {url}: {err}")),
+                                BrowserEvent::Error(trf(
+                                    "Falha ao abrir {url}: {err}",
+                                    &[("url", &url), ("err", &err)],
+                                )),
                             );
                         }
                     }
@@ -948,7 +965,10 @@ mod native_windows {
                         if let Err(err) = webview.reload() {
                             push_event(
                                 &events,
-                                BrowserEvent::Error(format!("Falha ao recarregar: {err}")),
+                                BrowserEvent::Error(trf(
+                                    "Falha ao recarregar: {err}",
+                                    &[("err", &err)],
+                                )),
                             );
                         }
                     }

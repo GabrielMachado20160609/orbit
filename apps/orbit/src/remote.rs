@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::i18n::{tr, trf};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use iced::futures::{SinkExt, Stream};
@@ -130,7 +131,7 @@ pub fn validate_relay_url(url: &str) -> Result<(), String> {
     }
     to_ws_endpoint(url, "/ws/desktop")
         .map(|_| ())
-        .map_err(|_| "Use uma URL http://, https://, ws:// ou wss://".to_string())
+        .map_err(|_| tr("Use uma URL http://, https://, ws:// ou wss://").to_string())
 }
 
 /// Exponential reconnect delay: 1, 2, 4, 8, 16, 30, 30... seconds.
@@ -152,11 +153,11 @@ pub enum ConnectionStatus {
 impl ConnectionStatus {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Off => "Desligado",
-            Self::Connecting { .. } => "Conectando",
-            Self::Connected => "Conectado",
-            Self::Reconnecting { .. } => "Reconectando",
-            Self::Error { .. } => "Erro",
+            Self::Off => tr("Desligado"),
+            Self::Connecting { .. } => tr("Conectando"),
+            Self::Connected => tr("Conectado"),
+            Self::Reconnecting { .. } => tr("Reconectando"),
+            Self::Error { .. } => tr("Erro"),
         }
     }
 }
@@ -263,8 +264,9 @@ impl RemoteState {
             Ok(settings) => (settings, None),
             Err(err) => (
                 RemoteSettings::default(),
-                Some(format!(
-                    "Não foi possível carregar {REMOTE_FILE_NAME}: {err}"
+                Some(trf(
+                    "Não foi possível carregar {file}: {err}",
+                    &[("file", &REMOTE_FILE_NAME), ("err", &err)],
                 )),
             ),
         };
@@ -554,7 +556,7 @@ impl RemoteState {
                 self.pairing = match result {
                     Ok(offer) => match QrMatrix::encode(&offer.pairing_url) {
                         Some(qr) => PairingUi::Showing { offer, qr },
-                        None => PairingUi::Failed("Falha ao gerar o QR code".to_string()),
+                        None => PairingUi::Failed(tr("Falha ao gerar o QR code").to_string()),
                     },
                     Err(err) => PairingUi::Failed(err),
                 };
@@ -563,7 +565,8 @@ impl RemoteState {
             RemoteMsg::Tick => {
                 self.now = Utc::now();
                 if self.pairing_seconds_left() == Some(0) {
-                    self.pairing = PairingUi::Failed("Código expirado. Gere um novo.".to_string());
+                    self.pairing =
+                        PairingUi::Failed(tr("Código expirado. Gere um novo.").to_string());
                 }
             }
             RemoteMsg::Revoke(device_id) => return self.revoke(device_id),
@@ -776,11 +779,12 @@ impl RemoteState {
     }
 
     fn persist(&mut self) {
-        self.save_error = self
-            .settings
-            .save(&self.path)
-            .err()
-            .map(|err| format!("Não foi possível salvar {REMOTE_FILE_NAME}: {err}"));
+        self.save_error = self.settings.save(&self.path).err().map(|err| {
+            trf(
+                "Não foi possível salvar {file}: {err}",
+                &[("file", &REMOTE_FILE_NAME), ("err", &err)],
+            )
+        });
     }
 }
 
@@ -901,10 +905,10 @@ pub fn workspace_summaries(
 /// Short, user-facing message for a client error.
 pub fn short_error(err: ClientError) -> String {
     let msg = match err {
-        ClientError::Url(_) => "URL do relay inválida".to_string(),
-        ClientError::WebSocket(e) => format!("Relay inacessível ({e})"),
-        ClientError::Timeout => "Tempo esgotado".to_string(),
-        ClientError::Closed => "Conexão encerrada".to_string(),
+        ClientError::Url(_) => tr("URL do relay inválida").to_string(),
+        ClientError::WebSocket(e) => trf("Relay inacessível ({err})", &[("err", &e)]),
+        ClientError::Timeout => tr("Tempo esgotado").to_string(),
+        ClientError::Closed => tr("Conexão encerrada").to_string(),
         ClientError::RelayError { code, message } => format!("{code}: {message}"),
         other => other.to_string(),
     };
@@ -956,7 +960,7 @@ fn relay_worker(
                             .send(RemoteMsg::Worker(generation, WorkerEvent::Event(event)))
                             .await;
                     }
-                    "Conexão com o relay perdida".to_string()
+                    tr("Conexão com o relay perdida").to_string()
                 }
                 Err(err) => short_error(err),
             };

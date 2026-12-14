@@ -26,6 +26,7 @@ use orbit_term::{
 use super::input::{map_iced_key, KeyAction};
 use super::perf;
 use super::{TerminalAppearance, TerminalSession, TERMINAL_LEFT_PADDING, TERMINAL_PADDING};
+use crate::i18n::{tr, trf};
 
 const DOUBLE_CLICK_MS: u64 = 400;
 const WHEEL_LINES_PER_NOTCH: f32 = 3.0;
@@ -1440,14 +1441,14 @@ pub enum BlockAction {
 impl BlockAction {
     pub fn label(self) -> &'static str {
         match self {
-            Self::FixWithAgent => "Corrigir com agente",
-            Self::ExplainError => "Explicar erro",
-            Self::Stop => "Parar",
-            Self::CopyCommand => "Copiar comando",
-            Self::CopyOutput => "Copiar saída",
-            Self::CopyMarkdown => "Copiar como Markdown",
-            Self::Rerun => "Reexecutar",
-            Self::More => "Mais",
+            Self::FixWithAgent => tr("Corrigir com agente"),
+            Self::ExplainError => tr("Explicar erro"),
+            Self::Stop => tr("Parar"),
+            Self::CopyCommand => tr("Copiar comando"),
+            Self::CopyOutput => tr("Copiar saída"),
+            Self::CopyMarkdown => tr("Copiar como Markdown"),
+            Self::Rerun => tr("Reexecutar"),
+            Self::More => tr("Mais"),
         }
     }
 }
@@ -1971,7 +1972,7 @@ fn draw_collapsed_output_labels(
         label(
             frame,
             TERMINAL_PADDING + label_y,
-            "Mostrar menos".to_string(),
+            tr("Mostrar menos").to_string(),
             true,
         );
     }
@@ -1984,7 +1985,10 @@ fn draw_collapsed_output_labels(
         label(
             frame,
             y,
-            format!("Mostrar mais {} linhas", output.hidden_lines),
+            trf(
+                "Mostrar mais {count} linhas",
+                &[("count", &output.hidden_lines)],
+            ),
             false,
         );
     }
@@ -2066,17 +2070,19 @@ fn draw_block_overlay(
             ),
             BlockStatus::Running | BlockStatus::Pending => match session.credential_prompt() {
                 Some(prompt) => (
-                    format!(
-                        "aguardando você · {} · {}",
-                        prompt.kind.label(),
-                        running_clock(block.duration_at(now).num_seconds())
+                    trf(
+                        "aguardando você · {prompt} · {time}",
+                        &[
+                            ("prompt", &tr(prompt.kind.label())),
+                            ("time", &running_clock(block.duration_at(now).num_seconds())),
+                        ],
                     ),
                     tokens.warning,
                 ),
                 None => (
-                    format!(
-                        "em execução · {}",
-                        running_clock(block.duration_at(now).num_seconds())
+                    trf(
+                        "em execução · {time}",
+                        &[("time", &running_clock(block.duration_at(now).num_seconds()))],
                     ),
                     tokens.accent,
                 ),
@@ -2183,9 +2189,9 @@ fn draw_sticky_header(
             tokens.danger,
         ),
         BlockStatus::Running | BlockStatus::Pending => (
-            format!(
-                "em execução · {}",
-                running_clock(block.duration_at(now).num_seconds())
+            trf(
+                "em execução · {time}",
+                &[("time", &running_clock(block.duration_at(now).num_seconds()))],
             ),
             tokens.accent,
         ),

@@ -20,6 +20,7 @@ mod en_agents;
 mod en_chrome;
 mod en_editor;
 mod en_git;
+mod en_messages;
 mod en_notices;
 mod en_panels;
 mod en_settings;
@@ -33,6 +34,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_editor::ENTRIES,
     en_notices::ENTRIES,
     en_git::ENTRIES,
+    en_messages::ENTRIES,
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
@@ -261,6 +263,20 @@ mod tests {
                 out.push(path);
             }
         }
+    }
+
+    #[test]
+    fn texts_translated_at_display_time_have_english() {
+        use orbit_core::credential_prompt::CredentialPromptKind;
+        for kind in [
+            CredentialPromptKind::Password,
+            CredentialPromptKind::Passphrase,
+            CredentialPromptKind::Confirmation,
+        ] {
+            assert!(has_english(kind.label()), "{}", kind.label());
+        }
+        assert_eq!(tr(CredentialPromptKind::Login.label()), "login");
+        assert!(has_english(crate::browser::WEBVIEW2_MISSING_NOTICE));
     }
 
     #[test]
