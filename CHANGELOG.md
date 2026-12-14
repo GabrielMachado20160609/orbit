@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-14
+
+### Added
+- **Idioma (i18n)**: traducao para ingles dos avisos da janela principal (copia, terminal, atualizacoes, temas salvos/exportados, Git Blame e remote `origin`), do modal de links do projeto (sugestoes do remote e campos do Azure DevOps), do painel do navegador integrado (WebView2), do modelo de nova nota e dos titulos de dialogos de abrir/salvar arquivo.
+- **Idioma (i18n)**: traducao completa do painel Git para ingles (grupos e escopos do diff, textos de lista vazia, avisos de operacoes de commit/branch/worktree/descarte, abas de branches e worktrees, caixa de commit, alerta de possiveis segredos, acoes de revisao, textos do diff, filtro de caminhos e recolhimento de testes/gerados).
+
 ## [0.44.0] - 2026-12-14
 
 ### Added
