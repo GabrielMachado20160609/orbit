@@ -16,13 +16,18 @@ use std::sync::OnceLock;
 pub use orbit_core::Language;
 use orbit_core::UiLanguage;
 
+mod en_agents;
 mod en_chrome;
 mod en_panels;
 mod en_settings;
 
 /// Catálogos em inglês, um por área da interface: (português, inglês).
-const ENGLISH_CATALOGS: &[&[(&str, &str)]] =
-    &[en_settings::ENTRIES, en_chrome::ENTRIES, en_panels::ENTRIES];
+const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
+    en_settings::ENTRIES,
+    en_chrome::ENTRIES,
+    en_panels::ENTRIES,
+    en_agents::ENTRIES,
+];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 

@@ -20,6 +20,7 @@ use iced::{event, Alignment, Element, Event, Font, Length, Task};
 use orbit_core::{AgentKind, BlockId, SessionId};
 
 use crate::block_markdown::mask_secrets;
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -73,27 +74,30 @@ pub fn explain_prompt(
     let (masked_out, _) = mask_secrets(&clean_text(output.trim_end()));
     let (tail, omitted) = tail_lines(&masked_out, MAX_OUTPUT_LINES, MAX_OUTPUT_CHARS);
 
-    let mut prompt = String::from(
+    let mut prompt = String::from(tr(
         "Explique em português, em no máximo 6 linhas curtas e sem títulos, por que este \
          comando de terminal falhou e o que fazer para resolver. Se a solução for outro \
          comando, mostre o comando numa linha própria. Não execute nada.\n\n",
-    );
+    ));
     match exit_code {
-        Some(code) => prompt.push_str(&format!("Código de saída: {code}\n")),
-        None => prompt.push_str("Sem código de saída\n"),
+        Some(code) => prompt.push_str(&trf("Código de saída: {code}\n", &[("code", &code)])),
+        None => prompt.push_str(tr("Sem código de saída\n")),
     }
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
-        prompt.push_str(&format!("Pasta: {}\n", clean_text(cwd)));
+        prompt.push_str(&trf("Pasta: {path}\n", &[("path", &clean_text(cwd))]));
     }
-    prompt.push_str("\nComando:\n```\n");
+    prompt.push_str(tr("\nComando:\n```\n"));
     prompt.push_str(&masked_cmd);
     prompt.push_str("\n```\n");
     if tail.is_empty() {
-        prompt.push_str("\nO comando não produziu saída.");
+        prompt.push_str(tr("\nO comando não produziu saída."));
     } else {
-        prompt.push_str("\nSaída");
+        prompt.push_str(tr("\nSaída"));
         if omitted > 0 {
-            prompt.push_str(&format!(" (últimas linhas; {omitted} anteriores omitidas)"));
+            prompt.push_str(&trf(
+                " (últimas linhas; {omitted} anteriores omitidas)",
+                &[("omitted", &omitted)],
+            ));
         }
         prompt.push_str(":\n```\n");
         prompt.push_str(&tail);
@@ -118,14 +122,18 @@ pub fn generate_prompt(
     cwd: Option<&str>,
     vault_context: Option<&str>,
 ) -> String {
-    let mut prompt = format!(
+    let mut prompt = trf(
         "Responda apenas com um único comando de {shell} que faça o pedido abaixo, numa linha só, \
-         sem explicação, sem comentários e sem blocos de código. Não execute nada.\n"
+         sem explicação, sem comentários e sem blocos de código. Não execute nada.\n",
+        &[("shell", &shell)],
     );
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
-        prompt.push_str(&format!("Pasta atual: {}\n", clean_text(cwd)));
+        prompt.push_str(&trf("Pasta atual: {path}\n", &[("path", &clean_text(cwd))]));
     }
-    prompt.push_str(&format!("Pedido: {}", clean_text(description.trim())));
+    prompt.push_str(&trf(
+        "Pedido: {request}",
+        &[("request", &clean_text(description.trim()))],
+    ));
     append_vault_context(&mut prompt, vault_context);
     prompt
 }
@@ -247,9 +255,12 @@ fn run_cli(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Não foi possível iniciar {}: {e}", program.display()))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        trf(
+            "Não foi possível iniciar {program}: {err}",
+            &[("program", &program.display()), ("err", &e)],
+        )
+    })?;
     let read_all = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = String::new();
@@ -286,7 +297,7 @@ fn run_cli(
         if started.elapsed() > CLI_TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("A CLI demorou demais para responder.".into());
+            return Err(tr("A CLI demorou demais para responder.").into());
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -303,8 +314,11 @@ fn run_cli(
         .map(str::to_string);
     Err(match (status.code(), detail) {
         (_, Some(d)) => d,
-        (Some(code), None) => format!("A CLI saiu com código {code} sem resposta."),
-        (None, None) => "A CLI terminou sem resposta.".into(),
+        (Some(code), None) => trf(
+            "A CLI saiu com código {code} sem resposta.",
+            &[("code", &code)],
+        ),
+        (None, None) => tr("A CLI terminou sem resposta.").into(),
     })
 }
 
@@ -460,7 +474,7 @@ impl BlockAi {
             move |res| {
                 Msg::Finished(
                     gen,
-                    res.unwrap_or_else(|| Err("A consulta foi interrompida.".into())),
+                    res.unwrap_or_else(|| Err(tr("A consulta foi interrompida.").into())),
                 )
             },
         )
@@ -505,7 +519,7 @@ impl BlockAi {
                 self.phase = Some(match res {
                     Ok(reply) if self.is_generate() => match parse_command(&reply) {
                         Some(cmd) => Phase::Done(cmd),
-                        None => Phase::Failed("A resposta não trouxe um comando.".into()),
+                        None => Phase::Failed(tr("A resposta não trouxe um comando.").into()),
                     },
                     Ok(reply) => Phase::Done(reply),
                     Err(err) => Phase::Failed(err),
@@ -553,9 +567,9 @@ impl BlockAi {
             .map(|(k, _)| k.binary().to_string())
             .unwrap_or_default();
         let title = if self.is_generate() {
-            "Gerar comando com IA"
+            tr("Gerar comando com IA")
         } else {
-            "Explicar erro com IA"
+            tr("Explicar erro com IA")
         };
         let mut header = row![
             icons::icon(Icon::Zap, 15.0, tokens.accent),
@@ -568,7 +582,7 @@ impl BlockAi {
         .spacing(10)
         .align_y(Alignment::Center);
         if !provider_name.is_empty() {
-            header = header.push(small(format!("CLI local: {provider_name}")));
+            header = header.push(small(trf("CLI local: {name}", &[("name", &provider_name)])));
         }
 
         let mut body = column![].spacing(10);
@@ -584,7 +598,7 @@ impl BlockAi {
             }
             Some(Mode::Generate { .. }) => {
                 body = body.push(
-                    text_input("Descreva o que você quer fazer...", &self.input)
+                    text_input(tr("Descreva o que você quer fazer..."), &self.input)
                         .id(text_input::Id::new(INPUT_ID))
                         .on_input(Msg::Input)
                         .on_submit(Msg::Submit)
@@ -599,12 +613,12 @@ impl BlockAi {
 
         let status: Element<'_, Msg> = if self.provider.is_none() {
             column![
-                text("Nenhuma CLI de IA encontrada")
+                text(tr("Nenhuma CLI de IA encontrada"))
                     .size(13)
                     .font(tokens.font_medium())
                     .color(tokens.text_secondary),
                 small(
-                    "Instale o claude ou o gemini no PATH. O Orbit usa o login da CLI e não guarda chaves."
+                    tr("Instale o claude ou o gemini no PATH. O Orbit usa o login da CLI e não guarda chaves.")
                         .into()
                 ),
             ]
@@ -612,7 +626,9 @@ impl BlockAi {
             .into()
         } else {
             match &self.phase {
-                Some(Phase::Running) => small(format!("Perguntando ao {provider_name}...")).into(),
+                Some(Phase::Running) => {
+                    small(trf("Perguntando ao {name}...", &[("name", &provider_name)])).into()
+                }
                 Some(Phase::Done(reply)) if self.is_generate() => container(
                     text(reply.clone())
                         .size(13)
@@ -634,7 +650,7 @@ impl BlockAi {
                 .style(theme::subtle_scrollbar)
                 .into(),
                 Some(Phase::Failed(err)) => text(if err.is_empty() {
-                    "Não foi possível consultar a CLI.".to_string()
+                    tr("Não foi possível consultar a CLI.").to_string()
                 } else {
                     err.clone()
                 })
@@ -643,7 +659,7 @@ impl BlockAi {
                 .color(tokens.danger)
                 .into(),
                 Some(Phase::Idle) | None => {
-                    small("Enter gera o comando. Ele entra no prompt sem ser executado.".into())
+                    small(tr("Enter gera o comando. Ele entra no prompt sem ser executado.").into())
                         .into()
                 }
             }
@@ -654,17 +670,17 @@ impl BlockAi {
         let mut footer = row![].spacing(12).align_y(Alignment::Center);
         if self.is_generate() {
             footer = footer.push(small(if done {
-                "Enter: Inserir no prompt".into()
+                tr("Enter: Inserir no prompt").into()
             } else {
-                "Enter: Gerar".into()
+                tr("Enter: Gerar").into()
             }));
         }
         footer = footer
-            .push(small("Esc: Fechar".into()))
+            .push(small(tr("Esc: Fechar").into()))
             .push(horizontal_space());
         if done {
             footer = footer.push(
-                button(text("Copiar").size(12).font(tokens.font_medium()))
+                button(text(tr("Copiar")).size(12).font(tokens.font_medium()))
                     .padding([5, 12])
                     .style(theme::secondary_button)
                     .on_press(Msg::Copy),
@@ -672,7 +688,7 @@ impl BlockAi {
             if self.is_generate() {
                 footer = footer.push(
                     button(
-                        text("Inserir no prompt")
+                        text(tr("Inserir no prompt"))
                             .size(12)
                             .font(tokens.font_medium()),
                     )
@@ -685,7 +701,7 @@ impl BlockAi {
         if matches!(self.mode, Some(Mode::Explain { .. })) {
             footer = footer.push(
                 button(
-                    text("Corrigir com agente")
+                    text(tr("Corrigir com agente"))
                         .size(12)
                         .font(tokens.font_medium()),
                 )

@@ -4228,7 +4228,7 @@ impl OrbitApp {
         let content = column![
             row![
                 icons::icon(Icon::GitFork, 15.0, tokens.accent),
-                text("EXECUÇÕES")
+                text(tr("EXECUÇÕES"))
                     .size(10)
                     .font(tokens.font_semibold())
                     .color(tokens.text_muted),
@@ -4239,17 +4239,17 @@ impl OrbitApp {
             container(
                 column![
                     icons::icon(Icon::GitFork, 22.0, tokens.text_muted),
-                    text("Nenhuma execução")
+                    text(tr("Nenhuma execução"))
                         .size(12)
                         .font(tokens.font_medium())
                         .color(tokens.text_secondary),
                     ui_text(
-                        "Inicie uma tarefa para escolher e acompanhar agentes.",
+                        tr("Inicie uma tarefa para escolher e acompanhar agentes."),
                         tokens
                     )
                     .size(11)
                     .color(tokens.text_muted),
-                    button(ui_text("Nova tarefa", tokens).size(11))
+                    button(ui_text(tr("Nova tarefa"), tokens).size(11))
                         .padding([6, 12])
                         .style(theme::primary_button)
                         .on_press_maybe(
@@ -4321,11 +4321,14 @@ impl OrbitApp {
         if orch.is_active() {
             let (done, total) = orch.progress();
             let meta = if total == 0 {
-                "planejando".to_string()
+                tr("planejando").to_string()
             } else if orch.phase == Phase::Review {
-                "aguardando execução".to_string()
+                tr("aguardando execução").to_string()
             } else {
-                format!("em andamento · {done} de {total} etapas")
+                trf(
+                    "em andamento · {done} de {total} etapas",
+                    &[("done", &done), ("total", &total)],
+                )
             };
             list = list.push(item(tokens.accent, orch.task.clone(), meta, true, None));
             list = list.push(horizontal_rule(1).style(theme::hairline_rule));
@@ -4342,8 +4345,12 @@ impl OrbitApp {
                 RunOutcome::Stopped => tokens.warning,
             };
             let meta = format!(
-                "{} · {done} de {total} etapas",
-                relative_time(&rec.started_at, now)
+                "{} · {}",
+                relative_time(&rec.started_at, now),
+                trf(
+                    "{done} de {total} etapas",
+                    &[("done", &done), ("total", &total)]
+                )
             );
             list = list.push(item(
                 dot,
@@ -4358,7 +4365,7 @@ impl OrbitApp {
         let new_button = button(
             row![
                 icons::icon(Icon::Plus, 12.0, tokens.text_secondary),
-                ui_text("Nova", tokens)
+                ui_text(tr("Nova"), tokens)
                     .size(12)
                     .color(tokens.text_secondary),
             ]
@@ -4371,7 +4378,7 @@ impl OrbitApp {
 
         let content = column![
             row![
-                ui_text("Execuções", tokens)
+                ui_text(tr("Execuções"), tokens)
                     .size(11.5)
                     .font(tokens.font_semibold())
                     .color(tokens.text_muted)
@@ -4422,7 +4429,7 @@ impl OrbitApp {
         let mut link_rows = column![].spacing(4);
         if project_links.is_empty() {
             link_rows = link_rows.push(
-                ui_text("Nenhum link configurado para este projeto.", tokens)
+                ui_text(tr("Nenhum link configurado para este projeto."), tokens)
                     .size(11)
                     .color(tokens.text_muted),
             );
@@ -4455,7 +4462,7 @@ impl OrbitApp {
         }
 
         let header = row![
-            text("CONTEXTO")
+            text(tr("CONTEXTO"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
@@ -4475,14 +4482,14 @@ impl OrbitApp {
                 .color(tokens.text_primary),
             ui_text(path, tokens).size(11).color(tokens.text_muted),
             vertical_space(),
-            text("Links do projeto")
+            text(tr("Links do projeto"))
                 .size(11)
                 .font(tokens.font_semibold())
                 .color(tokens.text_secondary),
             scrollable(link_rows)
                 .height(Length::Fill)
                 .style(theme::subtle_scrollbar),
-            button(ui_text("Gerenciar links", tokens).size(11))
+            button(ui_text(tr("Gerenciar links"), tokens).size(11))
                 .padding([6, 9])
                 .style(theme::secondary_button)
                 .on_press(Message::OpenProjectLinksModal),
@@ -5576,7 +5583,9 @@ impl OrbitApp {
                         let status_row = row![
                             Space::new(Length::Fixed(22.0), Length::Fixed(1.0)),
                             status_dot(status_color, 5.0),
-                            ui_text(status.label(), tokens).size(11).color(status_color),
+                            ui_text(tr(status.label()), tokens)
+                                .size(11)
+                                .color(status_color),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center);
@@ -7123,56 +7132,65 @@ impl OrbitApp {
         // Header: title + status line (dot + phase · progress · time).
         let (dot_color, status_line) = match &orch.phase {
             Phase::Idle => match &active {
-                Some(p) if self.config.orchestrator_mode == OrchestratorMode::Manual => {
-                    (tokens.fg4, format!("Modo manual · planeja com {}", p.name))
-                }
+                Some(p) if self.config.orchestrator_mode == OrchestratorMode::Manual => (
+                    tokens.fg4,
+                    trf("Modo manual · planeja com {name}", &[("name", &p.name)]),
+                ),
                 Some(_) if self.config.orchestrator_mode == OrchestratorMode::Advisor => {
                     let s = self.advisor_settings();
                     (
                         tokens.fg4,
-                        format!(
-                            "Modo Advisor · executor {} · conselheiro {} · até {} chamadas",
-                            crate::advisor_settings::entry_label(&s.executor),
-                            crate::advisor_settings::entry_label(&s.advisor),
-                            s.call_limit()
+                        trf(
+                            "Modo Advisor · executor {executor} · conselheiro {advisor} · até {limit} chamadas",
+                            &[
+                                ("executor", &crate::advisor_settings::entry_label(&s.executor)),
+                                ("advisor", &crate::advisor_settings::entry_label(&s.advisor)),
+                                ("limit", &s.call_limit()),
+                            ],
                         ),
                     )
                 }
-                Some(p) => (tokens.fg4, format!("Pronto para executar com {}", p.name)),
-                None if can_run => (tokens.fg4, "Modo de simulacao (plano fixo)".to_string()),
+                Some(p) => (
+                    tokens.fg4,
+                    trf("Pronto para executar com {name}", &[("name", &p.name)]),
+                ),
+                None if can_run => (tokens.fg4, tr("Modo de simulacao (plano fixo)").to_string()),
                 None => (
                     tokens.fg4,
-                    "Instale um agente CLI para iniciar tarefas".to_string(),
+                    tr("Instale um agente CLI para iniciar tarefas").to_string(),
                 ),
             },
-            Phase::Planning if orch.advisor_reviewing_plan() => {
-                (tokens.accent, "Conselheiro revisando o plano".to_string())
-            }
+            Phase::Planning if orch.advisor_reviewing_plan() => (
+                tokens.accent,
+                tr("Conselheiro revisando o plano").to_string(),
+            ),
             Phase::Planning => (
                 tokens.accent,
-                format!(
-                    "Planejando com {}",
-                    orch.cfg
-                        .as_ref()
-                        .map_or("o agente", |c| c.provider_name.as_str())
+                trf(
+                    "Planejando com {name}",
+                    &[(
+                        "name",
+                        &orch
+                            .cfg
+                            .as_ref()
+                            .map_or(tr("o agente"), |c| c.provider_name.as_str()),
+                    )],
                 ),
             ),
             Phase::Review => (
                 tokens.accent,
-                format!(
-                    "Revise o plano · {} etapas · escolha o modelo de cada uma",
-                    orch.runs.len()
+                trf(
+                    "Revise o plano · {count} etapas · escolha o modelo de cada uma",
+                    &[("count", &orch.runs.len())],
                 ),
             ),
-            Phase::Error(_) => (tokens.danger, "Falha no planejamento".to_string()),
+            Phase::Error(_) => (tokens.danger, tr("Falha no planejamento").to_string()),
             phase => {
                 let (done, total) = orch.progress();
                 let label = match phase {
-                    Phase::Running => "Em andamento".to_string(),
-                    Phase::Stopped => "Interrompido".to_string(),
-                    _ => orbit_core::overall_status(&orch.runs)
-                        .display_name()
-                        .to_string(),
+                    Phase::Running => tr("Em andamento").to_string(),
+                    Phase::Stopped => tr("Interrompido").to_string(),
+                    _ => tr(orbit_core::overall_status(&orch.runs).display_name()).to_string(),
                 };
                 let color = match phase {
                     Phase::Running => tokens.accent,
@@ -7186,10 +7204,16 @@ impl OrbitApp {
                     }
                     _ => tokens.danger,
                 };
-                let mut line = format!("{label} · {done} de {total} etapas concluídas");
+                let mut line = trf(
+                    "{label} · {done} de {total} etapas concluídas",
+                    &[("label", &label), ("done", &done), ("total", &total)],
+                );
                 if orch.is_advisor() {
                     let (used, limit) = orch.advisor_budget();
-                    line.push_str(&format!(" · conselheiro {used} de {limit}"));
+                    line.push_str(&trf(
+                        " · conselheiro {used} de {limit}",
+                        &[("used", &used), ("limit", &limit)],
+                    ));
                 }
                 if let Some(d) = orch.elapsed(now) {
                     line.push_str(&format!(" · {}", orbit_core::format_duration(d)));
@@ -7198,7 +7222,7 @@ impl OrbitApp {
             }
         };
         let title = if orch.task.is_empty() {
-            "Orquestrador".to_string()
+            tr("Orquestrador").to_string()
         } else {
             orch.task.clone()
         };
@@ -7235,7 +7259,7 @@ impl OrbitApp {
             .style(theme::chrome_ghost_button)
             .on_press(Message::ToggleOrchestratorMenu)
             .into(),
-            None => ui_text("Nenhum agente encontrado no PATH", tokens)
+            None => ui_text(tr("Nenhum agente encontrado no PATH"), tokens)
                 .size(12)
                 .color(tokens.text_muted)
                 .into(),
@@ -7266,7 +7290,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Settings, 12.0, tokens.text_muted),
-                    ui_text("Modelos do Advisor", tokens)
+                    ui_text(tr("Modelos do Advisor"), tokens)
                         .size(12)
                         .color(tokens.text_secondary),
                 ]
@@ -7315,11 +7339,14 @@ impl OrbitApp {
 
         // Task row: discreet input + primary action (or Parar while active).
         let busy = orch.is_active();
-        let mut input = text_input("Descreva a tarefa para o orquestrador", &orch.task_input)
-            .size(13)
-            .padding([8, 10])
-            .font(tokens.font_regular())
-            .style(theme::command_input_style);
+        let mut input = text_input(
+            tr("Descreva a tarefa para o orquestrador"),
+            &orch.task_input,
+        )
+        .size(13)
+        .padding([8, 10])
+        .font(tokens.font_regular())
+        .style(theme::command_input_style);
         if !busy {
             input = input
                 .on_input(Message::OrchestratorTaskInput)
@@ -7327,11 +7354,11 @@ impl OrbitApp {
         }
         let action: Element<'_, Message> = if orch.phase == Phase::Review {
             row![
-                button(ui_text("Descartar", tokens).size(12))
+                button(ui_text(tr("Descartar"), tokens).size(12))
                     .padding([8, 14])
                     .style(theme::secondary_button)
                     .on_press(Message::OrchestratorStop),
-                button(ui_text("Executar", tokens).size(12))
+                button(ui_text(tr("Executar"), tokens).size(12))
                     .padding([8, 14])
                     .style(theme::primary_button)
                     .on_press(Message::OrchestratorConfirm),
@@ -7342,7 +7369,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                    ui_text("Parar", tokens).size(12),
+                    ui_text(tr("Parar"), tokens).size(12),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -7353,7 +7380,7 @@ impl OrbitApp {
             .into()
         } else {
             let enabled = can_run && !orch.task_input.trim().is_empty();
-            let btn = button(ui_text("Planejar e executar", tokens).size(12))
+            let btn = button(ui_text(tr("Planejar e executar"), tokens).size(12))
                 .padding([8, 14])
                 .style(theme::primary_button)
                 .on_press_maybe(enabled.then_some(Message::OrchestratorStart));
@@ -7363,7 +7390,8 @@ impl OrbitApp {
                 tooltip(
                     btn,
                     container(
-                        ui_text("Instale claude, codex, gemini ou agy no PATH", tokens).size(11),
+                        ui_text(tr("Instale claude, codex, gemini ou agy no PATH"), tokens)
+                            .size(11),
                     )
                     .padding([4, 8])
                     .style(theme::tooltip_box),
@@ -7381,9 +7409,12 @@ impl OrbitApp {
             body = body.push(
                 row![
                     icons::icon(Icon::Link, 11.0, tokens.text_muted),
-                    ui_text(format!("Referência: {}", names.join(", ")), tokens)
-                        .size(11)
-                        .color(tokens.text_muted),
+                    ui_text(
+                        trf("Referência: {names}", &[("names", &names.join(", "))]),
+                        tokens
+                    )
+                    .size(11)
+                    .color(tokens.text_muted),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -7392,7 +7423,7 @@ impl OrbitApp {
         if !can_run {
             body = body.push(
                 ui_text(
-                    "Nenhum provider disponivel: instale claude, codex, gemini ou agy no PATH.",
+                    tr("Nenhum provider disponivel: instale claude, codex, gemini ou agy no PATH."),
                     tokens,
                 )
                 .size(11.5)
@@ -7401,9 +7432,12 @@ impl OrbitApp {
         }
         if let Phase::Error(e) = &orch.phase {
             body = body.push(
-                ui_text(format!("Nao foi possivel planejar: {e}"), tokens)
-                    .size(11.5)
-                    .color(tokens.danger),
+                ui_text(
+                    trf("Nao foi possivel planejar: {err}", &[("err", e)]),
+                    tokens,
+                )
+                .size(11.5)
+                .color(tokens.danger),
             );
         }
 
@@ -7445,7 +7479,7 @@ impl OrbitApp {
                 if orch.summary.is_some() {
                     col = col.push(
                         column![
-                            text("RESUMO")
+                            text(tr("RESUMO"))
                                 .size(10)
                                 .font(tokens.font_semibold())
                                 .color(tokens.text_muted),
@@ -7466,8 +7500,8 @@ impl OrbitApp {
             }
             None => {
                 let msg = match &orch.phase {
-                    Phase::Planning => "Dividindo a tarefa em etapas...",
-                    _ => "Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possivel.",
+                    Phase::Planning => tr("Dividindo a tarefa em etapas..."),
+                    _ => tr("Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possivel."),
                 };
                 container(ui_text(msg, tokens).size(12).color(tokens.text_muted))
                     .width(Length::Fill)
@@ -7502,12 +7536,12 @@ impl OrbitApp {
         let profile = self.manual_profile();
         let picks = self.manual_provider_picks();
         let mut col = column![row![
-            text("PERFIL MANUAL")
+            text(tr("PERFIL MANUAL"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted)
                 .width(Length::Fill),
-            ui_text("salvo automaticamente", tokens)
+            ui_text(tr("salvo automaticamente"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
         ]
@@ -7538,7 +7572,7 @@ impl OrbitApp {
             col = col.push(horizontal_rule(1).style(theme::hairline_rule));
             col = col.push(
                 row![
-                    ui_text(tier.display_name(), tokens)
+                    ui_text(tr(tier.display_name()), tokens)
                         .size(12.5)
                         .color(tokens.text_secondary)
                         .width(Length::Fixed(64.0)),
@@ -7559,11 +7593,11 @@ impl OrbitApp {
         let busy = orch.is_active();
         let footer = if orch.phase == Phase::Review {
             row![
-                button(ui_text("Descartar", tokens).size(12))
+                button(ui_text(tr("Descartar"), tokens).size(12))
                     .padding([7, 12])
                     .style(theme::secondary_button)
                     .on_press(Message::OrchestratorStop),
-                button(ui_text("Executar", tokens).size(12))
+                button(ui_text(tr("Executar"), tokens).size(12))
                     .padding([7, 12])
                     .style(theme::primary_button)
                     .on_press(Message::OrchestratorConfirm),
@@ -7574,7 +7608,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                        ui_text("Parar tudo", tokens).size(12),
+                        ui_text(tr("Parar tudo"), tokens).size(12),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -7585,7 +7619,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
-                        ui_text("Reexecutar tudo", tokens).size(12),
+                        ui_text(tr("Reexecutar tudo"), tokens).size(12),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -7626,18 +7660,22 @@ impl OrbitApp {
         }
         let tokens = self.active_tokens;
         let (used, limit) = orch.advisor_budget();
-        let mut col = column![ui_text("Consumo por papel", tokens)
+        let mut col = column![ui_text(tr("Consumo por papel"), tokens)
             .size(11.5)
             .color(tokens.text_muted)]
         .spacing(8);
         for role in [Role::Executor, Role::Advisor] {
             col = col.push(self.orchestrator_kv(
-                role.display_name(),
+                tr(role.display_name()),
                 usage_label(orch.usage_for(role)),
                 false,
             ));
         }
-        col = col.push(self.orchestrator_kv("Chamadas", format!("{used} de {limit}"), false));
+        col = col.push(self.orchestrator_kv(
+            tr("Chamadas"),
+            trf("{used} de {limit}", &[("used", &used), ("limit", &limit)]),
+            false,
+        ));
         Some(col.into())
     }
 
@@ -7648,8 +7686,12 @@ impl OrbitApp {
         let call = orch.advisor_call(id)?;
         let now = Instant::now();
         let mut details = column![
-            self.orchestrator_kv("Status", call.state.display_name().to_string(), false),
-            self.orchestrator_kv("Momento", call.point.display_name().to_string(), false),
+            self.orchestrator_kv("Status", tr(call.state.display_name()).to_string(), false),
+            self.orchestrator_kv(
+                tr("Momento"),
+                tr(call.point.display_name()).to_string(),
+                false
+            ),
         ]
         .spacing(10);
         if let Some(title) = call.subtask.as_deref().and_then(|sid| {
@@ -7658,25 +7700,25 @@ impl OrbitApp {
                 .find(|r| r.id == sid)
                 .map(|r| r.title.clone())
         }) {
-            details = details.push(self.orchestrator_kv("Etapa", title, false));
+            details = details.push(self.orchestrator_kv(tr("Etapa"), title, false));
         }
         details = details
             .push(self.orchestrator_kv("Provider", call.kind.display_name().to_string(), false))
-            .push(self.orchestrator_kv("Modelo", call.model.clone(), true))
+            .push(self.orchestrator_kv(tr("Modelo"), call.model.clone(), true))
             .push(
                 self.orchestrator_kv(
-                    "Duração",
+                    tr("Duração"),
                     call.elapsed(now)
                         .map_or("-".to_string(), orbit_core::format_duration),
                     false,
                 ),
             )
-            .push(self.orchestrator_kv("Consumo", usage_label(orch.usage_of(id)), false));
+            .push(self.orchestrator_kv(tr("Consumo"), usage_label(orch.usage_of(id)), false));
         let mut col = column![
             row![
                 container(Space::new(7, 7))
                     .style(theme::status_dot(state_color(call.state, &tokens), 7.0)),
-                text("Conselheiro")
+                text(tr("Conselheiro"))
                     .size(14)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
@@ -7689,7 +7731,7 @@ impl OrbitApp {
         if let Some(outcome) = &call.outcome {
             col = col.push(
                 column![
-                    ui_text("Resultado", tokens)
+                    ui_text(tr("Resultado"), tokens)
                         .size(11.5)
                         .color(tokens.text_muted),
                     ui_text(outcome.clone(), tokens)
@@ -7705,12 +7747,12 @@ impl OrbitApp {
         let tail = orbit_core::tail_lines(&call.output_tail, 14);
         col = col.push(
             column![
-                ui_text("Última saída", tokens)
+                ui_text(tr("Última saída"), tokens)
                     .size(11.5)
                     .color(tokens.text_muted),
                 scrollable(
                     text(if tail.is_empty() {
-                        "(sem saída ainda)".to_string()
+                        tr("(sem saída ainda)").to_string()
                     } else {
                         tail
                     })
@@ -7762,7 +7804,7 @@ impl OrbitApp {
             .align_y(Alignment::Center)
             .into()
         };
-        let mut status = run.state.display_name().to_string();
+        let mut status = tr(run.state.display_name()).to_string();
         if let Some(code) = run.exit_code {
             status.push_str(&format!(" (exit {code})"));
         }
@@ -7770,9 +7812,12 @@ impl OrbitApp {
             .elapsed(now)
             .map_or("-".to_string(), orbit_core::format_duration);
         let reason = if orch.is_advisor() {
-            "Modo Advisor: toda etapa roda no executor.".to_string()
+            tr("Modo Advisor: toda etapa roda no executor.").to_string()
         } else if sub.reason.trim().is_empty() {
-            format!("Tier {} definido pelo planejador.", sub.tier.display_name())
+            trf(
+                "Tier {tier} definido pelo planejador.",
+                &[("tier", &tr(sub.tier.display_name()))],
+            )
         } else {
             sub.reason.clone()
         };
@@ -7815,7 +7860,7 @@ impl OrbitApp {
             .style(theme::settings_pick_list);
             details = details
                 .push(row![label("Provider"), provider_pick].align_y(Alignment::Center))
-                .push(row![label("Modelo"), model_pick].align_y(Alignment::Center));
+                .push(row![label(tr("Modelo")), model_pick].align_y(Alignment::Center));
             if orch
                 .cfg
                 .as_ref()
@@ -7823,7 +7868,7 @@ impl OrbitApp {
                 .is_some()
             {
                 details = details.push(
-                    button(ui_text("Restaurar padrão do perfil", tokens).size(12))
+                    button(ui_text(tr("Restaurar padrão do perfil"), tokens).size(12))
                         .padding([6, 12])
                         .style(theme::sel_button)
                         .on_press(Message::OrchestratorOverrideClear(sub.id.clone())),
@@ -7836,21 +7881,25 @@ impl OrbitApp {
                     orch.subtask_provider_name(&sub.id, sub.tier),
                     false,
                 ))
-                .push(kv("Modelo", orch.model_label(&sub.id, sub.tier), true));
+                .push(kv(tr("Modelo"), orch.model_label(&sub.id, sub.tier), true));
         }
         details = details
-            .push(kv("Tier", sub.tier.display_name().to_string(), false))
-            .push(kv("Duração", duration, false));
+            .push(kv("Tier", tr(sub.tier.display_name()).to_string(), false))
+            .push(kv(tr("Duração"), duration, false));
         if orch.is_advisor() {
-            details = details.push(kv("Consumo", usage_label(orch.usage_of(&sub.id)), false));
+            details = details.push(kv(
+                tr("Consumo"),
+                usage_label(orch.usage_of(&sub.id)),
+                false,
+            ));
         }
         let deps = orch.dependency_titles(&sub.id);
         if !deps.is_empty() {
-            details = details.push(kv("Depende de", deps.join(", "), false));
+            details = details.push(kv(tr("Depende de"), deps.join(", "), false));
         }
         let attempts = orch.attempt_count(&sub.id);
         if attempts > 1 {
-            details = details.push(kv("Tentativas", attempts.to_string(), false));
+            details = details.push(kv(tr("Tentativas"), attempts.to_string(), false));
         }
         let mut col = column![
             row![
@@ -7865,7 +7914,7 @@ impl OrbitApp {
             .align_y(Alignment::Center),
             details,
             column![
-                ui_text("Por que este modelo", tokens)
+                ui_text(tr("Por que este modelo"), tokens)
                     .size(11.5)
                     .color(tokens.text_muted),
                 ui_text(reason, tokens)
@@ -7880,19 +7929,19 @@ impl OrbitApp {
         }
         if sub.changes_code {
             col = col.push(
-                ui_text("Altera código: executa em git worktree isolado", tokens)
+                ui_text(tr("Altera código: executa em git worktree isolado"), tokens)
                     .size(11.5)
                     .color(tokens.text_muted),
             );
         }
         col = col.push(
             column![
-                ui_text("Última saída", tokens)
+                ui_text(tr("Última saída"), tokens)
                     .size(11.5)
                     .color(tokens.text_muted),
                 scrollable(
                     text(if tail.is_empty() {
-                        "(sem saída ainda)".to_string()
+                        tr("(sem saída ainda)").to_string()
                     } else {
                         tail
                     })
@@ -7912,13 +7961,13 @@ impl OrbitApp {
         let node_action: Option<(Icon, &'static str, Message)> = if orch.can_stop_node(&sub.id) {
             Some((
                 Icon::Interrupt,
-                "Parar etapa",
+                tr("Parar etapa"),
                 Message::OrchestratorStopNode(sub.id.clone()),
             ))
         } else if orch.can_rerun_node(&sub.id) {
             Some((
                 Icon::Refresh,
-                "Reexecutar etapa",
+                tr("Reexecutar etapa"),
                 Message::OrchestratorRerunNode(sub.id.clone()),
             ))
         } else {
@@ -9020,7 +9069,7 @@ impl OrbitApp {
                             .padding(3)
                             .style(theme::icon_ghost_button)
                             .on_press(Message::ComposerLocalCopy(session, run.id)),
-                        container(ui_text("Copiar saída", tokens).size(11)).padding([4, 8]),
+                        container(ui_text(tr("Copiar saída"), tokens).size(11)).padding([4, 8]),
                         tooltip::Position::Top,
                     )
                     .style(theme::tooltip_box),
@@ -9032,7 +9081,7 @@ impl OrbitApp {
                         .padding(3)
                         .style(theme::icon_ghost_button)
                         .on_press(Message::ComposerLocalRemove(session, run.id)),
-                    container(ui_text("Não enviar ao agente", tokens).size(11)).padding([4, 8]),
+                    container(ui_text(tr("Não enviar ao agente"), tokens).size(11)).padding([4, 8]),
                     tooltip::Position::Top,
                 )
                 .style(theme::tooltip_box),
@@ -9069,7 +9118,7 @@ impl OrbitApp {
             .open_session()
             .filter(|id| self.is_agent_session(*id));
         let editor = text_editor(&self.composer.content)
-            .placeholder("Escreva o prompt...")
+            .placeholder(tr("Escreva o prompt..."))
             .font(self.appearance.font_for_style(false, false))
             .size(Pixels(self.appearance.font_size.max(12.0)))
             .padding(12)
@@ -9079,10 +9128,10 @@ impl OrbitApp {
             .style(theme::composer_editor_style);
         let hint_text = match agent_session {
             Some(id) if !self.composer.local_runs(id).is_empty() => {
-                "Ctrl Enter envia com a saída como contexto · !comando roda local · Esc fecha"
+                tr("Ctrl Enter envia com a saída como contexto · !comando roda local · Esc fecha")
             }
-            Some(_) => "Ctrl Enter envia · !comando roda local · Esc fecha",
-            None => "Ctrl Enter envia · Esc fecha",
+            Some(_) => tr("Ctrl Enter envia · !comando roda local · Esc fecha"),
+            None => tr("Ctrl Enter envia · Esc fecha"),
         };
         let hint = ui_text(hint_text, tokens)
             .size(11.5)
@@ -11783,21 +11832,24 @@ impl OrbitApp {
                 .padding(6)
                 .style(theme::brand_badge),
             column![
-                text("Novo agente")
+                text(tr("Novo agente"))
                     .size(16)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
-                text(format!("Diretório de trabalho: {active_cwd}"))
-                    .size(11)
-                    .font(FONT_REGULAR)
-                    .color(tokens.text_muted),
+                text(trf(
+                    "Diretório de trabalho: {path}",
+                    &[("path", &active_cwd)]
+                ))
+                .size(11)
+                .font(FONT_REGULAR)
+                .color(tokens.text_muted),
             ]
             .spacing(2),
             horizontal_space(),
             button(
                 row![
                     icons::icon(Icon::Refresh, 12.0, tokens.text_secondary),
-                    ui_text("Reescanear", tokens).size(11),
+                    ui_text(tr("Reescanear"), tokens).size(11),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -11820,7 +11872,7 @@ impl OrbitApp {
                     row![
                         icons::icon(Icon::Alert, 15.0, tokens.warning),
                         ui_text(
-                            "Nenhum CLI de agente foi encontrado no PATH. Instale claude, codex, gemini ou agy e clique em Reescanear.",
+                            tr("Nenhum CLI de agente foi encontrado no PATH. Instale claude, codex, gemini ou agy e clique em Reescanear."),
                             tokens,
                         )
                         .size(11)
@@ -11846,13 +11898,13 @@ impl OrbitApp {
 
             let path_label = agent
                 .short_path()
-                .unwrap_or_else(|| "Não encontrado no PATH".to_string());
+                .unwrap_or_else(|| tr("Não encontrado no PATH").to_string());
             let availability_badge = if available {
-                container(text("Disponível").size(10).font(tokens.font_medium()))
+                container(text(tr("Disponível")).size(10).font(tokens.font_medium()))
                     .padding([2, 7])
                     .style(theme::status_badge(tokens.success))
             } else {
-                container(ui_text("Ausente", tokens).size(10))
+                container(ui_text(tr("Ausente"), tokens).size(10))
                     .padding([2, 7])
                     .style(theme::status_badge(tokens.text_muted))
             };
@@ -11923,7 +11975,7 @@ impl OrbitApp {
                     .padding([1, 6])
                     .style(theme::shortcut_badge),
                 horizontal_space(),
-                container(ui_text("Personalizado", tokens).size(10))
+                container(ui_text(tr("Personalizado"), tokens).size(10))
                     .padding([2, 7])
                     .style(theme::status_badge(tokens.text_muted)),
             ]
@@ -11932,7 +11984,7 @@ impl OrbitApp {
             let detail = text(if available {
                 agent.command.clone()
             } else {
-                "Programa não encontrado".to_string()
+                tr("Programa não encontrado").to_string()
             })
             .size(11)
             .font(FONT_REGULAR)
@@ -11948,26 +12000,32 @@ impl OrbitApp {
         }
 
         let footer = row![
-            ui_text("Setas: Navegar", tokens)
+            ui_text(tr("Setas: Navegar"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
-            ui_text("Enter: Abrir", tokens)
+            ui_text(tr("Enter: Abrir"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
-            ui_text("R: Reescanear", tokens)
+            ui_text(tr("R: Reescanear"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
             ui_text("W: Worktree", tokens)
                 .size(11)
                 .color(tokens.text_muted),
-            ui_text("Esc: Fechar", tokens)
+            ui_text(tr("Esc: Fechar"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
             horizontal_space(),
             ui_text(
-                format!(
-                    "{available_count}/{} detectados",
-                    self.detected_agents.len() + self.custom_agent_paths.len()
+                trf(
+                    "{available}/{total} detectados",
+                    &[
+                        ("available", &available_count),
+                        (
+                            "total",
+                            &(self.detected_agents.len() + self.custom_agent_paths.len()),
+                        ),
+                    ],
                 ),
                 tokens,
             )
@@ -12035,10 +12093,11 @@ impl OrbitApp {
             };
 
             let summary = match ws_label {
-                Some(ws_name) => {
-                    format!("Agente {title} ({ws_name}) aguardando entrada")
-                }
-                None => format!("Agente {title} aguardando entrada"),
+                Some(ws_name) => trf(
+                    "Agente {title} ({workspace}) aguardando entrada",
+                    &[("title", &title), ("workspace", &ws_name)],
+                ),
+                None => trf("Agente {title} aguardando entrada", &[("title", &title)]),
             };
 
             let banner_row = row![
@@ -12049,10 +12108,14 @@ impl OrbitApp {
                     .font(tokens.font_medium())
                     .color(tokens.text_primary),
                 horizontal_space(),
-                button(text("Ir para sessão").size(11).font(tokens.font_medium()))
-                    .padding([4, 10])
-                    .style(theme::warning_action_button)
-                    .on_press(Message::FocusAgentNotification(session_id)),
+                button(
+                    text(tr("Ir para sessão"))
+                        .size(11)
+                        .font(tokens.font_medium())
+                )
+                .padding([4, 10])
+                .style(theme::warning_action_button)
+                .on_press(Message::FocusAgentNotification(session_id)),
                 button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
                     .padding([4, 5])
                     .style(theme::icon_ghost_button)
@@ -15285,7 +15348,7 @@ impl OrbitApp {
             .align_y(Alignment::Center);
             if let Some(status) = self.tab_agent_status(tab) {
                 line = line.push(
-                    text(status.label().to_lowercase())
+                    text(tr(status.label()).to_lowercase())
                         .size(11)
                         .font(tokens.font_regular())
                         .color(if status.is_waiting_input() {
@@ -15813,11 +15876,11 @@ impl OrbitApp {
         row![
             icons::icon(Icon::GitBranch, 14.0, tokens.text_secondary),
             column![
-                ui_text("Isolar em worktree", tokens)
+                ui_text(tr("Isolar em worktree"), tokens)
                     .size(12)
                     .color(tokens.text_primary),
                 ui_text(
-                    "Cria uma branch orbit/<agente> e uma pasta própria ao lado do repositório.",
+                    tr("Cria uma branch orbit/<agente> e uma pasta própria ao lado do repositório."),
                     tokens,
                 )
                 .size(11)
@@ -15860,7 +15923,10 @@ impl OrbitApp {
             });
 
         let Some(binary_path) = resolved_path else {
-            self.block_notice = Some(format!("Agente '{}' não encontrado no PATH", kind.binary()));
+            self.block_notice = Some(trf(
+                "Agente '{name}' não encontrado no PATH",
+                &[("name", &kind.binary())],
+            ));
             self.sync_terminal_focus();
             return None;
         };
@@ -15907,8 +15973,11 @@ impl OrbitApp {
             let mut term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
             let _ = term.feed(
                 format!(
-                    "[restore] Agente '{}' não encontrado no PATH.\r\n",
-                    kind.binary()
+                    "[restore] {}\r\n",
+                    trf(
+                        "Agente '{name}' não encontrado no PATH.",
+                        &[("name", &kind.binary())]
+                    )
                 )
                 .as_bytes(),
             );
@@ -15992,7 +16061,8 @@ impl OrbitApp {
             let s = self.session_ref(sid)?;
             Some((sid, s.agent_kind?, s.agent_options.clone()))
         }) else {
-            self.block_notice = Some("Abra uma aba de agente para escolher o modelo".to_string());
+            self.block_notice =
+                Some(tr("Abra uma aba de agente para escolher o modelo").to_string());
             return Task::none();
         };
         if self.palette.is_open() {
@@ -16029,7 +16099,7 @@ impl OrbitApp {
         self.terminals.remove(&session_id);
         self.agent_trackers.remove(&session_id);
         self.restore_agent_runtime(session_id, Some(kind), cwd);
-        self.block_notice = Some("Agente reiniciado com o novo modelo".to_string());
+        self.block_notice = Some(tr("Agente reiniciado com o novo modelo").to_string());
         self.sync_terminal_focus();
         self.persist_state();
     }

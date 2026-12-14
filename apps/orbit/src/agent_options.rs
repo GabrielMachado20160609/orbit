@@ -17,6 +17,7 @@ use orbit_core::agent_options::{
 };
 use orbit_core::{AgentKind, SessionId};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -31,14 +32,14 @@ impl Choice {
     fn default_choice() -> Self {
         Self {
             value: None,
-            label: "Padrão".to_string(),
+            label: tr("Padrão").to_string(),
         }
     }
 
     fn effort(level: &str) -> Self {
         Self {
             value: Some(level.to_string()),
-            label: effort_label(level).to_string(),
+            label: tr(effort_label(level)).to_string(),
         }
     }
 }
@@ -304,7 +305,7 @@ impl AgentOptionsDialog {
                 .map_or_else(Choice::default_choice, Choice::effort);
             body = body.push(
                 row![
-                    label("Esforço"),
+                    label(tr("Esforço")),
                     pick_list(levels, Some(selected), Msg::Effort)
                         .text_size(12)
                         .padding([5, 8])
@@ -318,22 +319,25 @@ impl AgentOptionsDialog {
         }
 
         let hint = if kind == AgentKind::Claude {
-            "Aplicar reinicia o agente e retoma a mesma conversa."
+            tr("Aplicar reinicia o agente e retoma a mesma conversa.")
         } else {
-            "Aplicar reinicia o agente. A conversa recomeça do zero."
+            tr("Aplicar reinicia o agente. A conversa recomeça do zero.")
         };
 
         let header = row![
             icons::icon(Icon::Agent, 14.0, tokens.accent),
-            text(format!("Modelo e esforço · {}", kind.tab_title()))
-                .size(13)
-                .font(tokens.font_medium())
-                .color(tokens.text_primary),
+            text(trf(
+                "Modelo e esforço · {name}",
+                &[("name", &kind.tab_title())]
+            ))
+            .size(13)
+            .font(tokens.font_medium())
+            .color(tokens.text_primary),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
 
-        let mut apply = button(text("Aplicar e reiniciar").size(12))
+        let mut apply = button(text(tr("Aplicar e reiniciar")).size(12))
             .padding([6, 12])
             .style(theme::primary_button);
         if self.is_changed() {
@@ -341,7 +345,7 @@ impl AgentOptionsDialog {
         }
         let footer = row![
             horizontal_space(),
-            button(text("Cancelar").size(12))
+            button(text(tr("Cancelar")).size(12))
                 .padding([6, 12])
                 .style(theme::secondary_button)
                 .on_press(Msg::Close),
@@ -371,9 +375,9 @@ impl AgentOptionsDialog {
 
 impl AgentOptionsDialog {
     fn view_model_search(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
-        let current = self.draft.model.as_deref().unwrap_or("Padrão");
+        let current = self.draft.model.as_deref().unwrap_or(tr("Padrão"));
         let header = row![
-            text("Modelo")
+            text(tr("Modelo"))
                 .size(12)
                 .font(tokens.font_regular())
                 .color(tokens.text_secondary),
@@ -386,7 +390,7 @@ impl AgentOptionsDialog {
         .align_y(Alignment::Center);
         let search = row![
             icons::icon(Icon::Search, 13.0, tokens.text_muted),
-            text_input("Buscar ou digitar um modelo...", &self.query)
+            text_input(tr("Buscar ou digitar um modelo..."), &self.query)
                 .id(text_input::Id::new(SEARCH_ID))
                 .on_input(Msg::Query)
                 .on_submit(Msg::Submit)
@@ -401,7 +405,7 @@ impl AgentOptionsDialog {
         let mut list = column![].spacing(1);
         if self.rows.is_empty() {
             list = list.push(
-                text("Nenhum modelo com esse nome")
+                text(tr("Nenhum modelo com esse nome"))
                     .size(11)
                     .font(tokens.font_regular())
                     .color(tokens.text_muted),
@@ -410,9 +414,9 @@ impl AgentOptionsDialog {
         for (i, r) in self.rows.iter().take(MAX_MODEL_ROWS).enumerate() {
             let chosen = r.value() == self.draft.model.as_deref();
             let (name, note) = match r {
-                ModelRow::Default => ("Padrão".to_string(), "o que a CLI usar"),
+                ModelRow::Default => (tr("Padrão").to_string(), tr("o que a CLI usar")),
                 ModelRow::Known(m) => (m.clone(), ""),
-                ModelRow::Custom(m) => (format!("Usar \"{m}\""), "fora da lista"),
+                ModelRow::Custom(m) => (trf("Usar \"{m}\"", &[("m", m)]), tr("fora da lista")),
             };
             let mut line = row![text(name)
                 .size(12)

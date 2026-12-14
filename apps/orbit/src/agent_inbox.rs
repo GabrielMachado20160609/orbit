@@ -8,6 +8,7 @@ use iced::widget::{button, column, container, horizontal_rule, row, scrollable, 
 use iced::{Alignment, Color, Element, Length};
 use orbit_core::{AgentStatus, CredentialPromptKind, SessionId};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -68,21 +69,24 @@ pub fn status_label(entry: &InboxEntry, now: DateTime<Utc>) -> String {
             .unwrap_or(0);
         let waited = match secs {
             0..=59 => String::new(),
-            60..=3_599 => format!(" há {} min", secs / 60),
-            _ => format!(" há {} h", secs / 3_600),
+            60..=3_599 => trf(" há {n} min", &[("n", &(secs / 60))]),
+            _ => trf(" há {n} h", &[("n", &(secs / 3_600))]),
         };
-        return format!("aguardando você{waited} · {}", kind.label());
+        return trf(
+            "aguardando você{waited} · {kind}",
+            &[("waited", &waited), ("kind", &tr(kind.label()))],
+        );
     }
     match (entry.status, entry.waiting_since) {
         (AgentStatus::WaitingInput, Some(since)) => {
             let secs = now.signed_duration_since(since).num_seconds().max(0);
             match secs {
-                0..=59 => "aguardando agora".to_string(),
-                60..=3_599 => format!("aguardando há {} min", secs / 60),
-                _ => format!("aguardando há {} h", secs / 3_600),
+                0..=59 => tr("aguardando agora").to_string(),
+                60..=3_599 => trf("aguardando há {n} min", &[("n", &(secs / 60))]),
+                _ => trf("aguardando há {n} h", &[("n", &(secs / 3_600))]),
             }
         }
-        (status, _) => status.label().to_lowercase(),
+        (status, _) => tr(status.label()).to_lowercase(),
     }
 }
 
@@ -102,13 +106,13 @@ pub fn view<'a>(
 ) -> Element<'a, Msg> {
     let waiting = waiting_count(&entries);
     let subtitle = match waiting {
-        0 => "Nenhum agente aguardando".to_string(),
-        1 => "1 aguardando entrada".to_string(),
-        n => format!("{n} aguardando entrada"),
+        0 => tr("Nenhum agente aguardando").to_string(),
+        1 => tr("1 aguardando entrada").to_string(),
+        n => trf("{count} aguardando entrada", &[("count", &n)]),
     };
     let header = row![
         icons::icon(Icon::Agent, 14.0, tokens.text_secondary),
-        text("Agentes")
+        text(tr("Agentes"))
             .size(13)
             .font(tokens.font_semibold())
             .color(tokens.text_primary),
@@ -124,7 +128,7 @@ pub fn view<'a>(
     if entries.is_empty() {
         list = list.push(
             container(
-                text("Nenhuma sessão de agente aberta")
+                text(tr("Nenhuma sessão de agente aberta"))
                     .size(12)
                     .font(tokens.font_regular())
                     .color(tokens.text_muted),
@@ -280,5 +284,39 @@ mod tests {
             "aguardando você há 2 min · confirmação"
         );
         assert_eq!(waiting_count(&[e]), 1);
+    }
+
+    #[test]
+    fn inbox_labels_have_english() {
+        use orbit_core::{AgentStatus, CredentialPromptKind};
+        for kind in [
+            CredentialPromptKind::Password,
+            CredentialPromptKind::Passphrase,
+            CredentialPromptKind::Confirmation,
+        ] {
+            assert!(crate::i18n::has_english(kind.label()), "{:?}", kind.label());
+        }
+        // "login" is the same word in English.
+        assert_eq!(
+            crate::i18n::tr(CredentialPromptKind::Login.label()),
+            "login"
+        );
+        for status in [
+            AgentStatus::Running,
+            AgentStatus::Idle,
+            AgentStatus::WaitingInput,
+            AgentStatus::Exited,
+        ] {
+            assert!(
+                crate::i18n::has_english(status.label()),
+                "{:?}",
+                status.label()
+            );
+            assert!(
+                crate::i18n::has_english(status.description()),
+                "{:?}",
+                status.description()
+            );
+        }
     }
 }

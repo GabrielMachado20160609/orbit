@@ -36,6 +36,7 @@ use orbit_core::{
     PlanSubtask, SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 
+use crate::i18n::{tr, trf};
 use crate::theme::ThemeTokens;
 
 /// Provider choice shown in the MANUAL pick lists.
@@ -459,7 +460,10 @@ pub fn run_process(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            on_line(true, format!("erro ao iniciar o processo: {e}"));
+            on_line(
+                true,
+                trf("erro ao iniciar o processo: {err}", &[("err", &e)]),
+            );
             return None;
         }
     };
@@ -481,21 +485,27 @@ pub fn run_process(
             }
             Ok(None) => {}
             Err(e) => {
-                on_line(true, format!("erro aguardando o processo: {e}"));
+                on_line(
+                    true,
+                    trf("erro aguardando o processo: {err}", &[("err", &e)]),
+                );
                 kill_tree(&mut child);
                 return None;
             }
         }
         if cancel.load(Ordering::SeqCst) {
             kill_tree(&mut child);
-            on_line(true, "interrompido".to_string());
+            on_line(true, tr("interrompido").to_string());
             return None;
         }
         if started.elapsed() > timeout {
             kill_tree(&mut child);
             on_line(
                 true,
-                format!("tempo esgotado ({} min)", timeout.as_secs() / 60),
+                trf(
+                    "tempo esgotado ({minutes} min)",
+                    &[("minutes", &(timeout.as_secs() / 60))],
+                ),
             );
             return None;
         }
@@ -532,15 +542,14 @@ fn prepare_cwd(
     let root = top.clone().unwrap_or_else(|| cfg.cwd.clone());
     let plan = worktree_plan(run_id, &t.id, t.changes_code, &root, top.is_some());
     if !plan.use_worktree {
-        notice("aviso: fora de um repositorio git; executando no diretorio atual".into());
+        notice(tr("aviso: fora de um repositorio git; executando no diretorio atual").into());
         return cfg.cwd.clone();
     }
     if plan.path.join(".git").exists() {
         // Rerun of the same subtask: keep working in the worktree it already has.
-        notice(format!(
-            "reaproveitando a worktree {} em {}",
-            plan.branch,
-            plan.path.display()
+        notice(trf(
+            "reaproveitando a worktree {branch} em {path}",
+            &[("branch", &plan.branch), ("path", &plan.path.display())],
         ));
         return plan.path;
     }
@@ -559,23 +568,23 @@ fn prepare_cwd(
         .output();
     match out {
         Ok(o) if o.status.success() => {
-            notice(format!(
-                "worktree {} em {}",
-                plan.branch,
-                plan.path.display()
+            notice(trf(
+                "worktree {branch} em {path}",
+                &[("branch", &plan.branch), ("path", &plan.path.display())],
             ));
             plan.path
         }
         Ok(o) => {
-            notice(format!(
-                "aviso: git worktree falhou ({}); executando no diretorio atual",
-                String::from_utf8_lossy(&o.stderr).trim()
+            notice(trf(
+                "aviso: git worktree falhou ({err}); executando no diretorio atual",
+                &[("err", &String::from_utf8_lossy(&o.stderr).trim())],
             ));
             cfg.cwd.clone()
         }
         Err(e) => {
-            notice(format!(
-                "aviso: git indisponivel ({e}); executando no diretorio atual"
+            notice(trf(
+                "aviso: git indisponivel ({err}); executando no diretorio atual",
+                &[("err", &e)],
             ));
             cfg.cwd.clone()
         }
@@ -593,7 +602,12 @@ fn spawn_planner(
     std::thread::spawn(move || {
         let result = if let Some(path) = &cfg.fake_plan {
             std::fs::read_to_string(path)
-                .map_err(|e| format!("nao foi possivel ler {}: {e}", path.display()))
+                .map_err(|e| {
+                    trf(
+                        "nao foi possivel ler {path}: {err}",
+                        &[("path", &path.display()), ("err", &e)],
+                    )
+                })
                 .and_then(|raw| parse_plan(&raw).map_err(|e| e.to_string()))
         } else {
             let prompt = cfg.prompt_with_vaults(&planning_prompt(&task, &providers), 6000);
@@ -632,8 +646,8 @@ fn spawn_planner(
             }
             if code != Some(0) && out.trim().is_empty() {
                 let err = stderr.lock().map(|s| s.clone()).unwrap_or_default();
-                let last = err.lines().last().unwrap_or("sem saida").to_string();
-                Err(format!("o planejador falhou ({last})"))
+                let last = err.lines().last().unwrap_or(tr("sem saida")).to_string();
+                Err(trf("o planejador falhou ({last})", &[("last", &last)]))
             } else {
                 parse_plan(&headless_result_text(&out)).map_err(|e| e.to_string())
             }
@@ -699,11 +713,11 @@ fn spawn_advisor(
         } else {
             let err = last_err.lock().map(|s| s.clone()).unwrap_or_default();
             let why = if err.trim().is_empty() {
-                "sem resposta".to_string()
+                tr("sem resposta").to_string()
             } else {
                 err
             };
-            Err(format!("o conselheiro falhou ({why})"))
+            Err(trf("o conselheiro falhou ({why})", &[("why", &why)]))
         };
         push(
             &queue,
@@ -1361,7 +1375,7 @@ impl OrchestratorState {
             match r.state {
                 SubtaskState::Running => {
                     r.finish(None, now);
-                    r.push_output("interrompido pelo usuario", OUTPUT_TAIL_LINES);
+                    r.push_output(tr("interrompido pelo usuario"), OUTPUT_TAIL_LINES);
                 }
                 SubtaskState::Pending => r.state = SubtaskState::Skipped,
                 _ => {}
@@ -1371,7 +1385,7 @@ impl OrchestratorState {
             if c.state == SubtaskState::Running {
                 c.state = SubtaskState::Failed;
                 c.duration = Some(now.saturating_duration_since(c.started_at));
-                c.outcome = Some("Interrompido pelo usuário.".to_string());
+                c.outcome = Some(tr("Interrompido pelo usuário.").to_string());
             }
         }
         self.pending_plan = None;
@@ -1493,7 +1507,7 @@ impl OrchestratorState {
             for role in [Role::Executor, Role::Advisor] {
                 let u = self.usage_for(role);
                 let value = if u.is_empty() {
-                    "sem dados".to_string()
+                    tr("sem dados").to_string()
                 } else {
                     u.to_string()
                 };
@@ -1540,9 +1554,9 @@ impl OrchestratorState {
                     Err(_) => (original, false),
                 };
                 let outcome = if used {
-                    "Plano revisado pelo conselheiro."
+                    tr("Plano revisado pelo conselheiro.")
                 } else {
-                    "Mantido o plano do executor."
+                    tr("Mantido o plano do executor.")
                 };
                 (outcome.to_string(), self.accept_plan(plan))
             }
@@ -1561,16 +1575,16 @@ impl OrchestratorState {
                     Ok(text) => {
                         r.state = SubtaskState::Pending;
                         r.push_output(
-                            "nova tentativa com a orientacao do conselheiro",
+                            tr("nova tentativa com a orientacao do conselheiro"),
                             OUTPUT_TAIL_LINES,
                         );
                         self.advice.insert(id, text);
-                        ("Orientação enviada ao executor.".to_string(), true)
+                        (tr("Orientação enviada ao executor.").to_string(), true)
                     }
                     Err(e) => {
                         r.state = SubtaskState::Failed;
                         r.push_output(&e, OUTPUT_TAIL_LINES);
-                        ("Etapa encerrada sem orientação.".to_string(), true)
+                        (tr("Etapa encerrada sem orientação.").to_string(), true)
                     }
                 }
             }
@@ -1580,9 +1594,9 @@ impl OrchestratorState {
                     self.finish_run(now, result.as_deref().ok());
                 }
                 let outcome = if result.is_ok() {
-                    "Resultado consolidado pelo conselheiro."
+                    tr("Resultado consolidado pelo conselheiro.")
                 } else {
-                    "Resultado consolidado sem o conselheiro."
+                    tr("Resultado consolidado sem o conselheiro.")
                 };
                 (outcome.to_string(), false)
             }
@@ -1673,9 +1687,9 @@ impl OrchestratorState {
                 .iter()
                 .find(|r| &r.id == d && r.state != SubtaskState::Done)
         })?;
-        Some(format!(
-            "Ignorada porque \"{}\" não concluiu. Reexecute essa etapa para continuar daqui.",
-            blocker.title
+        Some(trf(
+            "Ignorada porque \"{title}\" não concluiu. Reexecute essa etapa para continuar daqui.",
+            &[("title", &blocker.title)],
         ))
     }
 
@@ -1693,7 +1707,7 @@ impl OrchestratorState {
         let now = Instant::now();
         if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
             r.finish(None, now);
-            r.push_output("etapa interrompida pelo usuario", OUTPUT_TAIL_LINES);
+            r.push_output(tr("etapa interrompida pelo usuario"), OUTPUT_TAIL_LINES);
         }
         self.dispatch(now);
     }
@@ -1837,12 +1851,12 @@ impl OrchestratorState {
                         match step {
                             Some(FailureStep::Retry) => {
                                 r.state = SubtaskState::Pending;
-                                r.push_output("nova tentativa no executor", OUTPUT_TAIL_LINES);
+                                r.push_output(tr("nova tentativa no executor"), OUTPUT_TAIL_LINES);
                             }
                             Some(FailureStep::AskAdvisor) => {
                                 // Held as running while the advisor answers.
                                 r.state = SubtaskState::Running;
-                                r.push_output("consultando o conselheiro", OUTPUT_TAIL_LINES);
+                                r.push_output(tr("consultando o conselheiro"), OUTPUT_TAIL_LINES);
                                 ask = Some(orbit_core::tail_lines(&r.output_tail, 40));
                             }
                             Some(FailureStep::GiveUp) | None => {}
@@ -2151,8 +2165,8 @@ impl<Message> GraphCanvas<Message> {
             })
             .chain(st.advisor_calls.iter().enumerate().map(|(i, c)| GraphNode {
                 id: advisor_node_id(i),
-                title: "Conselheiro".to_string(),
-                model: format!("{} · {}", c.point.short_name(), short_model(&c.model)),
+                title: tr("Conselheiro").to_string(),
+                model: format!("{} · {}", tr(c.point.short_name()), short_model(&c.model)),
                 duration: c.elapsed(now).map(format_duration),
                 state: c.state,
                 advisor: true,
@@ -2522,7 +2536,7 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
         let btn = self.fit_button(bounds.size());
         if !self.view.is_fit() {
             frame.fill_text(canvas::Text {
-                content: "Centralizar".to_string(),
+                content: tr("Centralizar").to_string(),
                 position: Point::new(btn.x + btn.width - 8.0, btn.y + btn.height / 2.0),
                 color: t.text_muted,
                 size: Pixels(11.5),
@@ -3611,5 +3625,46 @@ mod tests {
         // A stopped node can be run again; stopping is not an extra attempt.
         assert!(st.can_rerun_node("1"));
         assert_eq!(st.attempt_count("1"), 1);
+    }
+
+    #[test]
+    fn orchestrator_labels_have_english() {
+        use orbit_core::orchestrator_advisor::{AdvisorPoint, Role};
+        use orbit_core::{PlanStatus, SubtaskState, TaskTier as Tier};
+        let mut labels = Vec::new();
+        for s in SubtaskState::ALL {
+            labels.push(s.display_name());
+        }
+        for t in [Tier::Light, Tier::Standard, Tier::Heavy] {
+            labels.push(t.display_name());
+        }
+        for p in [
+            PlanStatus::Running,
+            PlanStatus::Done,
+            PlanStatus::DoneWithFailures,
+            PlanStatus::Failed,
+        ] {
+            labels.push(p.display_name());
+        }
+        for p in [
+            AdvisorPoint::Plan,
+            AdvisorPoint::Failure,
+            AdvisorPoint::Consolidate,
+        ] {
+            labels.push(p.display_name());
+            labels.push(p.short_name());
+        }
+        for r in [Role::Executor, Role::Advisor] {
+            labels.push(r.display_name());
+        }
+        for e in orbit_core::agent_options::EFFORT_LEVELS {
+            labels.push(orbit_core::agent_options::effort_label(e));
+        }
+        for label in labels {
+            // "Executor" is the same word in English.
+            if label != "Executor" {
+                assert!(crate::i18n::has_english(label), "{label:?}");
+            }
+        }
     }
 }
