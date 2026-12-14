@@ -1,10 +1,10 @@
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::widget::text_input;
 use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ProjectTask, ResolvedTheme};
 
-use crate::editor::resolve_workspace_file_query;
+use crate::editor::{resolve_workspace_file_query, score_workspace_file, WorkspaceFileEntry};
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
 ///
@@ -91,7 +91,96 @@ pub enum Command {
         path: PathBuf,
         line: Option<usize>,
     },
+    /// Action of the file submenu (`Tab` on a file in the palette).
+    FileAction(FileAction),
 }
+
+/// Actions offered for a file highlighted in the palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileAction {
+    OpenInEditor,
+    CopyRelativePath,
+    CopyAbsolutePath,
+    RevealInExplorer,
+    InsertMention,
+    OpenDiff,
+}
+
+impl FileAction {
+    pub const ALL: [FileAction; 6] = [
+        FileAction::OpenInEditor,
+        FileAction::CopyRelativePath,
+        FileAction::CopyAbsolutePath,
+        FileAction::RevealInExplorer,
+        FileAction::InsertMention,
+        FileAction::OpenDiff,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::OpenInEditor => "Abrir no editor",
+            Self::CopyRelativePath => "Copiar caminho relativo",
+            Self::CopyAbsolutePath => "Copiar caminho absoluto",
+            Self::RevealInExplorer => "Revelar no explorador",
+            Self::InsertMention => "Inserir @caminho no compositor do agente",
+            Self::OpenDiff => "Abrir diff no painel Git",
+        }
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::OpenInEditor => "open edit editar",
+            Self::CopyRelativePath => "copy relative path copiar",
+            Self::CopyAbsolutePath => "copy absolute full path copiar completo",
+            Self::RevealInExplorer => "reveal show explorer arvore files mostrar",
+            Self::InsertMention => "mention agent composer agente citar",
+            Self::OpenDiff => "diff git changes alteracoes mudancas",
+        }
+    }
+
+    fn descriptor(self) -> CommandDescriptor {
+        CommandDescriptor {
+            command: Command::FileAction(self),
+            title: Cow::Borrowed(self.title()),
+            category: Cow::Borrowed("Files"),
+            shortcut: None,
+            keywords: Cow::Borrowed(self.keywords()),
+            task_source: None,
+        }
+    }
+}
+
+/// Text inserted in the agent composer for a file: `@path `, quoted when it has spaces.
+pub fn mention_for_path(relative: &str) -> String {
+    if relative.chars().any(char::is_whitespace) {
+        format!("@\"{relative}\" ")
+    } else {
+        format!("@{relative} ")
+    }
+}
+
+/// File the submenu acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileActionTarget {
+    pub path: PathBuf,
+    /// Path relative to the workspace root, with `/` (the absolute path outside it).
+    pub relative: String,
+    pub line: Option<usize>,
+    /// The file has Git changes, so "Abrir diff" is offered.
+    pub changed: bool,
+}
+
+/// Submenu state: the file plus the file search it came from, restored on the way back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileActionsMode {
+    target: FileActionTarget,
+    saved_query: String,
+    saved_index: usize,
+}
+
+/// Most fuzzy file matches listed after the commands; `@query` lists only files.
+const PALETTE_FILE_RESULTS: usize = 5;
+const PALETTE_FILE_ONLY_RESULTS: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandDescriptor {
@@ -992,6 +1081,10 @@ pub struct CommandPalette {
     workspace_root: Option<PathBuf>,
     ssh_targets: Vec<orbit_core::ssh::SshTarget>,
     commands: Vec<CommandDescriptor>,
+    /// Workspace files indexed in the background, matched by the query.
+    workspace_files: Vec<WorkspaceFileEntry>,
+    files_root: Option<PathBuf>,
+    file_actions: Option<FileActionsMode>,
 }
 
 impl Default for CommandPalette {
@@ -1016,6 +1109,76 @@ impl CommandPalette {
             workspace_root: None,
             ssh_targets: Vec::new(),
             commands: static_commands(),
+            workspace_files: Vec::new(),
+            files_root: None,
+            file_actions: None,
+        }
+    }
+
+    /// Root whose files are indexed (so the app knows when to index again).
+    pub fn files_root(&self) -> Option<&Path> {
+        self.files_root.as_deref()
+    }
+
+    pub fn set_workspace_files(&mut self, root: &Path, files: Vec<WorkspaceFileEntry>) {
+        self.files_root = Some(root.to_path_buf());
+        self.workspace_files = files;
+    }
+
+    /// File the submenu is open for.
+    pub fn file_action_target(&self) -> Option<&FileActionTarget> {
+        self.file_actions.as_ref().map(|m| &m.target)
+    }
+
+    /// `Tab` on a highlighted file: opens its action submenu in the same field, keeping the
+    /// file search to restore later. Returns `false` when the highlight isn't a file.
+    pub fn enter_file_actions(&mut self) -> bool {
+        if self.file_actions.is_some() {
+            return false;
+        }
+        let Some(Command::OpenWorkspaceFile { path, line }) = self.selected_command() else {
+            return false;
+        };
+        let relative = self
+            .workspace_root
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.display().to_string());
+        self.file_actions = Some(FileActionsMode {
+            target: FileActionTarget {
+                path,
+                relative,
+                line,
+                changed: false,
+            },
+            saved_query: std::mem::take(&mut self.query),
+            saved_index: self.selected_index,
+        });
+        self.selected_index = 0;
+        true
+    }
+
+    /// `Esc` or `Shift+Tab` in the submenu: back to the file search as it was.
+    pub fn leave_file_actions(&mut self) -> bool {
+        let Some(mode) = self.file_actions.take() else {
+            return false;
+        };
+        self.query = mode.saved_query;
+        self.selected_index = mode.saved_index;
+        let len = self.filtered_commands().len();
+        if self.selected_index >= len {
+            self.selected_index = len.saturating_sub(1);
+        }
+        true
+    }
+
+    /// Git status of the submenu's file arrived; only applies if it is still the same file.
+    pub fn set_file_action_changed(&mut self, path: &Path, changed: bool) {
+        if let Some(mode) = self.file_actions.as_mut() {
+            if mode.target.path == path {
+                mode.target.changed = changed;
+            }
         }
     }
 
@@ -1132,12 +1295,14 @@ impl CommandPalette {
         self.open = true;
         self.query.clear();
         self.selected_index = 0;
+        self.file_actions = None;
     }
 
     pub fn close(&mut self) {
         self.open = false;
         self.query.clear();
         self.selected_index = 0;
+        self.file_actions = None;
     }
 
     /// Toggle palette visibility and return `true` if it is now open.
@@ -1157,10 +1322,27 @@ impl CommandPalette {
     }
 
     pub fn filtered_commands(&self) -> Vec<CommandDescriptor> {
-        let mut results: Vec<CommandDescriptor> = filter_commands(&self.commands, &self.query)
-            .into_iter()
-            .cloned()
-            .collect();
+        if let Some(mode) = &self.file_actions {
+            let actions: Vec<CommandDescriptor> = FileAction::ALL
+                .into_iter()
+                .filter(|a| *a != FileAction::OpenDiff || mode.target.changed)
+                .map(FileAction::descriptor)
+                .collect();
+            return filter_commands(&actions, &self.query)
+                .into_iter()
+                .cloned()
+                .collect();
+        }
+
+        let file_query = self.query.trim_start().strip_prefix('@');
+        let mut results: Vec<CommandDescriptor> = if file_query.is_some() {
+            Vec::new()
+        } else {
+            filter_commands(&self.commands, &self.query)
+                .into_iter()
+                .cloned()
+                .collect()
+        };
 
         if let Some(root) = self.workspace_root.as_deref() {
             if let Some((path, rel_display, line)) = resolve_workspace_file_query(&self.query, root)
@@ -1183,7 +1365,71 @@ impl CommandPalette {
             }
         }
 
+        let (search, limit) = match file_query {
+            Some(rest) => (rest.trim(), PALETTE_FILE_ONLY_RESULTS),
+            None => (self.query.trim(), PALETTE_FILE_RESULTS),
+        };
+        let files: Vec<CommandDescriptor> = self
+            .matching_files(search, limit)
+            .into_iter()
+            .filter(|d| {
+                !results.iter().any(|r| match (&r.command, &d.command) {
+                    (
+                        Command::OpenWorkspaceFile { path: a, .. },
+                        Command::OpenWorkspaceFile { path: b, .. },
+                    ) => a == b,
+                    _ => false,
+                })
+            })
+            .collect();
+        // Files go first when the query looks like a path or no command matches it well
+        // (every word starting a word of the title or keywords).
+        let looks_like_path = search.contains(['.', '/', '\\']);
+        let strong_command = results
+            .iter()
+            .find(|d| !matches!(d.command, Command::OpenWorkspaceFile { .. }))
+            .and_then(|d| score_command(search, d))
+            .is_some_and(|score| score >= 200);
+        if looks_like_path || !strong_command {
+            let at = results
+                .iter()
+                .take_while(|d| matches!(d.command, Command::OpenWorkspaceFile { .. }))
+                .count();
+            results.splice(at..at, files);
+        } else {
+            results.extend(files);
+        }
+
         group_results(results)
+    }
+
+    /// Indexed files matching `query` (fuzzy, best first), as palette entries.
+    fn matching_files(&self, query: &str, limit: usize) -> Vec<CommandDescriptor> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut scored: Vec<(i32, usize, &WorkspaceFileEntry)> = self
+            .workspace_files
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, e)| score_workspace_file(query, e).map(|s| (s, idx, e)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, entry)| CommandDescriptor {
+                command: Command::OpenWorkspaceFile {
+                    path: entry.abs_path.clone(),
+                    line: None,
+                },
+                title: Cow::Owned(entry.rel_path.clone()),
+                category: Cow::Borrowed("Files"),
+                shortcut: None,
+                keywords: Cow::Borrowed(""),
+                task_source: None,
+            })
+            .collect()
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -1739,5 +1985,132 @@ mod tests {
 
         palette.set_query("Links do projeto".to_string());
         assert_eq!(palette.selected_command(), Some(Command::OpenProjectLinks));
+    }
+    fn palette_with_files() -> CommandPalette {
+        let root = PathBuf::from("/ws");
+        let entry = |rel: &str| WorkspaceFileEntry {
+            rel_path: rel.to_string(),
+            file_name: rel.rsplit('/').next().unwrap().to_string(),
+            abs_path: root.join(rel),
+        };
+        let mut palette = CommandPalette::new();
+        palette.set_workspace_root(root.clone());
+        palette.set_workspace_files(
+            &root,
+            vec![
+                entry("apps/orbit/src/palette.rs"),
+                entry("apps/orbit/src/app.rs"),
+                entry("README.md"),
+            ],
+        );
+        palette.open();
+        palette
+    }
+
+    #[test]
+    fn palette_lists_matching_workspace_files() {
+        let mut palette = palette_with_files();
+        assert_eq!(palette.files_root(), Some(Path::new("/ws")));
+        palette.set_query("palette.rs".into());
+        let items = palette.filtered_commands();
+        // Consulta com cara de caminho põe os arquivos na frente.
+        assert_eq!(items[0].title, "apps/orbit/src/palette.rs");
+        assert_eq!(
+            items[0].command,
+            Command::OpenWorkspaceFile {
+                path: PathBuf::from("/ws/apps/orbit/src/palette.rs"),
+                line: None
+            }
+        );
+        // Um comando que casa bem continua na frente.
+        palette.set_query("nova nota".into());
+        assert!(!matches!(
+            palette.filtered_commands()[0].command,
+            Command::OpenWorkspaceFile { .. }
+        ));
+        // `@` lista só arquivos.
+        palette.set_query("@readme".into());
+        let items = palette.filtered_commands();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "README.md");
+        // Sem consulta, nenhum arquivo aparece.
+        palette.set_query(String::new());
+        assert!(palette
+            .filtered_commands()
+            .iter()
+            .all(|d| !matches!(d.command, Command::OpenWorkspaceFile { .. })));
+    }
+
+    #[test]
+    fn tab_opens_file_actions_and_back_restores_the_search() {
+        let mut palette = palette_with_files();
+        palette.set_query("@app".into());
+        palette.move_selection(1);
+        let selected_before = palette.selected_index();
+        let file = match palette.selected_command() {
+            Some(Command::OpenWorkspaceFile { path, .. }) => path,
+            other => panic!("esperava arquivo, veio {other:?}"),
+        };
+
+        assert!(palette.enter_file_actions());
+        assert!(!palette.enter_file_actions(), "Tab de novo não empilha");
+        let target = palette.file_action_target().unwrap().clone();
+        assert_eq!(target.path, file);
+        assert!(target.relative.starts_with("apps/orbit/src/"));
+        assert_eq!(palette.query(), "");
+        let titles: Vec<String> = palette
+            .filtered_commands()
+            .iter()
+            .map(|d| d.title.to_string())
+            .collect();
+        assert_eq!(titles.len(), 5, "sem alteração Git não oferece diff");
+        assert!(!titles.contains(&"Abrir diff no painel Git".to_string()));
+
+        // O status Git de outro arquivo não muda nada; o do arquivo libera o diff.
+        palette.set_file_action_changed(Path::new("/ws/outro.rs"), true);
+        assert_eq!(palette.filtered_commands().len(), 5);
+        palette.set_file_action_changed(&file, true);
+        assert_eq!(palette.filtered_commands().len(), 6);
+
+        palette.set_query("rel".into());
+        assert_eq!(
+            palette.selected_command(),
+            Some(Command::FileAction(FileAction::CopyRelativePath))
+        );
+        palette.set_query("diff".into());
+        assert_eq!(
+            palette.selected_command(),
+            Some(Command::FileAction(FileAction::OpenDiff))
+        );
+
+        assert!(palette.leave_file_actions());
+        assert!(!palette.leave_file_actions());
+        assert!(palette.is_open());
+        assert_eq!(palette.query(), "@app");
+        assert_eq!(palette.selected_index(), selected_before);
+        assert!(palette.file_action_target().is_none());
+    }
+
+    #[test]
+    fn tab_on_a_command_does_nothing_and_closing_resets_the_submenu() {
+        let mut palette = palette_with_files();
+        palette.set_query("tema".into());
+        assert!(!palette.enter_file_actions());
+        palette.set_query("@readme".into());
+        assert!(palette.enter_file_actions());
+        palette.close();
+        assert!(palette.file_action_target().is_none());
+        palette.open();
+        assert!(palette.file_action_target().is_none());
+        assert_eq!(palette.query(), "");
+    }
+
+    #[test]
+    fn mention_quotes_paths_with_spaces() {
+        assert_eq!(mention_for_path("src/app.rs"), "@src/app.rs ");
+        assert_eq!(
+            mention_for_path("docs/Meu Plano.md"),
+            "@\"docs/Meu Plano.md\" "
+        );
     }
 }

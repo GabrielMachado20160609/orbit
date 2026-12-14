@@ -84,7 +84,9 @@ use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
     state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
 };
-use crate::palette::{Command, CommandPalette, PaletteGroup};
+use crate::palette::{
+    mention_for_path, Command, CommandPalette, FileAction, FileActionTarget, PaletteGroup,
+};
 use crate::paste_guard::{self, PasteChoice, PendingPaste};
 use crate::pdf_viewer::{self, PdfViewer};
 use crate::process_panel::{self, EndAction, ProcessPanel, ProcessSort};
@@ -397,6 +399,14 @@ pub enum Message {
     ExecuteCommand(Command),
     PaletteOpen,
     PaletteClose,
+    /// `Esc`: leaves the file submenu, or closes the palette.
+    PaletteEscape,
+    /// `Tab` on a highlighted file: opens its action submenu.
+    PaletteFileActionsEnter,
+    /// `Shift+Tab`: back from the submenu to the file search.
+    PaletteFileActionsLeave,
+    PaletteFileChanged(PathBuf, bool),
+    PaletteFilesIndexed(PathBuf, Vec<WorkspaceFileEntry>),
     PaletteQueryChanged(String),
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
@@ -1820,12 +1830,47 @@ impl OrbitApp {
                 self.close_settings();
                 self.file_finder.close();
                 self.clear_theme_preview();
-                if let Some(ws) = self.active_workspace() {
-                    self.palette.set_workspace_root(ws.cwd.clone());
-                }
                 self.palette.open();
                 self.sync_terminal_focus();
-                return text_input::focus(self.palette.input_id());
+                let index = self.index_palette_files();
+                return Task::batch([text_input::focus(self.palette.input_id()), index]);
+            }
+            Message::PaletteEscape => {
+                if !self.palette.leave_file_actions() {
+                    return self.update(Message::PaletteClose);
+                }
+            }
+            Message::PaletteFileActionsEnter => {
+                if self.palette.enter_file_actions() {
+                    if let Some(target) = self.palette.file_action_target() {
+                        let path = target.path.clone();
+                        let Some(root) = self.active_workspace_root() else {
+                            return Task::none();
+                        };
+                        return Task::perform(
+                            async move {
+                                let probe = path.clone();
+                                let changed = git_panel::run_blocking(move || {
+                                    let file = dunce::canonicalize(&probe).unwrap_or(probe);
+                                    crate::explorer::load_git_status(&root).contains_key(&file)
+                                })
+                                .await
+                                .unwrap_or(false);
+                                (path, changed)
+                            },
+                            |(path, changed)| Message::PaletteFileChanged(path, changed),
+                        );
+                    }
+                }
+            }
+            Message::PaletteFileActionsLeave => {
+                self.palette.leave_file_actions();
+            }
+            Message::PaletteFileChanged(path, changed) => {
+                self.palette.set_file_action_changed(&path, changed);
+            }
+            Message::PaletteFilesIndexed(root, files) => {
+                self.palette.set_workspace_files(&root, files);
             }
             Message::PaletteClose => {
                 self.palette.close();
@@ -9497,18 +9542,26 @@ impl OrbitApp {
         let items = self.palette.filtered_commands();
         let selected = self.palette.selected_index();
         let query = self.palette.query().trim().to_string();
+        let file_target = self.palette.file_action_target();
 
         let search_row = container(
             row![
                 icons::icon(Icon::Search, 16.0, tokens.text_muted),
-                text_input("Buscar ou executar...", self.palette.query())
-                    .id(self.palette.input_id())
-                    .on_input(Message::PaletteQueryChanged)
-                    .on_submit(Message::PaletteExecuteSelected)
-                    .font(tokens.font_regular())
-                    .padding(0)
-                    .size(15)
-                    .style(theme::palette_search_input),
+                text_input(
+                    if file_target.is_some() {
+                        "Buscar ação..."
+                    } else {
+                        "Buscar ou executar..."
+                    },
+                    self.palette.query()
+                )
+                .id(self.palette.input_id())
+                .on_input(Message::PaletteQueryChanged)
+                .on_submit(Message::PaletteExecuteSelected)
+                .font(tokens.font_regular())
+                .padding(0)
+                .size(15)
+                .style(theme::palette_search_input),
                 ui_text("Esc", tokens).size(11.5).color(tokens.text_muted),
             ]
             .spacing(12)
@@ -9647,9 +9700,34 @@ impl OrbitApp {
             }
         }
 
+        if let Some(target) = file_target {
+            list = column![container(
+                row![
+                    icons::icon(Icon::File, 13.0, tokens.text_muted),
+                    ui_text(target.relative.clone(), tokens)
+                        .size(12)
+                        .color(tokens.text_secondary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 10])]
+            .push(list)
+            .spacing(2);
+        }
+
         let footer = container(
             ui_text(
-                "↑↓ navegar  ·  ↵ executar  ·  > comandos  ·  @ arquivos  ·  ? agente",
+                if file_target.is_some() {
+                    "↑↓ navegar  ·  ↵ executar  ·  Shift+Tab ou Esc voltar à busca"
+                } else if matches!(
+                    self.palette.selected_command(),
+                    Some(Command::OpenWorkspaceFile { .. })
+                ) {
+                    "↑↓ navegar  ·  ↵ abrir  ·  Tab ações do arquivo"
+                } else {
+                    "↑↓ navegar  ·  ↵ executar  ·  > comandos  ·  @ arquivos  ·  ? agente"
+                },
                 tokens,
             )
             .size(11.5)
@@ -11456,7 +11534,8 @@ impl OrbitApp {
                 }
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
-                    return text_input::focus(self.palette.input_id());
+                    let index = self.index_palette_files();
+                    return Task::batch([text_input::focus(self.palette.input_id()), index]);
                 }
                 self.sync_terminal_focus();
                 Task::none()
@@ -11595,6 +11674,7 @@ impl OrbitApp {
     }
 
     fn execute_command(&mut self, command: Command) -> Task<Message> {
+        let file_target = self.palette.file_action_target().cloned();
         if self.palette.is_open() {
             self.palette.close();
         }
@@ -11856,6 +11936,11 @@ impl OrbitApp {
             }
             Command::OpenWorkspaceFile { path, line } => {
                 task = self.open_file_in_active_workspace(path, line, None);
+            }
+            Command::FileAction(action) => {
+                if let Some(target) = file_target {
+                    task = self.run_palette_file_action(action, target);
+                }
             }
         }
 
@@ -15943,6 +16028,86 @@ impl OrbitApp {
         Task::batch([text_input::focus(input_id), scroll])
     }
 
+    /// Points the palette at the active workspace and indexes its files in the background
+    /// when they aren't indexed yet (or the workspace changed).
+    fn index_palette_files(&mut self) -> Task<Message> {
+        let Some(root) = self.active_workspace_root() else {
+            return Task::none();
+        };
+        self.palette.set_workspace_root(root.clone());
+        if self.palette.files_root() == Some(root.as_path()) {
+            return Task::none();
+        }
+        Task::perform(index_workspace_files(root), |(root, files)| {
+            Message::PaletteFilesIndexed(root, files)
+        })
+    }
+
+    /// Runs one action of the palette's file submenu.
+    fn run_palette_file_action(
+        &mut self,
+        action: FileAction,
+        target: FileActionTarget,
+    ) -> Task<Message> {
+        match action {
+            FileAction::OpenInEditor => {
+                self.open_file_in_active_workspace(target.path, target.line, None)
+            }
+            FileAction::CopyRelativePath => {
+                self.block_notice = Some("Caminho relativo copiado".to_string());
+                iced::clipboard::write(target.relative)
+            }
+            FileAction::CopyAbsolutePath => {
+                self.block_notice = Some("Caminho absoluto copiado".to_string());
+                iced::clipboard::write(target.path.display().to_string())
+            }
+            FileAction::RevealInExplorer => {
+                if !self.explorer.is_open() {
+                    self.explorer.toggle();
+                }
+                if self.explorer.reveal(&target.path) {
+                    self.active_activity = ActivityItem::Files;
+                    self.sidebar_visible = true;
+                } else {
+                    self.block_notice =
+                        Some("O arquivo está fora da pasta do explorador".to_string());
+                }
+                Task::none()
+            }
+            FileAction::InsertMention => {
+                let Some(session) = self
+                    .active_session_id()
+                    .filter(|id| self.terminals.contains_key(id))
+                else {
+                    self.block_notice =
+                        Some("Abra uma aba de agente para inserir o caminho".to_string());
+                    return Task::none();
+                };
+                if !self.composer.is_open_for(session) {
+                    self.composer.open(session);
+                    let root = self
+                        .session_ref(session)
+                        .map(|s| s.cwd.clone())
+                        .filter(|p| p.is_dir())
+                        .or_else(|| self.active_workspace_root());
+                    if let Some(root) = root {
+                        self.composer.load_files(&root);
+                    }
+                }
+                self.composer
+                    .insert_text(&mention_for_path(&target.relative));
+                self.sync_terminal_focus();
+                focus_code_editor()
+            }
+            FileAction::OpenDiff => {
+                let cwd = self
+                    .active_live_cwd()
+                    .or_else(|| self.active_workspace_root());
+                self.git.open_at(cwd, target.path).map(Message::Git)
+            }
+        }
+    }
+
     fn active_workspace_root(&self) -> Option<PathBuf> {
         self.active_workspace().map(|w| w.cwd.clone())
     }
@@ -18979,7 +19144,11 @@ fn listen_palette_events(
                 return Some(Message::PaletteClose);
             }
             match key {
-                Key::Named(Named::Escape) => Some(Message::PaletteClose),
+                Key::Named(Named::Escape) => Some(Message::PaletteEscape),
+                Key::Named(Named::Tab) if modifiers.shift() => {
+                    Some(Message::PaletteFileActionsLeave)
+                }
+                Key::Named(Named::Tab) => Some(Message::PaletteFileActionsEnter),
                 Key::Named(Named::ArrowUp) => Some(Message::PaletteMoveSelection(-1)),
                 Key::Named(Named::ArrowDown) => Some(Message::PaletteMoveSelection(1)),
                 Key::Named(Named::Enter) if status == event::Status::Ignored => {

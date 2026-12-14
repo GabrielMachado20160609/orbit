@@ -284,6 +284,8 @@ pub struct GitPanel {
     status_loading: bool,
     status_generation: u64,
     selected: Option<Selection>,
+    /// File (absolute path) to select once the status arrives, from "Abrir diff".
+    pending_focus: Option<PathBuf>,
     diff: Option<Result<FileDiff, GitError>>,
     diff_loading: bool,
     diff_generation: u64,
@@ -334,6 +336,13 @@ impl GitPanel {
         } else {
             status
         }
+    }
+
+    /// Opens the panel on the changes view with `file` selected once the status loads.
+    pub fn open_at(&mut self, cwd: Option<PathBuf>, file: PathBuf) -> Task<Msg> {
+        self.view = View::Changes;
+        self.pending_focus = Some(file);
+        self.open(cwd)
     }
 
     pub fn close(&mut self) {
@@ -433,7 +442,11 @@ impl GitPanel {
                 self.status_loading = false;
                 match result {
                     Ok((root, status)) => {
-                        let hint = self.pending_next.take();
+                        let hint = self
+                            .pending_focus
+                            .take()
+                            .and_then(|file| selection_for_file(&status, &root, &file))
+                            .or_else(|| self.pending_next.take());
                         let next = match hint {
                             Some(hint) if is_listed(&status, &hint) => Some(hint),
                             _ => reconcile_selection(&status, self.selected.as_ref()),
@@ -1649,6 +1662,22 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
 }
 
 /// So arquivos da arvore de trabalho (rastreados ou nao) podem ser descartados.
+/// Selection showing the diff of `file` (absolute): unstaged changes first, then staged.
+pub fn selection_for_file(status: &RepoStatus, root: &Path, file: &Path) -> Option<Selection> {
+    let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let file = canonical(file);
+    let root = canonical(root);
+    let entry = status.entries.iter().find(|e| root.join(&e.path) == file)?;
+    let side = if entry.is_untracked() {
+        DiffSide::Untracked
+    } else if entry.worktree.is_some() {
+        DiffSide::Unstaged
+    } else {
+        DiffSide::Staged
+    };
+    Some(Selection::for_entry(entry, side))
+}
+
 pub fn can_discard(sel: &Selection) -> bool {
     matches!(sel.side, DiffSide::Unstaged | DiffSide::Untracked)
 }
@@ -2265,5 +2294,40 @@ mod tests {
             OpOutcome::Discarded("src/a.rs".into()).notice().as_deref(),
             Some("Alterações descartadas em a.rs")
         );
+    }
+    #[test]
+    fn selection_for_file_prefers_unstaged_then_staged_and_untracked() {
+        let st = status(&[
+            "# branch.head main",
+            "1 MM N... 100644 100644 100644 a b src/both.rs",
+            "1 M. N... 100644 100644 100644 a b staged.rs",
+            "? new.txt",
+        ]);
+        let root = Path::new("/repo");
+        let pick = |f: &str| selection_for_file(&st, root, &root.join(f));
+        assert_eq!(
+            pick("src/both.rs").map(|s| s.side),
+            Some(DiffSide::Unstaged)
+        );
+        assert_eq!(pick("staged.rs").map(|s| s.side), Some(DiffSide::Staged));
+        assert_eq!(pick("new.txt").map(|s| s.side), Some(DiffSide::Untracked));
+        assert!(pick("intacto.rs").is_none());
+    }
+
+    #[test]
+    fn open_at_selects_the_requested_file_when_status_arrives() {
+        let mut panel = GitPanel::default();
+        let _ = panel.open_at(
+            Some(PathBuf::from("/repo")),
+            PathBuf::from("/repo/README.md"),
+        );
+        assert_eq!(panel.view, View::Changes);
+        let generation = panel.status_generation;
+        let _ = panel.update(Msg::StatusLoaded(
+            generation,
+            Ok((PathBuf::from("/repo"), sample())),
+        ));
+        assert_eq!(panel.selected, Some(unstaged("README.md")));
+        assert!(panel.pending_focus.is_none());
     }
 }

@@ -520,6 +520,28 @@ impl FileExplorer {
         self.error = None;
     }
 
+    /// Expands every folder between the root and `path` and selects it. `false` when the
+    /// path is outside the root.
+    pub fn reveal(&mut self, path: &Path) -> bool {
+        let canonical = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let Ok(rel) = canonical.strip_prefix(&self.root) else {
+            return false;
+        };
+        if !self.children.contains_key(&self.root) {
+            if let Ok(entries) = list_directory(&self.root) {
+                self.children.insert(self.root.clone(), entries);
+            }
+        }
+        let mut dir = self.root.clone();
+        let parts: Vec<_> = rel.components().collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            dir.push(part);
+            self.reload_dir(&dir);
+        }
+        self.select(canonical);
+        true
+    }
+
     /// Expand or collapse a directory lazily (reads from disk on demand).
     pub fn toggle_dir(&mut self, dir: &Path) {
         self.selected = Some(dir.to_path_buf());
@@ -925,5 +947,25 @@ mod tests {
             classify_file_icon(Path::new("notes.txt"), false),
             FileIconKind::Generic
         );
+    }
+    #[test]
+    fn reveal_expands_ancestors_and_selects_the_file() {
+        let root = make_temp_dir("reveal");
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::write(root.join("src/deep/a.rs"), "").unwrap();
+        let mut explorer = FileExplorer::new(root.clone(), false);
+        assert!(explorer.reveal(&root.join("src/deep/a.rs")));
+        assert_eq!(
+            explorer.selected(),
+            Some(root.join("src/deep/a.rs").as_path())
+        );
+        let visible: Vec<PathBuf> = explorer
+            .visible_rows()
+            .into_iter()
+            .map(|r| r.entry.path)
+            .collect();
+        assert!(visible.contains(&root.join("src/deep/a.rs")));
+        assert!(!explorer.reveal(Path::new("/fora/da/raiz.rs")));
+        let _ = fs::remove_dir_all(&root);
     }
 }
