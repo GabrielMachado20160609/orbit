@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-13
+
+### Added
+- **Idioma (i18n)**: traducao para ingles da janela principal (barra de atividades, barra lateral, barra de status, barra superior, cabecalho do painel, busca no scrollback, dialogos de link suspeito e alteracoes nao salvas, estado vazio, abas de ferramenta e textos de tema) e da paleta de comandos (`Ctrl+K`, incluindo grupos, acoes de arquivo, abrir agente/arquivo/tema e dicas de teclado); a paleta remonta a lista ao trocar o idioma e mantem os titulos em portugues nas palavras-chave para busca bilingue.
+- **Editor / Notas**: colar uma URL `http://`/`https://` com `Ctrl+V` sobre uma selecao de uma linha em arquivos `.md`/`.markdown` ou no editor de notas cria `[texto](url)` com escape de colchetes e parenteses, desfazivel em um unico `Ctrl+Z` (`Ctrl+Shift+V` cola o texto puro; arquivos nao-Markdown e selecoes que ja sao URL nao mudam).
+
 ## [0.41.0] - 2026-12-13
 
 ### Added
