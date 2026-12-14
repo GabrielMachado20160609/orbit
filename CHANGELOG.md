@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-13
+
+### Added
+- **Git**: seletor de escopo no topo do diff do painel Git para alternar entre Alteracoes, Preparadas (`git diff --cached`), Nao commitadas (`git diff HEAD` + nao rastreados) e Contra `<branch>` (`git diff <base>...HEAD`, resolvendo bases via `origin/HEAD`, `main`, `master` e `develop`, com seletor quando ha mais de uma); escopos de leitura ocultam Aprovar e Descartar.
+- **Notas (Obsidian)**: renomear tag em todas as notas do vault (via filtro de tags ou paleta `Ctrl+K`), atualizando `#tag` e `tags:` no frontmatter incluindo hierarquias `#tag/x` sem tocar blocos de codigo, com contagem previa, gravacao atomica e reindexacao.
+- **Notas (Obsidian)**: template padrao para novas notas em Configuracoes > Notas (qualquer `.md` do vault com substituicao de `{{date}}`, `{{time}}` e `{{title}}`).
+- **Idioma (i18n)**: suporte inicial a idioma da interface (`language = "system" | "pt" | "en"` em `config.toml`), deteccao automatica do locale do sistema, seletor ao vivo em Configuracoes > Aparencia e traducao completa da tela de Configuracoes para ingles.
+- **Temas / Acessibilidade**: contraste WCAG AA (>= 4.5:1) em todos os temas embutidos (migrando temas semeados nao editados), comparacao temporaria de temas segurando `Alt` ou o botao Comparar nas Configuracoes (sem salvar nem sobrescrever rascunho) e navegacao por `Tab`/`Shift+Tab` entre campos nas Configuracoes, snippets e Project Links.
+- **Abas e Splits**: alternador de abas recentes com `Ctrl+Tab` (toque rapido volta a aba anterior; segurar 150 ms abre lista em ordem de uso com estado do agente), redimensionamento de splits pelo teclado (`Ctrl+Shift+setas` em passos de 5%, `Home`/`End` para minimo/maximo) e renomeacao inline da aba com `F2` (persistida em `state.json`).
+- **Agentes**: comando `!cmd` no compositor de sessao de agente executa localmente no shell do workspace sem ir ao modelo, exibindo a saida em cartao acima do compositor e incluindo-a como contexto na proxima mensagem (`\!` envia `!` literal).
+- **Terminal / Notificacoes**: deteccao de pedidos de senha ou confirmacao (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `Username for`, `gh auth login`), marcando o bloco como aguardando entrada, acendendo o indicador de atencao na aba, adicionando a sessao a inbox e disparando notificacao nativa quando fora de foco.
+- **Paleta (`Ctrl+K`)**: busca aproximada de arquivos do workspace (`@` filtra apenas arquivos) e submenu filtravel de acoes com `Tab` (abrir no editor, copiar caminho relativo/absoluto, revelar no explorador, inserir `@caminho` no compositor do agente e abrir o diff no painel Git quando alterado).
+- **Editor**: previa de SVG como vetor no editor nativo (alternando entre XML e desenho lido do buffer vivo, com zoom em passos, Ajustar, 100%, fundo claro/escuro com `currentColor` adaptado, limite de 2 MB e aviso para XML invalido).
+
 ## [0.40.0] - 2026-12-13
 
 ### Added

@@ -19,13 +19,14 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Copy a block as Markdown with secrets masked (Azure DevOps PATs, `ghp_`/`sk-`/`AIza` tokens, `Bearer`, `password=`, URL credentials), ready to paste into Azure DevOps or Teams.
 - Keyboard Quick Select (`Ctrl+Shift+Space`): overlays short 1-2 letter labels over visible git hashes, `path:line` references, URLs, IPs, GUIDs, and work items; typing a label copies the match, `Shift+label` pastes it directly into the prompt, and `Esc` cancels.
 - Progress reported through OSC 9;4 is drawn as a thin line under the tab and block.
-- Multiline prompt composer (`Ctrl+Shift+I`) with `@` file autocomplete, image paste, and per-session drafts.
+- Multiline prompt composer (`Ctrl+Shift+I`) with `@` file autocomplete, image paste, per-session drafts, and local `!cmd` execution inside agent sessions (runs in the workspace shell without calling the model, displays output in a card, and attaches it as context to the next message; `\!` sends a literal `!`).
 - Open terminal output or a selection in the editor, or save the scrollback to a file, from the palette.
 - Process panel (`Ctrl+Shift+P`) with PID, CPU, memory, and safe terminate/kill.
 
 ### Tabs, splits, and workspaces
 
-- Native tabs and resizable splits; new tabs and splits inherit the current directory.
+- Native tabs and resizable splits (`Ctrl+Shift+Arrows` in 5% steps, `Home`/`End` for min/max, persisted); new tabs and splits inherit the current directory.
+- MRU tab switcher with `Ctrl+Tab` (quick tap toggles the previous tab; holding opens a recent-tab list with agent status) and inline tab rename with `F2` (persisted in `state.json`).
 - Workspaces, tabs, splits, open files, and block history persist across restarts. The Welcome screen lists recent workspaces.
 - Frameless window with a custom title bar and integrated tabs; optional vertical tab bar (Settings > Appearance).
 - Floating panel: the palette command makes the active terminal tab float over the layout.
@@ -40,13 +41,13 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Editor and explorer
 
 - Lazy-loaded file explorer (`Ctrl+B`) with CRUD, OS trash, per-file Git status, and inline create/rename.
-- Integrated Git panel (`Ctrl+Shift+G`) with status, staged/unstaged diffs, staging, commits, branches, worktrees, agent diff review, and a pre-commit secret guard that scans staged added lines for PATs, tokens, passwords, and URL credentials with inline masked warnings ("Review" / "Commit anyway").
-- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find and replace (`Ctrl+F`, with a collapsible replace row, case sensitivity, Replace / Replace all with match count, and single-step `Ctrl+Z` undo), on-demand Git Blame (`Ctrl+K` > "Alternar Git Blame", off by default; displays cursor-line author, relative age, short hash, and commit summary in the editor header with click-to-copy full hash), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
+- Integrated Git panel (`Ctrl+Shift+G`) with status, diff scope selector (Changes, Staged, Uncommitted, and Against `<branch>` with automatic base branch resolution), staging, commits, branches, worktrees, agent diff review, and a pre-commit secret guard that scans staged added lines for PATs, tokens, passwords, and URL credentials with inline masked warnings ("Review" / "Commit anyway").
+- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find and replace (`Ctrl+F`, with a collapsible replace row, case sensitivity, Replace / Replace all with match count, and single-step `Ctrl+Z` undo), on-demand Git Blame (`Ctrl+K` > "Alternar Git Blame", off by default; displays cursor-line author, relative age, short hash, and commit summary in the editor header with click-to-copy full hash), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, vector SVG preview (live buffer, zoom controls, light/dark backdrop), image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
 
 ### Command palette and search
 
-- Command palette (`Ctrl+K`): actions, files, themes, agents, project links, and project tasks discovered from `package.json`, `Cargo.toml`, `Makefile`, and `justfile`.
+- Command palette (`Ctrl+K`): actions, fuzzy workspace files (`@` filters files only; `Tab` opens a filterable file-actions submenu to open, copy relative/absolute path, reveal in explorer, insert `@path` into the agent composer, or open the diff in the Git panel), themes, agents, project links, and project tasks discovered from `package.json`, `Cargo.toml`, `Makefile`, and `justfile`.
 - Scrollback search (`Ctrl+F` in the terminal) with highlighted matches, counter, and navigation across collapsed blocks.
 - Global search (`Ctrl+Shift+F`): files (name and content, respecting `.gitignore`), vault notes, and command blocks of the workspace, grouped; Enter opens the file at the line, the note, or jumps to the block.
 - Searchable command history (`Ctrl+R`).
@@ -55,19 +56,21 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ### Notes, links, and browser
 
-- Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing, `[[wikilinks]]`, backlinks, quick note creation, and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
+- Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing, `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
 - Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
 - Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
 - Optional integrated browser (`Ctrl+Shift+O`) through WebView2 on Windows builds with `--features browser`; other platforms use the system browser.
 
 ### Notifications
 
-- Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
+- Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
 - Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
 
 ### Themes and appearance
 
-- TOML themes with live hover preview, hot reload, a theme editor, import, and a "System" mode that follows the OS light/dark setting. See [docs/THEMES.md](docs/THEMES.md).
+- TOML themes with live hover preview, temporary comparison by holding `Alt` or the Compare button, hot reload, WCAG AA (>= 4.5:1) text contrast across built-in themes, a theme editor, import, and a "System" mode that follows the OS light/dark setting. See [docs/THEMES.md](docs/THEMES.md) and [docs/CONTRAST-AA.md](docs/CONTRAST-AA.md).
+- Interface language selector in Settings > Appearance (`Automatic`, `Português`, `English`; `language = "system" | "pt" | "en"` in `config.toml`), with full English translation of Settings and live switching without restart. See [docs/I18N.md](docs/I18N.md).
+- Keyboard `Tab` / `Shift+Tab` field navigation across Settings, snippet forms, and Project Links.
 - `config.toml` is reloaded automatically; an invalid file keeps the previous configuration.
 - Comfortable or compact density, embedded Inter and JetBrains Mono fonts, vector icons, and no emojis.
 
@@ -78,8 +81,8 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ## Keyboard shortcuts
 
-- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` next/previous tab, `Ctrl+1..9` select tab
-- `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally
+- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
+- `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally, `Ctrl+Shift+Arrows` (`Home`/`End`) resize split
 - `Ctrl+K` command palette, `Ctrl+,` settings
 - `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy, `Ctrl+Shift+Space` quick select
 - `Ctrl+F` find (terminal) / find and replace (editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
@@ -117,6 +120,8 @@ orbit/
 ├── docs/
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
+│   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
+│   ├── I18N.md                 # Interface language configuration and coverage
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   └── THEMES.md               # TOML theme format and hot-reload guide
 ├── packaging/                  # Linux AppImage packaging script
