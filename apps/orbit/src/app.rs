@@ -102,6 +102,7 @@ use crate::terminal::{
     FONT_PRESETS, FONT_REGULAR,
 };
 use crate::theme::{self, ThemeTokens};
+use crate::theme_compare::ThemeCompare;
 use crate::theme_editor::{
     ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState, ThemeIoPanel,
 };
@@ -483,6 +484,10 @@ pub enum Message {
     SelectTheme(String),
     PreviewThemeEnter(String),
     PreviewThemeExit(String),
+    /// Comparar tema: Alt (modificadores nas Configuracoes) e o botao "Comparar" segurado.
+    ThemeCompareModifiers(keyboard::Modifiers),
+    ThemeCompareHold,
+    ThemeCompareRelease,
     ReloadThemesNow,
     ThemeWatchTick,
     ConfigWatchTick,
@@ -819,6 +824,8 @@ pub struct OrbitApp {
     active_theme_name: String,
     active_tokens: ThemeTokens,
     preview_theme_id: Option<String>,
+    /// Comparacao temporaria (Alt sobre um tema ou botao "Comparar"); nunca salva.
+    theme_compare: ThemeCompare,
     theme_editor: ThemeEditorState,
     background_image: BackgroundImageState,
     appearance: TerminalAppearance,
@@ -1318,6 +1325,7 @@ impl OrbitApp {
             active_theme_name,
             active_tokens,
             preview_theme_id: None,
+            theme_compare: ThemeCompare::default(),
             theme_editor,
             background_image: BackgroundImageState::new(),
             appearance,
@@ -1982,6 +1990,9 @@ impl OrbitApp {
                     return Task::none();
                 }
                 self.window_focused = focused;
+                if !focused && self.theme_compare.reset() {
+                    self.sync_active_theme_live();
+                }
                 if focused {
                     self.window_hidden = false;
                 }
@@ -2494,12 +2505,18 @@ impl OrbitApp {
                 self.select_theme(&theme_id);
             }
             Message::PreviewThemeEnter(theme_id) => {
+                if self.theme_compare.hover_enter(&theme_id) {
+                    self.sync_active_theme_live();
+                }
                 if !self.theme_editor.has_live_draft() {
                     self.preview_theme_id = Some(theme_id);
                     self.sync_active_theme_live();
                 }
             }
             Message::PreviewThemeExit(theme_id) => {
+                if self.theme_compare.hover_exit(&theme_id) {
+                    self.sync_active_theme_live();
+                }
                 if self.preview_theme_id.as_deref() == Some(theme_id.as_str()) {
                     self.preview_theme_id = None;
                     self.sync_active_theme_live();
@@ -2507,6 +2524,22 @@ impl OrbitApp {
             }
             Message::ReloadThemesNow => {
                 self.reload_themes_from_disk();
+            }
+            Message::ThemeCompareModifiers(modifiers) => {
+                self.modifiers = modifiers;
+                if self.theme_compare.set_alt(modifiers.alt()) {
+                    self.sync_active_theme_live();
+                }
+            }
+            Message::ThemeCompareHold => {
+                if self.theme_compare.press() {
+                    self.sync_active_theme_live();
+                }
+            }
+            Message::ThemeCompareRelease => {
+                if self.theme_compare.release() {
+                    self.sync_active_theme_live();
+                }
             }
             Message::SystemThemeTick => {
                 if self.config.theme.is_system() {
@@ -10148,7 +10181,14 @@ impl OrbitApp {
         // Theme block: three thumbnails + other themes in a pick list, live hover preview,
         // inline color editor, import/export and TOML hot-reload.
         let is_draft_preview = self.theme_editor.has_live_draft();
-        let theme_status_label = if is_draft_preview {
+        let compare_name = self
+            .theme_compare
+            .target()
+            .and_then(|id| self.theme_catalog.find(id))
+            .map(|t| t.name.clone());
+        let theme_status_label = if let Some(name) = compare_name {
+            format!("Comparando: {name}")
+        } else if is_draft_preview {
             format!("Rascunho ao vivo: {}", self.active_theme_name)
         } else if self.preview_theme_id.is_some() {
             format!("Preview ao vivo: {}", self.active_theme_name)
@@ -10184,6 +10224,57 @@ impl OrbitApp {
             .spacing(8)
             .align_y(Alignment::Center);
         theme_title_row = theme_title_row.push(horizontal_space());
+        if let Some(previous) = self
+            .theme_compare
+            .previous()
+            .and_then(|id| self.theme_catalog.find(id))
+        {
+            // Segurar mostra o tema anterior; soltar (ou sair do botao) volta ao ativo.
+            let holding = self.theme_compare.is_comparing();
+            // Botao sem on_press: o mouse_area recebe o pressionar e o soltar.
+            let compare = mouse_area(
+                button(
+                    row![
+                        icons::icon(
+                            Icon::Refresh,
+                            11.0,
+                            if holding {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            }
+                        ),
+                        ui_text("Comparar", tokens)
+                            .size(11.5)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 8])
+                .style(theme::settings_text_action(holding)),
+            )
+            .on_press(Message::ThemeCompareHold)
+            .on_release(Message::ThemeCompareRelease)
+            .on_exit(Message::ThemeCompareRelease)
+            .interaction(iced::mouse::Interaction::Pointer);
+            theme_title_row = theme_title_row.push(
+                tooltip(
+                    compare,
+                    container(
+                        ui_text(
+                            format!("Segure para ver {} (tema anterior)", previous.name),
+                            tokens,
+                        )
+                        .size(11.5),
+                    )
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                    tooltip::Position::Bottom,
+                )
+                .gap(4),
+            );
+        }
         if !other_themes.is_empty() {
             theme_title_row = theme_title_row.push(
                 pick_list(other_themes, None::<ThemeChoice>, |choice| {
@@ -10247,7 +10338,7 @@ impl OrbitApp {
         .spacing(2);
 
         let theme_hint = ui_text(
-            "Passe o cursor sobre um tema para pré-visualizar. Edite arquivos .toml em themes/ para hot-reload.",
+            "Passe o cursor sobre um tema para pré-visualizar; segure Alt para comparar sem salvar. Edite arquivos .toml em themes/ para hot-reload.",
             tokens,
         )
         .size(11)
@@ -12452,6 +12543,7 @@ impl OrbitApp {
         self.settings_open = false;
         self.shortcut_recording = None;
         self.shortcut_notice = None;
+        self.theme_compare.reset();
         let saved_theme = self
             .theme_catalog
             .resolve_or_default(self.base_theme_id())
@@ -12478,7 +12570,16 @@ impl OrbitApp {
         }
     }
 
+    /// Seleciona um tema e lembra o anterior para o botao "Comparar".
     fn select_theme(&mut self, theme_id: &str) {
+        let before = self.base_theme_id().to_string();
+        self.apply_theme_selection(theme_id);
+        if self.base_theme_id() != before {
+            self.theme_compare.remember_previous(&before);
+        }
+    }
+
+    fn apply_theme_selection(&mut self, theme_id: &str) {
         if theme_id == orbit_core::SYSTEM_THEME_ID {
             self.select_system_theme();
             return;
@@ -12557,6 +12658,8 @@ impl OrbitApp {
                 self.preview_theme_id = None;
             }
         }
+        let catalog = &self.theme_catalog;
+        self.theme_compare.forget(|id| catalog.find(id).is_some());
         if !self.theme_editor.is_dirty() {
             let active = self
                 .theme_catalog
@@ -13009,6 +13112,15 @@ impl OrbitApp {
     }
 
     fn effective_active_theme(&self) -> ResolvedTheme {
+        // A comparacao vem antes do rascunho do editor, sem mexer nele.
+        if let Some(theme) = self
+            .theme_compare
+            .target()
+            .filter(|_| self.settings_open)
+            .and_then(|id| self.theme_catalog.find(id))
+        {
+            return theme.clone();
+        }
         if self.settings_open && self.theme_editor.has_live_draft() {
             return self.theme_editor.draft().resolve_preview();
         }
@@ -19814,6 +19926,9 @@ fn listen_settings_events(
                 Key::Named(Named::Escape) => Some(Message::SettingsEscape),
                 _ => None,
             }
+        }
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ThemeCompareModifiers(modifiers))
         }
         _ => None,
     }
