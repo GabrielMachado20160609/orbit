@@ -53,6 +53,107 @@ pub enum TabContent {
 pub struct TerminalTab {
     pub id: TabId,
     pub content: TabContent,
+    /// Titulo dado pelo usuario (F2). Vence o titulo automatico (shell, OSC, CLI do agente).
+    pub custom_title: Option<String>,
+}
+
+/// Passo de redimensionamento pelo teclado (Ctrl+Shift+setas, Home e End).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneResize {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Painel focado no tamanho minimo (Home).
+    Min,
+    /// Painel focado no tamanho maximo (End).
+    Max,
+}
+
+/// Passo de 5% por tecla.
+pub const RESIZE_STEP: f32 = 0.05;
+/// Limites da divisoria (os mesmos que o estado salvo aceita).
+pub const MIN_RATIO: f32 = 0.1;
+pub const MAX_RATIO: f32 = 0.9;
+/// Tamanho maximo do titulo manual.
+pub const MAX_CUSTOM_TITLE_CHARS: usize = 60;
+
+/// Nova proporcao da divisoria (fracao do lado `a`, esquerda ou topo). Setas movem a
+/// divisoria 5% na direcao da tecla, alinhando a grade de 5%; Home e End levam o painel
+/// focado ao minimo ou maximo.
+pub fn next_ratio(current: f32, step: PaneResize, focused_in_a: bool) -> f32 {
+    let snapped = |delta: f32| ((current + delta) * 20.0).round() / 20.0;
+    let ratio = match step {
+        PaneResize::Left | PaneResize::Up => snapped(-RESIZE_STEP),
+        PaneResize::Right | PaneResize::Down => snapped(RESIZE_STEP),
+        PaneResize::Min if focused_in_a => MIN_RATIO,
+        PaneResize::Min => MAX_RATIO,
+        PaneResize::Max if focused_in_a => MAX_RATIO,
+        PaneResize::Max => MIN_RATIO,
+    };
+    ratio.clamp(MIN_RATIO, MAX_RATIO)
+}
+
+/// Eixo da divisoria que a tecla move: setas laterais mexem em divisorias verticais (paineis
+/// lado a lado), setas verticais em horizontais; Home e End na divisoria mais proxima.
+fn resize_axis(step: PaneResize) -> Option<pane_grid::Axis> {
+    match step {
+        PaneResize::Left | PaneResize::Right => Some(pane_grid::Axis::Vertical),
+        PaneResize::Up | PaneResize::Down => Some(pane_grid::Axis::Horizontal),
+        PaneResize::Min | PaneResize::Max => None,
+    }
+}
+
+/// Divisoria mais proxima acima de `pane` (com o eixo pedido): (id, proporcao, painel no
+/// lado `a`).
+fn nearest_split(
+    node: &pane_grid::Node,
+    pane: pane_grid::Pane,
+    axis: Option<pane_grid::Axis>,
+) -> Option<(pane_grid::Split, f32, bool)> {
+    fn contains(node: &pane_grid::Node, pane: pane_grid::Pane) -> bool {
+        match node {
+            pane_grid::Node::Pane(p) => *p == pane,
+            pane_grid::Node::Split { a, b, .. } => contains(a, pane) || contains(b, pane),
+        }
+    }
+    let pane_grid::Node::Split {
+        id,
+        axis: split_axis,
+        ratio,
+        a,
+        b,
+    } = node
+    else {
+        return None;
+    };
+    let in_a = contains(a, pane);
+    if !in_a && !contains(b, pane) {
+        return None;
+    }
+    let child = if in_a { a } else { b };
+    nearest_split(child, pane, axis).or_else(|| {
+        axis.is_none_or(|wanted| wanted == *split_axis)
+            .then_some((*id, *ratio, in_a))
+    })
+}
+
+/// Titulo manual limpo: uma linha, espacos colapsados, ate 60 caracteres; vazio volta ao
+/// automatico (`None`).
+pub fn normalize_custom_title(raw: &str) -> Option<String> {
+    let joined = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.is_empty() {
+        return None;
+    }
+    Some(joined.chars().take(MAX_CUSTOM_TITLE_CHARS).collect())
+}
+
+/// Titulo exibido: o manual, se houver; senao o automatico.
+pub fn resolve_tab_label(custom: Option<&str>, automatic: impl FnOnce() -> String) -> String {
+    match custom {
+        Some(title) if !title.trim().is_empty() => title.to_string(),
+        _ => automatic(),
+    }
 }
 
 impl TerminalTab {
@@ -65,6 +166,7 @@ impl TerminalTab {
                 focused_pane: initial_pane,
                 fallback_title: fallback_title.into(),
             },
+            custom_title: None,
         }
     }
 
@@ -72,6 +174,7 @@ impl TerminalTab {
         Self {
             id: Uuid::new_v4(),
             content: TabContent::File(file_id),
+            custom_title: None,
         }
     }
 
@@ -79,6 +182,7 @@ impl TerminalTab {
         Self {
             id: Uuid::new_v4(),
             content: TabContent::Tool(kind),
+            custom_title: None,
         }
     }
 
@@ -149,6 +253,35 @@ impl TerminalTab {
         let session_id = panes.get(pane).copied()?;
         *focused_pane = pane;
         Some(session_id)
+    }
+
+    /// Move pelo teclado a divisoria mais proxima do painel focado. Devolve `false` sem
+    /// divisoria no eixo da tecla (aba com um painel so, por exemplo).
+    pub fn resize_focused(&mut self, step: PaneResize) -> bool {
+        let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &mut self.content
+        else {
+            return false;
+        };
+        let Some((split, ratio, in_a)) =
+            nearest_split(panes.layout(), *focused_pane, resize_axis(step))
+        else {
+            return false;
+        };
+        let next = next_ratio(ratio, step, in_a);
+        if (next - ratio).abs() < f32::EPSILON {
+            return false;
+        }
+        panes.resize(split, next);
+        true
+    }
+
+    /// Define o titulo manual (vazio volta ao automatico).
+    pub fn set_custom_title(&mut self, raw: &str) {
+        self.custom_title = normalize_custom_title(raw);
     }
 
     pub fn resize_pane(&mut self, event: pane_grid::ResizeEvent) {
@@ -230,6 +363,7 @@ impl TerminalTab {
                             focused_pane,
                             fallback_title,
                         },
+                        custom_title: None,
                     });
                 }
             }
@@ -715,6 +849,7 @@ impl TabManager {
                 focused_pane,
                 fallback_title: fallback_title.into(),
             },
+            custom_title: None,
         };
         let id = tab.id;
         self.tabs.push(tab);
@@ -874,6 +1009,110 @@ fn truncate_title(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn keyboard_resize_moves_in_five_percent_steps_within_limits() {
+        assert!((next_ratio(0.5, PaneResize::Right, true) - 0.55).abs() < 1e-6);
+        assert!((next_ratio(0.5, PaneResize::Left, false) - 0.45).abs() < 1e-6);
+        assert!((next_ratio(0.5, PaneResize::Down, true) - 0.55).abs() < 1e-6);
+        assert!((next_ratio(0.5, PaneResize::Up, true) - 0.45).abs() < 1e-6);
+        // Fora da grade (tres paineis): alinha em 5%.
+        assert!((next_ratio(1.0 / 3.0, PaneResize::Right, true) - 0.4).abs() < 1e-6);
+        assert!((next_ratio(1.0 / 3.0, PaneResize::Left, true) - 0.3).abs() < 1e-6);
+        // Limites.
+        assert!((next_ratio(0.12, PaneResize::Left, true) - MIN_RATIO).abs() < 1e-6);
+        assert!((next_ratio(0.9, PaneResize::Right, true) - MAX_RATIO).abs() < 1e-6);
+        // Home/End pelo lado do painel focado.
+        assert!((next_ratio(0.5, PaneResize::Min, true) - MIN_RATIO).abs() < 1e-6);
+        assert!((next_ratio(0.5, PaneResize::Min, false) - MAX_RATIO).abs() < 1e-6);
+        assert!((next_ratio(0.5, PaneResize::Max, true) - MAX_RATIO).abs() < 1e-6);
+        assert!((next_ratio(0.5, PaneResize::Max, false) - MIN_RATIO).abs() < 1e-6);
+    }
+
+    fn split_ratios(tab: &TerminalTab) -> Vec<(pane_grid::Axis, f32)> {
+        fn walk(node: &pane_grid::Node, out: &mut Vec<(pane_grid::Axis, f32)>) {
+            if let pane_grid::Node::Split {
+                axis, ratio, a, b, ..
+            } = node
+            {
+                out.push((*axis, *ratio));
+                walk(a, out);
+                walk(b, out);
+            }
+        }
+        let (panes, _, _) = tab.terminal_parts().unwrap();
+        let mut out = Vec::new();
+        walk(panes.layout(), &mut out);
+        out
+    }
+
+    #[test]
+    fn keyboard_resize_targets_the_split_on_the_key_axis() {
+        let mut tab = TerminalTab::new(Uuid::new_v4(), "t");
+        assert!(
+            !tab.resize_focused(PaneResize::Right),
+            "um painel: nada a fazer"
+        );
+        let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &mut tab.content
+        else {
+            unreachable!()
+        };
+        // Lado a lado e, no painel da direita, um embaixo do outro.
+        let (right, _) = panes
+            .split(pane_grid::Axis::Vertical, *focused_pane, Uuid::new_v4())
+            .unwrap();
+        let (bottom, _) = panes
+            .split(pane_grid::Axis::Horizontal, right, Uuid::new_v4())
+            .unwrap();
+        *focused_pane = bottom;
+        assert!(tab.resize_focused(PaneResize::Left));
+        assert!(tab.resize_focused(PaneResize::Down));
+        let ratios = split_ratios(&tab);
+        assert_eq!(ratios[0].0, pane_grid::Axis::Vertical);
+        assert!((ratios[0].1 - 0.45).abs() < 1e-6);
+        assert!((ratios[1].1 - 0.55).abs() < 1e-6);
+        // End: o painel focado (lado b) vai ao maximo na divisoria mais proxima.
+        assert!(tab.resize_focused(PaneResize::Max));
+        assert!((split_ratios(&tab)[1].1 - MIN_RATIO).abs() < 1e-6);
+        assert!(!tab.resize_focused(PaneResize::Max), "ja no maximo");
+        // O estado salvo guarda a proporcao.
+        let (_, _, node) = tab.export_layout().unwrap();
+        let PersistedPaneNode::Split { ratio_milli, .. } = node else {
+            panic!("esperava divisoria");
+        };
+        assert_eq!(ratio_milli, 450);
+    }
+
+    #[test]
+    fn manual_title_wins_and_empty_goes_back_to_automatic() {
+        let mut tab = TerminalTab::new(Uuid::new_v4(), "t");
+        assert_eq!(
+            resolve_tab_label(tab.custom_title.as_deref(), || "claude".into()),
+            "claude"
+        );
+        tab.set_custom_title("  Deploy   prod \n");
+        assert_eq!(tab.custom_title.as_deref(), Some("Deploy prod"));
+        // O CLI do agente muda o titulo automatico, mas o manual continua.
+        assert_eq!(
+            resolve_tab_label(tab.custom_title.as_deref(), || "Revisando PR".into()),
+            "Deploy prod"
+        );
+        tab.set_custom_title("   ");
+        assert_eq!(tab.custom_title, None);
+        assert_eq!(
+            resolve_tab_label(None, || "bash: orbit".into()),
+            "bash: orbit"
+        );
+        let long = "x".repeat(100);
+        assert_eq!(
+            normalize_custom_title(&long).map(|t| t.chars().count()),
+            Some(MAX_CUSTOM_TITLE_CHARS)
+        );
+    }
 
     #[test]
     fn gathers_sessions_into_a_grid_tab_and_splits_it_back() {

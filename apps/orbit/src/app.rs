@@ -635,6 +635,10 @@ pub enum Message {
     ExplorerInlineInputChanged(String),
     ExplorerInlineSubmit,
     ExplorerInlineCancel,
+    /// Edicao inline do titulo da aba (F2).
+    TabRenameChanged(String),
+    TabRenameConfirm,
+    TabRenameCancel,
     ExplorerDelete(PathBuf),
     ExplorerOpenTerminalAt(PathBuf),
 
@@ -904,6 +908,8 @@ pub struct OrbitApp {
     title_drag: DragArm,
     manual_resize: Option<ResizeSession>,
     hovered_tab: Option<TabId>,
+    /// Aba com o titulo em edicao (F2) e o texto digitado.
+    tab_rename: Option<(TabId, String)>,
     hovered_window_control: Option<WindowControl>,
     /// Keyboard focus inside the welcome screen's "Começar" rows (0..3).
     welcome_focus: usize,
@@ -1230,12 +1236,13 @@ impl OrbitApp {
                                 total_sessions += 1;
                             }
 
-                            if let Some(tab) = TerminalTab::from_persisted(
+                            if let Some(mut tab) = TerminalTab::from_persisted(
                                 &tab_session_ids,
                                 ptab.layout.as_ref(),
                                 ptab.active_session_index,
                                 ptab.title,
                             ) {
+                                tab.set_custom_title(ptab.custom_title.as_deref().unwrap_or(""));
                                 tab_mgr.push_restored_tab(tab);
                             }
                         }
@@ -1375,6 +1382,7 @@ impl OrbitApp {
             title_drag: DragArm::default(),
             manual_resize: None,
             hovered_tab: None,
+            tab_rename: None,
             hovered_window_control: None,
             welcome_focus: 0,
             workspace_counter,
@@ -1573,6 +1581,8 @@ impl OrbitApp {
             event::listen_with(listen_quick_select_events)
         } else if self.terminal_search_open() {
             event::listen_with(listen_terminal_search_events)
+        } else if self.tab_rename.is_some() {
+            event::listen_with(listen_tab_rename_events)
         } else if self.welcome_visible() {
             event::listen_with(listen_welcome_events)
         } else {
@@ -1813,6 +1823,29 @@ impl OrbitApp {
                     tabs.resize_pane(event);
                 }
                 self.persist_state();
+            }
+            Message::TabRenameChanged(value) => {
+                if let Some((_, draft)) = self.tab_rename.as_mut() {
+                    *draft = value;
+                }
+            }
+            Message::TabRenameConfirm => {
+                if let Some((tab_id, draft)) = self.tab_rename.take() {
+                    let renamed = self
+                        .workspace_tabs
+                        .values_mut()
+                        .find_map(|tabs| tabs.tab_mut_by_id(tab_id))
+                        .map(|tab| tab.set_custom_title(&draft))
+                        .is_some();
+                    if renamed {
+                        self.persist_state();
+                    }
+                }
+                self.sync_terminal_focus();
+            }
+            Message::TabRenameCancel => {
+                self.tab_rename = None;
+                self.sync_terminal_focus();
             }
             Message::ClosePane(pane) => {
                 self.close_pane(pane);
@@ -6702,24 +6735,38 @@ impl OrbitApp {
                 },
             ));
         }
-        label = label.push(
-            text(truncate_single_line(&title, max_chars))
-                .size(theme::type_scale::BODY)
-                .font(tokens.font_regular())
-                .color(if is_active {
-                    tokens.text_primary
-                } else if hovered {
-                    tokens.text_secondary
-                } else {
-                    tokens.text_muted
-                })
-                .wrapping(Wrapping::None)
-                .width(if fill_title {
-                    Length::Fill
-                } else {
-                    Length::Shrink
-                }),
-        );
+        if let Some((_, draft)) = self.tab_rename.as_ref().filter(|(id, _)| *id == tab.id) {
+            label = label.push(
+                text_input("Título automático", draft)
+                    .id(text_input::Id::new(TAB_RENAME_INPUT_ID))
+                    .on_input(Message::TabRenameChanged)
+                    .on_submit(Message::TabRenameConfirm)
+                    .font(tokens.font_regular())
+                    .size(theme::type_scale::BODY)
+                    .padding([2, 6])
+                    .width(Length::Fixed(180.0))
+                    .style(theme::command_input_style),
+            );
+        } else {
+            label = label.push(
+                text(truncate_single_line(&title, max_chars))
+                    .size(theme::type_scale::BODY)
+                    .font(tokens.font_regular())
+                    .color(if is_active {
+                        tokens.text_primary
+                    } else if hovered {
+                        tokens.text_secondary
+                    } else {
+                        tokens.text_muted
+                    })
+                    .wrapping(Wrapping::None)
+                    .width(if fill_title {
+                        Length::Fill
+                    } else {
+                        Length::Shrink
+                    }),
+            );
+        }
         if let Some(chip) = self.view_agent_options_chip(tab, is_active || hovered) {
             label = label.push(chip);
         }
@@ -11707,6 +11754,11 @@ impl OrbitApp {
     }
 
     fn handle_shortcut(&mut self, shortcut: AppShortcut) -> Task<Message> {
+        // Ctrl+Shift+setas e F2 sao teclas de edicao dentro da paleta, do compositor e de
+        // outros campos abertos: la nao mexem no split nem no titulo da aba.
+        if shortcut.is_text_editing_conflict() && self.input_overlay_active() {
+            return Task::none();
+        }
         if let Some(task) = self.floating_shortcut(shortcut) {
             return task;
         }
@@ -11759,6 +11811,17 @@ impl OrbitApp {
             AppShortcut::NextTab => self.execute_command(Command::NextTab),
             AppShortcut::PrevTab => self.execute_command(Command::PrevTab),
             AppShortcut::ToggleBlocksMode => self.execute_command(Command::ToggleBlocksMode),
+            AppShortcut::ResizePane(step) => {
+                let resized = self
+                    .active_tabs_mut()
+                    .and_then(TabManager::active_tab_mut)
+                    .is_some_and(|tab| tab.resize_focused(step));
+                if resized {
+                    self.persist_state();
+                }
+                Task::none()
+            }
+            AppShortcut::RenameTab => self.execute_command(Command::RenameTab),
             AppShortcut::SelectPrevBlock => {
                 if self.active_effective_blocks_mode() {
                     return self.execute_command(Command::SelectPrevBlock);
@@ -12042,6 +12105,7 @@ impl OrbitApp {
                     task = text_input::focus(text_input::Id::new("orbit-processes-search"));
                 }
             }
+            Command::RenameTab => return self.start_tab_rename(),
             Command::ToggleGit => {
                 if self.git.is_open() {
                     self.git.close();
@@ -12254,8 +12318,24 @@ impl OrbitApp {
         self.native_browser.set_embedded_visible(visible);
     }
 
+    /// F2: edicao inline do titulo da aba de terminal ativa, comecando pelo titulo atual.
+    fn start_tab_rename(&mut self) -> Task<Message> {
+        let Some(tab) = self
+            .active_tab()
+            .filter(|tab| tab.terminal_parts().is_some())
+        else {
+            return Task::none();
+        };
+        let current = self.tab_display_title(tab);
+        self.tab_rename = Some((tab.id, current));
+        self.sync_terminal_focus();
+        let id = text_input::Id::new(TAB_RENAME_INPUT_ID);
+        Task::batch([text_input::focus(id.clone()), text_input::select_all(id)])
+    }
+
     fn input_overlay_active(&self) -> bool {
-        self.palette.is_open()
+        self.tab_rename.is_some()
+            || self.palette.is_open()
             || self.composer_active()
             || self.file_finder.is_open()
             || self.explorer.has_inline_action()
@@ -13385,6 +13465,7 @@ impl OrbitApp {
                                 layout: None,
                                 sessions: Vec::new(),
                                 file_path: Some(viewer.path.clone()),
+                                custom_title: None,
                             });
                         } else if let Some(viewer) = self.image_viewers.get(&file_id) {
                             persisted_tabs.push(PersistedTab {
@@ -13394,6 +13475,7 @@ impl OrbitApp {
                                 layout: None,
                                 sessions: Vec::new(),
                                 file_path: Some(viewer.path.clone()),
+                                custom_title: None,
                             });
                         } else if let Some(doc) =
                             self.editors.get(&file_id).filter(|d| !d.is_virtual())
@@ -13405,6 +13487,7 @@ impl OrbitApp {
                                 layout: None,
                                 sessions: Vec::new(),
                                 file_path: Some(doc.path.clone()),
+                                custom_title: None,
                             });
                         }
                         continue;
@@ -13446,6 +13529,7 @@ impl OrbitApp {
                             layout: Some(layout),
                             sessions: persisted_sessions,
                             file_path: None,
+                            custom_title: tab.custom_title.clone(),
                         });
                     }
                 }
@@ -15031,10 +15115,12 @@ impl OrbitApp {
         if let Some(viewer) = tab.file_id().and_then(|id| self.image_viewers.get(&id)) {
             return viewer.file_name();
         }
-        if let Some(sid) = tab.focused_session() {
-            return self.session_display_title(sid, tab.fallback_title());
-        }
-        tab.fallback_title().to_string()
+        crate::tabs::resolve_tab_label(tab.custom_title.as_deref(), || {
+            match tab.focused_session() {
+                Some(sid) => self.session_display_title(sid, tab.fallback_title()),
+                None => tab.fallback_title().to_string(),
+            }
+        })
     }
 
     fn session_display_title(&self, session_id: SessionId, fallback: &str) -> String {
@@ -18714,7 +18800,7 @@ fn listen_welcome_events(
     }
 }
 
-fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
+fn listen_app_events(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
     }
@@ -18727,7 +18813,45 @@ fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -
             modified_key,
             modifiers,
             ..
-        }) => match_shortcut(&key, &modified_key, modifiers).map(Message::Shortcut),
+        }) => match_shortcut(&key, &modified_key, modifiers)
+            .filter(|sc| app_shortcut_applies(*sc, status))
+            .map(Message::Shortcut),
+        _ => None,
+    }
+}
+
+/// Atalhos que tambem sao teclas de edicao (Ctrl+Shift+setas, F2) ficam com o campo de
+/// texto que os consumiu; os demais valem sempre.
+fn app_shortcut_applies(shortcut: AppShortcut, status: event::Status) -> bool {
+    !shortcut.is_text_editing_conflict() || status == event::Status::Ignored
+}
+
+/// Edicao do titulo da aba: Esc cancela; Enter fica com o campo (on_submit).
+fn listen_tab_rename_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if matches!(key, Key::Named(Named::Escape)) {
+                return Some(Message::TabRenameCancel);
+            }
+            match_shortcut(&key, &modified_key, modifiers)
+                .filter(|sc| !sc.is_text_editing_conflict())
+                .map(Message::Shortcut)
+        }
         _ => None,
     }
 }
@@ -18920,6 +19044,9 @@ fn listen_project_links_events(
 /// Iced 0.13's `text_editor` has no widget `Id`, so this operation focuses the first
 /// focusable widget without an id (only the editor qualifies: every `text_input` in Orbit
 /// carries an explicit id) and unfocuses everything else.
+/// Campo de edicao inline do titulo da aba.
+const TAB_RENAME_INPUT_ID: &str = "orbit-tab-rename";
+
 fn focus_code_editor() -> Task<Message> {
     struct FocusAnonymous {
         done: bool,
@@ -18982,7 +19109,9 @@ fn editor_key_binding(
     if press.status != text_editor::Status::Focused {
         return None;
     }
-    if match_shortcut(&press.key, &press.key, press.modifiers).is_some() {
+    if match_shortcut(&press.key, &press.key, press.modifiers)
+        .is_some_and(|sc| !sc.is_text_editing_conflict())
+    {
         return None;
     }
     if is_undo_press(&press.key, press.modifiers) {
@@ -19033,7 +19162,9 @@ fn composer_key_binding(
         }
         _ => {}
     }
-    if match_shortcut(&press.key, &press.key, press.modifiers).is_some() {
+    if match_shortcut(&press.key, &press.key, press.modifiers)
+        .is_some_and(|sc| !sc.is_text_editing_conflict())
+    {
         return None;
     }
     text_editor::Binding::from_key_press(press)

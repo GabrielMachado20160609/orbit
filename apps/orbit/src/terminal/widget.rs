@@ -595,8 +595,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     // para o PTY como pagina-abaixo e a busca fica em Ctrl+Shift+F.
                     let find_here = sc == crate::shortcuts::AppShortcut::FindInFile
                         && !self.session.is_alt_screen();
+                    // F2 renomeia a aba, mas na tela alternativa (mc, htop) e tecla do programa.
+                    let program_key = sc == crate::shortcuts::AppShortcut::RenameTab
+                        && self.session.is_alt_screen();
                     let should_intercept = find_here
-                        || !sc.is_terminal_passthrough()
+                        || !program_key
+                            && !sc.is_terminal_passthrough()
                             && (!sc.is_block_navigation() || self.effective_blocks_mode());
                     if should_intercept {
                         return event::Status::Ignored;

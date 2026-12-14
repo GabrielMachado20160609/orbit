@@ -62,6 +62,7 @@ pub enum Command {
     ToggleBrowser,
     ToggleProcesses,
     ToggleGit,
+    RenameTab,
     HistorySearch,
     GlobalSearch,
     ToggleDocker,
@@ -537,6 +538,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Git",
         shortcut: Some("Ctrl+Shift+G"),
         keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm revisar revisao review aprovar descartar agente",
+    },
+    StaticCommand {
+        command: Command::RenameTab,
+        title: "Renomear aba",
+        category: "Sessions",
+        shortcut: Some("F2"),
+        keywords: "renomear aba titulo nome tab rename title",
     },
     StaticCommand {
         command: Command::HistorySearch,
