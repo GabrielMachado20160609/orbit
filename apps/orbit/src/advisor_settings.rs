@@ -10,6 +10,7 @@ use orbit_core::orchestrator_advisor::{AdvisorSettings, MAX_ADVISOR_CALLS};
 use orbit_core::{model_for, model_options, AgentKind, ManualEntry, ModelChoice, TaskTier};
 
 use crate::density::DensityMetrics;
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::orchestrator_ui::ProviderPick;
 use crate::settings_ui;
@@ -121,12 +122,12 @@ pub fn view<'a, M: Clone + 'a>(
     .into();
 
     column![
-        settings_ui::section_title("Modo Advisor", tokens),
+        settings_ui::section_title(tr("Modo Advisor"), tokens),
         settings_ui::hairline(),
         settings_ui::rows(vec![
             settings_ui::settings_row(
                 "Executor",
-                "Modelo barato que planeja e executa cada subtarefa.",
+                tr("Modelo barato que planeja e executa cada subtarefa."),
                 model_row(
                     &settings.executor,
                     AdvisorEdit::ExecutorProvider,
@@ -137,8 +138,8 @@ pub fn view<'a, M: Clone + 'a>(
                 tokens,
             ),
             settings_ui::settings_row(
-                "Conselheiro",
-                "Modelo forte chamado antes do plano, quando a mesma subtarefa falha duas vezes e antes do resultado final.",
+                tr("Conselheiro"),
+                tr("Modelo forte chamado antes do plano, quando a mesma subtarefa falha duas vezes e antes do resultado final."),
                 model_row(
                     &settings.advisor,
                     AdvisorEdit::AdvisorProvider,
@@ -149,8 +150,8 @@ pub fn view<'a, M: Clone + 'a>(
                 tokens,
             ),
             settings_ui::settings_row(
-                "Limite de chamadas",
-                "Máximo de chamadas ao conselheiro por execução. Sem chamadas restantes, o executor segue sozinho.",
+                tr("Limite de chamadas"),
+                tr("Máximo de chamadas ao conselheiro por execução. Sem chamadas restantes, o executor segue sozinho."),
                 calls_control,
                 narrow,
                 density,

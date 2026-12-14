@@ -5,6 +5,7 @@ use iced::widget::{column, container, horizontal_rule, horizontal_space, row, te
 use iced::{Alignment, Element, Length};
 
 use crate::density::DensityMetrics;
+use crate::i18n::tr;
 use crate::theme::{self, ThemeTokens};
 
 /// Width of the settings body column at its widest.
@@ -127,9 +128,11 @@ pub fn search<S: Copy>(index: &[SettingEntry<S>], query: &str) -> Vec<SettingEnt
     let mut hits: Vec<(bool, SettingEntry<S>)> = index
         .iter()
         .filter_map(|entry| {
-            let label = fold(entry.label);
+            // Casa no texto mostrado e no original em português.
+            let label = format!("{} {}", fold(tr(entry.label)), fold(entry.label));
             let all = format!(
-                "{label} {} {}",
+                "{label} {} {} {}",
+                fold(tr(entry.description)),
                 fold(entry.description),
                 fold(entry.keywords)
             );

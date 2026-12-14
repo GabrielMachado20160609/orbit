@@ -10,6 +10,7 @@ use iced::{Alignment, Element, Font, Length};
 use orbit_core::custom_agents::{validate_new, CustomAgent};
 use orbit_core::DetectedAgent;
 
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -92,7 +93,7 @@ pub fn view_section<'a>(
         }
     };
 
-    let mut builtins = column![caption("DETECTADOS NO PATH", tokens)].spacing(8);
+    let mut builtins = column![caption(tr("DETECTADOS NO PATH"), tokens)].spacing(8);
     for agent in detected {
         builtins = builtins.push(
             row![
@@ -101,20 +102,22 @@ pub fn view_section<'a>(
                     .font(tokens.font_regular())
                     .color(tokens.text_primary)
                     .width(Length::Fixed(150.0)),
-                path_text(agent.short_path(), "Não encontrado no PATH", false),
+                path_text(agent.short_path(), tr("Não encontrado no PATH"), false),
             ]
             .spacing(10)
             .align_y(Alignment::Center),
         );
     }
 
-    let mut list = column![caption("AGENTES PERSONALIZADOS", tokens)].spacing(8);
+    let mut list = column![caption(tr("AGENTES PERSONALIZADOS"), tokens)].spacing(8);
     if custom.is_empty() {
         list = list.push(
-            text("Nenhum ainda. Cadastre um CLI abaixo e ele aparece no iniciador de agentes.")
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
+            text(tr(
+                "Nenhum ainda. Cadastre um CLI abaixo e ele aparece no iniciador de agentes.",
+            ))
+            .size(11)
+            .font(tokens.font_regular())
+            .color(tokens.text_muted),
         );
     }
     for (i, (agent, path)) in custom.iter().enumerate() {
@@ -134,7 +137,7 @@ pub fn view_section<'a>(
                         .color(tokens.text_secondary),
                     path_text(
                         path.as_ref().map(|p| p.display().to_string()),
-                        "Programa não encontrado",
+                        tr("Programa não encontrado"),
                         true,
                     ),
                 ]
@@ -143,7 +146,7 @@ pub fn view_section<'a>(
                 button(
                     row![
                         icons::icon(Icon::Trash, 12.0, tokens.text_muted),
-                        text("Remover").size(11).font(tokens.font_regular()),
+                        text(tr("Remover")).size(11).font(tokens.font_regular()),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
@@ -166,13 +169,13 @@ pub fn view_section<'a>(
             .style(theme::command_input_style)
     };
     let mut add = column![
-        caption("CADASTRAR AGENTE", tokens),
+        caption(tr("CADASTRAR AGENTE"), tokens),
         row![
-            input("Nome (ex.: Aider)", &form.name, Msg::Name)
+            input(tr("Nome (ex.: Aider)"), &form.name, Msg::Name)
                 .id(iced::widget::text_input::Id::new(NAME_INPUT_ID))
                 .width(Length::Fixed(170.0)),
             input(
-                "Comando (ex.: aider --no-auto-commits)",
+                tr("Comando (ex.: aider --no-auto-commits)"),
                 &form.command,
                 Msg::Command
             )
@@ -180,7 +183,7 @@ pub fn view_section<'a>(
             button(
                 row![
                     icons::icon(Icon::Plus, 12.0, tokens.text_primary),
-                    text("Adicionar").size(12).font(tokens.font_regular()),
+                    text(tr("Adicionar")).size(12).font(tokens.font_regular()),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -191,10 +194,12 @@ pub fn view_section<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        text("O comando roda direto na pasta do workspace, sem shell: | e && não funcionam.")
-            .size(11)
-            .font(tokens.font_regular())
-            .color(tokens.text_muted),
+        text(tr(
+            "O comando roda direto na pasta do workspace, sem shell: | e && não funcionam."
+        ))
+        .size(11)
+        .font(tokens.font_regular())
+        .color(tokens.text_muted),
     ]
     .spacing(8);
     if let Some(err) = &form.error {

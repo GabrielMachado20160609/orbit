@@ -10,6 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Font, Length, Point, Rectangle, Renderer, Size, Theme};
 use orbit_remote_client::PairedDevice;
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 
 /// Widget id of the inline rename field, focused when renaming starts.
@@ -56,9 +57,9 @@ pub fn status_indicator<'a>(
         _ => tokens.text_muted,
     };
     let remote_label = if state.status == ConnectionStatus::Connected {
-        format!("Remoto ({})", state.connected_count())
+        trf("Remoto ({count})", &[("count", &state.connected_count())])
     } else {
-        "Remoto".to_string()
+        tr("Remoto").to_string()
     };
     let content = row![
         dot(dot_color, 6.0),
@@ -82,7 +83,7 @@ pub fn status_indicator<'a>(
 pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
     let color = status_color(&state.status, tokens);
     let header = row![
-        text("ACESSO REMOTO")
+        text(tr("ACESSO REMOTO"))
             .size(10)
             .font(tokens.font_semibold())
             .color(tokens.text_muted),
@@ -91,9 +92,12 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
                 dot(color, 6.0),
                 text(format!(
                     "{}{}",
-                    state.status.label(),
+                    tr(state.status.label()),
                     if state.status == ConnectionStatus::Connected {
-                        format!(" · {} dispositivo(s)", state.connected_count())
+                        trf(
+                            " · {count} dispositivo(s)",
+                            &[("count", &state.connected_count())],
+                        )
                     } else {
                         String::new()
                     }
@@ -112,7 +116,7 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
     .align_y(Alignment::Center);
 
     let url_input = text_input(
-        "https://relay.seu-dominio.com (vazio = desligado)",
+        tr("https://relay.seu-dominio.com (vazio = desligado)"),
         &state.url_input,
     )
     .id(text_input::Id::new("orbit-settings-remote-url"))
@@ -124,16 +128,16 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
     .style(theme::command_input_style);
     let url_row = row![
         url_input,
-        button(label("Aplicar", tokens).size(12))
+        button(label(tr("Aplicar"), tokens).size(12))
             .padding([7, 12])
             .style(theme::secondary_button)
             .on_press(RemoteMsg::ApplyUrl),
         button(
             label(
                 if state.is_enabled() {
-                    "Desligar"
+                    tr("Desligar")
                 } else {
-                    "Limpar"
+                    tr("Limpar")
                 },
                 tokens
             )
@@ -148,8 +152,10 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
 
     let intro: Element<'a, RemoteMsg> = if state.is_enabled() {
         label(
-            "Acesse este Orbit pelo celular. O desktop conecta por saída ao relay, \
+            tr(
+                "Acesse este Orbit pelo celular. O desktop conecta por saída ao relay, \
              que só repassa mensagens cifradas ponta a ponta. Deixe vazio para desligar.",
+            ),
             tokens,
         )
         .size(11)
@@ -160,7 +166,7 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
             column![
                 icons::icon(Icon::Globe, 24.0, tokens.text_muted),
                 label(
-                    "Acesso remoto desligado. Informe a URL do relay para parear o celular.",
+                    tr("Acesso remoto desligado. Informe a URL do relay para parear o celular."),
                     tokens,
                 )
                 .size(12)
@@ -182,9 +188,15 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
     }
     if let ConnectionStatus::Error { message } = &state.status {
         col = col.push(
-            label(format!("{message}. Nova tentativa automática."), tokens)
-                .size(11)
-                .color(tokens.warning),
+            label(
+                trf(
+                    "{message}. Nova tentativa automática.",
+                    &[("message", message)],
+                ),
+                tokens,
+            )
+            .size(11)
+            .color(tokens.warning),
         );
     }
     if let Some(err) = &state.save_error {
@@ -212,13 +224,15 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
 fn view_push_toggle<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
     row![
         column![
-            text("Notificações push")
+            text(tr("Notificações push"))
                 .size(13)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary),
             label(
-                "Avisa o celular quando um agente espera por você ou termina, \
-                 mesmo com o app fechado. Não envia conteúdo do terminal.",
+                tr(
+                    "Avisa o celular quando um agente espera por você ou termina, \
+                 mesmo com o app fechado. Não envia conteúdo do terminal."
+                ),
                 tokens,
             )
             .size(11)
@@ -263,13 +277,15 @@ fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
         PairingUi::Showing { offer, qr } => {
             let secs = state.pairing_seconds_left().unwrap_or(0);
             let info = column![
-                text("Escaneie com a câmera do celular")
+                text(tr("Escaneie com a câmera do celular"))
                     .size(13)
                     .font(tokens.font_medium())
                     .color(tokens.text_primary),
                 label(
-                    "O QR contém um segredo de uso único que nunca passa pelo relay. \
-                     Não compartilhe esta imagem.",
+                    tr(
+                        "O QR contém um segredo de uso único que nunca passa pelo relay. \
+                     Não compartilhe esta imagem."
+                    ),
                     tokens,
                 )
                 .size(11)
@@ -278,30 +294,39 @@ fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
                     .size(22)
                     .font(Font::MONOSPACE)
                     .color(tokens.text_primary),
-                label(format!("Expira em {}:{:02}", secs / 60, secs % 60), tokens)
-                    .size(11)
-                    .color(if secs <= 30 {
-                        tokens.warning
-                    } else {
-                        tokens.text_secondary
-                    }),
                 label(
-                    format!(
-                        "Até {}",
-                        offer
-                            .expires_at
-                            .with_timezone(&chrono::Local)
-                            .format("%H:%M:%S")
+                    trf(
+                        "Expira em {time}",
+                        &[("time", &format!("{}:{:02}", secs / 60, secs % 60))]
+                    ),
+                    tokens
+                )
+                .size(11)
+                .color(if secs <= 30 {
+                    tokens.warning
+                } else {
+                    tokens.text_secondary
+                }),
+                label(
+                    trf(
+                        "Até {time}",
+                        &[(
+                            "time",
+                            &offer
+                                .expires_at
+                                .with_timezone(&chrono::Local)
+                                .format("%H:%M:%S"),
+                        )],
                     ),
                     tokens,
                 )
                 .size(10)
                 .color(tokens.text_muted),
-                button(label("Copiar link", tokens).size(12))
+                button(label(tr("Copiar link"), tokens).size(12))
                     .padding([6, 12])
                     .style(theme::secondary_button)
                     .on_press(RemoteMsg::CopyPairingLink),
-                button(label("Cancelar", tokens).size(12))
+                button(label(tr("Cancelar"), tokens).size(12))
                     .padding([6, 12])
                     .style(theme::secondary_button)
                     .on_press(RemoteMsg::CancelPairing),
@@ -314,8 +339,8 @@ fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
                 .into()
         }
         PairingUi::Requesting => row![
-            pair_button("Parear dispositivo"),
-            label("Gerando código…", tokens)
+            pair_button(tr("Parear dispositivo")),
+            label(tr("Gerando código…"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
         ]
@@ -324,19 +349,20 @@ fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
         .into(),
         other => {
             let mut r = row![pair_button(if matches!(other, PairingUi::Idle) {
-                "Parear dispositivo"
+                tr("Parear dispositivo")
             } else {
-                "Parear outro dispositivo"
+                tr("Parear outro dispositivo")
             })]
             .spacing(10)
             .align_y(Alignment::Center);
             let note = match other {
-                PairingUi::Done { device_name } => {
-                    Some((format!("{device_name} pareado."), tokens.success))
-                }
+                PairingUi::Done { device_name } => Some((
+                    trf("{device_name} pareado.", &[("device_name", device_name)]),
+                    tokens.success,
+                )),
                 PairingUi::Failed(err) => Some((err.clone(), tokens.warning)),
                 _ if !state.can_pair() => Some((
-                    "Disponível quando conectado ao relay.".to_string(),
+                    tr("Disponível quando conectado ao relay.").to_string(),
                     tokens.text_muted,
                 )),
                 _ => None,
@@ -350,7 +376,7 @@ fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
 }
 
 fn view_devices<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
-    let mut col = column![text("DISPOSITIVOS PAREADOS")
+    let mut col = column![text(tr("DISPOSITIVOS PAREADOS"))
         .size(10)
         .font(tokens.font_semibold())
         .color(tokens.text_muted)]
@@ -358,7 +384,7 @@ fn view_devices<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
     if state.devices().is_empty() {
         return col
             .push(
-                label("Nenhum dispositivo pareado.", tokens)
+                label(tr("Nenhum dispositivo pareado."), tokens)
                     .size(11)
                     .color(tokens.text_muted),
             )
@@ -369,7 +395,7 @@ fn view_devices<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
     }
     col.push(
         label(
-            "Para conferir a conexão, o número de segurança deve ser igual ao do celular em Ajustes > Computadores.",
+            tr("Para conferir a conexão, o número de segurança deve ser igual ao do celular em Ajustes > Computadores."),
             tokens,
         )
         .size(10)
@@ -390,9 +416,15 @@ fn device_row<'a>(
         .format("%d/%m/%Y %H:%M");
     let short_id = device.device_id.chars().take(8).collect::<String>();
     let subtitle = if online {
-        format!("{short_id} · Conectado · pareado em {paired}")
+        trf(
+            "{short_id} · Conectado · pareado em {paired}",
+            &[("short_id", &short_id), ("paired", &paired)],
+        )
     } else {
-        format!("{short_id} · Pareado em {paired}")
+        trf(
+            "{short_id} · Pareado em {paired}",
+            &[("short_id", &short_id), ("paired", &paired)],
+        )
     };
     row![
         dot(
@@ -413,7 +445,7 @@ fn device_row<'a>(
             if let Some(number) = state.safety_number(device) {
                 info = info.push(
                     row![
-                        label("Número de segurança", tokens)
+                        label(tr("Número de segurança"), tokens)
                             .size(10)
                             .color(tokens.text_muted),
                         text(number)
@@ -430,7 +462,7 @@ fn device_row<'a>(
         button(
             row![
                 icons::icon(Icon::Edit, 11.0, tokens.text_secondary),
-                label("Renomear", tokens)
+                label(tr("Renomear"), tokens)
                     .size(11)
                     .color(tokens.text_secondary),
             ]
@@ -448,7 +480,7 @@ fn device_row<'a>(
         button(
             row![
                 icons::icon(Icon::Trash, 11.0, tokens.danger),
-                label("Revogar", tokens).size(11).color(tokens.danger),
+                label(tr("Revogar"), tokens).size(11).color(tokens.danger),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -470,7 +502,7 @@ fn device_name<'a>(
 ) -> Element<'a, RemoteMsg> {
     match &state.renaming {
         Some((id, typed)) if id == &device.device_id => row![
-            text_input("Nome do dispositivo", typed)
+            text_input(tr("Nome do dispositivo"), typed)
                 .id(text_input::Id::new(RENAME_INPUT_ID))
                 .on_input(RemoteMsg::RenameInput)
                 .on_submit(RemoteMsg::RenameSave)
@@ -479,12 +511,12 @@ fn device_name<'a>(
                 .size(12)
                 .width(Length::Fixed(200.0))
                 .style(theme::command_input_style),
-            button(label("Salvar", tokens).size(11))
+            button(label(tr("Salvar"), tokens).size(11))
                 .padding([4, 10])
                 .style(theme::secondary_button)
                 .on_press_maybe((!typed.trim().is_empty()).then_some(RemoteMsg::RenameSave)),
             button(
-                label("Cancelar", tokens)
+                label(tr("Cancelar"), tokens)
                     .size(11)
                     .color(tokens.text_secondary)
             )
@@ -565,6 +597,25 @@ impl<Message> canvas::Program<Message> for QrCanvas<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_connection_status_label_has_english_text() {
+        for status in [
+            ConnectionStatus::Off,
+            ConnectionStatus::Connecting { attempt: 1 },
+            ConnectionStatus::Connected,
+            ConnectionStatus::Reconnecting { attempt: 1 },
+            ConnectionStatus::Error {
+                message: String::new(),
+            },
+        ] {
+            assert!(
+                crate::i18n::has_english(status.label()),
+                "{}",
+                status.label()
+            );
+        }
+    }
 
     #[test]
     fn qr_layout_snaps_modules_to_whole_pixels_with_quiet_zone() {

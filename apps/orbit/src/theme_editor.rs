@@ -11,6 +11,7 @@ use orbit_core::{
     ANSI_NORMAL_TOKENS, INTERFACE_TOKENS, TERMINAL_TOKENS,
 };
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::terminal::FONT_REGULAR;
 use crate::theme::{self, hex_to_color, ThemeTokens};
@@ -266,10 +267,12 @@ impl ThemeEditorState {
             self.pending_import_format = Some(result.format);
             self.pending_schemes = result.themes;
             self.io_panel = ThemeIoPanel::Import;
-            self.feedback_info = Some(format!(
-                "{} esquemas encontrados ({}). Escolha um abaixo.",
-                self.pending_schemes.len(),
-                result.format.label()
+            self.feedback_info = Some(trf(
+                "{count} esquemas encontrados ({format}). Escolha um abaixo.",
+                &[
+                    ("count", &self.pending_schemes.len()),
+                    ("format", &result.format.label()),
+                ],
             ));
             false
         }
@@ -299,9 +302,9 @@ impl ThemeEditorState {
         self.inline_action = ThemeEditorInlineAction::None;
         self.picker_token = None;
         self.feedback_error = None;
-        self.feedback_info = Some(format!(
-            "Tema \"{imported_name}\" importado ({}) como rascunho. Use \"Salvar como novo\" para guardar.",
-            format.label()
+        self.feedback_info = Some(trf(
+            "Tema \"{name}\" importado ({format}) como rascunho. Use \"Salvar como novo\" para guardar.",
+            &[("name", &imported_name), ("format", &format.label())],
         ));
     }
 
@@ -380,7 +383,7 @@ impl ThemeEditorState {
         } else if self.draft.source_is_builtin() {
             format!("{} Custom", self.draft.name())
         } else {
-            format!("{} Novo", self.draft.name())
+            trf("{name} Novo", &[("name", &self.draft.name())])
         };
         self.inline_action = ThemeEditorInlineAction::SaveAs(suggested);
     }
@@ -505,7 +508,7 @@ impl ThemeEditorState {
             ThemeIoPanel::Import => {
                 let header = row![
                     icons::icon(Icon::Import, 12.0, tokens.accent),
-                    text("Importar esquema de cores")
+                    text(tr("Importar esquema de cores"))
                         .size(12)
                         .font(tokens.font_semibold())
                         .color(tokens.text_primary),
@@ -522,7 +525,7 @@ impl ThemeEditorState {
                     button(
                         row![
                             icons::icon(Icon::FolderOpen, 11.0, tokens.on_accent),
-                            text("Abrir arquivo...").size(11).font(tokens.font_medium()),
+                            text(tr("Abrir arquivo...")).size(11).font(tokens.font_medium()),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -540,7 +543,7 @@ impl ThemeEditorState {
 
                 let paste_box = container(
                     text_editor(&self.import_paste_content)
-                        .placeholder("Ou cole aqui o JSON, TOML ou XML (.itermcolors)...")
+                        .placeholder(tr("Ou cole aqui o JSON, TOML ou XML (.itermcolors)..."))
                         .on_action(ThemeEditorMessage::ImportPasteAction)
                         .font(FONT_REGULAR)
                         .size(11)
@@ -550,15 +553,19 @@ impl ThemeEditorState {
                 .width(Length::Fill);
 
                 let paste_actions = row![
-                    text("O tema importado abre como rascunho com preview ao vivo.")
-                        .size(10)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_muted),
+                    text(tr(
+                        "O tema importado abre como rascunho com preview ao vivo."
+                    ))
+                    .size(10)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted),
                     horizontal_space(),
                     button(
                         row![
                             icons::icon(Icon::Import, 11.0, tokens.text_primary),
-                            text("Importar texto").size(11).font(tokens.font_medium()),
+                            text(tr("Importar texto"))
+                                .size(11)
+                                .font(tokens.font_medium()),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -575,7 +582,7 @@ impl ThemeEditorState {
                 if !self.pending_schemes.is_empty() {
                     col = col.push(horizontal_rule(1).style(theme::subtle_rule));
                     col = col.push(
-                        text("Escolha um esquema do arquivo:")
+                        text(tr("Escolha um esquema do arquivo:"))
                             .size(11)
                             .font(tokens.font_medium())
                             .color(tokens.text_secondary),
@@ -598,7 +605,7 @@ impl ThemeEditorState {
                                     .font(tokens.font_medium())
                                     .color(tokens.text_primary),
                                 horizontal_space(),
-                                text("Carregar")
+                                text(tr("Carregar"))
                                     .size(10)
                                     .font(tokens.font_regular())
                                     .color(tokens.accent),
@@ -659,7 +666,7 @@ impl ThemeEditorState {
             ThemeIoPanel::Export => {
                 let header = row![
                     icons::icon(Icon::Export, 12.0, tokens.accent),
-                    text(format!("Exportar \"{}\"", self.draft.name()))
+                    text(trf("Exportar \"{name}\"", &[("name", &self.draft.name())]))
                         .size(12)
                         .font(tokens.font_semibold())
                         .color(tokens.text_primary),
@@ -684,15 +691,17 @@ impl ThemeEditorState {
                 }
 
                 let action_row = row![
-                    text("Exporta as cores atuais (incluindo edições em rascunho).")
-                        .size(10)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_muted),
+                    text(tr(
+                        "Exporta as cores atuais (incluindo edições em rascunho)."
+                    ))
+                    .size(10)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted),
                     horizontal_space(),
                     button(
                         row![
                             icons::icon(Icon::Save, 11.0, tokens.on_accent),
-                            text("Salvar arquivo...")
+                            text(tr("Salvar arquivo..."))
                                 .size(11)
                                 .font(tokens.font_medium()),
                         ]
@@ -749,11 +758,11 @@ impl ThemeEditorState {
         let has_errors = self.draft.has_errors();
 
         let badge_label = if is_imported {
-            "Importado"
+            tr("Importado")
         } else if is_builtin {
-            "Integrado"
+            tr("Integrado")
         } else {
-            "Personalizado"
+            tr("Personalizado")
         };
         let badge_color = if is_imported {
             tokens.accent
@@ -778,7 +787,7 @@ impl ThemeEditorState {
 
         if is_dirty {
             header_row = header_row.push(
-                container(text("Não salvo").size(9).font(tokens.font_medium()))
+                container(text(tr("Não salvo")).size(9).font(tokens.font_medium()))
                     .padding([2, 6])
                     .style(theme::status_badge(tokens.warning)),
             );
@@ -789,7 +798,7 @@ impl ThemeEditorState {
         if is_dirty {
             header_row = header_row.push(
                 button(
-                    text("Descartar")
+                    text(tr("Descartar"))
                         .size(11)
                         .font(tokens.font_medium())
                         .color(tokens.text_primary),
@@ -804,7 +813,7 @@ impl ThemeEditorState {
             button(
                 row![
                     icons::icon(Icon::Refresh, 11.0, tokens.text_secondary),
-                    text("Restaurar padrão")
+                    text(tr("Restaurar padrão"))
                         .size(11)
                         .font(tokens.font_regular()),
                 ]
@@ -823,7 +832,7 @@ impl ThemeEditorState {
             let mut save_btn = button(
                 row![
                     icons::icon(Icon::Save, 11.0, tokens.on_accent),
-                    text("Salvar").size(11).font(tokens.font_medium()),
+                    text(tr("Salvar")).size(11).font(tokens.font_medium()),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -834,15 +843,19 @@ impl ThemeEditorState {
                 save_btn = save_btn.on_press(ThemeEditorMessage::Save);
             }
 
-            let save_as_btn = button(text("Salvar como...").size(11).font(tokens.font_regular()))
-                .padding([5, 9])
-                .style(theme::secondary_button)
-                .on_press(ThemeEditorMessage::BeginSaveAs);
+            let save_as_btn = button(
+                text(tr("Salvar como..."))
+                    .size(11)
+                    .font(tokens.font_regular()),
+            )
+            .padding([5, 9])
+            .style(theme::secondary_button)
+            .on_press(ThemeEditorMessage::BeginSaveAs);
 
             let dup_btn = button(
                 row![
                     icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                    text("Duplicar").size(11).font(tokens.font_regular()),
+                    text(tr("Duplicar")).size(11).font(tokens.font_regular()),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -854,7 +867,7 @@ impl ThemeEditorState {
             let rename_btn = button(
                 row![
                     icons::icon(Icon::Edit, 11.0, tokens.text_secondary),
-                    text("Renomear").size(11).font(tokens.font_regular()),
+                    text(tr("Renomear")).size(11).font(tokens.font_regular()),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -866,7 +879,7 @@ impl ThemeEditorState {
             let delete_btn = button(
                 row![
                     icons::icon(Icon::Trash, 11.0, tokens.danger),
-                    text("Excluir")
+                    text(tr("Excluir"))
                         .size(11)
                         .font(tokens.font_regular())
                         .color(tokens.danger),
@@ -889,7 +902,9 @@ impl ThemeEditorState {
             let mut save_new_btn = button(
                 row![
                     icons::icon(Icon::Save, 11.0, tokens.on_accent),
-                    text("Salvar como novo").size(11).font(tokens.font_medium()),
+                    text(tr("Salvar como novo"))
+                        .size(11)
+                        .font(tokens.font_medium()),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -903,7 +918,7 @@ impl ThemeEditorState {
             let dup_btn = button(
                 row![
                     icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                    text("Duplicar").size(11).font(tokens.font_regular()),
+                    text(tr("Duplicar")).size(11).font(tokens.font_regular()),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
@@ -918,9 +933,9 @@ impl ThemeEditorState {
                 .push(horizontal_space())
                 .push(
                     text(if is_imported {
-                        "Salve como novo tema para guardar em themes/"
+                        tr("Salve como novo tema para guardar em themes/")
                     } else {
-                        "Temas integrados são somente leitura"
+                        tr("Temas integrados são somente leitura")
                     })
                     .size(10)
                     .font(tokens.font_regular())
@@ -979,10 +994,13 @@ impl ThemeEditorState {
                 container(
                     row![
                         icons::icon(Icon::Alert, 12.0, tokens.warning),
-                        text(format!("Contraste baixo (< 4.5:1): {summary}"))
-                            .size(10)
-                            .font(tokens.font_regular())
-                            .color(tokens.warning),
+                        text(trf(
+                            "Contraste baixo (< 4.5:1): {summary}",
+                            &[("summary", &summary)]
+                        ))
+                        .size(10)
+                        .font(tokens.font_regular())
+                        .color(tokens.warning),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -1033,7 +1051,7 @@ impl ThemeEditorState {
         match &self.inline_action {
             ThemeEditorInlineAction::None => None,
             ThemeEditorInlineAction::SaveAs(name) => {
-                let input = text_input("Nome do novo tema", name)
+                let input = text_input(tr("Nome do novo tema"), name)
                     .id(text_input::Id::new("orbit-theme-save-as"))
                     .on_input(ThemeEditorMessage::SaveAsNameChanged)
                     .on_submit(ThemeEditorMessage::ConfirmSaveAs)
@@ -1044,17 +1062,17 @@ impl ThemeEditorState {
 
                 let box_el = container(
                     column![
-                        text("Salvar como novo tema em themes/")
+                        text(tr("Salvar como novo tema em themes/"))
                             .size(11)
                             .font(tokens.font_medium())
                             .color(tokens.text_secondary),
                         row![
                             input,
-                            button(text("Salvar").size(11).font(tokens.font_medium()))
+                            button(text(tr("Salvar")).size(11).font(tokens.font_medium()))
                                 .padding([5, 11])
                                 .style(theme::primary_button)
                                 .on_press(ThemeEditorMessage::ConfirmSaveAs),
-                            button(text("Cancelar").size(11).font(tokens.font_regular()))
+                            button(text(tr("Cancelar")).size(11).font(tokens.font_regular()))
                                 .padding([5, 9])
                                 .style(theme::secondary_button)
                                 .on_press(ThemeEditorMessage::CancelInlineAction),
@@ -1070,7 +1088,7 @@ impl ThemeEditorState {
                 Some(box_el.into())
             }
             ThemeEditorInlineAction::Rename(name) => {
-                let input = text_input("Novo nome do tema", name)
+                let input = text_input(tr("Novo nome do tema"), name)
                     .id(text_input::Id::new("orbit-theme-rename"))
                     .on_input(ThemeEditorMessage::RenameNameChanged)
                     .on_submit(ThemeEditorMessage::ConfirmRename)
@@ -1081,17 +1099,17 @@ impl ThemeEditorState {
 
                 let box_el = container(
                     column![
-                        text("Renomear tema personalizado")
+                        text(tr("Renomear tema personalizado"))
                             .size(11)
                             .font(tokens.font_medium())
                             .color(tokens.text_secondary),
                         row![
                             input,
-                            button(text("Confirmar").size(11).font(tokens.font_medium()))
+                            button(text(tr("Confirmar")).size(11).font(tokens.font_medium()))
                                 .padding([5, 11])
                                 .style(theme::primary_button)
                                 .on_press(ThemeEditorMessage::ConfirmRename),
-                            button(text("Cancelar").size(11).font(tokens.font_regular()))
+                            button(text(tr("Cancelar")).size(11).font(tokens.font_regular()))
                                 .padding([5, 9])
                                 .style(theme::secondary_button)
                                 .on_press(ThemeEditorMessage::CancelInlineAction),
@@ -1110,19 +1128,19 @@ impl ThemeEditorState {
                 let box_el = container(
                     row![
                         icons::icon(Icon::Alert, 13.0, tokens.danger),
-                        text(format!(
-                            "Excluir \"{}\" permanentemente?",
-                            self.draft.name()
+                        text(trf(
+                            "Excluir \"{name}\" permanentemente?",
+                            &[("name", &self.draft.name())],
                         ))
                         .size(11)
                         .font(tokens.font_medium())
                         .color(tokens.text_primary),
                         horizontal_space(),
-                        button(text("Cancelar").size(11).font(tokens.font_regular()))
+                        button(text(tr("Cancelar")).size(11).font(tokens.font_regular()))
                             .padding([4, 9])
                             .style(theme::secondary_button)
                             .on_press(ThemeEditorMessage::CancelInlineAction),
-                        button(text("Excluir").size(11).font(tokens.font_medium()))
+                        button(text(tr("Excluir")).size(11).font(tokens.font_medium()))
                             .padding([4, 10])
                             .style(theme::danger_button)
                             .on_press(ThemeEditorMessage::ConfirmDelete),
@@ -1191,7 +1209,7 @@ impl ThemeEditorState {
 
         row![
             swatch_btn,
-            text(token.label())
+            text(tr(token.label()))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(if invalid {
@@ -1210,12 +1228,12 @@ impl ThemeEditorState {
 
     fn view_ansi_section<'a>(&'a self, tokens: ThemeTokens) -> Element<'a, ThemeEditorMessage> {
         let header = row![
-            text("ANSI (16 CORES)")
+            text(tr("ANSI (16 CORES)"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
             horizontal_space(),
-            text("Clique numa cor para editar")
+            text(tr("Clique numa cor para editar"))
                 .size(10)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
@@ -1255,7 +1273,7 @@ impl ThemeEditorState {
 
         let editor_bar = row![
             sel_swatch,
-            text(format!("ANSI {sel_idx} · {}", sel.label()))
+            text(format!("ANSI {sel_idx} · {}", tr(sel.label())))
                 .size(11)
                 .font(tokens.font_medium())
                 .color(if sel_invalid {
@@ -1295,7 +1313,7 @@ impl ThemeEditorState {
                 container(Space::new(Length::Fill, Length::Fixed(13.0)))
                     .width(Length::Fill)
                     .style(theme::theme_swatch_chip(color, swatch_border)),
-                text(tok.short_label())
+                text(tr(tok.short_label()))
                     .size(9)
                     .font(if is_selected {
                         tokens.font_semibold()
@@ -1342,7 +1360,7 @@ impl ThemeEditorState {
         let header = row![
             container(Space::new(Length::Fixed(16.0), Length::Fixed(16.0)))
                 .style(theme::theme_swatch_chip(swatch, tokens.border_strong)),
-            text(format!("{group_label} · {}", token.label()))
+            text(format!("{group_label} · {}", tr(token.label())))
                 .size(11)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary),
@@ -1425,6 +1443,20 @@ impl ThemeEditorState {
 mod tests {
     use super::*;
     use orbit_core::{ThemeCatalog, DEFAULT_THEME_ID};
+
+    #[test]
+    fn every_color_token_label_has_english_text() {
+        // Nomes iguais em inglês não precisam de entrada no catálogo.
+        const SAME_IN_ENGLISH: &[&str] = &["Cursor", "Magenta", "Magenta+", "Mag.", "+Mag."];
+        for token in orbit_core::theme_editor::ALL_THEME_COLOR_TOKENS {
+            for text in [token.label(), token.short_label()] {
+                assert!(
+                    crate::i18n::has_english(text) || SAME_IN_ENGLISH.contains(&text),
+                    "{text}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn picker_preserves_hue_when_dragging_saturation_or_lightness_to_extremes() {

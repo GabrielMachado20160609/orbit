@@ -66,13 +66,13 @@ pub(crate) fn form_to_host(
     existing: &[SavedSshHost],
 ) -> Result<SavedSshHost, String> {
     if form.host.trim().is_empty() {
-        return Err("Informe o endereço do servidor".to_string());
+        return Err(tr("Informe o endereço do servidor").to_string());
     }
     let port = match form.port.trim() {
         "" => None,
         raw => match raw.parse::<u16>() {
             Ok(p) if p > 0 => Some(p),
-            _ => return Err("A porta precisa ser um número de 1 a 65535".to_string()),
+            _ => return Err(tr("A porta precisa ser um número de 1 a 65535").to_string()),
         },
     };
     let host = SavedSshHost {
@@ -83,13 +83,16 @@ pub(crate) fn form_to_host(
         identity_file: Some(form.identity.clone()),
     }
     .sanitized()
-    .ok_or_else(|| "Endereço ou usuário com espaços ou caracteres inválidos".to_string())?;
+    .ok_or_else(|| tr("Endereço ou usuário com espaços ou caracteres inválidos").to_string())?;
 
     let duplicate = existing.iter().enumerate().any(|(i, h)| {
         Some(i) != form.editing && h.name.trim().eq_ignore_ascii_case(host.name.trim())
     });
     if duplicate {
-        return Err(format!("Já existe uma conexão chamada \"{}\"", host.name));
+        return Err(trf(
+            "Já existe uma conexão chamada \"{name}\"",
+            &[("name", &host.name)],
+        ));
     }
     Ok(host)
 }
@@ -181,7 +184,7 @@ impl OrbitApp {
         let mut list = column![].spacing(4);
         if self.config.ssh_hosts.is_empty() {
             list = list.push(
-                ui_text("Nenhuma conexão salva.", tokens)
+                ui_text(tr("Nenhuma conexão salva."), tokens)
                     .size(11)
                     .color(tokens.text_muted),
             );
@@ -237,21 +240,21 @@ impl OrbitApp {
         };
 
         let first_line = row![
-            field("Nome", &form.name, SshSettingsMsg::Name).width(Length::FillPortion(3)),
-            field("Endereço", &form.host, SshSettingsMsg::Host).width(Length::FillPortion(4)),
-            field("Usuário", &form.user, SshSettingsMsg::User).width(Length::FillPortion(3)),
-            field("Porta", &form.port, SshSettingsMsg::Port).width(Length::Fixed(72.0)),
+            field(tr("Nome"), &form.name, SshSettingsMsg::Name).width(Length::FillPortion(3)),
+            field(tr("Endereço"), &form.host, SshSettingsMsg::Host).width(Length::FillPortion(4)),
+            field(tr("Usuário"), &form.user, SshSettingsMsg::User).width(Length::FillPortion(3)),
+            field(tr("Porta"), &form.port, SshSettingsMsg::Port).width(Length::Fixed(72.0)),
         ]
         .spacing(6);
 
         let save_label = if form.editing.is_some() {
-            "Salvar"
+            tr("Salvar")
         } else {
-            "Adicionar"
+            tr("Adicionar")
         };
         let mut second_line = row![
             field(
-                "Chave privada (opcional)",
+                tr("Chave privada (opcional)"),
                 &form.identity,
                 SshSettingsMsg::Identity
             )
@@ -259,7 +262,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::FolderOpen, 12.0, tokens.text_secondary),
-                    ui_text("Arquivo...", tokens).size(11),
+                    ui_text(tr("Arquivo..."), tokens).size(11),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -276,7 +279,7 @@ impl OrbitApp {
         .align_y(Alignment::Center);
         if !form.is_blank() {
             second_line = second_line.push(
-                button(ui_text("Cancelar", tokens).size(11))
+                button(ui_text(tr("Cancelar"), tokens).size(11))
                     .padding([6, 10])
                     .style(theme::icon_ghost_button)
                     .on_press(msg(SshSettingsMsg::Cancel)),
@@ -284,7 +287,7 @@ impl OrbitApp {
         }
 
         let mut col = column![
-            text("CONEXÕES SSH")
+            text(tr("CONEXÕES SSH"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
@@ -292,7 +295,7 @@ impl OrbitApp {
             first_line,
             second_line,
             ui_text(
-                "Senhas não são guardadas: a autenticação fica com o ssh (chave, agente ou senha digitada na hora). Hosts do ~/.ssh/config aparecem na paleta sem cadastro.",
+                tr("Senhas não são guardadas: a autenticação fica com o ssh (chave, agente ou senha digitada na hora). Hosts do ~/.ssh/config aparecem na paleta sem cadastro."),
                 tokens,
             )
             .size(11)
@@ -312,7 +315,7 @@ impl OrbitApp {
 }
 
 async fn pick_identity_file() -> Option<PathBuf> {
-    let mut dialog = rfd::AsyncFileDialog::new().set_title("Selecionar chave privada SSH");
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(tr("Selecionar chave privada SSH"));
     if let Some(dir) =
         orbit_core::ssh::user_ssh_config_path().and_then(|p| p.parent().map(Path::to_path_buf))
     {

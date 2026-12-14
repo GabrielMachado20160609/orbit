@@ -7,6 +7,7 @@ use iced::keyboard::{self, key::Named, Key};
 use iced::widget::{button, column, container, horizontal_space, row, text};
 use iced::{Alignment, Element, Event, Length};
 
+use crate::i18n::{tr, trf};
 use crate::shortcuts::{self, AppShortcut, Chord, Remappable, REMAPPABLE};
 use crate::theme::{self, ThemeTokens};
 
@@ -48,11 +49,12 @@ pub fn assign(
     chord: Chord,
 ) -> Result<(), String> {
     let Some(entry) = entry_for(action) else {
-        return Err("Esse atalho não pode ser alterado.".to_string());
+        return Err(tr("Esse atalho não pode ser alterado.").to_string());
     };
     if chord.is_reserved() {
-        return Err(format!(
-            "{chord} fica com o terminal. Escolha outra combinação."
+        return Err(trf(
+            "{chord} fica com o terminal. Escolha outra combinação.",
+            &[("chord", &chord)],
         ));
     }
     let current = shortcuts::resolve_overrides(map);
@@ -67,7 +69,10 @@ pub fn assign(
         .iter()
         .find(|e| e.action != action && effective(e) == chord)
     {
-        return Err(format!("{chord} já é usado por {}.", other.label));
+        return Err(trf(
+            "{chord} já é usado por {action}.",
+            &[("chord", &chord), ("action", &tr(other.label))],
+        ));
     }
     if chord == entry.default {
         map.remove(entry.id);
@@ -97,7 +102,7 @@ pub fn view<'a>(
         let changed = chord != entry.default;
 
         let cap_label = if is_recording {
-            "Pressione a combinação...".to_string()
+            tr("Pressione a combinação...").to_string()
         } else {
             chord.to_string()
         };
@@ -112,7 +117,7 @@ pub fn view<'a>(
         .style(theme::shortcut_badge);
 
         let mut line = row![
-            text(entry.label)
+            text(tr(entry.label))
                 .size(12.5)
                 .font(tokens.font_regular())
                 .color(tokens.text_primary),
@@ -124,19 +129,19 @@ pub fn view<'a>(
 
         if changed && !is_recording {
             line = line.push(
-                button(text("Padrão").size(11).font(tokens.font_regular()))
+                button(text(tr("Padrão")).size(11).font(tokens.font_regular()))
                     .padding([3, 8])
                     .style(theme::icon_ghost_button)
                     .on_press(Msg::ResetOne(entry.action)),
             );
         }
         line = line.push(if is_recording {
-            button(text("Cancelar").size(11).font(tokens.font_regular()))
+            button(text(tr("Cancelar")).size(11).font(tokens.font_regular()))
                 .padding([3, 8])
                 .style(theme::secondary_button)
                 .on_press(Msg::CancelRecording)
         } else {
-            button(text("Alterar").size(11).font(tokens.font_regular()))
+            button(text(tr("Alterar")).size(11).font(tokens.font_regular()))
                 .padding([3, 8])
                 .style(theme::secondary_button)
                 .on_press(Msg::StartRecording(entry.action))
@@ -145,17 +150,21 @@ pub fn view<'a>(
         rows = rows.push(container(line).padding([5, 8]).width(Length::Fill));
     }
 
-    let mut header = row![text("ATALHOS DO ORBIT")
+    let mut header = row![text(tr("ATALHOS DO ORBIT"))
         .size(10)
         .font(tokens.font_semibold())
         .color(tokens.text_muted)]
     .align_y(Alignment::Center);
     if has_overrides {
         header = header.push(horizontal_space()).push(
-            button(text("Restaurar todos").size(11).font(tokens.font_regular()))
-                .padding([3, 8])
-                .style(theme::icon_ghost_button)
-                .on_press(Msg::ResetAll),
+            button(
+                text(tr("Restaurar todos"))
+                    .size(11)
+                    .font(tokens.font_regular()),
+            )
+            .padding([3, 8])
+            .style(theme::icon_ghost_button)
+            .on_press(Msg::ResetAll),
         );
     }
 
@@ -164,10 +173,10 @@ pub fn view<'a>(
         col = col.push(text(notice).size(11).color(tokens.warning));
     }
     col = col.push(rows).push(
-        text(
+        text(tr(
             "Todo atalho usa Ctrl, com ou sem Shift. Ctrl+C, Ctrl+V, Ctrl+1 a Ctrl+9 e as \
              teclas de controle do shell ficam com o terminal.",
-        )
+        ))
         .size(11)
         .color(tokens.text_muted),
     );
@@ -182,6 +191,13 @@ pub fn view<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_rebindable_shortcut_label_has_english_text() {
+        for entry in REMAPPABLE {
+            assert!(crate::i18n::has_english(entry.label), "{}", entry.label);
+        }
+    }
 
     fn chord(text: &str) -> Chord {
         Chord::parse(text).unwrap()

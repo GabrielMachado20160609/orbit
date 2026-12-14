@@ -9,6 +9,7 @@ use iced::{Alignment, Element, Font, Length};
 use orbit_core::PasteConfirmMode;
 use orbit_term::is_unsafe_paste_char;
 
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -225,7 +226,7 @@ pub fn settings_control<'a>(
     for mode in PasteConfirmMode::ALL {
         segments = segments.push(
             button(
-                container(text(mode.label()).size(12).font(tokens.font_regular()))
+                container(text(tr(mode.label())).size(12).font(tokens.font_regular()))
                     .center_x(Length::Shrink)
                     .padding([0, 4]),
             )
@@ -243,6 +244,13 @@ pub fn settings_control<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_mode_label_has_english_text() {
+        for mode in PasteConfirmMode::ALL {
+            assert!(crate::i18n::has_english(mode.label()), "{}", mode.label());
+        }
+    }
 
     #[test]
     fn single_clean_line_never_asks() {

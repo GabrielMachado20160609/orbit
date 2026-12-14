@@ -25,6 +25,7 @@ mod git_panel;
 mod global_hotkey;
 mod global_search;
 mod history_search;
+mod i18n;
 mod icons;
 mod image_viewer;
 mod keep_awake;

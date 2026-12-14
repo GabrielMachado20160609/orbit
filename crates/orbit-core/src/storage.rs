@@ -81,6 +81,9 @@ pub struct AppConfig {
     pub background: BackgroundImageConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
+    /// Idioma da interface (Configurações > Aparência). `system` segue o sistema.
+    #[serde(default, skip_serializing_if = "crate::UiLanguage::is_default")]
+    pub language: crate::UiLanguage,
     /// Accent preset ID (`indigo`, `teal`, ...) or `#rrggbb`. `None` keeps the theme's own accent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
@@ -322,6 +325,7 @@ impl Default for AppConfig {
             notes_template: None,
             background: BackgroundImageConfig::default(),
             remote: RemoteConfig::default(),
+            language: crate::UiLanguage::default(),
             accent: None,
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
@@ -1515,6 +1519,7 @@ host = "-oProxyCommand=x"
                 relay_url: " https://relay.example.com/ ".to_string(),
                 desktop_name: Some(" Orbit Desktop ".to_string()),
             },
+            language: crate::UiLanguage::English,
             accent: Some(" TEAL ".to_string()),
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
@@ -1586,6 +1591,7 @@ host = "-oProxyCommand=x"
                 relay_url: "   ".to_string(),
                 desktop_name: Some("  ".to_string()),
             },
+            language: crate::UiLanguage::default(),
             accent: Some("not-a-color".to_string()),
             block_density: BlockDensity::default(),
             always_show_block_actions: false,

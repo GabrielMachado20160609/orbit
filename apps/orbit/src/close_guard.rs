@@ -7,6 +7,7 @@ use iced::widget::{button, column, container, horizontal_rule, horizontal_space,
 use iced::{Alignment, Element, Length};
 use orbit_core::storage::CloseConfirmMode;
 
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -220,7 +221,7 @@ pub fn settings_control<'a>(
     for mode in CloseConfirmMode::ALL {
         segments = segments.push(
             button(
-                container(text(mode.label()).size(12).font(tokens.font_regular()))
+                container(text(tr(mode.label())).size(12).font(tokens.font_regular()))
                     .center_x(Length::Shrink)
                     .padding([0, 4]),
             )
@@ -238,6 +239,13 @@ pub fn settings_control<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_mode_label_has_english_text() {
+        for mode in CloseConfirmMode::ALL {
+            assert!(crate::i18n::has_english(mode.label()), "{}", mode.label());
+        }
+    }
 
     fn tab(title: &str, activity: Option<Activity>) -> Candidate {
         Candidate {

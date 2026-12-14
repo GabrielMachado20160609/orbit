@@ -21,6 +21,7 @@ use orbit_core::{
     ALL_BACKGROUND_SCOPES, MAX_BACKGROUND_BLUR,
 };
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -334,18 +335,21 @@ impl BackgroundImageState {
         .on_press(BackgroundImageMessage::PickFile);
 
         let description: String = if self.loading {
-            "Carregando...".to_string()
+            tr("Carregando...").to_string()
         } else if self.error.is_some() {
-            "Indisponível: usando o fundo sólido do tema.".to_string()
+            tr("Indisponível: usando o fundo sólido do tema.").to_string()
         } else if let Some(path) = config.normalized_path() {
-            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Ativa");
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(tr("Ativa"));
             let mut label = truncate_label(file_name, 30);
             if assessment.is_some_and(|a| a.is_low_contrast) {
                 label.push_str(" · contraste baixo");
             }
             label
         } else {
-            "Aparece atrás do terminal com opacidade baixa.".to_string()
+            tr("Aparece atrás do terminal com opacidade baixa.").to_string()
         };
 
         let opacity_pct = (config.opacity * 100.0).round();
@@ -354,7 +358,7 @@ impl BackgroundImageState {
             control = control.push(
                 column![
                     row![
-                        text("Opacidade")
+                        text(tr("Opacidade"))
                             .size(11.5)
                             .font(tokens.font_regular())
                             .color(tokens.text_muted),
@@ -379,7 +383,7 @@ impl BackgroundImageState {
         }
 
         let main_row = crate::settings_ui::settings_row(
-            "Arquivo e opacidade",
+            tr("Arquivo e opacidade"),
             description,
             control.into(),
             narrow,
@@ -399,9 +403,9 @@ impl BackgroundImageState {
                     tokens.text_muted,
                 ),
                 text(if is_open {
-                    "Ocultar ajustes"
+                    tr("Ocultar ajustes")
                 } else {
-                    "Mais ajustes"
+                    tr("Mais ajustes")
                 })
                 .size(11.5)
                 .font(tokens.font_regular()),
@@ -434,7 +438,7 @@ impl BackgroundImageState {
                 truncate_label(name, 36)
             }
         } else {
-            "PNG, JPG ou WebP — fundo sólido do tema quando vazio".to_string()
+            tr("PNG, JPG ou WebP — fundo sólido do tema quando vazio").to_string()
         };
 
         let mut file_row = row![
@@ -446,7 +450,7 @@ impl BackgroundImageState {
             button(
                 row![
                     icons::icon(Icon::FolderOpen, 11.0, tokens.text_primary),
-                    text("Escolher imagem...")
+                    text(tr("Escolher imagem..."))
                         .size(11)
                         .font(tokens.font_regular()),
                 ]
@@ -465,7 +469,9 @@ impl BackgroundImageState {
                 button(
                     row![
                         icons::icon(Icon::Trash, 11.0, tokens.danger),
-                        text("Remover imagem").size(11).font(tokens.font_regular()),
+                        text(tr("Remover imagem"))
+                            .size(11)
+                            .font(tokens.font_regular()),
                     ]
                     .spacing(5)
                     .align_y(Alignment::Center),
@@ -484,7 +490,7 @@ impl BackgroundImageState {
                 container(
                     row![
                         icons::icon(Icon::Alert, 13.0, tokens.warning),
-                        text(format!("Usando fundo sólido — {err}"))
+                        text(trf("Usando fundo sólido: {err}", &[("err", err)]))
                             .size(11)
                             .font(tokens.font_regular())
                             .color(tokens.warning),
@@ -503,9 +509,9 @@ impl BackgroundImageState {
             if assess.is_low_contrast {
                 let mut warn_row = row![
                     icons::icon(Icon::Alert, 13.0, tokens.warning),
-                    text(format!(
-                        "Contraste médio {:.1}:1 abaixo de 4.5:1 — texto pode ficar difícil de ler.",
-                        assess.contrast_ratio
+                    text(trf(
+                        "Contraste médio {ratio}:1 abaixo de 4.5:1; o texto pode ficar difícil de ler.",
+                        &[("ratio", &format!("{:.1}", assess.contrast_ratio))],
                     ))
                     .size(11)
                     .font(tokens.font_regular())
@@ -518,7 +524,7 @@ impl BackgroundImageState {
                 if assess.recommended_overlay.is_some() {
                     warn_row = warn_row.push(
                         button(
-                            text("Ajustar contraste")
+                            text(tr("Ajustar contraste"))
                                 .size(11)
                                 .font(tokens.font_medium()),
                         )
@@ -549,7 +555,7 @@ impl BackgroundImageState {
         }
 
         let mode_row = row![
-            text("Modo")
+            text(tr("Modo"))
                 .size(11)
                 .font(tokens.font_medium())
                 .color(tokens.text_secondary)
@@ -570,7 +576,7 @@ impl BackgroundImageState {
         }
 
         let scope_row = row![
-            text("Alcance")
+            text(tr("Alcance"))
                 .size(11)
                 .font(tokens.font_medium())
                 .color(tokens.text_secondary)
@@ -617,7 +623,7 @@ impl BackgroundImageState {
             format!("{blur_px:.0} px")
         };
         let blur_row = row![
-            text("Desfoque")
+            text(tr("Desfoque"))
                 .size(11)
                 .font(tokens.font_medium())
                 .color(tokens.text_secondary)
@@ -645,13 +651,13 @@ impl BackgroundImageState {
             .push(overlay_row)
             .push(blur_row);
 
-        let mut footer_hint = String::from(
+        let mut footer_hint = String::from(tr(
             "Overlay escurece com a cor de fundo do tema para preservar legibilidade.",
-        );
+        ));
         if let Some(assess) = assessment {
-            footer_hint = format!(
-                "Contraste médio estimado: {:.1}:1 (mínimo recomendado 4.5:1).",
-                assess.contrast_ratio
+            footer_hint = trf(
+                "Contraste médio estimado: {ratio}:1 (mínimo recomendado 4.5:1).",
+                &[("ratio", &format!("{:.1}", assess.contrast_ratio))],
             );
         }
         body = body.push(
@@ -816,7 +822,7 @@ pub async fn decode_background_image_async(
     });
     let result = rx
         .await
-        .unwrap_or_else(|_| Err("Falha interna ao decodificar imagem.".to_string()));
+        .unwrap_or_else(|_| Err(tr("Falha interna ao decodificar imagem.").to_string()));
     BackgroundImageMessage::ImageDecoded {
         generation,
         request,
@@ -833,23 +839,23 @@ pub fn decode_background_image(
     fallback_bg: HexColor,
 ) -> Result<DecodedBackground, String> {
     let meta = std::fs::metadata(path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => "Arquivo de imagem não encontrado.".to_string(),
-        std::io::ErrorKind::PermissionDenied => "Sem permissão para ler a imagem.".to_string(),
-        _ => format!("Não foi possível acessar a imagem: {err}"),
+        std::io::ErrorKind::NotFound => tr("Arquivo de imagem não encontrado.").to_string(),
+        std::io::ErrorKind::PermissionDenied => tr("Sem permissão para ler a imagem.").to_string(),
+        _ => trf("Não foi possível acessar a imagem: {err}", &[("err", &err)]),
     })?;
 
     if !meta.is_file() {
-        return Err("O caminho selecionado não é um arquivo válido.".to_string());
+        return Err(tr("O caminho selecionado não é um arquivo válido.").to_string());
     }
     if meta.len() == 0 {
-        return Err("O arquivo de imagem está vazio.".to_string());
+        return Err(tr("O arquivo de imagem está vazio.").to_string());
     }
     if meta.len() > MAX_IMAGE_FILE_BYTES {
-        return Err("Imagem muito grande (limite de 64 MB).".to_string());
+        return Err(tr("Imagem muito grande (limite de 64 MB).").to_string());
     }
 
-    let bytes =
-        std::fs::read(path).map_err(|err| format!("Erro ao ler arquivo de imagem: {err}"))?;
+    let bytes = std::fs::read(path)
+        .map_err(|err| trf("Erro ao ler arquivo de imagem: {err}", &[("err", &err)]))?;
     decode_background_image_bytes(&bytes, viewport, mode, blur, fallback_bg)
 }
 
@@ -864,16 +870,16 @@ pub fn decode_background_image_bytes(
 ) -> Result<DecodedBackground, String> {
     let reader = image::io::Reader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|err| format!("Formato de imagem inválido: {err}"))?;
+        .map_err(|err| trf("Formato de imagem inválido: {err}", &[("err", &err)]))?;
 
     let decoded = reader.decode().map_err(|_| {
-        "Imagem corrompida ou formato não suportado (use PNG, JPG ou WebP).".to_string()
+        tr("Imagem corrompida ou formato não suportado (use PNG, JPG ou WebP).").to_string()
     })?;
 
     let original_width = decoded.width();
     let original_height = decoded.height();
     if original_width == 0 || original_height == 0 {
-        return Err("Imagem com dimensões inválidas.".to_string());
+        return Err(tr("Imagem com dimensões inválidas.").to_string());
     }
 
     let (layout_width, layout_height) = compute_target_decode_size(
