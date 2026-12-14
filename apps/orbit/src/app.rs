@@ -1148,8 +1148,9 @@ impl OrbitApp {
         if config.remote.relay_url.is_empty() && !remote.settings.relay_url.is_empty() {
             config.remote.relay_url = remote.settings.relay_url.clone();
             if let Err(err) = storage.save_config(&config) {
-                remote.save_error = Some(format!(
-                    "Não foi possível migrar config.toml do Remoto: {err}"
+                remote.save_error = Some(trf(
+                    "Não foi possível migrar config.toml do Remoto: {err}",
+                    &[("err", &err)],
                 ));
             }
         }
@@ -2645,8 +2646,10 @@ impl OrbitApp {
                 if next_url != old_url {
                     self.config.remote.relay_url = next_url;
                     if let Err(err) = self.storage.save_config(&self.config) {
-                        self.remote.save_error =
-                            Some(format!("Não foi possível salvar config.toml: {err}"));
+                        self.remote.save_error = Some(trf(
+                            "Não foi possível salvar config.toml: {err}",
+                            &[("err", &err)],
+                        ));
                     }
                 }
                 if let Some((device_id, message)) = protocol_message {
@@ -2763,15 +2766,20 @@ impl OrbitApp {
                 Ok(start) => {
                     if self.launch_agent_at(kind, Some(start.start_dir)).is_some() {
                         let iso = start.isolation;
-                        self.block_notice = Some(format!(
-                            "Agente isolado na branch {} em {}",
-                            iso.branch,
-                            iso.worktree.display()
+                        self.block_notice = Some(trf(
+                            "Agente isolado na branch {branch} em {worktree}",
+                            &[
+                                ("branch", &iso.branch),
+                                ("worktree", &iso.worktree.display()),
+                            ],
                         ));
                     }
                 }
                 Err(err) => {
-                    self.block_notice = Some(format!("Não foi possível isolar o agente: {err}"));
+                    self.block_notice = Some(trf(
+                        "Não foi possível isolar o agente: {err}",
+                        &[("err", &err)],
+                    ));
                 }
             },
             Message::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
@@ -2958,7 +2966,7 @@ impl OrbitApp {
                     async move {
                         std::fs::write(&path, text)
                             .map(|()| path.clone())
-                            .map_err(|e| format!("Nao foi possivel salvar a saida: {e}"))
+                            .map_err(|e| trf("Nao foi possivel salvar a saida: {e}", &[("e", &e)]))
                     },
                     Message::ScrollbackSaved,
                 );
@@ -2985,10 +2993,11 @@ impl OrbitApp {
                     }
                     UpdateStatus::UpToDate if manual => {
                         self.update_available = None;
-                        return self.flash_update_notice("Você está na versão mais recente");
+                        return self.flash_update_notice(tr("Você está na versão mais recente"));
                     }
                     UpdateStatus::Failed if manual => {
-                        return self.flash_update_notice("Não foi possível verificar atualizações");
+                        return self
+                            .flash_update_notice(tr("Não foi possível verificar atualizações"));
                     }
                     UpdateStatus::UpToDate | UpdateStatus::Failed => {}
                 }
@@ -3052,14 +3061,16 @@ impl OrbitApp {
                     self.update_phase = UpdatePhase::Idle;
                     self.update_download = None;
                     let name = path.display().to_string();
-                    return self.flash_update_notice(&format!(
-                        "Atualização baixada em {name}; instalação automática só no Windows"
+                    return self.flash_update_notice(&trf(
+                        "Atualização baixada em {name}; instalação automática só no Windows",
+                        &[("name", &name)],
                     ));
                 }
             }
             Message::UpdateDownloadFailed(err) => {
                 self.update_phase = UpdatePhase::Idle;
-                return self.flash_update_notice(&format!("Falha na atualização: {err}"));
+                return self
+                    .flash_update_notice(&trf("Falha na atualização: {err}", &[("err", &err)]));
             }
             Message::UpdateNoticeClear(generation) => {
                 if generation == self.update_notice_gen {
@@ -3071,7 +3082,7 @@ impl OrbitApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.block_notice = Some(format!("Saída salva em {name}"));
+                self.block_notice = Some(trf("Saída salva em {name}", &[("name", &name)]));
             }
             Message::ScrollbackSaved(Err(err)) => self.block_notice = Some(err),
             Message::EditorToggleFind => {
@@ -3084,7 +3095,7 @@ impl OrbitApp {
             }
             Message::CopyBlameHash(hash) => {
                 if let Some(doc) = self.active_editor_mut() {
-                    doc.status_notice = Some("Hash copiado".to_string());
+                    doc.status_notice = Some(tr("Hash copiado").to_string());
                 }
                 return iced::clipboard::write(hash);
             }
@@ -3485,7 +3496,7 @@ impl OrbitApp {
                 self.refresh_active_workspace_links_state();
                 self.mark_all_terminals_dirty();
                 self.persist_state();
-                self.block_notice = Some("Configuração Azure DevOps salva".to_string());
+                self.block_notice = Some(tr("Configuração Azure DevOps salva").to_string());
             }
             Message::ReloadLinkRules => {
                 self.reload_link_rules_from_disk();
@@ -3503,7 +3514,7 @@ impl OrbitApp {
                 let raw = self.settings_vault_input.trim().to_string();
                 if raw.is_empty() {
                     self.settings_vault_error =
-                        Some("Informe o caminho da pasta do vault".to_string());
+                        Some(tr("Informe o caminho da pasta do vault").to_string());
                 } else {
                     self.add_vault_path(PathBuf::from(raw));
                 }
@@ -3700,9 +3711,9 @@ impl OrbitApp {
             }
             Message::NotesRescan => {
                 self.notes.rescan(&self.config.vaults);
-                self.notes.notice = Some(format!(
-                    "{} nota(s) indexada(s)",
-                    self.notes.index().notes().len()
+                self.notes.notice = Some(trf(
+                    "{count} nota(s) indexada(s)",
+                    &[("count", &self.notes.index().notes().len())],
                 ));
             }
             Message::BrowserAddressChanged(val) => {
@@ -3740,7 +3751,7 @@ impl OrbitApp {
                                 self.browser.error = None;
                             }
                         } else {
-                            self.browser.notice = Some("Página recarregada".to_string());
+                            self.browser.notice = Some(tr("Página recarregada").to_string());
                         }
                     } else {
                         self.open_web_url(&url, true);
@@ -3759,7 +3770,8 @@ impl OrbitApp {
                         self.dispatch_browser_url(&url);
                     }
                 } else {
-                    self.browser.error = Some("Digite uma URL para abrir o navegador".to_string());
+                    self.browser.error =
+                        Some(tr("Digite uma URL para abrir o navegador").to_string());
                 }
             }
             Message::BrowserHideNativeWindow => {
@@ -3842,7 +3854,7 @@ impl OrbitApp {
                     self.open_web_url(&url, external);
                 }
                 link_peek::Outcome::Copy(url) => {
-                    self.block_notice = Some("Link copiado".to_string());
+                    self.block_notice = Some(tr("Link copiado").to_string());
                     return iced::clipboard::write(url);
                 }
             },
@@ -3916,7 +3928,7 @@ impl OrbitApp {
                     block_ai::Outcome::None => return task,
                     block_ai::Outcome::Closed => self.sync_terminal_focus(),
                     block_ai::Outcome::Copy(text) => {
-                        self.block_notice = Some("Copiado".to_string());
+                        self.block_notice = Some(tr("Copiado").to_string());
                         return iced::clipboard::write(text);
                     }
                     block_ai::Outcome::Insert(session, command) => {
@@ -4027,7 +4039,10 @@ impl OrbitApp {
             }
             Message::ProcessesKilled(pid, ok) => {
                 if !ok {
-                    self.block_notice = Some(format!("Não foi possível encerrar o processo {pid}"));
+                    self.block_notice = Some(trf(
+                        "Não foi possível encerrar o processo {pid}",
+                        &[("pid", &pid)],
+                    ));
                 }
             }
             Message::ComposerSuggestionNext => self.composer.suggestion_next(),
@@ -4093,7 +4108,7 @@ impl OrbitApp {
             }
             Message::ComposerLocalFinished(session_id, id, result) => {
                 let result = result.unwrap_or_else(|| crate::bang_command::LocalOutput {
-                    output: "O comando foi interrompido".to_string(),
+                    output: tr("O comando foi interrompido").to_string(),
                     exit_code: None,
                     timed_out: false,
                 });
@@ -4109,7 +4124,7 @@ impl OrbitApp {
                     .iter()
                     .find(|r| r.id == id)
                 {
-                    self.block_notice = Some("Saída copiada".to_string());
+                    self.block_notice = Some(tr("Saída copiada").to_string());
                     return iced::clipboard::write(run.output.clone());
                 }
             }
@@ -8672,7 +8687,7 @@ impl OrbitApp {
                             .color(tokens.text_secondary)
                             .wrapping(Wrapping::None),
                             horizontal_space(),
-                            button(text("Ver histórico completo").size(11))
+                            button(text(tr("Ver histórico completo")).size(11))
                                 .padding([3, 10])
                                 .style(theme::secondary_button)
                                 .on_press(Message::OpenFullScrollback(session_id)),
@@ -8691,12 +8706,12 @@ impl OrbitApp {
                 container(
                     column![
                         icons::icon(Icon::Terminal, 22.0, tokens.text_muted),
-                        text("Sessão encerrada")
+                        text(tr("Sessão encerrada"))
                             .size(13)
                             .font(tokens.font_medium())
                             .color(tokens.text_secondary),
                         ui_text(
-                            "Feche este painel com Ctrl+W ou abra uma nova aba com Ctrl+T.",
+                            tr("Feche este painel com Ctrl+W ou abra uma nova aba com Ctrl+T."),
                             tokens,
                         )
                         .size(11)
@@ -10425,7 +10440,7 @@ impl OrbitApp {
                                 tokens.text_muted
                             }
                         ),
-                        ui_text("Comparar", tokens)
+                        ui_text(tr("Comparar"), tokens)
                             .size(11.5)
                             .wrapping(Wrapping::None),
                     ]
@@ -10444,7 +10459,10 @@ impl OrbitApp {
                     compare,
                     container(
                         ui_text(
-                            format!("Segure para ver {} (tema anterior)", previous.name),
+                            trf(
+                                "Segure para ver {name} (tema anterior)",
+                                &[("name", &previous.name)],
+                            ),
                             tokens,
                         )
                         .size(11.5),
@@ -11408,7 +11426,7 @@ impl OrbitApp {
             .as_deref()
             .is_some_and(|p| orbit_core::read_note_template(p).is_none());
         let mut template_col = column![
-            text("TEMPLATE DE NOVAS NOTAS")
+            text(tr("TEMPLATE DE NOVAS NOTAS"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
@@ -11423,7 +11441,7 @@ impl OrbitApp {
             .style(theme::settings_pick_list)
             .menu_style(theme::settings_pick_menu),
             ui_text(
-                "Novas notas (botão +, explorador ou link para nota inexistente) nascem com o template. {{date}}, {{time}} e {{title}} são preenchidos.",
+                tr("Novas notas (botão +, explorador ou link para nota inexistente) nascem com o template. {{date}}, {{time}} e {{title}} são preenchidos."),
                 tokens,
             )
             .size(11)
@@ -11433,7 +11451,7 @@ impl OrbitApp {
         if template_missing {
             template_col = template_col.push(
                 ui_text(
-                    "Template não encontrado: novas notas nascem em branco.",
+                    tr("Template não encontrado: novas notas nascem em branco."),
                     tokens,
                 )
                 .size(11)
@@ -12146,7 +12164,10 @@ impl OrbitApp {
         if extra > 0 {
             stack_col = stack_col.push(
                 ui_text(
-                    format!("+{extra} outro(s) agente(s) aguardando entrada"),
+                    trf(
+                        "+{extra} outro(s) agente(s) aguardando entrada",
+                        &[("extra", &extra)],
+                    ),
                     tokens,
                 )
                 .size(11)
@@ -12414,14 +12435,14 @@ impl OrbitApp {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
                     task = self.copy_block_markdown(sid, bid, mask);
                 } else {
-                    self.block_notice = Some("Selecione um bloco primeiro".to_string());
+                    self.block_notice = Some(tr("Selecione um bloco primeiro").to_string());
                 }
             }
             Command::OpenBlockOutputInEditor => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
                     task = self.open_block_output_in_editor(sid, bid);
                 } else {
-                    self.block_notice = Some("Selecione um bloco primeiro".to_string());
+                    self.block_notice = Some(tr("Selecione um bloco primeiro").to_string());
                 }
             }
             Command::OpenSelectionInEditor => {
@@ -12442,7 +12463,9 @@ impl OrbitApp {
                 });
                 match target {
                     Some((sid, bid)) => task = self.explain_block_error(sid, bid),
-                    None => self.block_notice = Some("Nenhum bloco com erro para explicar".into()),
+                    None => {
+                        self.block_notice = Some(tr("Nenhum bloco com erro para explicar").into())
+                    }
                 }
             }
             Command::AiGenerateShell => task = self.open_generate_command(),
@@ -12467,9 +12490,9 @@ impl OrbitApp {
                 let on = self.git_blame.toggle();
                 self.block_notice = Some(
                     if on {
-                        "Git Blame ligado"
+                        tr("Git Blame ligado")
                     } else {
-                        "Git Blame desligado"
+                        tr("Git Blame desligado")
                     }
                     .to_string(),
                 );
@@ -12592,8 +12615,10 @@ impl OrbitApp {
                 match orbit_core::snippets::ensure_file(&path) {
                     Ok(()) => task = self.open_file_in_active_workspace(path, None, None),
                     Err(err) => {
-                        self.block_notice =
-                            Some(format!("Não foi possível criar snippets.toml: {err}"));
+                        self.block_notice = Some(trf(
+                            "Não foi possível criar snippets.toml: {err}",
+                            &[("err", &err)],
+                        ));
                     }
                 }
             }
@@ -12998,7 +13023,7 @@ impl OrbitApp {
                             saved.id,
                             saved.name.clone(),
                             false,
-                            format!("Tema \"{}\" salvo.", saved.name),
+                            trf("Tema \"{name}\" salvo.", &[("name", &saved.name)]),
                         );
                         self.sync_active_theme_live();
                     }
@@ -13030,7 +13055,10 @@ impl OrbitApp {
                             saved.id.clone(),
                             saved.name.clone(),
                             false,
-                            format!("Salvo como \"{}\" ({}.toml).", saved.name, saved.id),
+                            trf(
+                                "Salvo como \"{name}\" ({id}.toml).",
+                                &[("name", &saved.name), ("id", &saved.id)],
+                            ),
                         );
                         self.sync_active_theme_live();
                     }
@@ -13057,7 +13085,7 @@ impl OrbitApp {
                             saved.id.clone(),
                             saved.name.clone(),
                             false,
-                            format!("Duplicado como \"{}\".", saved.name),
+                            trf("Duplicado como \"{name}\".", &[("name", &saved.name)]),
                         );
                         self.sync_active_theme_live();
                     }
@@ -13090,7 +13118,7 @@ impl OrbitApp {
                             saved.id,
                             saved.name.clone(),
                             false,
-                            format!("Renomeado para \"{}\".", saved.name),
+                            trf("Renomeado para \"{name}\".", &[("name", &saved.name)]),
                         );
                         self.sync_active_theme_live();
                     }
@@ -13116,8 +13144,10 @@ impl OrbitApp {
                         self.config.theme = ThemeSelection::new(&fallback.id);
                         self.persist_config();
                         self.theme_editor.sync_to_theme(&fallback);
-                        self.theme_editor
-                            .set_info(format!("Tema \"{deleted_name}\" excluído."));
+                        self.theme_editor.set_info(trf(
+                            "Tema \"{deleted_name}\" excluído.",
+                            &[("deleted_name", &deleted_name)],
+                        ));
                         self.sync_active_theme_live();
                     }
                     Err(err) => {
@@ -13228,17 +13258,19 @@ impl OrbitApp {
                         Ok(()) => {
                             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("tema");
                             self.theme_editor.close_io_panel();
-                            self.theme_editor
-                                .set_info(format!("Tema exportado ({}) em {fname}.", fmt.label()));
+                            self.theme_editor.set_info(trf(
+                                "Tema exportado ({format}) em {fname}.",
+                                &[("format", &fmt.label()), ("fname", &fname)],
+                            ));
                         }
                         Err(err) => {
                             self.theme_editor
-                                .set_error(format!("Erro ao gravar arquivo: {err}"));
+                                .set_error(trf("Erro ao gravar arquivo: {err}", &[("err", &err)]));
                         }
                     },
                     Err(err) => {
                         self.theme_editor
-                            .set_error(format!("Erro ao exportar tema: {err}"));
+                            .set_error(trf("Erro ao exportar tema: {err}", &[("err", &err)]));
                     }
                 }
             }
@@ -13732,9 +13764,9 @@ impl OrbitApp {
             {
                 workspace.remove_session(session_id);
             }
-            return Err(format!(
-                "Não foi possível iniciar o agente '{}'.",
-                kind.binary()
+            return Err(trf(
+                "Não foi possível iniciar o agente '{name}'.",
+                &[("name", &kind.binary())],
             ));
         }
         self.workspace_tabs
@@ -13797,7 +13829,7 @@ impl OrbitApp {
             return;
         };
         if let Some(term) = self.terminals.get_mut(&session_id) {
-            term.restore_scrollback(&saved, "── sessão anterior ──");
+            term.restore_scrollback(&saved, tr("── sessão anterior ──"));
         }
     }
 
@@ -14057,7 +14089,7 @@ impl OrbitApp {
             .get(&session_id)
             .and_then(|t| t.block_command(block_id))
         {
-            self.block_notice = Some("Comando copiado".to_string());
+            self.block_notice = Some(tr("Comando copiado").to_string());
             return iced::clipboard::write(cmd);
         }
         Task::none()
@@ -14097,10 +14129,10 @@ impl OrbitApp {
             .and_then(|t| t.extract_block_output(block_id))
         {
             if output.is_empty() {
-                self.block_notice = Some("Bloco sem saída".to_string());
+                self.block_notice = Some(tr("Bloco sem saída").to_string());
                 return Task::none();
             }
-            self.block_notice = Some("Saída copiada".to_string());
+            self.block_notice = Some(tr("Saída copiada").to_string());
             return iced::clipboard::write(output);
         }
         Task::none()
@@ -14130,12 +14162,15 @@ impl OrbitApp {
         };
         let output = term.extract_block_output(block_id).unwrap_or_default();
         if output.trim().is_empty() {
-            self.block_notice = Some("Bloco sem saída".to_string());
+            self.block_notice = Some(tr("Bloco sem saída").to_string());
             return Task::none();
         }
         let cmd = term.block_command(block_id).unwrap_or_default();
         let first_line = cmd.lines().next().unwrap_or_default().trim();
-        let title = format!("Saída - {}", truncate_single_line(first_line, 24));
+        let title = trf(
+            "Saída - {line}",
+            &[("line", &truncate_single_line(first_line, 24))],
+        );
         self.open_virtual_buffer(title, &output)
     }
 
@@ -14149,14 +14184,17 @@ impl OrbitApp {
             .and_then(|t| t.selection_text())
             .filter(|t| !t.trim().is_empty());
         let Some(text) = selection else {
-            self.block_notice = Some("Nenhuma seleção no terminal".to_string());
+            self.block_notice = Some(tr("Nenhuma seleção no terminal").to_string());
             return Task::none();
         };
         let tab = self
             .active_tab()
             .map(|t| self.tab_display_title(t))
             .unwrap_or_else(|| "terminal".to_string());
-        let title = format!("Seleção - {}", truncate_single_line(&tab, 24));
+        let title = trf(
+            "Seleção - {tab}",
+            &[("tab", &truncate_single_line(&tab, 24))],
+        );
         self.open_virtual_buffer(title, &text)
     }
 
@@ -14176,10 +14214,12 @@ impl OrbitApp {
             BlockAction::Stop => {
                 if let Some(pty) = self.ptys.get(&session_id) {
                     match pty.send_interrupt() {
-                        Ok(()) => self.block_notice = Some("Interrupção enviada".to_string()),
+                        Ok(()) => self.block_notice = Some(tr("Interrupção enviada").to_string()),
                         Err(err) => {
-                            self.block_notice =
-                                Some(format!("Não foi possível parar o comando: {err}"))
+                            self.block_notice = Some(trf(
+                                "Não foi possível parar o comando: {err}",
+                                &[("err", &err)],
+                            ))
                         }
                     }
                 }
@@ -14246,7 +14286,7 @@ impl OrbitApp {
             .active_session_id()
             .filter(|id| self.active_file_id().is_none() && self.terminals.contains_key(id))
         else {
-            self.block_notice = Some("Abra um terminal para gerar um comando".into());
+            self.block_notice = Some(tr("Abra um terminal para gerar um comando").into());
             return Task::none();
         };
         let cwd = self
@@ -14305,7 +14345,7 @@ impl OrbitApp {
             .find(|agent| agent.is_available())
             .map(|agent| agent.kind)
         else {
-            self.block_notice = Some("Nenhum agente encontrado no PATH".to_string());
+            self.block_notice = Some(tr("Nenhum agente encontrado no PATH").to_string());
             return;
         };
         // Writing right away would be echoed by the PTY before the agent switches to raw mode;
@@ -14316,7 +14356,10 @@ impl OrbitApp {
                     agent_session,
                     (bracketed_paste_submit(&prompt), Instant::now()),
                 );
-                self.block_notice = Some(format!("Pedindo correção ao {}", kind.tab_title()));
+                self.block_notice = Some(trf(
+                    "Pedindo correção ao {name}",
+                    &[("name", &kind.tab_title())],
+                ));
             }
             Err(err) => self.block_notice = Some(err),
         }
@@ -14343,7 +14386,7 @@ impl OrbitApp {
                     let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
                 }
             } else {
-                self.block_notice = Some("Reexecutando o comando".to_string());
+                self.block_notice = Some(tr("Reexecutando o comando").to_string());
             }
         }
     }
@@ -14373,7 +14416,7 @@ impl OrbitApp {
 
     fn start_snippet(&mut self, name: &str) -> Task<Message> {
         let Some(snippet) = self.snippets.iter().find(|s| s.name == name).cloned() else {
-            self.block_notice = Some(format!("Snippet não encontrado: {name}"));
+            self.block_notice = Some(trf("Snippet não encontrado: {name}", &[("name", &name)]));
             return Task::none();
         };
         let outcome = self.snippet_runner.start(snippet);
@@ -14464,7 +14507,7 @@ impl OrbitApp {
                     let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
                 }
             } else {
-                self.block_notice = Some(format!("Tarefa: {name}"));
+                self.block_notice = Some(trf("Tarefa: {name}", &[("name", &name)]));
             }
         }
     }
@@ -14507,7 +14550,7 @@ impl OrbitApp {
             .then_some(typed)
             .or_else(|| self.active_workspace_root());
         tasks.push(Task::perform(
-            pick_folder("Selecionar pasta do projeto", start_dir),
+            pick_folder(tr("Selecionar pasta do projeto"), start_dir),
             move |path| Message::NewWorkspaceFolderPicked(path, create),
         ));
         Task::batch(tasks)
@@ -14528,7 +14571,7 @@ impl OrbitApp {
         };
 
         if !candidate.is_dir() {
-            self.new_workspace_error = Some("Pasta não encontrada ou inacessível".to_string());
+            self.new_workspace_error = Some(tr("Pasta não encontrada ou inacessível").to_string());
             return;
         }
 
@@ -14697,7 +14740,7 @@ impl OrbitApp {
     /// é digitada pelo usuário no próprio terminal e não passa pelo Orbit.
     fn connect_ssh(&mut self, name: &str) {
         let Some(target) = self.palette.ssh_target(name).cloned() else {
-            self.block_notice = Some(format!("Conexão SSH {name} não encontrada"));
+            self.block_notice = Some(trf("Conexão SSH {name} não encontrada", &[("name", &name)]));
             return;
         };
         let cwd = self.inherited_cwd(false);
@@ -14789,15 +14832,16 @@ impl OrbitApp {
             })
             .unwrap_or_default();
         if agents.len() < 2 {
-            self.block_notice =
-                Some("Abra pelo menos dois agentes neste workspace para vê-los lado a lado".into());
+            self.block_notice = Some(
+                tr("Abra pelo menos dois agentes neste workspace para vê-los lado a lado").into(),
+            );
             return;
         }
         let grid = self
             .workspace_tabs
             .entry(ws_id)
             .or_default()
-            .gather_into_grid(&agents, "Agentes");
+            .gather_into_grid(&agents, tr("Agentes"));
         if grid.is_some() {
             self.sync_terminal_focus();
             self.persist_state();
@@ -14822,7 +14866,7 @@ impl OrbitApp {
             self.sync_terminal_focus();
             self.persist_state();
         } else {
-            self.block_notice = Some("A aba atual tem um painel só".into());
+            self.block_notice = Some(tr("A aba atual tem um painel só").into());
         }
     }
 
@@ -15030,12 +15074,12 @@ impl OrbitApp {
     fn toggle_broadcast_input(&mut self) {
         let Some(tab) = self.active_tab() else {
             self.block_notice =
-                Some("Abra uma aba de terminal para transmitir entrada".to_string());
+                Some(tr("Abra uma aba de terminal para transmitir entrada").to_string());
             return;
         };
         if !tab.is_terminal() {
             self.block_notice =
-                Some("Abra uma aba de terminal para transmitir entrada".to_string());
+                Some(tr("Abra uma aba de terminal para transmitir entrada").to_string());
             return;
         }
         let tab_id = tab.id;
@@ -15783,19 +15827,19 @@ impl OrbitApp {
                         self.ptys.insert(session_id, pty);
                         None
                     }
-                    Err(err) => Some(format!(
-                        "[agente] Não foi possível iniciar '{}': {err}",
-                        agent.name
+                    Err(err) => Some(trf(
+                        "[agente] Não foi possível iniciar '{name}': {err}",
+                        &[("name", &agent.name), ("err", &err)],
                     )),
                 }
             }
-            (Some(agent), None) => Some(format!(
-                "[agente] Programa de '{}' não encontrado: {}",
-                agent.name, agent.command
+            (Some(agent), None) => Some(trf(
+                "[agente] Programa de '{name}' não encontrado: {command}",
+                &[("name", &agent.name), ("command", &agent.command)],
             )),
-            (None, _) => {
-                Some("[agente] Este agente foi removido de Configurações > Agentes.".to_string())
-            }
+            (None, _) => Some(
+                tr("[agente] Este agente foi removido de Configurações > Agentes.").to_string(),
+            ),
         };
         if let Some(message) = failure {
             let _ = term.feed(format!("{message}\r\n").as_bytes());
@@ -15869,7 +15913,7 @@ impl OrbitApp {
             return Task::none();
         };
         self.agent_picker_open = false;
-        self.block_notice = Some("Criando a worktree do agente".to_string());
+        self.block_notice = Some(tr("Criando a worktree do agente").to_string());
         self.sync_terminal_focus();
         Task::perform(
             git_panel::run_blocking(move || {
@@ -15879,7 +15923,7 @@ impl OrbitApp {
             move |result| {
                 Message::IsolatedAgentReady(
                     kind,
-                    result.unwrap_or_else(|| Err("o git não respondeu".to_string())),
+                    result.unwrap_or_else(|| Err(tr("o git não respondeu").to_string())),
                 )
             },
         )
@@ -16299,10 +16343,10 @@ impl OrbitApp {
         };
         let in_view = self.session_in_view(sid);
         let tab_title = self.session_tab_title(sid);
-        let body = format!("Pedido de {}", kind.label());
+        let body = trf("Pedido de {kind}", &[("kind", &tr(kind.label()))]);
         if let Some(n) = self.notifier.terminal_message(
             sid,
-            Some("Aguardando você"),
+            Some(tr("Aguardando você")),
             &body,
             &tab_title,
             in_view,
@@ -16321,7 +16365,7 @@ impl OrbitApp {
             .session_titles
             .get(&sid)
             .cloned()
-            .unwrap_or_else(|| "Agente".to_string());
+            .unwrap_or_else(|| tr("Agente").to_string());
         if let Some(n) = self.notifier.agent_status(
             self.config.notify_agent_events,
             sid,
@@ -16431,7 +16475,7 @@ impl OrbitApp {
             let hidden =
                 crate::terminal::widget::quick_select_hidden_rows(term, &appearance, blocks_mode);
             if !term.open_quick_select(&self.link_detector, &hidden) {
-                self.block_notice = Some("Nada para selecionar na tela".to_string());
+                self.block_notice = Some(tr("Nada para selecionar na tela").to_string());
             }
         }
         self.sync_terminal_focus();
@@ -16453,7 +16497,7 @@ impl OrbitApp {
             self.paste_into_terminal(session_id, &text);
             Task::none()
         } else {
-            self.block_notice = Some("Copiado".to_string());
+            self.block_notice = Some(tr("Copiado").to_string());
             iced::clipboard::write(text)
         }
     }
@@ -16808,7 +16852,10 @@ impl OrbitApp {
             .session_ref(session_id)
             .map(|s| self.session_display_title(session_id, &s.title))
             .unwrap_or_else(|| "terminal".to_string());
-        self.open_virtual_buffer(format!("{title} (histórico completo)"), &text)
+        self.open_virtual_buffer(
+            trf("{title} (histórico completo)", &[("title", &title)]),
+            &text,
+        )
     }
 
     fn save_scrollback(&mut self) -> Task<Message> {
@@ -16820,12 +16867,12 @@ impl OrbitApp {
             .active_session_id()
             .and_then(|id| self.terminals.get(&id))
         else {
-            self.block_notice = Some("Nenhum terminal ativo".to_string());
+            self.block_notice = Some(tr("Nenhum terminal ativo").to_string());
             return Task::none();
         };
         let text = term.emulator().full_scrollback_text();
         if text.trim().is_empty() {
-            self.block_notice = Some("Terminal sem saída".to_string());
+            self.block_notice = Some(tr("Terminal sem saída").to_string());
             return Task::none();
         }
         self.block_notice = None;
@@ -16936,11 +16983,11 @@ impl OrbitApp {
                 self.open_file_in_active_workspace(target.path, target.line, None)
             }
             FileAction::CopyRelativePath => {
-                self.block_notice = Some("Caminho relativo copiado".to_string());
+                self.block_notice = Some(tr("Caminho relativo copiado").to_string());
                 iced::clipboard::write(target.relative)
             }
             FileAction::CopyAbsolutePath => {
-                self.block_notice = Some("Caminho absoluto copiado".to_string());
+                self.block_notice = Some(tr("Caminho absoluto copiado").to_string());
                 iced::clipboard::write(target.path.display().to_string())
             }
             FileAction::RevealInExplorer => {
@@ -16952,7 +16999,7 @@ impl OrbitApp {
                     self.sidebar_visible = true;
                 } else {
                     self.block_notice =
-                        Some("O arquivo está fora da pasta do explorador".to_string());
+                        Some(tr("O arquivo está fora da pasta do explorador").to_string());
                 }
                 Task::none()
             }
@@ -16962,7 +17009,7 @@ impl OrbitApp {
                     .filter(|id| self.terminals.contains_key(id))
                 else {
                     self.block_notice =
-                        Some("Abra uma aba de agente para inserir o caminho".to_string());
+                        Some(tr("Abra uma aba de agente para inserir o caminho").to_string());
                     return Task::none();
                 };
                 if !self.composer.is_open_for(session) {
@@ -17211,9 +17258,9 @@ impl OrbitApp {
             return match inside {
                 Some(file) => self.open_file_in_active_workspace(file, None, None),
                 None => {
-                    self.block_notice = Some(format!(
-                        "Link de arquivo fora do workspace não é aberto: {}",
-                        path.display()
+                    self.block_notice = Some(trf(
+                        "Link de arquivo fora do workspace não é aberto: {path}",
+                        &[("path", &path.display())],
                     ));
                     Task::none()
                 }
@@ -17252,7 +17299,7 @@ impl OrbitApp {
             let uri = link.uri.trim().to_string();
             if !peek_supports_url(&uri) {
                 self.block_notice =
-                    Some("A prévia rápida funciona só com links http e https".to_string());
+                    Some(tr("A prévia rápida funciona só com links http e https").to_string());
                 return Task::none();
             }
             if let Some(term) = self.terminals.get_mut(&session_id) {
@@ -17279,7 +17326,7 @@ impl OrbitApp {
         };
         if !peek_supports_url(&url) {
             self.block_notice =
-                Some("A prévia rápida funciona só com links http e https".to_string());
+                Some(tr("A prévia rápida funciona só com links http e https").to_string());
             return Task::none();
         }
         if let Some(term) = self.terminals.get_mut(&session_id) {
@@ -17357,7 +17404,10 @@ impl OrbitApp {
                 match resolve_path_link(&parsed, base_dir, ws_root.as_deref()) {
                     Some(path) => self.open_file_in_active_workspace(path, line, col),
                     None => {
-                        self.block_notice = Some(format!("Arquivo não encontrado: {raw_path}"));
+                        self.block_notice = Some(trf(
+                            "Arquivo não encontrado: {raw_path}",
+                            &[("raw_path", &raw_path)],
+                        ));
                         Task::none()
                     }
                 }
@@ -17373,7 +17423,8 @@ impl OrbitApp {
                         self.notes.set_open(true);
                         self.sync_terminal_focus();
                         self.persist_state();
-                        self.block_notice = Some(format!("Abrindo nota [[{note}]]"));
+                        self.block_notice =
+                            Some(trf("Abrindo nota [[{note}]]", &[("note", &note)]));
                     }
                     Err(err) => {
                         self.block_notice = Some(err);
@@ -17388,7 +17439,7 @@ impl OrbitApp {
     /// confirmacao discreta antes; esquema de script nunca abre.
     fn open_web_url(&mut self, url: &str, external: bool) {
         if is_blocked_link_scheme(url) {
-            let err = "Esquema de link bloqueado por segurança".to_string();
+            let err = tr("Esquema de link bloqueado por segurança").to_string();
             self.browser.error = Some(err.clone());
             self.block_notice = Some(err);
             return;
@@ -17412,7 +17463,7 @@ impl OrbitApp {
                 // padrao do sistema (ex.: mailto:, vscode://).
                 match open_url_after_confirmation(url) {
                     Ok(()) => {
-                        let msg = format!("Abrindo link externo: {}", url.trim());
+                        let msg = trf("Abrindo link externo: {url}", &[("url", &url.trim())]);
                         self.browser.notice = Some(msg.clone());
                         self.browser.error = None;
                         self.block_notice = Some(msg);
@@ -17448,7 +17499,10 @@ impl OrbitApp {
 
         match open_url(&normalized, true) {
             Ok(()) => {
-                let msg = format!("Abrindo no navegador do sistema: {normalized}");
+                let msg = trf(
+                    "Abrindo no navegador do sistema: {normalized}",
+                    &[("normalized", &normalized)],
+                );
                 self.browser.notice = Some(msg.clone());
                 self.browser.error = None;
                 self.block_notice = Some(msg);
@@ -17467,7 +17521,10 @@ impl OrbitApp {
                     Ok(()) => {
                         self.browser.set_native_window_visible(true);
                         self.browser.error = None;
-                        let msg = format!("Abrindo no navegador integrado: {normalized_url}");
+                        let msg = trf(
+                            "Abrindo no navegador integrado: {normalized_url}",
+                            &[("normalized_url", &normalized_url)],
+                        );
                         self.browser.notice = Some(msg.clone());
                         self.block_notice = Some(msg);
                     }
@@ -17476,9 +17533,7 @@ impl OrbitApp {
                         // navegador do sistema, sem esperar o WebView2 de novo.
                         self.native_browser.mark_integrated_failed();
                         self.browser.set_native_window_visible(false);
-                        let lead = format!(
-                        "O navegador integrado não abriu ({err}). Abrindo no navegador do sistema."
-                    );
+                        let lead = trf("O navegador integrado não abriu ({err}). Abrindo no navegador do sistema.", &[("err", &err)]);
                         self.open_in_system_browser(normalized_url, Some(lead));
                     }
                 }
@@ -17495,7 +17550,10 @@ impl OrbitApp {
         match open_url(normalized_url, true) {
             Ok(()) => {
                 let msg = lead.unwrap_or_else(|| {
-                    format!("Abrindo no navegador do sistema: {normalized_url}")
+                    trf(
+                        "Abrindo no navegador do sistema: {normalized_url}",
+                        &[("normalized_url", &normalized_url)],
+                    )
                 });
                 self.browser.notice = Some(msg.clone());
                 self.browser.error = None;
@@ -17586,7 +17644,7 @@ impl OrbitApp {
     fn save_project_link_form(&mut self) {
         let name = self.project_link_name_input.trim().to_string();
         if name.is_empty() {
-            self.project_link_error = Some("Informe um nome para o link".to_string());
+            self.project_link_error = Some(tr("Informe um nome para o link").to_string());
             return;
         }
         let url = match normalize_web_url(&self.project_link_url_input) {
@@ -17625,7 +17683,7 @@ impl OrbitApp {
             .and_then(|r| r.clone())
         else {
             self.block_notice =
-                Some("Nenhum remote git 'origin' detectado neste workspace".to_string());
+                Some(tr("Nenhum remote git 'origin' detectado neste workspace").to_string());
             return;
         };
 
@@ -17646,12 +17704,13 @@ impl OrbitApp {
         if added > 0 {
             self.refresh_active_workspace_links_state();
             self.persist_state();
-            self.block_notice = Some(format!(
-                "{added} link(s) sugeridos adicionados ao workspace"
+            self.block_notice = Some(trf(
+                "{added} link(s) sugeridos adicionados ao workspace",
+                &[("added", &added)],
             ));
         } else {
             self.block_notice =
-                Some("Os links sugeridos já estão salvos neste workspace".to_string());
+                Some(tr("Os links sugeridos já estão salvos neste workspace").to_string());
         }
     }
 
@@ -17664,8 +17723,9 @@ impl OrbitApp {
         if let Some(first_warn) = warnings.first() {
             self.block_notice = Some(first_warn.clone());
         } else {
-            self.block_notice = Some(format!(
-                "links.toml recarregado ({custom_count} regra(s) customizada(s))"
+            self.block_notice = Some(trf(
+                "links.toml recarregado ({custom_count} regra(s) customizada(s))",
+                &[("custom_count", &custom_count)],
             ));
         }
     }
@@ -17685,35 +17745,36 @@ impl OrbitApp {
             .get(&self.active_workspace)
             .and_then(|r| r.as_ref());
 
-        let header = row![
-            icons::icon(Icon::Link, 16.0, tokens.accent),
-            column![
-                text(format!("Links do projeto — {ws_name}"))
+        let header =
+            row![
+                icons::icon(Icon::Link, 16.0, tokens.accent),
+                column![
+                text(trf("Links do projeto — {ws_name}", &[("ws_name", &ws_name)]))
                     .size(15)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 ui_text(
-                    "Repositório, pipeline, board DevOps, docs e regras de links inteligentes",
+                    tr("Repositório, pipeline, board DevOps, docs e regras de links inteligentes"),
                     tokens
                 )
                 .size(11)
                 .color(tokens.text_muted),
             ]
-            .spacing(2),
-            horizontal_space(),
-            button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
-                .padding([6, 6])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::CloseProjectLinksModal),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+                .spacing(2),
+                horizontal_space(),
+                button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
+                    .padding([6, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::CloseProjectLinksModal),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
 
         let mut links_list = column![].spacing(6);
         if saved_links.is_empty() {
             links_list = links_list.push(
                 ui_text(
-                    "Nenhum link salvo neste workspace. Adicione abaixo ou importe as sugestões do remote git.",
+                    tr("Nenhum link salvo neste workspace. Adicione abaixo ou importe as sugestões do remote git."),
                     tokens,
                 )
                 .size(12)
@@ -17758,18 +17819,18 @@ impl OrbitApp {
         }
 
         let form_title = if self.project_link_editing_id.is_some() {
-            "Editar link"
+            tr("Editar link")
         } else {
-            "Adicionar link"
+            tr("Adicionar link")
         };
         let save_label = if self.project_link_editing_id.is_some() {
-            "Atualizar"
+            tr("Atualizar")
         } else {
-            "Adicionar"
+            tr("Adicionar")
         };
 
         let name_input = text_input(
-            "Nome (ex.: Pipeline, Board DevOps, Docs)",
+            tr("Nome (ex.: Pipeline, Board DevOps, Docs)"),
             &self.project_link_name_input,
         )
         .id(text_input::Id::new("orbit-project-link-name"))
@@ -17781,7 +17842,7 @@ impl OrbitApp {
         .style(theme::command_input_style);
 
         let url_input = text_input(
-            "URL (ex.: https://github.com/owner/repo)",
+            tr("URL (ex.: https://github.com/owner/repo)"),
             &self.project_link_url_input,
         )
         .id(text_input::Id::new("orbit-project-link-url"))
@@ -17801,7 +17862,7 @@ impl OrbitApp {
 
         if self.project_link_editing_id.is_some() {
             form_actions = form_actions.push(
-                button(ui_text("Cancelar", tokens).size(12))
+                button(ui_text(tr("Cancelar"), tokens).size(12))
                     .padding([6, 10])
                     .style(theme::secondary_button)
                     .on_press(Message::ProjectLinkCancelEdit),
@@ -17810,9 +17871,12 @@ impl OrbitApp {
 
         if let Some(info) = remote {
             let sug_label = if info.is_github() {
-                format!("Sugerir do GitHub ({}/{})", info.owner, info.repo)
+                trf(
+                    "Sugerir do GitHub ({owner}/{repo})",
+                    &[("owner", &info.owner), ("repo", &info.repo)],
+                )
             } else {
-                format!("Importar remote ({})", info.repo)
+                trf("Importar remote ({repo})", &[("repo", &info.repo)])
             };
             form_actions = form_actions.push(horizontal_space()).push(
                 button(
@@ -17847,7 +17911,7 @@ impl OrbitApp {
         }
         form_section = form_section.push(form_actions);
 
-        let org_input = text_input("Organização ({org})", &self.azure_org_input)
+        let org_input = text_input(tr("Organização ({org})"), &self.azure_org_input)
             .id(text_input::Id::new("orbit-azure-org"))
             .on_input(Message::ProjectLinkAzureOrgChanged)
             .on_submit(Message::ProjectLinkSaveAzureConfig)
@@ -17856,7 +17920,7 @@ impl OrbitApp {
             .size(12)
             .style(theme::command_input_style);
 
-        let project_input = text_input("Projeto ({project})", &self.azure_project_input)
+        let project_input = text_input(tr("Projeto ({project})"), &self.azure_project_input)
             .id(text_input::Id::new("orbit-azure-project"))
             .on_input(Message::ProjectLinkAzureProjectChanged)
             .on_submit(Message::ProjectLinkSaveAzureConfig)
@@ -17872,14 +17936,14 @@ impl OrbitApp {
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 ui_text(
-                    "Usado para expandir AB#1234 e placeholders {org}/{project} nas regras do links.toml.",
+                    tr("Usado para expandir AB#1234 e placeholders {org}/{project} nas regras do links.toml."),
                     tokens,
                 )
                 .size(11)
                 .color(tokens.text_muted),
                 row![org_input, project_input].spacing(8),
                 row![
-                    button(text("Salvar Azure DevOps").size(11).font(tokens.font_medium()))
+                    button(text(tr("Salvar Azure DevOps")).size(11).font(tokens.font_medium()))
                         .padding([6, 12])
                         .style(theme::secondary_button)
                         .on_press(Message::ProjectLinkSaveAzureConfig),
@@ -17887,7 +17951,7 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Refresh, 12.0, tokens.text_secondary),
-                            ui_text("Recarregar links.toml", tokens).size(11),
+                            ui_text(tr("Recarregar links.toml"), tokens).size(11),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -17905,9 +17969,15 @@ impl OrbitApp {
         .style(theme::settings_section_card);
 
         let links_toml_path = self.storage.links_path().display().to_string();
-        let footer = ui_text(format!("Regras customizadas: {links_toml_path}"), tokens)
-            .size(10)
-            .color(tokens.text_muted);
+        let footer = ui_text(
+            trf(
+                "Regras customizadas: {links_toml_path}",
+                &[("links_toml_path", &links_toml_path)],
+            ),
+            tokens,
+        )
+        .size(10)
+        .color(tokens.text_muted);
 
         let body = column![
             header,
@@ -17934,7 +18004,10 @@ impl OrbitApp {
     fn add_vault_path(&mut self, path: PathBuf) {
         let canonical = dunce::canonicalize(&path).unwrap_or(path);
         if !canonical.is_dir() {
-            let msg = format!("Pasta não encontrada: {}", canonical.display());
+            let msg = trf(
+                "Pasta não encontrada: {canonical}",
+                &[("canonical", &canonical.display())],
+            );
             self.notes.error = Some(msg.clone());
             self.settings_vault_error = Some(msg);
             return;
@@ -17952,8 +18025,8 @@ impl OrbitApp {
             }
         });
         if exists {
-            self.notes.error = Some("Este vault já está configurado".to_string());
-            self.settings_vault_error = Some("Este vault já está configurado".to_string());
+            self.notes.error = Some(tr("Este vault já está configurado").to_string());
+            self.settings_vault_error = Some(tr("Este vault já está configurado").to_string());
             return;
         }
         self.config.vaults.push(canonical);
@@ -17998,7 +18071,7 @@ impl OrbitApp {
         );
         if let Err(err) = orbit_core::atomic_write(path, body.as_bytes()) {
             self.explorer
-                .set_error(format!("Nota criada sem o template: {err}"));
+                .set_error(trf("Nota criada sem o template: {err}", &[("err", &err)]));
         }
     }
 
@@ -18031,7 +18104,7 @@ impl OrbitApp {
             return;
         };
         let Some(ws) = self.active_workspace_mut() else {
-            self.notes.error = Some("Abra um projeto para mapear o vault".to_string());
+            self.notes.error = Some(tr("Abra um projeto para mapear o vault").to_string());
             return;
         };
         if !ws.unlink_vault(&vault) {
@@ -18046,7 +18119,7 @@ impl OrbitApp {
         let ws_name = self
             .active_workspace()
             .map(|w| w.name.clone())
-            .unwrap_or_else(|| "Projeto".to_string());
+            .unwrap_or_else(|| tr("Projeto").to_string());
         self.notes.set_open(true);
         let target = self.notes_target_vault();
         match self
@@ -18903,20 +18976,27 @@ impl OrbitApp {
         let has_native = self.native_browser.integrated_enabled();
 
         let mode_badge = container(
-            ui_text(if has_native { "WebView2" } else { "Externo" }, tokens)
-                .size(10)
-                .color(if has_native {
-                    tokens.accent
+            ui_text(
+                if has_native {
+                    "WebView2"
                 } else {
-                    tokens.text_muted
-                }),
+                    tr("Externo")
+                },
+                tokens,
+            )
+            .size(10)
+            .color(if has_native {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            }),
         )
         .padding([1, 6])
         .style(theme::shortcut_badge);
 
         let header = row![
             icons::icon(Icon::Globe, 14.0, tokens.accent),
-            text("NAVEGADOR")
+            text(tr("NAVEGADOR"))
                 .size(11)
                 .font(tokens.font_semibold())
                 .color(tokens.text_secondary),
@@ -19064,26 +19144,26 @@ impl OrbitApp {
                 .browser
                 .page_title()
                 .or_else(|| self.browser.current_url())
-                .unwrap_or("Nenhuma página aberta");
+                .unwrap_or(tr("Nenhuma página aberta"));
             let status_sub = if self.browser.is_native_window_visible() {
-                "Janela nativa WebView2 ativa. Shift+clique abre no navegador do sistema."
+                tr("Janela nativa WebView2 ativa. Shift+clique abre no navegador do sistema.")
             } else if self.native_browser.is_running() {
-                "Janela WebView2 oculta em segundo plano."
+                tr("Janela WebView2 oculta em segundo plano.")
             } else {
-                "Digite uma URL ou clique em um link para abrir no WebView2."
+                tr("Digite uma URL ou clique em um link para abrir no WebView2.")
             };
 
             let mut actions = row![].spacing(6);
             if self.browser.current_url().is_some() {
                 actions = actions.push(
-                    button(ui_text("Focar janela", tokens).size(11))
+                    button(ui_text(tr("Focar janela"), tokens).size(11))
                         .padding([4, 9])
                         .style(theme::primary_button)
                         .on_press(Message::BrowserShowNativeWindow),
                 );
                 if self.browser.is_native_window_visible() {
                     actions = actions.push(
-                        button(ui_text("Ocultar", tokens).size(11))
+                        button(ui_text(tr("Ocultar"), tokens).size(11))
                             .padding([4, 9])
                             .style(theme::secondary_button)
                             .on_press(Message::BrowserHideNativeWindow),
@@ -19113,12 +19193,12 @@ impl OrbitApp {
             body = body.push(
                 container(
                     column![
-                        text("Modo navegador do sistema")
+                        text(tr("Modo navegador do sistema"))
                             .size(12)
                             .font(tokens.font_semibold())
                             .color(tokens.text_primary),
                         ui_text(
-                            "WebView2 integrado está ativo no build Windows (--features browser). Neste ambiente, URLs abrem no navegador padrão do sistema e ficam registradas no histórico abaixo.",
+                            tr("WebView2 integrado está ativo no build Windows (--features browser). Neste ambiente, URLs abrem no navegador padrão do sistema e ficam registradas no histórico abaixo."),
                             tokens,
                         )
                         .size(11)
@@ -19144,7 +19224,7 @@ impl OrbitApp {
             .unwrap_or_default();
 
         if !ws_links.is_empty() {
-            let mut links_col = column![text("LINKS DO PROJETO")
+            let mut links_col = column![text(tr("LINKS DO PROJETO"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted)]
@@ -19180,7 +19260,7 @@ impl OrbitApp {
 
         // Session navigation history
         let recent = self.browser.recent_history();
-        let mut hist_col = column![text("HISTÓRICO DA SESSÃO")
+        let mut hist_col = column![text(tr("HISTÓRICO DA SESSÃO"))
             .size(10)
             .font(tokens.font_semibold())
             .color(tokens.text_muted)]
@@ -19188,7 +19268,7 @@ impl OrbitApp {
 
         if recent.is_empty() {
             hist_col = hist_col.push(
-                ui_text("Nenhuma página visitada nesta sessão.", tokens)
+                ui_text(tr("Nenhuma página visitada nesta sessão."), tokens)
                     .size(11)
                     .color(tokens.text_muted),
             );
@@ -19305,7 +19385,7 @@ impl OrbitApp {
 }
 
 async fn pick_vault_folder(start_dir: Option<PathBuf>) -> Option<PathBuf> {
-    pick_folder("Selecionar pasta do vault Obsidian", start_dir).await
+    pick_folder(tr("Selecionar pasta do vault Obsidian"), start_dir).await
 }
 
 /// Seletor de pasta nativo do sistema (`None` quando o usuario cancela).
@@ -19350,9 +19430,9 @@ async fn pick_scrollback_save_file(start_dir: Option<PathBuf>, name: String) -> 
         return Some(dir.join(&name));
     }
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("Salvar saída em arquivo")
+        .set_title(tr("Salvar saída em arquivo"))
         .set_file_name(&name)
-        .add_filter("Texto", &["txt"]);
+        .add_filter(tr("Texto"), &["txt"]);
     if let Some(dir) = start_dir {
         if dir.is_dir() {
             dialog = dialog.set_directory(dir);
@@ -19366,7 +19446,7 @@ async fn pick_scrollback_save_file(start_dir: Option<PathBuf>, name: String) -> 
 
 async fn pick_virtual_save_file(start_dir: Option<PathBuf>, name: String) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("Salvar como")
+        .set_title(tr("Salvar como"))
         .set_file_name(&name);
     if let Some(dir) = start_dir {
         if dir.is_dir() {
@@ -19381,9 +19461,9 @@ async fn pick_virtual_save_file(start_dir: Option<PathBuf>, name: String) -> Opt
 
 async fn pick_theme_import_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("Importar esquema de cores")
+        .set_title(tr("Importar esquema de cores"))
         .add_filter(
-            "Esquemas de cores",
+            tr("Esquemas de cores"),
             &["json", "itermcolors", "toml", "jsonc"],
         );
     if let Some(dir) = start_dir {
@@ -19403,7 +19483,10 @@ async fn pick_theme_export_file(
     format: ThemeExportFormat,
 ) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title(format!("Exportar tema ({})", format.label()))
+        .set_title(trf(
+            "Exportar tema ({format})",
+            &[("format", &format.label())],
+        ))
         .set_file_name(&suggested_name)
         .add_filter(format.label(), &[format.extension()]);
     if let Some(dir) = start_dir {
@@ -19419,8 +19502,8 @@ async fn pick_theme_export_file(
 
 async fn pick_background_image_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new()
-        .set_title("Escolher imagem de fundo")
-        .add_filter("Imagens", SUPPORTED_BACKGROUND_EXTENSIONS);
+        .set_title(tr("Escolher imagem de fundo"))
+        .add_filter(tr("Imagens"), SUPPORTED_BACKGROUND_EXTENSIONS);
     if let Some(dir) = start_dir {
         if dir.is_dir() {
             dialog = dialog.set_directory(dir);
