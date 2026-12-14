@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, horizontal_rule, row, scrollable, text, Column};
 use iced::{Alignment, Color, Element, Length};
-use orbit_core::{AgentStatus, SessionId};
+use orbit_core::{AgentStatus, CredentialPromptKind, SessionId};
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -19,6 +19,8 @@ pub struct InboxEntry {
     pub workspace: Option<String>,
     pub status: AgentStatus,
     pub waiting_since: Option<DateTime<Utc>>,
+    /// Pedido de senha/confirmacao parado no terminal da sessao.
+    pub prompt: Option<CredentialPromptKind>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,8 +59,20 @@ pub fn waiting_count(entries: &[InboxEntry]) -> usize {
         .count()
 }
 
-/// Rotulo de estado da linha: "aguardando há 3 min", "rodando", ...
+/// Rotulo de estado da linha: "aguardando há 3 min", "rodando", "aguardando você · senha"...
 pub fn status_label(entry: &InboxEntry, now: DateTime<Utc>) -> String {
+    if let Some(kind) = entry.prompt {
+        let secs = entry
+            .waiting_since
+            .map(|since| now.signed_duration_since(since).num_seconds().max(0))
+            .unwrap_or(0);
+        let waited = match secs {
+            0..=59 => String::new(),
+            60..=3_599 => format!(" há {} min", secs / 60),
+            _ => format!(" há {} h", secs / 3_600),
+        };
+        return format!("aguardando você{waited} · {}", kind.label());
+    }
     match (entry.status, entry.waiting_since) {
         (AgentStatus::WaitingInput, Some(since)) => {
             let secs = now.signed_duration_since(since).num_seconds().max(0);
@@ -206,6 +220,7 @@ mod tests {
             workspace: None,
             status,
             waiting_since: since.map(|s| t0 + Duration::seconds(s)),
+            prompt: None,
         }
     }
 
@@ -248,5 +263,22 @@ mod tests {
             status_label(&entry(AgentStatus::Running, None), since),
             "rodando"
         );
+    }
+
+    #[test]
+    fn credential_prompts_say_what_is_asked() {
+        let mut e = entry(AgentStatus::WaitingInput, Some(0));
+        e.prompt = Some(CredentialPromptKind::Password);
+        let since = e.waiting_since.unwrap();
+        assert_eq!(
+            status_label(&e, since + Duration::seconds(5)),
+            "aguardando você · senha"
+        );
+        e.prompt = Some(CredentialPromptKind::Confirmation);
+        assert_eq!(
+            status_label(&e, since + Duration::seconds(130)),
+            "aguardando você há 2 min · confirmação"
+        );
+        assert_eq!(waiting_count(&[e]), 1);
     }
 }

@@ -258,6 +258,8 @@ pub struct TerminalSession {
     /// are auto-selected by the tracker, so selection alone does not show block actions.
     focused_block: Option<BlockId>,
     search: Option<TerminalSearch>,
+    /// Pedido de senha/confirmacao parado na linha do cursor ("aguardando você").
+    credential_prompt: orbit_core::CredentialPromptTracker,
     cache: canvas::Cache,
     /// Última vez que a sessão recebeu saída do PTY.
     last_output: Instant,
@@ -306,6 +308,7 @@ impl TerminalSession {
             expanded_blocks: HashSet::new(),
             focused_block: None,
             search: None,
+            credential_prompt: orbit_core::CredentialPromptTracker::default(),
             cache: canvas::Cache::new(),
             last_output: Instant::now(),
             apc: kitty::ApcFilter::default(),
@@ -424,6 +427,40 @@ impl TerminalSession {
         self.search_on_output();
         self.cache.clear();
         merged
+    }
+
+    /// Reavalia a linha do cursor depois de uma saida. Devolve `true` quando um pedido de
+    /// senha ou confirmacao acabou de aparecer. Na tela alternativa (TUIs) nada e detectado.
+    pub fn observe_credential_prompt(&mut self, now: DateTime<Utc>) -> bool {
+        if self.emulator.is_alt_screen() {
+            self.credential_prompt.clear();
+            return false;
+        }
+        let line = self.emulator.cursor_abs_line();
+        let own = self
+            .emulator
+            .extract_lines_text(line, 0, line + 1)
+            .unwrap_or_default();
+        let text = if own.trim().is_empty() {
+            String::new()
+        } else {
+            // Junta a linha anterior quando o prompt quebrou por largura (soft wrap).
+            self.emulator
+                .extract_lines_text(line - 1, 0, line + 1)
+                .map(|t| t.rsplit('\n').next().unwrap_or_default().to_string())
+                .unwrap_or(own)
+        };
+        self.credential_prompt.observe(line, &text, now)
+    }
+
+    /// O usuario digitou nesta sessao: o pedido ativo deixa de aguardar.
+    pub fn acknowledge_credential_prompt(&mut self) {
+        self.credential_prompt.on_user_input();
+    }
+
+    /// Pedido de senha/confirmacao que aguarda o usuario, se houver.
+    pub fn credential_prompt(&self) -> Option<&orbit_core::ActiveCredentialPrompt> {
+        self.credential_prompt.active()
     }
 
     /// Imagens inline (protocolo Kitty graphics) desta sessao.

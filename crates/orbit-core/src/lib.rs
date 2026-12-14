@@ -8,6 +8,7 @@ pub mod background;
 pub mod codex_usage;
 pub mod command_history;
 pub mod config_reload;
+pub mod credential_prompt;
 pub mod custom_agents;
 pub mod git;
 pub mod link_peek;
@@ -47,6 +48,9 @@ pub use background::{
     DEFAULT_BACKGROUND_OVERLAY, MAX_BACKGROUND_BLUR, MAX_BACKGROUND_DECODE_DIM,
     MAX_BACKGROUND_TILES_PER_AXIS, RESIZE_REDECODE_MIN_DELTA_PX, RESIZE_REDECODE_RATIO_THRESHOLD,
     SUPPORTED_BACKGROUND_EXTENSIONS,
+};
+pub use credential_prompt::{
+    detect_credential_prompt, ActiveCredentialPrompt, CredentialPromptKind, CredentialPromptTracker,
 };
 pub use links::{
     default_links_toml_template, detect_git_remote_in_dir, extract_path_link_at_col,

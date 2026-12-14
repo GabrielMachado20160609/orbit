@@ -1920,6 +1920,12 @@ fn draw_block_underlay(
         // Status lives in a 2px gutter only: error and running; success stays unmarked.
         let color = match visible.block.status {
             BlockStatus::Failed(_) => tokens.danger,
+            // Parado num pedido de senha/confirmacao: aguarda voce.
+            BlockStatus::Running | BlockStatus::Pending
+                if session.credential_prompt().is_some() =>
+            {
+                tokens.warning
+            }
             BlockStatus::Running | BlockStatus::Pending => tokens.accent,
             BlockStatus::Succeeded => continue,
         };
@@ -2054,13 +2060,23 @@ fn draw_block_overlay(
                 format!("exit {code} · {}", block.format_duration(now)),
                 tokens.danger,
             ),
-            BlockStatus::Running | BlockStatus::Pending => (
-                format!(
-                    "em execução · {}",
-                    running_clock(block.duration_at(now).num_seconds())
+            BlockStatus::Running | BlockStatus::Pending => match session.credential_prompt() {
+                Some(prompt) => (
+                    format!(
+                        "aguardando você · {} · {}",
+                        prompt.kind.label(),
+                        running_clock(block.duration_at(now).num_seconds())
+                    ),
+                    tokens.warning,
                 ),
-                tokens.accent,
-            ),
+                None => (
+                    format!(
+                        "em execução · {}",
+                        running_clock(block.duration_at(now).num_seconds())
+                    ),
+                    tokens.accent,
+                ),
+            },
         };
         let right = size.width - TERMINAL_PADDING;
         if matches!(block.status, BlockStatus::Running | BlockStatus::Pending) {

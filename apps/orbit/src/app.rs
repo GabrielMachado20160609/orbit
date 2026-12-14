@@ -38,10 +38,10 @@ use orbit_core::{
     detect_git_remote_in_dir, duplicate_theme, export_theme, import_themes_from_path,
     import_themes_from_str, normalize_theme_id, orchestrator_providers, persist_blocks,
     rename_user_theme, resolve_active_provider, resolve_existing_dir, save_as_new_theme,
-    save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
-    BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode,
-    GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry, ManualProfile,
-    ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink, PasteConfirmMode,
+    save_user_theme, suggested_github_links, ActiveCredentialPrompt, AgentKind, AgentStateMachine,
+    AgentStatus, AppConfig, BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent,
+    DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry,
+    ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink, PasteConfirmMode,
     PersistedSession, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
     ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind,
     TaskTier, TerminalCursorStyle, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
@@ -3857,6 +3857,7 @@ impl OrbitApp {
                     if let Some(term) = self.terminals.get_mut(&session_id) {
                         term.scroll_to_bottom();
                         term.clear_selection();
+                        term.acknowledge_credential_prompt();
                     }
                     if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
                         tracker.on_user_input();
@@ -6288,15 +6289,21 @@ impl OrbitApp {
         let mut entries = Vec::new();
         for ws in &self.workspaces {
             for session in &ws.sessions {
-                let Some(tracker) = self.agent_trackers.get(&session.id) else {
-                    continue;
+                let prompt = self.session_credential_prompt(session.id);
+                let tracker = self.agent_trackers.get(&session.id);
+                let (status, waiting_since) = match (prompt, tracker) {
+                    // Pedido de senha/confirmacao: aguarda voce, mesmo num terminal comum.
+                    (Some(p), _) => (AgentStatus::WaitingInput, Some(p.since)),
+                    (None, Some(t)) => (t.status(), t.waiting_since()),
+                    (None, None) => continue,
                 };
                 entries.push(agent_inbox::InboxEntry {
                     session_id: session.id,
                     title: self.session_display_title(session.id, &session.title),
                     workspace: (ws.id != self.active_workspace).then(|| ws.name.clone()),
-                    status: tracker.status(),
-                    waiting_since: tracker.waiting_since(),
+                    status,
+                    waiting_since,
+                    prompt: prompt.map(|p| p.kind),
                 });
             }
         }
@@ -6368,13 +6375,25 @@ impl OrbitApp {
     fn status_bar_agent_counts(&self) -> (usize, usize) {
         let mut running = 0usize;
         let mut waiting = 0usize;
-        for machine in self.agent_trackers.values() {
+        for (&sid, machine) in &self.agent_trackers {
+            if self.session_credential_prompt(sid).is_some() {
+                waiting += 1;
+                continue;
+            }
             match machine.status() {
                 AgentStatus::Running => running += 1,
                 AgentStatus::WaitingInput => waiting += 1,
                 AgentStatus::Idle | AgentStatus::Exited => {}
             }
         }
+        // Terminais comuns parados num pedido de senha tambem aguardam voce.
+        waiting += self
+            .terminals
+            .iter()
+            .filter(|(sid, term)| {
+                !self.agent_trackers.contains_key(sid) && term.credential_prompt().is_some()
+            })
+            .count();
         (running, waiting)
     }
 
@@ -14349,6 +14368,7 @@ impl OrbitApp {
             if let Some(term) = self.terminals.get_mut(&target) {
                 term.scroll_to_bottom();
                 term.clear_selection();
+                term.acknowledge_credential_prompt();
             }
             if let Some(tracker) = self.agent_trackers.get_mut(&target) {
                 tracker.on_user_input();
@@ -14402,6 +14422,7 @@ impl OrbitApp {
                         term.scroll_to_bottom();
                         term.clear_selection();
                         term.clear_block_focus();
+                        term.acknowledge_credential_prompt();
                     }
                     if let Some(tracker) = self.agent_trackers.get_mut(&target) {
                         tracker.on_user_input();
@@ -14637,6 +14658,8 @@ impl OrbitApp {
         let mut exited_sessions = Vec::new();
         let mut finished_commands: Vec<(SessionId, String, StdDuration, Option<i32>)> = Vec::new();
         let mut terminal_notifications: Vec<(SessionId, Option<String>, String)> = Vec::new();
+        // Sessoes em que um pedido de senha ou confirmacao acabou de aparecer.
+        let mut credential_prompts: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
 
@@ -14730,6 +14753,9 @@ impl OrbitApp {
                 let mut updated_cwd: Option<String> = None;
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     let feed_res = term.feed_chunks(&raw_chunks);
+                    if term.observe_credential_prompt(Utc::now()) {
+                        credential_prompts.push(session_id);
+                    }
                     updated_cwd = feed_res.cwd_changed;
                     if feed_res.block_finished {
                         state_dirty = true;
@@ -14779,6 +14805,10 @@ impl OrbitApp {
             ) {
                 crate::notify::deliver(n);
             }
+        }
+
+        for sid in credential_prompts {
+            self.notify_credential_prompt(sid);
         }
 
         for (sid, command, dur, code) in finished_commands {
@@ -15355,7 +15385,9 @@ impl OrbitApp {
         let sids = tab.session_ids();
         // Prioritize WaitingInput across any split pane in this tab so alerts are never hidden.
         for &sid in &sids {
-            if self.is_agent_session(sid) && self.agent_status(sid).is_waiting_input() {
+            if self.session_credential_prompt(sid).is_some()
+                || (self.is_agent_session(sid) && self.agent_status(sid).is_waiting_input())
+            {
                 return Some(AgentStatus::WaitingInput);
             }
         }
@@ -15428,6 +15460,37 @@ impl OrbitApp {
             .find(|tab| tab.contains_session(sid).is_some())
             .map(|tab| self.tab_display_title(tab))
             .unwrap_or_else(|| self.session_display_title(sid, "Terminal"))
+    }
+
+    /// Pedido de senha/confirmacao que aguarda o usuario nesta sessao.
+    fn session_credential_prompt(&self, sid: SessionId) -> Option<&ActiveCredentialPrompt> {
+        self.terminals
+            .get(&sid)
+            .and_then(TerminalSession::credential_prompt)
+    }
+
+    /// Aviso discreto de pedido de senha/confirmacao, so quando a aba nao esta na frente.
+    /// O Orbit nunca responde sozinho: so avisa.
+    fn notify_credential_prompt(&mut self, sid: SessionId) {
+        if !self.config.notify_agent_events {
+            return;
+        }
+        let Some(kind) = self.session_credential_prompt(sid).map(|p| p.kind) else {
+            return;
+        };
+        let in_view = self.session_in_view(sid);
+        let tab_title = self.session_tab_title(sid);
+        let body = format!("Pedido de {}", kind.label());
+        if let Some(n) = self.notifier.terminal_message(
+            sid,
+            Some("Aguardando você"),
+            &body,
+            &tab_title,
+            in_view,
+            Instant::now(),
+        ) {
+            crate::notify::deliver(n);
+        }
     }
 
     /// Notifica (uma vez) quando um agente passa a aguardar voce ou encerra.
