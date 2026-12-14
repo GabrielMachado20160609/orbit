@@ -11,13 +11,13 @@ use iced::keyboard::key::Named;
 use iced::keyboard::Key;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text,
+    button, column, container, horizontal_rule, horizontal_space, pick_list, row, scrollable, text,
     text_editor, text_input, vertical_rule, Column,
 };
 use iced::{alignment, Alignment, Background, Border, Color, Element, Font, Length, Task, Theme};
 use orbit_core::git::{
     self, ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, LocalBranch, RepoStatus,
-    StatusEntry, Worktree,
+    ScopeFiles, StatusEntry, Worktree,
 };
 use orbit_core::secrets::{StagedSecret, MAX_STAGED_SECRETS};
 
@@ -135,6 +135,110 @@ pub fn split_path(path: &str) -> (&str, &str) {
         Some((dir, name)) => (name, dir),
         None => (path, ""),
     }
+}
+
+/// O que a lista e o diff comparam. `Changes` e a visao por grupos de sempre.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Scope {
+    #[default]
+    Changes,
+    /// So o que esta preparado (`git diff --cached`).
+    Staged,
+    /// Tudo o que ainda nao foi commitado (`git diff HEAD`), mais os nao rastreados.
+    Uncommitted,
+    /// A branch atual inteira contra a base (`git diff <base>...HEAD`).
+    AgainstBase(String),
+}
+
+impl Scope {
+    /// Escopos cuja lista vem de `git diff --name-status`, e nao do status.
+    pub fn lists_from_diff(&self) -> bool {
+        matches!(self, Scope::Uncommitted | Scope::AgainstBase(_))
+    }
+
+    /// Lado do diff dos arquivos listados por `git diff --name-status`.
+    fn diff_side(&self) -> Option<DiffSide> {
+        match self {
+            Scope::Uncommitted => Some(DiffSide::Uncommitted),
+            Scope::AgainstBase(base) => Some(DiffSide::AgainstBase(base.clone())),
+            Scope::Changes | Scope::Staged => None,
+        }
+    }
+
+    /// Titulo da secao da lista nos escopos que nao usam os grupos.
+    pub fn title(&self) -> String {
+        match self {
+            Scope::Changes => "Alterações".to_string(),
+            Scope::Staged => "Preparadas".to_string(),
+            Scope::Uncommitted => "Não commitadas".to_string(),
+            Scope::AgainstBase(base) => format!("Contra {base}"),
+        }
+    }
+
+    /// Texto quando o escopo nao tem arquivos.
+    pub fn empty_text(&self) -> String {
+        match self {
+            Scope::Changes | Scope::Uncommitted => "Nada para commitar".to_string(),
+            Scope::Staged => "Nada preparado".to_string(),
+            Scope::AgainstBase(base) => format!("Sem diferenças contra {base}"),
+        }
+    }
+}
+
+/// Linha da lista nos escopos sem grupos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeRow {
+    pub sel: Selection,
+    pub kind: Option<ChangeKind>,
+}
+
+/// Arquivos listados num escopo sem grupos. `files` e a leitura de `git diff --name-status`
+/// para `Uncommitted` e `AgainstBase`; os nao rastreados entram em "Nao commitadas" porque
+/// `git diff HEAD` nao os mostra.
+pub fn scope_rows(scope: &Scope, status: &RepoStatus, files: Option<&ScopeFiles>) -> Vec<ScopeRow> {
+    match scope {
+        Scope::Changes => Vec::new(),
+        Scope::Staged => status
+            .staged()
+            .map(|entry| ScopeRow {
+                sel: Selection::for_entry(entry, DiffSide::Staged),
+                kind: entry.index,
+            })
+            .collect(),
+        Scope::Uncommitted | Scope::AgainstBase(_) => {
+            let side = scope.diff_side().unwrap_or(DiffSide::Uncommitted);
+            let mut rows: Vec<ScopeRow> = files
+                .map(|f| f.files.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|file| ScopeRow {
+                    sel: Selection {
+                        path: file.path.clone(),
+                        orig_path: file.orig_path.clone(),
+                        side: side.clone(),
+                    },
+                    kind: Some(file.kind),
+                })
+                .collect();
+            if *scope == Scope::Uncommitted && files.is_some() {
+                rows.extend(status.untracked().map(|entry| ScopeRow {
+                    sel: Selection::for_entry(entry, DiffSide::Untracked),
+                    kind: Some(ChangeKind::Untracked),
+                }));
+            }
+            rows
+        }
+    }
+}
+
+/// Mantem a selecao se ela continua na lista do escopo; senao cai no primeiro arquivo.
+pub fn reconcile_rows(rows: &[ScopeRow], current: Option<&Selection>) -> Option<Selection> {
+    if let Some(sel) = current {
+        if rows.iter().any(|row| &row.sel == sel) {
+            return Some(sel.clone());
+        }
+    }
+    rows.first().map(|row| row.sel.clone())
 }
 
 /// Operacao que altera o repositorio; roda uma por vez.
@@ -272,6 +376,12 @@ pub enum Msg {
     Discard(Selection),
     /// Tira do indice o arquivo em revisao e passa para o proximo.
     Unapprove(Selection),
+    /// Troca o escopo da comparacao (seletor no topo do diff).
+    SetScope(Scope),
+    /// Bases oferecidas em "Contra <branch>".
+    BasesLoaded(u64, Vec<String>),
+    /// Arquivos de um escopo lido por `git diff --name-status`.
+    ScopeFilesLoaded(u64, Scope, Result<ScopeFiles, GitError>),
 }
 
 #[derive(Debug, Default)]
@@ -308,6 +418,16 @@ pub struct GitPanel {
     pending_next: Option<Selection>,
     /// Linhas preparadas com cara de segredo encontradas no ultimo Commit.
     secret_warning: Option<Vec<StagedSecret>>,
+    /// Escopo da comparacao.
+    scope: Scope,
+    /// Bases para "Contra <branch>", da mais provavel para a menos.
+    bases: Vec<String>,
+    /// Raiz e branch para as quais `bases` foi lida; muda e a lista e relida.
+    bases_key: Option<(PathBuf, Option<String>)>,
+    bases_generation: u64,
+    /// Arquivos do escopo atual quando ele vem de `git diff --name-status`.
+    scope_files: Option<Result<ScopeFiles, GitError>>,
+    scope_generation: u64,
 }
 
 impl GitPanel {
@@ -325,6 +445,10 @@ impl GitPanel {
             self.notice = None;
             self.branches = None;
             self.new_branch.clear();
+            self.scope = Scope::Changes;
+            self.scope_files = None;
+            self.bases.clear();
+            self.bases_key = None;
         }
         self.open = true;
         self.cwd = cwd;
@@ -341,6 +465,14 @@ impl GitPanel {
     /// Opens the panel on the changes view with `file` selected once the status loads.
     pub fn open_at(&mut self, cwd: Option<PathBuf>, file: PathBuf) -> Task<Msg> {
         self.view = View::Changes;
+        if self.scope != Scope::Changes {
+            self.scope = Scope::Changes;
+            self.scope_files = None;
+            self.selected = None;
+            self.diff = None;
+            self.diff_generation += 1;
+            self.diff_loading = false;
+        }
         self.pending_focus = Some(file);
         self.open(cwd)
     }
@@ -351,6 +483,8 @@ impl GitPanel {
         self.status_generation += 1;
         self.diff_generation += 1;
         self.branches_generation += 1;
+        self.scope_generation += 1;
+        self.bases_generation += 1;
         self.status_loading = false;
         self.diff_loading = false;
         self.branches_loading = false;
@@ -367,6 +501,7 @@ impl GitPanel {
             }
             Msg::Noop => Task::none(),
             Msg::Refresh => {
+                self.bases_key = None;
                 let status = self.load_status();
                 if self.view == View::Branches {
                     Task::batch([status, self.load_branches()])
@@ -442,25 +577,48 @@ impl GitPanel {
                 self.status_loading = false;
                 match result {
                     Ok((root, status)) => {
+                        // `open_at` volta ao escopo Alteracoes, entao o foco so vale nele.
                         let hint = self
                             .pending_focus
                             .take()
                             .and_then(|file| selection_for_file(&status, &root, &file))
                             .or_else(|| self.pending_next.take());
-                        let next = match hint {
-                            Some(hint) if is_listed(&status, &hint) => Some(hint),
-                            _ => reconcile_selection(&status, self.selected.as_ref()),
+                        let next = match &self.scope {
+                            Scope::Changes => match hint {
+                                Some(hint) if is_listed(&status, &hint) => Some(hint),
+                                _ => reconcile_selection(&status, self.selected.as_ref()),
+                            },
+                            Scope::Staged => {
+                                let rows = scope_rows(&Scope::Staged, &status, None);
+                                match hint {
+                                    Some(hint) if rows.iter().any(|r| r.sel == hint) => Some(hint),
+                                    _ => reconcile_rows(&rows, self.selected.as_ref()),
+                                }
+                            }
+                            // A lista desses escopos chega com a leitura do diff.
+                            Scope::Uncommitted | Scope::AgainstBase(_) => self.selected.clone(),
                         };
+                        let key = (root.clone(), status.branch.head.clone());
                         self.root = Some(root);
                         self.status = Some(Ok(status));
-                        match next {
-                            Some(sel) => self.load_diff(sel),
-                            None => {
-                                self.selected = None;
-                                self.diff = None;
-                                Task::none()
-                            }
+                        let mut tasks = Vec::new();
+                        if self.bases_key.as_ref() != Some(&key) {
+                            self.bases_key = Some(key);
+                            tasks.push(self.load_bases());
                         }
+                        if self.scope.lists_from_diff() {
+                            tasks.push(self.load_scope_files());
+                        } else {
+                            tasks.push(match next {
+                                Some(sel) => self.load_diff(sel),
+                                None => {
+                                    self.selected = None;
+                                    self.diff = None;
+                                    Task::none()
+                                }
+                            });
+                        }
+                        Task::batch(tasks)
                     }
                     Err(err) => {
                         self.root = None;
@@ -474,6 +632,65 @@ impl GitPanel {
             Msg::Select(sel) => {
                 self.confirm_discard = None;
                 self.load_diff(sel)
+            }
+            Msg::SetScope(scope) => {
+                if scope == self.scope {
+                    return Task::none();
+                }
+                self.scope = scope;
+                self.scope_files = None;
+                self.confirm_discard = None;
+                self.pending_next = None;
+                self.selected = None;
+                self.diff = None;
+                // Respostas de diff do escopo anterior nao valem mais.
+                self.diff_generation += 1;
+                self.diff_loading = false;
+                if self.scope.lists_from_diff() {
+                    return self.load_scope_files();
+                }
+                let next = match &self.status {
+                    Some(Ok(status)) => match &self.scope {
+                        Scope::Changes => first_selection(status),
+                        other => reconcile_rows(&scope_rows(other, status, None), None),
+                    },
+                    _ => None,
+                };
+                next.map_or_else(Task::none, |sel| self.load_diff(sel))
+            }
+            Msg::BasesLoaded(generation, bases) => {
+                if generation == self.bases_generation {
+                    self.bases = bases;
+                }
+                Task::none()
+            }
+            Msg::ScopeFilesLoaded(generation, scope, result) => {
+                if generation != self.scope_generation || scope != self.scope || !self.open {
+                    return Task::none();
+                }
+                let changed = self.scope_files.as_ref() != Some(&result);
+                if changed {
+                    self.scope_files = Some(result);
+                }
+                let next = match (&self.status, &self.scope_files) {
+                    (Some(Ok(status)), Some(Ok(files))) => reconcile_rows(
+                        &scope_rows(&self.scope, status, Some(files)),
+                        self.selected.as_ref(),
+                    ),
+                    _ => None,
+                };
+                match next {
+                    // A mesma selecao so recarrega o diff quando a lista mudou.
+                    Some(sel) if changed || self.selected.as_ref() != Some(&sel) => {
+                        self.load_diff(sel)
+                    }
+                    Some(_) => Task::none(),
+                    None => {
+                        self.selected = None;
+                        self.diff = None;
+                        Task::none()
+                    }
+                }
             }
             Msg::Approve(sel) => {
                 let next = self.next_after(&sel);
@@ -730,6 +947,43 @@ impl GitPanel {
         )
     }
 
+    fn load_bases(&mut self) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        let current = match &self.status {
+            Some(Ok(status)) => status.branch.head.clone(),
+            _ => None,
+        };
+        self.bases_generation += 1;
+        let generation = self.bases_generation;
+        Task::perform(
+            run_blocking(move || git::read_base_candidates(&root, current.as_deref())),
+            move |result| {
+                Msg::BasesLoaded(generation, result.and_then(Result::ok).unwrap_or_default())
+            },
+        )
+    }
+
+    fn load_scope_files(&mut self) -> Task<Msg> {
+        let (Some(root), Some(side)) = (self.root.clone(), self.scope.diff_side()) else {
+            return Task::none();
+        };
+        self.scope_generation += 1;
+        let generation = self.scope_generation;
+        let scope = self.scope.clone();
+        Task::perform(
+            run_blocking(move || git::list_scope_files(&root, &side)),
+            move |result| {
+                Msg::ScopeFilesLoaded(
+                    generation,
+                    scope.clone(),
+                    result.unwrap_or_else(|| Err(GitError::Failed("Leitura interrompida".into()))),
+                )
+            },
+        )
+    }
+
     fn load_diff(&mut self, sel: Selection) -> Task<Msg> {
         let Some(root) = self.root.clone() else {
             return Task::none();
@@ -748,7 +1002,7 @@ impl GitPanel {
                     &root,
                     &request.path,
                     request.orig_path.as_deref(),
-                    request.side,
+                    request.side.clone(),
                 )
             }),
             move |result| {
@@ -779,9 +1033,15 @@ impl GitPanel {
                 .width(Length::Fixed(320.0))
                 .height(Length::Fill),
                 vertical_rule(1).style(theme::hairline_rule),
-                container(self.view_diff(status, tokens, mono))
-                    .width(Length::Fill)
-                    .height(Length::Fill),
+                container(
+                    column![
+                        container(self.view_scope_bar(tokens)).padding([0, 16]),
+                        self.view_diff(status, tokens, mono),
+                    ]
+                    .spacing(12)
+                )
+                .width(Length::Fill)
+                .height(Length::Fill),
             ]
             .spacing(0)
             .height(Length::Fixed(540.0))
@@ -1221,6 +1481,12 @@ impl GitPanel {
                 .padding([0, 6]),
             );
         }
+        if self.scope != Scope::Changes {
+            return scrollable(self.view_scope_list(list, status, tokens, mono))
+                .style(theme::subtle_scrollbar)
+                .height(Length::Fill)
+                .into();
+        }
         if status.is_clean() {
             list = list.push(container(muted_line("Nada para commitar", tokens)).padding([12, 6]));
         }
@@ -1311,6 +1577,165 @@ impl GitPanel {
             .style(theme::subtle_scrollbar)
             .height(Length::Fill)
             .into()
+    }
+
+    /// Lista dos escopos sem grupos: um titulo com a contagem e os arquivos.
+    fn view_scope_list<'a>(
+        &'a self,
+        mut list: Column<'a, Msg>,
+        status: &'a RepoStatus,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Column<'a, Msg> {
+        let files = match &self.scope_files {
+            Some(Ok(files)) => Some(files),
+            Some(Err(err)) if self.scope.lists_from_diff() => {
+                return list.push(container(muted_line(err.to_string(), tokens)).padding([12, 6]));
+            }
+            _ if self.scope.lists_from_diff() => {
+                return list.push(container(muted_line("Lendo...", tokens)).padding([12, 6]));
+            }
+            _ => None,
+        };
+        let rows = scope_rows(&self.scope, status, files);
+        let header = row![
+            text(self.scope.title())
+                .font(tokens.font_medium())
+                .size(11.5)
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None),
+            text(rows.len().to_string())
+                .font(mono)
+                .size(11.5)
+                .color(tokens.text_muted),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        list = list.push(container(header).padding(iced::Padding {
+            top: 10.0,
+            right: 0.0,
+            bottom: 2.0,
+            left: 6.0,
+        }));
+        if rows.is_empty() {
+            return list
+                .push(container(muted_line(self.scope.empty_text(), tokens)).padding([8, 6]));
+        }
+        for ScopeRow { sel, kind } in rows {
+            let selected = self.selected.as_ref() == Some(&sel);
+            let (name, dir) = split_path(&sel.path);
+            let letter = kind.map(ChangeKind::letter).unwrap_or(' ');
+            let mut label = row![
+                text(letter.to_string())
+                    .font(mono)
+                    .size(12)
+                    .color(kind_color(kind, tokens))
+                    .width(Length::Fixed(12.0)),
+                text(name.to_string())
+                    .font(tokens.font_regular())
+                    .size(13)
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if !dir.is_empty() {
+                label = label.push(
+                    text(dir.to_string())
+                        .font(tokens.font_regular())
+                        .size(11.5)
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
+                );
+            }
+            let mut line = row![button(label)
+                .width(Length::Fill)
+                .padding([4, 6])
+                .style(theme::palette_row_button(selected))
+                .on_press(Msg::Select(sel.clone()))]
+            .spacing(2)
+            .align_y(Alignment::Center);
+            if self.scope == Scope::Staged {
+                let paths = status
+                    .find(&sel.path)
+                    .map(unstage_paths)
+                    .unwrap_or_else(|| vec![sel.path.clone()]);
+                line = line.push(self.action_button(Icon::Minus, Op::Unstage(paths), tokens));
+            }
+            list = list.push(line);
+        }
+        if files.is_some_and(|f| f.truncated) {
+            list = list.push(
+                container(muted_line(
+                    "Lista cortada: há mais arquivos do que o painel mostra.",
+                    tokens,
+                ))
+                .padding([8, 6]),
+            );
+        }
+        list
+    }
+
+    /// Seletor discreto do escopo, no topo do diff.
+    fn view_scope_bar(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
+        let segment = |label: String, scope: Scope, active: bool| {
+            button(
+                text(label)
+                    .font(if active {
+                        tokens.font_medium()
+                    } else {
+                        tokens.font_regular()
+                    })
+                    .size(12)
+                    .wrapping(Wrapping::None),
+            )
+            .padding([3, 10])
+            .style(theme::settings_segment_button(active))
+            .on_press(Msg::SetScope(scope))
+        };
+        let mut bar = row![
+            segment(
+                "Alterações".into(),
+                Scope::Changes,
+                self.scope == Scope::Changes
+            ),
+            segment(
+                "Preparadas".into(),
+                Scope::Staged,
+                self.scope == Scope::Staged
+            ),
+            segment(
+                "Não commitadas".into(),
+                Scope::Uncommitted,
+                self.scope == Scope::Uncommitted
+            ),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+        let current_base = match &self.scope {
+            Scope::AgainstBase(base) => Some(base.clone()),
+            _ => self.bases.first().cloned(),
+        };
+        if let Some(base) = current_base {
+            let active = matches!(self.scope, Scope::AgainstBase(_));
+            bar = bar.push(segment(
+                format!("Contra {base}"),
+                Scope::AgainstBase(base.clone()),
+                active,
+            ));
+            if active && self.bases.len() > 1 {
+                bar = bar.push(
+                    pick_list(self.bases.clone(), Some(base), |b| {
+                        Msg::SetScope(Scope::AgainstBase(b))
+                    })
+                    .text_size(12)
+                    .padding([3, 8])
+                    .style(theme::settings_pick_list)
+                    .menu_style(theme::settings_pick_menu),
+                );
+            }
+        }
+        bar.into()
     }
 
     fn action_button<'a>(&self, icon: Icon, op: Op, tokens: ThemeTokens) -> Element<'a, Msg> {
@@ -1458,7 +1883,7 @@ impl GitPanel {
             .find(&sel.path)
             .is_some_and(StatusEntry::is_conflicted);
         let mut actions = row![].spacing(6).align_y(Alignment::Center);
-        if conflicted {
+        if conflicted || self.scope.lists_from_diff() {
             return actions.into();
         }
         let enabled = !self.busy;
@@ -1472,6 +1897,8 @@ impl GitPanel {
                         .on_press_maybe(enabled.then(|| Msg::Unapprove(sel.clone()))),
                 );
             }
+            // So leitura: comparam com commits.
+            DiffSide::Uncommitted | DiffSide::AgainstBase(_) => {}
             DiffSide::Unstaged | DiffSide::Untracked => {
                 let armed = self.confirm_discard.as_ref() == Some(sel);
                 let discard = if armed {
@@ -1511,10 +1938,15 @@ impl GitPanel {
         mono: Font,
     ) -> Element<'a, Msg> {
         let Some(sel) = &self.selected else {
-            let msg = if status.is_clean() {
-                "Árvore de trabalho limpa"
+            let msg = if self.scope == Scope::Changes && status.is_clean() {
+                "Árvore de trabalho limpa".to_string()
+            } else if self.scope != Scope::Changes {
+                match &self.scope_files {
+                    None if self.scope.lists_from_diff() => "Lendo...".to_string(),
+                    _ => self.scope.empty_text(),
+                }
             } else {
-                "Selecione um arquivo"
+                "Selecione um arquivo".to_string()
             };
             return container(muted_line(msg, tokens)).padding([12, 16]).into();
         };
@@ -1543,14 +1975,10 @@ impl GitPanel {
         head = head.push(horizontal_space());
         head = head.push(self.review_actions(status, sel, tokens));
         head = head.push(
-            text(match sel.side {
-                DiffSide::Staged => "Preparado",
-                DiffSide::Unstaged => "Árvore de trabalho",
-                DiffSide::Untracked => "Novo arquivo",
-            })
-            .font(tokens.font_regular())
-            .size(11.5)
-            .color(tokens.text_muted),
+            text(side_label(&sel.side))
+                .font(tokens.font_regular())
+                .size(11.5)
+                .color(tokens.text_muted),
         );
 
         let body: Element<'a, Msg> = match &self.diff {
@@ -1661,7 +2089,17 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
         .into()
 }
 
-/// So arquivos da arvore de trabalho (rastreados ou nao) podem ser descartados.
+/// Rotulo do lado comparado, no canto do diff.
+pub fn side_label(side: &DiffSide) -> String {
+    match side {
+        DiffSide::Staged => "Preparado".to_string(),
+        DiffSide::Unstaged => "Árvore de trabalho".to_string(),
+        DiffSide::Untracked => "Novo arquivo".to_string(),
+        DiffSide::Uncommitted => "Não commitado".to_string(),
+        DiffSide::AgainstBase(base) => format!("Contra {base}"),
+    }
+}
+
 /// Selection showing the diff of `file` (absolute): unstaged changes first, then staged.
 pub fn selection_for_file(status: &RepoStatus, root: &Path, file: &Path) -> Option<Selection> {
     let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -1678,6 +2116,7 @@ pub fn selection_for_file(status: &RepoStatus, root: &Path, file: &Path) -> Opti
     Some(Selection::for_entry(entry, side))
 }
 
+/// So arquivos da arvore de trabalho (rastreados ou nao) podem ser descartados.
 pub fn can_discard(sel: &Selection) -> bool {
     matches!(sel.side, DiffSide::Unstaged | DiffSide::Untracked)
 }
@@ -2077,6 +2516,177 @@ mod tests {
         assert_eq!(split_path("top.rs"), ("top.rs", ""));
     }
 
+    fn scope_file(path: &str, kind: ChangeKind) -> git::ScopeFile {
+        git::ScopeFile {
+            path: path.to_string(),
+            orig_path: None,
+            kind,
+        }
+    }
+
+    fn base_files() -> ScopeFiles {
+        ScopeFiles {
+            files: vec![
+                scope_file("src/lib.rs", ChangeKind::Modified),
+                git::ScopeFile {
+                    path: "src/new.rs".into(),
+                    orig_path: Some("src/old.rs".into()),
+                    kind: ChangeKind::Renamed,
+                },
+            ],
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn scope_rows_per_scope() {
+        let st = sample();
+        assert!(scope_rows(&Scope::Changes, &st, None).is_empty());
+
+        let staged = scope_rows(&Scope::Staged, &st, None);
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].sel.path, "src/both.rs");
+        assert_eq!(staged[0].sel.side, DiffSide::Staged);
+
+        // Nao commitadas: o diff contra HEAD e os nao rastreados no fim.
+        let files = ScopeFiles {
+            files: vec![
+                scope_file("src/both.rs", ChangeKind::Modified),
+                scope_file("README.md", ChangeKind::Modified),
+            ],
+            truncated: false,
+        };
+        let rows = scope_rows(&Scope::Uncommitted, &st, Some(&files));
+        let got: Vec<(&str, &DiffSide)> = rows
+            .iter()
+            .map(|r| (r.sel.path.as_str(), &r.sel.side))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("src/both.rs", &DiffSide::Uncommitted),
+                ("README.md", &DiffSide::Uncommitted),
+                ("new.txt", &DiffSide::Untracked),
+            ]
+        );
+        // Antes da leitura, nada aparece (nem os nao rastreados sozinhos).
+        assert!(scope_rows(&Scope::Uncommitted, &st, None).is_empty());
+
+        let base = Scope::AgainstBase("main".into());
+        let rows = scope_rows(&base, &st, Some(&base_files()));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].sel.orig_path.as_deref(), Some("src/old.rs"));
+        assert_eq!(rows[1].sel.side, DiffSide::AgainstBase("main".into()));
+        assert_eq!(rows[1].kind, Some(ChangeKind::Renamed));
+    }
+
+    #[test]
+    fn reconcile_rows_keeps_or_falls_back() {
+        let st = sample();
+        let rows = scope_rows(&Scope::AgainstBase("main".into()), &st, Some(&base_files()));
+        let second = rows[1].sel.clone();
+        assert_eq!(reconcile_rows(&rows, Some(&second)), Some(second));
+        let other_side = Selection {
+            side: DiffSide::Uncommitted,
+            ..rows[1].sel.clone()
+        };
+        assert_eq!(
+            reconcile_rows(&rows, Some(&other_side)),
+            Some(rows[0].sel.clone())
+        );
+        assert_eq!(reconcile_rows(&[], Some(&other_side)), None);
+    }
+
+    #[test]
+    fn switching_scope_lists_the_branch_against_the_base() {
+        let mut panel = GitPanel {
+            open: true,
+            root: Some(PathBuf::from("/repo")),
+            status: Some(Ok(sample())),
+            selected: Some(unstaged("README.md")),
+            bases: vec!["main".into(), "origin/main".into()],
+            ..GitPanel::default()
+        };
+        let base = Scope::AgainstBase("main".into());
+        let _ = panel.update(Msg::SetScope(base.clone()));
+        assert_eq!(panel.scope, base);
+        assert!(panel.selected.is_none());
+        assert!(panel.scope_files.is_none());
+        let generation = panel.scope_generation;
+
+        // Resposta atrasada de outro escopo e ignorada.
+        let _ = panel.update(Msg::ScopeFilesLoaded(
+            generation,
+            Scope::Uncommitted,
+            Ok(base_files()),
+        ));
+        assert!(panel.scope_files.is_none());
+        let _ = panel.update(Msg::ScopeFilesLoaded(
+            generation - 1,
+            base.clone(),
+            Ok(base_files()),
+        ));
+        assert!(panel.scope_files.is_none());
+
+        let _ = panel.update(Msg::ScopeFilesLoaded(generation, base, Ok(base_files())));
+        let sel = panel.selected.clone().unwrap();
+        assert_eq!(sel.path, "src/lib.rs");
+        assert_eq!(sel.side, DiffSide::AgainstBase("main".into()));
+        assert!(panel.diff_loading);
+
+        // Voltar para Alteracoes cai no primeiro arquivo dos grupos.
+        let _ = panel.update(Msg::SetScope(Scope::Changes));
+        assert!(panel.scope_files.is_none());
+        assert_eq!(panel.selected.unwrap().side, DiffSide::Staged);
+    }
+
+    #[test]
+    fn staged_scope_selects_only_staged_files() {
+        let mut panel = GitPanel {
+            open: true,
+            root: Some(PathBuf::from("/repo")),
+            status: Some(Ok(sample())),
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::SetScope(Scope::Staged));
+        assert_eq!(panel.selected.as_ref().unwrap().path, "src/both.rs");
+        // A atualizacao do status mantem o escopo.
+        let generation = panel.status_generation;
+        let _ = panel.update(Msg::StatusLoaded(
+            generation,
+            Ok((PathBuf::from("/repo"), sample())),
+        ));
+        assert_eq!(panel.selected.unwrap().side, DiffSide::Staged);
+    }
+
+    #[test]
+    fn bases_follow_the_latest_request() {
+        let mut panel = GitPanel {
+            open: true,
+            bases_generation: 3,
+            ..GitPanel::default()
+        };
+        let _ = panel.update(Msg::BasesLoaded(2, vec!["old".into()]));
+        assert!(panel.bases.is_empty());
+        let _ = panel.update(Msg::BasesLoaded(3, vec!["main".into()]));
+        assert_eq!(panel.bases, vec!["main".to_string()]);
+    }
+
+    #[test]
+    fn scope_texts() {
+        let base = Scope::AgainstBase("origin/main".into());
+        assert_eq!(base.title(), "Contra origin/main");
+        assert_eq!(base.empty_text(), "Sem diferenças contra origin/main");
+        assert_eq!(Scope::Uncommitted.title(), "Não commitadas");
+        assert_eq!(side_label(&DiffSide::Uncommitted), "Não commitado");
+        assert_eq!(
+            side_label(&DiffSide::AgainstBase("main".into())),
+            "Contra main"
+        );
+        assert!(base.lists_from_diff() && Scope::Uncommitted.lists_from_diff());
+        assert!(!Scope::Staged.lists_from_diff() && !Scope::Changes.lists_from_diff());
+    }
+
     #[test]
     fn stale_responses_are_ignored() {
         let mut panel = GitPanel {
@@ -2329,5 +2939,27 @@ mod tests {
         ));
         assert_eq!(panel.selected, Some(unstaged("README.md")));
         assert!(panel.pending_focus.is_none());
+    }
+
+    #[test]
+    fn open_at_returns_to_the_changes_scope() {
+        let mut panel = GitPanel {
+            cwd: Some(PathBuf::from("/repo")),
+            scope: Scope::AgainstBase("main".into()),
+            scope_files: Some(Ok(ScopeFiles::default())),
+            ..Default::default()
+        };
+        let _ = panel.open_at(
+            Some(PathBuf::from("/repo")),
+            PathBuf::from("/repo/README.md"),
+        );
+        assert_eq!(panel.scope, Scope::Changes);
+        assert!(panel.scope_files.is_none());
+        let generation = panel.status_generation;
+        let _ = panel.update(Msg::StatusLoaded(
+            generation,
+            Ok((PathBuf::from("/repo"), sample())),
+        ));
+        assert_eq!(panel.selected, Some(unstaged("README.md")));
     }
 }

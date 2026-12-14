@@ -274,7 +274,7 @@ fn parse_unmerged(record: &str) -> Option<StatusEntry> {
 }
 
 /// Qual versao de um arquivo comparar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DiffSide {
     /// Indice contra HEAD (`git diff --cached`).
     Staged,
@@ -282,6 +282,196 @@ pub enum DiffSide {
     Unstaged,
     /// Arquivo nao rastreado: todo o conteudo aparece como adicionado.
     Untracked,
+    /// Arvore de trabalho contra HEAD, preparado ou nao (`git diff HEAD`).
+    Uncommitted,
+    /// HEAD contra o ponto em que saiu da base (`git diff <base>...HEAD`).
+    AgainstBase(String),
+}
+
+impl DiffSide {
+    /// Revisao passada ao `git diff` para os lados que comparam com um commit.
+    fn revision(&self) -> Result<Option<String>, GitError> {
+        match self {
+            DiffSide::Staged | DiffSide::Unstaged | DiffSide::Untracked => Ok(None),
+            DiffSide::Uncommitted => Ok(Some("HEAD".to_string())),
+            DiffSide::AgainstBase(base) => {
+                if !is_valid_base(base) {
+                    return Err(GitError::Failed(format!("Base inválida: {base}")));
+                }
+                Ok(Some(format!("{base}...HEAD")))
+            }
+        }
+    }
+}
+
+/// Uma base so pode ser um nome de ref: nada que o git leia como opcao ou intervalo.
+pub fn is_valid_base(base: &str) -> bool {
+    !base.is_empty()
+        && !base.starts_with('-')
+        && !base.contains("..")
+        && !base.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Argumentos do `git diff` de um arquivo (sem os caminhos).
+fn diff_args(side: &DiffSide) -> Result<Vec<String>, GitError> {
+    let mut args: Vec<String> = ["diff", "--no-color", "--no-ext-diff", "-M"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if *side == DiffSide::Staged {
+        args.push("--cached".to_string());
+    }
+    if let Some(rev) = side.revision()? {
+        args.push(rev);
+    }
+    Ok(args)
+}
+
+/// Arquivo listado por `git diff --name-status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeFile {
+    pub path: String,
+    /// Origem de uma renomeacao ou copia.
+    pub orig_path: Option<String>,
+    pub kind: ChangeKind,
+}
+
+/// Arquivos de um escopo de comparacao, com aviso de corte.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScopeFiles {
+    pub files: Vec<ScopeFile>,
+    pub truncated: bool,
+}
+
+/// Le a saida de `git diff --name-status -z`. Renomeacoes e copias trazem a origem antes do
+/// destino; codigos desconhecidos viram modificacao.
+pub fn parse_name_status(raw: &[u8], max: usize) -> ScopeFiles {
+    let text = String::from_utf8_lossy(raw);
+    let mut fields = text.split('\0').filter(|f| !f.is_empty());
+    let mut out = ScopeFiles::default();
+    while let Some(code) = fields.next() {
+        let letter = code.chars().next().unwrap_or('M');
+        let kind = ChangeKind::from_code(letter).unwrap_or(ChangeKind::Modified);
+        let (orig_path, path) = if matches!(letter, 'R' | 'C') {
+            let orig = fields.next();
+            (orig.map(str::to_string), fields.next())
+        } else {
+            (None, fields.next())
+        };
+        let Some(path) = path else {
+            break;
+        };
+        if out.files.len() == max {
+            out.truncated = true;
+            break;
+        }
+        out.files.push(ScopeFile {
+            path: path.to_string(),
+            orig_path,
+            kind,
+        });
+    }
+    out
+}
+
+/// Arquivos alterados num lado que compara com um commit (`Uncommitted` ou `AgainstBase`).
+/// Os outros lados vem de `read_status` e devolvem lista vazia.
+pub fn list_scope_files(root: &Path, side: &DiffSide) -> Result<ScopeFiles, GitError> {
+    let Some(rev) = side.revision()? else {
+        return Ok(ScopeFiles::default());
+    };
+    let output = run_checked(
+        root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--name-status",
+            "-z",
+            "-M",
+            &rev,
+            "--",
+        ],
+    )?;
+    Ok(parse_name_status(&output.stdout, MAX_STATUS_ENTRIES))
+}
+
+/// Bases oferecidas para revisar a branch atual, na ordem de preferencia: a branch padrao do
+/// remoto, depois `main`, `master` e `develop`, cada uma local e no remoto. A branch atual fica
+/// de fora. `refs` sao nomes curtos (`main`, `origin/main`); `remote_head` e o alvo de
+/// `origin/HEAD` (`origin/main`).
+pub fn base_candidates(
+    refs: &[String],
+    remote_head: Option<&str>,
+    current: Option<&str>,
+) -> Vec<String> {
+    const MAX: usize = 4;
+    let has = |name: &str| refs.iter().any(|r| r == name);
+    let mut names: Vec<String> = Vec::new();
+    if let Some(head) = remote_head {
+        if let Some((_, branch)) = head.split_once('/') {
+            names.push(branch.to_string());
+        }
+    }
+    for name in ["main", "master", "develop"] {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    let mut remotes: Vec<&str> = Vec::new();
+    if let Some((remote, _)) = remote_head.and_then(|h| h.split_once('/')) {
+        remotes.push(remote);
+    }
+    if !remotes.contains(&"origin") {
+        remotes.push("origin");
+    }
+    let mut out: Vec<String> = Vec::new();
+    let push = |candidate: String, out: &mut Vec<String>| {
+        if has(&candidate)
+            && Some(candidate.as_str()) != current
+            && !out.contains(&candidate)
+            && is_valid_base(&candidate)
+        {
+            out.push(candidate);
+        }
+    };
+    for name in &names {
+        push(name.clone(), &mut out);
+        for remote in &remotes {
+            push(format!("{remote}/{name}"), &mut out);
+        }
+    }
+    out.truncate(MAX);
+    out
+}
+
+/// Le as refs e a branch padrao do remoto e devolve [`base_candidates`].
+pub fn read_base_candidates(root: &Path, current: Option<&str>) -> Result<Vec<String>, GitError> {
+    let output = run_checked(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    let refs: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && !r.ends_with("/HEAD"))
+        .map(str::to_string)
+        .collect();
+    let head = run(
+        root,
+        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+    )?;
+    let remote_head = head
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&head.stdout).trim().to_string())
+        .filter(|h| !h.is_empty());
+    Ok(base_candidates(&refs, remote_head.as_deref(), current))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,15 +809,13 @@ pub fn read_diff(
     if side == DiffSide::Untracked {
         return read_untracked(root, path);
     }
-    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "-M"];
-    if side == DiffSide::Staged {
-        args.push("--cached");
-    }
-    args.push("--");
+    let mut args = diff_args(&side)?;
+    args.push("--".to_string());
     if let Some(orig) = orig_path {
-        args.push(orig);
+        args.push(orig.to_string());
     }
-    args.push(path);
+    args.push(path.to_string());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = run(root, &args)?;
     if !output.status.success() {
         return Err(failure(&output));
@@ -1390,6 +1578,147 @@ mod tests {
 
         let diff = read_diff(&root, "dir/new file.txt", None, DiffSide::Untracked).unwrap();
         assert_eq!(diff.added(), 3);
+    }
+
+    fn refs(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn name_status_parses_kinds_renames_and_odd_paths() {
+        let raw = b"M\0src/a.rs\0A\0dir/new file.txt\0D\0gone.rs\0R087\0old.rs\0new.rs\0C100\0x.rs\0y.rs\0T\0link\0";
+        let parsed = parse_name_status(raw, 100);
+        assert!(!parsed.truncated);
+        let got: Vec<(&str, Option<&str>, ChangeKind)> = parsed
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.orig_path.as_deref(), f.kind))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("src/a.rs", None, ChangeKind::Modified),
+                ("dir/new file.txt", None, ChangeKind::Added),
+                ("gone.rs", None, ChangeKind::Deleted),
+                ("new.rs", Some("old.rs"), ChangeKind::Renamed),
+                ("y.rs", Some("x.rs"), ChangeKind::Copied),
+                ("link", None, ChangeKind::TypeChanged),
+            ]
+        );
+    }
+
+    #[test]
+    fn name_status_handles_empty_truncation_and_cut_records() {
+        assert_eq!(parse_name_status(b"", 10), ScopeFiles::default());
+        let parsed = parse_name_status(b"M\0a\0M\0b\0M\0c\0", 2);
+        assert_eq!(parsed.files.len(), 2);
+        assert!(parsed.truncated);
+        // Registro cortado no fim e codigo desconhecido.
+        let parsed = parse_name_status(b"X\0odd\0R100\0only-origin\0", 10);
+        assert_eq!(parsed.files.len(), 1);
+        assert_eq!(parsed.files[0].kind, ChangeKind::Modified);
+        assert!(!parsed.truncated);
+    }
+
+    #[test]
+    fn diff_args_per_side() {
+        let args = |side: DiffSide| diff_args(&side).unwrap()[4..].join(" ");
+        assert_eq!(args(DiffSide::Unstaged), "");
+        assert_eq!(args(DiffSide::Staged), "--cached");
+        assert_eq!(args(DiffSide::Uncommitted), "HEAD");
+        assert_eq!(
+            args(DiffSide::AgainstBase("origin/main".into())),
+            "origin/main...HEAD"
+        );
+        assert!(diff_args(&DiffSide::AgainstBase("--output=x".into())).is_err());
+        assert!(diff_args(&DiffSide::AgainstBase("main..dev".into())).is_err());
+        assert!(diff_args(&DiffSide::AgainstBase(String::new())).is_err());
+    }
+
+    #[test]
+    fn base_candidates_prefer_the_remote_default_branch() {
+        let all = refs(&["feature", "main", "origin/main", "origin/trunk", "trunk"]);
+        assert_eq!(
+            base_candidates(&all, Some("origin/trunk"), Some("feature")),
+            refs(&["trunk", "origin/trunk", "main", "origin/main"])
+        );
+        // Sem origin/HEAD, main vem antes de master.
+        let all = refs(&["master", "main", "origin/master", "dev"]);
+        assert_eq!(
+            base_candidates(&all, None, Some("dev")),
+            refs(&["main", "master", "origin/master"])
+        );
+    }
+
+    #[test]
+    fn base_candidates_skip_the_current_branch_and_missing_refs() {
+        let all = refs(&["main", "origin/main"]);
+        assert_eq!(
+            base_candidates(&all, Some("origin/main"), Some("main")),
+            refs(&["origin/main"])
+        );
+        assert!(base_candidates(&refs(&["feature"]), None, Some("feature")).is_empty());
+        // Outro remoto padrao tambem e consultado.
+        let all = refs(&["upstream/main", "origin/main"]);
+        assert_eq!(
+            base_candidates(&all, Some("upstream/main"), None),
+            refs(&["upstream/main", "origin/main"])
+        );
+        // Nunca mais que quatro.
+        let all = refs(&[
+            "main",
+            "origin/main",
+            "master",
+            "origin/master",
+            "develop",
+            "origin/develop",
+        ]);
+        assert_eq!(base_candidates(&all, None, None).len(), 4);
+    }
+
+    #[test]
+    fn scopes_against_head_and_base_in_real_repository() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        let root = repo.0.clone();
+        repo.write("base.txt", "a\n");
+        repo.git(&["add", "."]).unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).unwrap();
+        repo.write("feat.txt", "f\n");
+        repo.write("base.txt", "a\nb\n");
+        repo.git(&["add", "."]).unwrap();
+        repo.git(&["commit", "-q", "-m", "feat"]).unwrap();
+        // Alteracao preparada e outra nao: as duas entram em "Nao commitadas".
+        repo.write("feat.txt", "f\ng\n");
+        repo.write("staged.txt", "s\n");
+        repo.git(&["add", "staged.txt"]).unwrap();
+
+        let uncommitted = list_scope_files(&root, &DiffSide::Uncommitted).unwrap();
+        let mut paths: Vec<&str> = uncommitted.files.iter().map(|f| f.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, vec!["feat.txt", "staged.txt"]);
+
+        let base = DiffSide::AgainstBase("main".into());
+        let against = list_scope_files(&root, &base).unwrap();
+        let mut paths: Vec<&str> = against.files.iter().map(|f| f.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, vec!["base.txt", "feat.txt"]);
+        let diff = read_diff(&root, "base.txt", None, base).unwrap();
+        assert_eq!((diff.added(), diff.removed()), (1, 0));
+
+        let diff = read_diff(&root, "feat.txt", None, DiffSide::Uncommitted).unwrap();
+        assert_eq!(diff.added(), 1);
+
+        assert_eq!(
+            read_base_candidates(&root, Some("feature")).unwrap(),
+            refs(&["main"])
+        );
+        assert!(list_scope_files(&root, &DiffSide::Staged)
+            .unwrap()
+            .files
+            .is_empty());
     }
 
     #[test]
