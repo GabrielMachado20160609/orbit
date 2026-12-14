@@ -20559,7 +20559,7 @@ fn agent_status_color(status: AgentStatus, tokens: &theme::ThemeTokens) -> Color
 /// Tokens and cost of a node or role, or "sem dados" when the CLI reported none.
 fn usage_label(u: Usage) -> String {
     if u.is_empty() {
-        "sem dados".to_string()
+        tr("sem dados").to_string()
     } else {
         u.to_string()
     }
@@ -20777,9 +20777,9 @@ fn compute_panel_widths_with_sidebar(
 fn palette_context_state(running: usize, waiting: usize, unsaved: usize) -> (String, bool) {
     let plural = |n: usize, one: &str, many: &str| {
         if n == 1 {
-            format!("1 {one}")
+            format!("1 {}", tr(one))
         } else {
-            format!("{n} {many}")
+            format!("{n} {}", tr(many))
         }
     };
     let mut parts = Vec::new();
@@ -20793,7 +20793,7 @@ fn palette_context_state(running: usize, waiting: usize, unsaved: usize) -> (Str
         parts.push(plural(unsaved, "arquivo não salvo", "arquivos não salvos"));
     }
     if parts.is_empty() {
-        return ("Tudo salvo, sem agentes ativos".to_string(), false);
+        return (tr("Tudo salvo, sem agentes ativos").to_string(), false);
     }
     (parts.join(" · "), waiting > 0)
 }
@@ -20930,9 +20930,9 @@ fn truncate_single_line(raw: &str, max_chars: usize) -> String {
 /// "Bom dia" / "Boa tarde" / "Boa noite" for the local clock.
 fn greeting_for_now() -> &'static str {
     match chrono::Local::now().hour() {
-        5..=11 => "Bom dia",
-        12..=17 => "Boa tarde",
-        _ => "Boa noite",
+        5..=11 => tr("Bom dia"),
+        12..=17 => tr("Boa tarde"),
+        _ => tr("Boa noite"),
     }
 }
 
@@ -20947,12 +20947,12 @@ fn welcome_user_name() -> String {
             .chars()
             .all(|c| c.is_alphabetic() || c == ' ' || c == '-')
     {
-        return "você".to_string();
+        return tr("você").to_string();
     }
     let mut chars = name.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
-        None => "você".to_string(),
+        None => tr("você").to_string(),
     }
 }
 
@@ -20960,11 +20960,11 @@ fn welcome_user_name() -> String {
 fn relative_age_label(then: DateTime<Utc>) -> String {
     let secs = (Utc::now() - then).num_seconds().max(0);
     match secs {
-        0..=90 => "agora".to_string(),
+        0..=90 => tr("agora").to_string(),
         91..=3_599 => format!("{} min", secs / 60),
         3_600..=86_399 => format!("{} h", secs / 3_600),
-        86_400..=172_799 => "ontem".to_string(),
-        _ => format!("{} dias", secs / 86_400),
+        86_400..=172_799 => tr("ontem").to_string(),
+        _ => trf("{n} dias", &[("n", &(secs / 86_400))]),
     }
 }
 
@@ -21590,6 +21590,20 @@ mod tests {
             compute_panel_widths_with_sidebar(content_width, false, false, false, false);
         assert_eq!(collapsed.sidebar, 0.0);
         assert_eq!(collapsed.main_pane, content_width);
+    }
+
+    #[test]
+    fn palette_context_labels_have_english_text() {
+        for label in [
+            "agente aguardando",
+            "agentes aguardando",
+            "agente rodando",
+            "agentes rodando",
+            "arquivo não salvo",
+            "arquivos não salvos",
+        ] {
+            assert!(crate::i18n::has_english(label), "{label}");
+        }
     }
 
     #[test]

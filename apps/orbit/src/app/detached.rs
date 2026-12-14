@@ -164,8 +164,9 @@ impl OrbitApp {
             return Task::none();
         };
         if !tab.is_terminal() {
-            self.block_notice =
-                Some("Só abas de terminal podem ir para outra janela por enquanto.".to_string());
+            self.block_notice = Some(
+                tr("Só abas de terminal podem ir para outra janela por enquanto.").to_string(),
+            );
             return Task::none();
         }
         let tab_id = tab.id;
@@ -338,7 +339,7 @@ impl OrbitApp {
         let return_button = button(
             row![
                 icons::icon(Icon::ExternalLink, 12.0, tokens.text_secondary),
-                text("Devolver à janela principal")
+                text(tr("Devolver à janela principal"))
                     .size(12)
                     .font(tokens.font_regular()),
             ]
@@ -380,7 +381,7 @@ impl OrbitApp {
         }) {
             Some(grid) => grid,
             None => container(
-                ui_text("Esta aba foi encerrada.", tokens)
+                ui_text(tr("Esta aba foi encerrada."), tokens)
                     .size(13)
                     .color(tokens.text_muted),
             )
@@ -410,29 +411,33 @@ impl OrbitApp {
         };
         let card = column![
             icons::icon(Icon::ExternalLink, 22.0, tokens.text_muted),
-            text("Esta aba está em outra janela")
+            text(tr("Esta aba está em outra janela"))
                 .size(14)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary),
             ui_text(
-                "O terminal continua rodando lá. Traga a aba de volta para usá-la aqui.",
+                tr("O terminal continua rodando lá. Traga a aba de volta para usá-la aqui."),
                 tokens,
             )
             .size(12)
             .color(tokens.text_muted),
             row![
                 button(
-                    text("Ir para a janela")
+                    text(tr("Ir para a janela"))
                         .size(12)
                         .font(tokens.font_regular())
                 )
                 .padding([5, 12])
                 .style(theme::secondary_button)
                 .on_press(Message::Detached(DetachedMsg::Raise(window))),
-                button(text("Trazer de volta").size(12).font(tokens.font_medium()))
-                    .padding([5, 12])
-                    .style(theme::primary_button)
-                    .on_press(Message::Detached(DetachedMsg::Return(window))),
+                button(
+                    text(tr("Trazer de volta"))
+                        .size(12)
+                        .font(tokens.font_medium())
+                )
+                .padding([5, 12])
+                .style(theme::primary_button)
+                .on_press(Message::Detached(DetachedMsg::Return(window))),
             ]
             .spacing(8),
         ]

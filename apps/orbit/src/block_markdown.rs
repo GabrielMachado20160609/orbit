@@ -3,6 +3,8 @@
 
 pub use orbit_core::secrets::mask_secrets;
 
+use crate::i18n::trf;
+
 /// Maior sequência de crases consecutivas em `text`.
 fn longest_backtick_run(text: &str) -> usize {
     let mut best = 0;
@@ -53,10 +55,13 @@ pub fn block_markdown(
         caption.push(format!("cwd: {}", dir.trim()));
     }
     if !duration.trim().is_empty() {
-        caption.push(format!("duração: {}", duration.trim()));
+        caption.push(trf(
+            "duração: {duration}",
+            &[("duration", &duration.trim())],
+        ));
     }
     if let Some(code) = exit_code {
-        caption.push(format!("saída: {code}"));
+        caption.push(trf("saída: {code}", &[("code", &code)]));
     }
 
     let mut body = format!("$ {command}");

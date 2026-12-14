@@ -10,6 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Font, Length};
 use orbit_core::snippets::{self, Snippet, Variable};
 
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -188,7 +189,7 @@ impl SnippetRunner {
 
         body = body.push(
             column![
-                text("COMANDO")
+                text(tr("COMANDO"))
                     .size(10)
                     .font(tokens.font_semibold())
                     .color(tokens.text_muted),
@@ -206,13 +207,13 @@ impl SnippetRunner {
         );
 
         let actions = row![
-            text("Enter avança. Esc fecha.")
+            text(tr("Enter avança. Esc fecha."))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
             horizontal_space(),
             button(
-                text("Inserir no terminal")
+                text(tr("Inserir no terminal"))
                     .size(12)
                     .font(tokens.font_regular())
             )
@@ -220,7 +221,7 @@ impl SnippetRunner {
             .style(theme::secondary_button)
             .on_press(Msg::Insert),
             button(
-                text("Executar")
+                text(tr("Executar"))
                     .size(12)
                     .font(tokens.font_medium())
                     .wrapping(Wrapping::None),

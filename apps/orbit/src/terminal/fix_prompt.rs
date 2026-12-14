@@ -1,5 +1,7 @@
 //! Prompt sent to a local agent by the "Corrigir com agente" block action.
 
+use crate::i18n::{tr, trf};
+
 /// Output lines kept (from the end) when the block output is long.
 const MAX_OUTPUT_LINES: usize = 80;
 /// Hard cap on output characters (from the end) so the prompt stays a reasonable paste.
@@ -18,25 +20,30 @@ pub fn build_fix_prompt(
     let output = sanitize(output.trim_end());
     let (tail, omitted) = tail_lines(&output, MAX_OUTPUT_LINES, MAX_OUTPUT_CHARS);
 
-    let mut prompt = String::from("O comando abaixo falhou no terminal");
+    let mut prompt = String::from(tr("O comando abaixo falhou no terminal"));
     match exit_code {
         Some(code) => prompt.push_str(&format!(" (exit {code})")),
-        None => prompt.push_str(" (sem código de saída)"),
+        None => prompt.push_str(tr(" (sem código de saída)")),
     }
     if let Some(cwd) = cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
-        prompt.push_str(&format!(" na pasta {}", sanitize(cwd)));
+        prompt.push_str(&trf(" na pasta {cwd}", &[("cwd", &sanitize(cwd))]));
     }
-    prompt.push_str(". Encontre a causa e corrija; se a correção for só o comando, me diga o comando certo.\n\n");
-    prompt.push_str("Comando:\n```\n");
+    prompt.push_str(tr(
+        ". Encontre a causa e corrija; se a correção for só o comando, me diga o comando certo.",
+    ));
+    prompt.push_str("\n\n");
+    prompt.push_str(tr("Comando:"));
+    prompt.push_str("\n```\n");
     prompt.push_str(&command);
     prompt.push_str("\n```\n\n");
     if tail.is_empty() {
-        prompt.push_str("O comando não produziu saída.");
+        prompt.push_str(tr("O comando não produziu saída."));
     } else {
-        prompt.push_str("Saída");
+        prompt.push_str(tr("Saída"));
         if omitted > 0 {
-            prompt.push_str(&format!(
-                " (últimas linhas; {omitted} linhas anteriores omitidas)"
+            prompt.push_str(&trf(
+                " (últimas linhas; {omitted} linhas anteriores omitidas)",
+                &[("omitted", &omitted)],
             ));
         }
         prompt.push_str(":\n```\n");

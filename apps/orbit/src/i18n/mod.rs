@@ -21,6 +21,7 @@ mod en_chrome;
 mod en_editor;
 mod en_git;
 mod en_messages;
+mod en_misc;
 mod en_notices;
 mod en_panels;
 mod en_settings;
@@ -35,6 +36,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_notices::ENTRIES,
     en_git::ENTRIES,
     en_messages::ENTRIES,
+    en_misc::ENTRIES,
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

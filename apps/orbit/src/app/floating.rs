@@ -236,7 +236,8 @@ impl OrbitApp {
             return Task::none();
         };
         if !tab.is_terminal() || self.detached.window_for_tab(tab.id).is_some() {
-            self.block_notice = Some("Só abas de terminal desta janela podem flutuar.".to_string());
+            self.block_notice =
+                Some(tr("Só abas de terminal desta janela podem flutuar.").to_string());
             return Task::none();
         }
         let tab_id = tab.id;
@@ -475,10 +476,10 @@ impl OrbitApp {
     pub(super) fn view_floating_placeholder(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let (label, msg) = if self.floating.is_visible() {
-            ("Esconder painel", Message::Floating(FloatMsg::Hide))
+            (tr("Esconder painel"), Message::Floating(FloatMsg::Hide))
         } else {
             (
-                "Mostrar painel",
+                tr("Mostrar painel"),
                 Message::ExecuteCommand(Command::ToggleFloatingPanel),
             )
         };
@@ -488,19 +489,23 @@ impl OrbitApp {
             .on_press(msg)]
         .spacing(8);
         actions = actions.push(
-            button(text("Encaixar aqui").size(12).font(tokens.font_medium()))
-                .padding([5, 12])
-                .style(theme::primary_button)
-                .on_press(Message::Floating(FloatMsg::Dock)),
+            button(
+                text(tr("Encaixar aqui"))
+                    .size(12)
+                    .font(tokens.font_medium()),
+            )
+            .padding([5, 12])
+            .style(theme::primary_button)
+            .on_press(Message::Floating(FloatMsg::Dock)),
         );
         container(
             column![
                 icons::icon(Icon::WindowRestore, 22.0, tokens.text_muted),
-                text("Esta aba está no painel flutuante")
+                text(tr("Esta aba está no painel flutuante"))
                     .size(14)
                     .font(tokens.font_medium())
                     .color(tokens.text_primary),
-                ui_text("O terminal continua rodando no painel.", tokens)
+                ui_text(tr("O terminal continua rodando no painel."), tokens)
                     .size(12)
                     .color(tokens.text_muted),
                 actions,

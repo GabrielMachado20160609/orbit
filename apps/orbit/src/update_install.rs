@@ -7,6 +7,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::i18n::{tr, trf};
+
 /// Abaixo disso o arquivo nao pode ser um executavel valido do Orbit.
 const MIN_EXE_SIZE: u64 = 1024 * 1024;
 
@@ -27,15 +29,15 @@ pub fn looks_like_pe(bytes: &[u8]) -> bool {
 /// Valida o arquivo baixado.
 pub fn validate_download(len: u64, head: &[u8], expected_size: Option<u64>) -> Result<(), String> {
     if len < MIN_EXE_SIZE {
-        return Err("Arquivo baixado pequeno demais para ser o Orbit".into());
+        return Err(tr("Arquivo baixado pequeno demais para ser o Orbit").into());
     }
     if let Some(expected) = expected_size {
         if expected != len {
-            return Err("Tamanho do arquivo baixado difere do publicado".into());
+            return Err(tr("Tamanho do arquivo baixado difere do publicado").into());
         }
     }
     if !looks_like_pe(head) {
-        return Err("Arquivo baixado nao e um executavel valido".into());
+        return Err(tr("Arquivo baixado nao e um executavel valido").into());
     }
     Ok(())
 }
@@ -52,15 +54,15 @@ pub fn download_blocking(
         .timeout(Duration::from_secs(300))
         .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|_| "Falha ao preparar o download".to_string())?;
+        .map_err(|_| tr("Falha ao preparar o download").to_string())?;
     let mut resp = client
         .get(url)
         .send()
-        .map_err(|_| "Falha de rede ao baixar a atualizacao".to_string())?;
+        .map_err(|_| tr("Falha de rede ao baixar a atualizacao").to_string())?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "Servidor respondeu {} ao baixar a atualizacao",
-            resp.status().as_u16()
+        return Err(trf(
+            "Servidor respondeu {status} ao baixar a atualizacao",
+            &[("status", &resp.status().as_u16())],
         ));
     }
     let total = resp.content_length().or(expected_size);
@@ -79,14 +81,14 @@ fn write_stream(
     progress: &impl Fn(u64, Option<u64>),
 ) -> Result<(), String> {
     let mut file = std::fs::File::create(dest)
-        .map_err(|_| "Nao foi possivel criar o arquivo temporario".to_string())?;
+        .map_err(|_| tr("Nao foi possivel criar o arquivo temporario").to_string())?;
     let mut buf = [0u8; 64 * 1024];
     let mut done = 0u64;
     let mut head = Vec::with_capacity(2);
     loop {
         let n = reader
             .read(&mut buf)
-            .map_err(|_| "Conexao interrompida durante o download".to_string())?;
+            .map_err(|_| tr("Conexao interrompida durante o download").to_string())?;
         if n == 0 {
             break;
         }
@@ -94,12 +96,12 @@ fn write_stream(
             head.extend_from_slice(&buf[..n.min(2 - head.len())]);
         }
         file.write_all(&buf[..n])
-            .map_err(|_| "Nao foi possivel gravar o arquivo temporario".to_string())?;
+            .map_err(|_| tr("Nao foi possivel gravar o arquivo temporario").to_string())?;
         done += n as u64;
         progress(done, total);
     }
     file.flush()
-        .map_err(|_| "Nao foi possivel gravar o arquivo temporario".to_string())?;
+        .map_err(|_| tr("Nao foi possivel gravar o arquivo temporario").to_string())?;
     validate_download(done, &head, expected_size)
 }
 
@@ -140,16 +142,16 @@ start \"\" \"{cur}\"\r\n\
 /// Dispara a troca do executavel. O chamador deve fechar o app em seguida.
 pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
     if !cfg!(windows) {
-        return Err("Atualizacao automatica disponivel apenas no Windows".into());
+        return Err(tr("Atualizacao automatica disponivel apenas no Windows").into());
     }
     let current = std::env::current_exe()
-        .map_err(|_| "Nao foi possivel localizar o executavel atual".to_string())?;
+        .map_err(|_| tr("Nao foi possivel localizar o executavel atual").to_string())?;
     if !new_exe.is_file() {
-        return Err("Arquivo da atualizacao nao encontrado".into());
+        return Err(tr("Arquivo da atualizacao nao encontrado").into());
     }
     let script = std::env::temp_dir().join("orbit-update.cmd");
     std::fs::write(&script, build_update_script(&current, new_exe))
-        .map_err(|_| "Nao foi possivel preparar o script de atualizacao".to_string())?;
+        .map_err(|_| tr("Nao foi possivel preparar o script de atualizacao").to_string())?;
     spawn_detached(&script)
 }
 
@@ -167,12 +169,12 @@ fn spawn_detached(script: &Path) -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
         .spawn()
         .map(|_| ())
-        .map_err(|_| "Nao foi possivel iniciar o script de atualizacao".to_string())
+        .map_err(|_| tr("Nao foi possivel iniciar o script de atualizacao").to_string())
 }
 
 #[cfg(not(windows))]
 fn spawn_detached(_script: &Path) -> Result<(), String> {
-    Err("Atualizacao automatica disponivel apenas no Windows".into())
+    Err(tr("Atualizacao automatica disponivel apenas no Windows").into())
 }
 
 /// Roda o download numa thread propria e entrega eventos por canal.

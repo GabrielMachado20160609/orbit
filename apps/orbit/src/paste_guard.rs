@@ -9,7 +9,7 @@ use iced::{Alignment, Element, Font, Length};
 use orbit_core::PasteConfirmMode;
 use orbit_term::is_unsafe_paste_char;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -120,9 +120,9 @@ pub fn preview(text: &str) -> (Vec<String>, usize) {
 pub fn summary(text: &str) -> String {
     let lines = line_count(text);
     let mut out = if lines == 1 {
-        "1 linha".to_string()
+        tr("1 linha").to_string()
     } else {
-        format!("{lines} linhas")
+        trf("{lines} linhas", &[("lines", &lines)])
     };
     if has_control(text) {
         out.push_str(" com caracteres de controle (serão removidos)");
@@ -138,7 +138,7 @@ pub fn view<'a, S>(
 ) -> Element<'a, PasteChoice> {
     let header = row![
         icons::icon(Icon::Alert, 16.0, tokens.warning),
-        text("Colar no terminal?")
+        text(tr("Colar no terminal?"))
             .size(15)
             .font(tokens.font_semibold())
             .color(tokens.text_primary),
@@ -158,9 +158,9 @@ pub fn view<'a, S>(
     }
     if hidden > 0 {
         let more = if hidden == 1 {
-            "+1 linha".to_string()
+            tr("+1 linha").to_string()
         } else {
-            format!("+{hidden} linhas")
+            trf("+{hidden} linhas", &[("hidden", &hidden)])
         };
         body = body.push(
             text(more)
@@ -190,10 +190,10 @@ pub fn view<'a, S>(
             .on_press(choice)
     };
     let actions = row![
-        action("Cancelar", false, PasteChoice::Cancel),
+        action(tr("Cancelar"), false, PasteChoice::Cancel),
         horizontal_space(),
-        action("Colar em uma linha", false, PasteChoice::OneLine),
-        action("Colar", true, PasteChoice::Paste),
+        action(tr("Colar em uma linha"), false, PasteChoice::OneLine),
+        action(tr("Colar"), true, PasteChoice::Paste),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -201,10 +201,12 @@ pub fn view<'a, S>(
     container(
         column![
             header,
-            text("Cada quebra de linha pode executar um comando assim que for colada.")
-                .size(13)
-                .font(tokens.font_regular())
-                .color(tokens.text_secondary),
+            text(tr(
+                "Cada quebra de linha pode executar um comando assim que for colada."
+            ))
+            .size(13)
+            .font(tokens.font_regular())
+            .color(tokens.text_secondary),
             preview_box,
             horizontal_rule(1).style(theme::subtle_rule),
             actions,
