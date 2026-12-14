@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-14
+
+### Added
+- **Idioma (i18n)**: traducao para ingles das mensagens de links (abertura e erros), navegador embutido (estados e aviso de WebView2 ausente), acesso remoto (estados da conexao e erros de leitura/gravacao), notificacoes do sistema, aviso ao fechar com trabalho ativo (`CloseGuard`), blocos do terminal (acoes, pedidos de senha/confirmacao, "Mostrar mais N linhas" e "em execucao") e tempos relativos do Git Blame no editor.
+- **Idioma (i18n)**: conclusao da traducao da interface para ingles com janelas avulsas e painel flutuante, aviso ao colar varias linhas (`PasteGuard`), janela de snippets, estados e erros da atualizacao automatica, pedido "corrigir com agente", legenda de bloco exportado em Markdown, saudacao e tempos relativos da tela inicial e estado de contexto da paleta (`Ctrl+K`).
+
 ## [0.45.0] - 2026-12-14
 
 ### Added
