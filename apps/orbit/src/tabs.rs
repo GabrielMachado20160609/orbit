@@ -1507,4 +1507,16 @@ mod tests {
         assert_eq!(out2.next_focused_session, Some(s1));
         assert_eq!(mgr.active_session(), Some(s1));
     }
+
+    #[test]
+    fn tool_tab_titles_have_english() {
+        for kind in [
+            ToolTabKind::Notes,
+            ToolTabKind::Browser,
+            ToolTabKind::Orchestrator,
+        ] {
+            assert!(crate::i18n::has_english(kind.title()), "{:?}", kind.title());
+        }
+        assert!(crate::i18n::has_english("Arquivo"));
+    }
 }

@@ -5,6 +5,7 @@ use iced::widget::text_input;
 use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ProjectTask, ResolvedTheme};
 
 use crate::editor::{resolve_workspace_file_query, score_workspace_file, WorkspaceFileEntry};
+use crate::i18n::trf;
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
 ///
@@ -141,12 +142,13 @@ impl FileAction {
     }
 
     fn descriptor(self) -> CommandDescriptor {
+        let (title, keywords) = localized_title(self.title(), self.keywords());
         CommandDescriptor {
             command: Command::FileAction(self),
-            title: Cow::Borrowed(self.title()),
+            title,
             category: Cow::Borrowed("Files"),
             shortcut: None,
-            keywords: Cow::Borrowed(self.keywords()),
+            keywords,
             task_source: None,
         }
     }
@@ -195,6 +197,28 @@ pub struct CommandDescriptor {
     pub task_source: Option<orbit_core::TaskSource>,
 }
 
+/// Titulo no idioma da interface. Quando traduzido, o titulo em portugues vai para as
+/// palavras-chave, para a busca achar o comando nos dois idiomas.
+fn localized_title(
+    pt: &'static str,
+    keywords: &'static str,
+) -> (Cow<'static, str>, Cow<'static, str>) {
+    localized_title_in(crate::i18n::language(), pt, keywords)
+}
+
+fn localized_title_in(
+    language: crate::i18n::Language,
+    pt: &'static str,
+    keywords: &'static str,
+) -> (Cow<'static, str>, Cow<'static, str>) {
+    let title = crate::i18n::translate(language, pt);
+    if title == pt {
+        (Cow::Borrowed(pt), Cow::Borrowed(keywords))
+    } else {
+        (Cow::Borrowed(title), Cow::Owned(format!("{keywords} {pt}")))
+    }
+}
+
 struct StaticCommand {
     command: Command,
     title: &'static str,
@@ -205,12 +229,13 @@ struct StaticCommand {
 
 impl StaticCommand {
     fn to_descriptor(&self) -> CommandDescriptor {
+        let (title, keywords) = localized_title(self.title, self.keywords);
         CommandDescriptor {
             command: self.command.clone(),
-            title: Cow::Borrowed(self.title),
+            title,
             category: Cow::Borrowed(self.category),
             shortcut: self.shortcut.map(crate::shortcuts::effective_hint),
-            keywords: Cow::Borrowed(self.keywords),
+            keywords,
             task_source: None,
         }
     }
@@ -647,12 +672,17 @@ pub fn static_commands() -> Vec<CommandDescriptor> {
         .collect()
 }
 
+/// `Abrir agente: <nome>` no idioma da interface.
+fn open_agent_title(name: &str) -> String {
+    trf("Abrir agente: {name}", &[("name", &name)])
+}
+
 /// Build the command descriptor for launching a specific detected local agent.
 pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
     match kind {
         AgentKind::Claude => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Claude),
-            title: Cow::Borrowed("Abrir agente: claude"),
+            title: Cow::Owned(open_agent_title("claude")),
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent claude code anthropic ai iniciar"),
@@ -660,7 +690,7 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
         },
         AgentKind::Codex => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Codex),
-            title: Cow::Borrowed("Abrir agente: codex"),
+            title: Cow::Owned(open_agent_title("codex")),
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent codex openai ai iniciar"),
@@ -668,7 +698,7 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
         },
         AgentKind::Gemini => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Gemini),
-            title: Cow::Borrowed("Abrir agente: gemini"),
+            title: Cow::Owned(open_agent_title("gemini")),
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent gemini google ai iniciar"),
@@ -676,7 +706,7 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
         },
         AgentKind::Agy => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Agy),
-            title: Cow::Borrowed("Abrir agente: agy"),
+            title: Cow::Owned(open_agent_title("agy")),
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent agy antigravity ai iniciar"),
@@ -712,7 +742,7 @@ pub fn theme_command_descriptor(entry: &ThemePaletteEntry) -> CommandDescriptor 
     };
     CommandDescriptor {
         command: Command::SelectTheme(entry.id.clone()),
-        title: Cow::Owned(format!("Tema: {}", entry.name)),
+        title: Cow::Owned(trf("Tema: {name}", &[("name", &entry.name)])),
         category: Cow::Borrowed("Themes"),
         shortcut: None,
         keywords: Cow::Owned(format!(
@@ -794,7 +824,7 @@ pub fn project_task_command_descriptor(task: &ProjectTask) -> CommandDescriptor 
 fn custom_agent_descriptor(id: &str, name: &str) -> CommandDescriptor {
     CommandDescriptor {
         command: Command::LaunchCustomAgent(id.to_string()),
-        title: Cow::Owned(format!("Abrir agente: {name}")),
+        title: Cow::Owned(open_agent_title(name)),
         category: Cow::Borrowed("Agents"),
         shortcut: None,
         keywords: Cow::Owned(format!(
@@ -1101,6 +1131,8 @@ pub struct CommandPalette {
     workspace_files: Vec<WorkspaceFileEntry>,
     files_root: Option<PathBuf>,
     file_actions: Option<FileActionsMode>,
+    /// Idioma em que `commands` foi montado; ao abrir em outro idioma, monta de novo.
+    built_language: crate::i18n::Language,
 }
 
 impl Default for CommandPalette {
@@ -1128,6 +1160,7 @@ impl CommandPalette {
             workspace_files: Vec::new(),
             files_root: None,
             file_actions: None,
+            built_language: crate::i18n::language(),
         }
     }
 
@@ -1199,6 +1232,7 @@ impl CommandPalette {
     }
 
     fn rebuild_commands(&mut self) {
+        self.built_language = crate::i18n::language();
         self.commands = build_commands(
             &self.detected_agents,
             &self.themes,
@@ -1308,6 +1342,9 @@ impl CommandPalette {
     }
 
     pub fn open(&mut self) {
+        if self.built_language != crate::i18n::language() {
+            self.rebuild_commands();
+        }
         self.open = true;
         self.query.clear();
         self.selected_index = 0;
@@ -1364,8 +1401,11 @@ impl CommandPalette {
             if let Some((path, rel_display, line)) = resolve_workspace_file_query(&self.query, root)
             {
                 let title = match line {
-                    Some(ln) => format!("Abrir arquivo: {rel_display}:{ln}"),
-                    None => format!("Abrir arquivo: {rel_display}"),
+                    Some(ln) => trf(
+                        "Abrir arquivo: {path}",
+                        &[("path", &format!("{rel_display}:{ln}"))],
+                    ),
+                    None => trf("Abrir arquivo: {path}", &[("path", &rel_display)]),
                 };
                 results.insert(
                     0,
@@ -2128,5 +2168,68 @@ mod tests {
             mention_for_path("docs/Meu Plano.md"),
             "@\"docs/Meu Plano.md\" "
         );
+    }
+
+    #[test]
+    fn every_palette_text_has_english() {
+        // Nomes proprios que ficam iguais em ingles.
+        let same = ["Git", "Docker"];
+        for cmd in STATIC_COMMANDS {
+            assert!(
+                same.contains(&cmd.title) || crate::i18n::has_english(cmd.title),
+                "comando sem ingles: {:?}",
+                cmd.title
+            );
+        }
+        for action in [
+            FileAction::OpenInEditor,
+            FileAction::CopyRelativePath,
+            FileAction::CopyAbsolutePath,
+            FileAction::RevealInExplorer,
+            FileAction::InsertMention,
+            FileAction::OpenDiff,
+        ] {
+            assert!(
+                crate::i18n::has_english(action.title()),
+                "{:?}",
+                action.title()
+            );
+        }
+        for group in [
+            PaletteGroup::Actions,
+            PaletteGroup::Files,
+            PaletteGroup::Agents,
+            PaletteGroup::Tasks,
+        ] {
+            assert!(
+                crate::i18n::has_english(group.label()),
+                "{:?}",
+                group.label()
+            );
+        }
+    }
+
+    #[test]
+    fn translated_title_keeps_portuguese_searchable() {
+        use crate::i18n::Language;
+        let (title, keywords) = localized_title_in(Language::English, "Nova aba", "new tab");
+        assert_eq!(title, "New tab");
+        assert_eq!(keywords, "new tab Nova aba");
+        let desc = CommandDescriptor {
+            command: Command::ToggleSidebar,
+            title,
+            category: Cow::Borrowed("Tabs"),
+            shortcut: None,
+            keywords,
+            task_source: None,
+        };
+        assert!(score_command("nova", &desc).is_some());
+        assert!(score_command("new tab", &desc).is_some());
+
+        // Em portugues (ou sem traducao) nada muda.
+        let (title, keywords) = localized_title_in(Language::Portuguese, "Nova aba", "new tab");
+        assert_eq!((title.as_ref(), keywords.as_ref()), ("Nova aba", "new tab"));
+        let (title, keywords) = localized_title_in(Language::English, "Git", "git");
+        assert_eq!((title.as_ref(), keywords.as_ref()), ("Git", "git"));
     }
 }

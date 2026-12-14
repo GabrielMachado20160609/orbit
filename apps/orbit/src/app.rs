@@ -5252,35 +5252,35 @@ impl OrbitApp {
         let top_group = column![
             activity_slot(
                 Icon::Terminal,
-                "Sessões e Workspaces",
+                tr("Sessões e Workspaces"),
                 is_active(ActivityItem::Sessions),
                 Message::ActivitySelect(ActivityItem::Sessions),
                 false,
             ),
             activity_slot(
                 Icon::FolderTree,
-                "Arquivos do projeto",
+                tr("Arquivos do projeto"),
                 is_active(ActivityItem::Files),
                 Message::ActivitySelect(ActivityItem::Files),
                 false,
             ),
             activity_slot(
                 Icon::FileText,
-                "Notas (Vault)",
+                tr("Notas (Vault)"),
                 is_active(ActivityItem::Notes),
                 Message::ActivitySelect(ActivityItem::Notes),
                 false,
             ),
             activity_slot(
                 Icon::GitFork,
-                "Orquestrador e Agentes",
+                tr("Orquestrador e Agentes"),
                 is_active(ActivityItem::Orchestrator),
                 Message::ActivitySelect(ActivityItem::Orchestrator),
                 false,
             ),
             activity_slot(
                 Icon::Globe,
-                "Navegador integrado",
+                tr("Navegador integrado"),
                 is_active(ActivityItem::Browser),
                 Message::ActivitySelect(ActivityItem::Browser),
                 false,
@@ -5299,14 +5299,14 @@ impl OrbitApp {
         let bottom_group = column![
             activity_slot(
                 Icon::Smartphone,
-                "Acesso remoto",
+                tr("Acesso remoto"),
                 remote_active,
                 Message::Remote(RemoteMsg::OpenSettings),
                 remote_connected,
             ),
             activity_slot(
                 Icon::Settings,
-                "Configurações e Temas",
+                tr("Configurações e Temas"),
                 settings_active && !remote_active,
                 settings_msg,
                 false,
@@ -5430,7 +5430,7 @@ impl OrbitApp {
         let mut workspace_section = column![ws_header, ws_list].spacing(8);
 
         if self.new_workspace_form_open {
-            let name_input = text_input("Nome (opcional)", &self.new_workspace_name_input)
+            let name_input = text_input(tr("Nome (opcional)"), &self.new_workspace_name_input)
                 .id(self.new_workspace_name_input_id.clone())
                 .on_input(Message::NewWorkspaceNameChanged)
                 .on_submit(Message::ConfirmNewWorkspace)
@@ -5439,7 +5439,7 @@ impl OrbitApp {
                 .size(12)
                 .style(theme::command_input_style);
 
-            let path_input = text_input("Pasta do workspace", &self.new_workspace_path_input)
+            let path_input = text_input(tr("Pasta do workspace"), &self.new_workspace_path_input)
                 .id(text_input::Id::new("orbit-new-workspace-path"))
                 .on_input(Message::NewWorkspacePathChanged)
                 .on_submit(Message::ConfirmNewWorkspace)
@@ -5453,7 +5453,7 @@ impl OrbitApp {
                     .style(theme::secondary_button)
                     .on_press(Message::BrowseNewWorkspaceFolder(false)),
                 container(
-                    text("Procurar pasta")
+                    text(tr("Procurar pasta"))
                         .size(11)
                         .font(tokens.font_medium())
                         .color(tokens.text_primary),
@@ -5468,7 +5468,7 @@ impl OrbitApp {
                 .align_y(Alignment::Center);
 
             let mut form_col = column![
-                text("Novo workspace")
+                text(tr("Novo workspace"))
                     .size(11)
                     .font(tokens.font_medium())
                     .color(tokens.text_primary),
@@ -5484,12 +5484,12 @@ impl OrbitApp {
 
             form_col = form_col.push(
                 row![
-                    button(text("Criar").size(11).font(tokens.font_medium()))
+                    button(text(tr("Criar")).size(11).font(tokens.font_medium()))
                         .width(Length::Fill)
                         .padding([6, 8])
                         .style(theme::primary_button)
                         .on_press(Message::ConfirmNewWorkspace),
-                    button(ui_text("Cancelar", tokens).size(11))
+                    button(ui_text(tr("Cancelar"), tokens).size(11))
                         .padding([6, 8])
                         .style(theme::secondary_button)
                         .on_press(Message::CancelNewWorkspaceForm),
@@ -5515,11 +5515,11 @@ impl OrbitApp {
                 session_list = session_list.push(
                     container(
                         column![
-                            text("Nenhuma sessão aberta")
+                            text(tr("Nenhuma sessão aberta"))
                                 .size(12)
                                 .font(tokens.font_medium())
                                 .color(tokens.text_secondary),
-                            ui_text("Use Ctrl+T ou os botões abaixo para começar.", tokens)
+                            ui_text(tr("Use Ctrl+T ou os botões abaixo para começar."), tokens)
                                 .size(11)
                                 .color(tokens.text_muted),
                         ]
@@ -5681,7 +5681,7 @@ impl OrbitApp {
                 .push(Space::new(Length::Fixed(1.0), Length::Fixed(8.0)))
                 .push(
                     row![
-                        text("ARQUIVOS")
+                        text(tr("ARQUIVOS"))
                             .size(10)
                             .font(tokens.font_semibold())
                             .color(tokens.text_muted),
@@ -5709,9 +5709,12 @@ impl OrbitApp {
         if ws_project_links.is_empty() {
             if let Some(remote) = active_remote {
                 let label = if remote.is_github() {
-                    format!("Sugerir links ({}/{})", remote.owner, remote.repo)
+                    trf(
+                        "Sugerir links ({owner}/{repo})",
+                        &[("owner", &remote.owner), ("repo", &remote.repo)],
+                    )
                 } else {
-                    format!("Adicionar repo ({})", remote.repo)
+                    trf("Adicionar repo ({repo})", &[("repo", &remote.repo)])
                 };
                 links_col = links_col.push(
                     button(
@@ -5732,7 +5735,7 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Plus, 12.0, tokens.text_muted),
-                            ui_text("Adicionar link do projeto", tokens)
+                            ui_text(tr("Adicionar link do projeto"), tokens)
                                 .size(11)
                                 .color(tokens.text_muted),
                         ]
@@ -5773,7 +5776,7 @@ impl OrbitApp {
             .push(Space::new(Length::Fixed(1.0), Length::Fixed(10.0)))
             .push(
                 row![
-                    text("LINKS DO PROJETO")
+                    text(tr("LINKS DO PROJETO"))
                         .size(10)
                         .font(tokens.font_semibold())
                         .color(tokens.text_muted),
@@ -5788,7 +5791,7 @@ impl OrbitApp {
             .push(links_col);
 
         let sessions_header = row![
-            text("SESSÕES")
+            text(tr("SESSÕES"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
@@ -5815,7 +5818,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Agent, 13.0, tokens.accent_soft),
-                    text("Agente").size(12).font(tokens.font_medium()),
+                    text(tr("Agente")).size(12).font(tokens.font_medium()),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -6141,9 +6144,13 @@ impl OrbitApp {
         }
         if let Some((version, _)) = self.update_available.as_ref() {
             let label = match &self.update_phase {
-                UpdatePhase::Idle => format!("Atualização v{version} disponível"),
-                UpdatePhase::Downloading(pct) => format!("Baixando atualização {pct}%"),
-                UpdatePhase::Ready(_) => "Reiniciar para atualizar".to_string(),
+                UpdatePhase::Idle => {
+                    trf("Atualização v{version} disponível", &[("version", version)])
+                }
+                UpdatePhase::Downloading(pct) => {
+                    trf("Baixando atualização {pct}%", &[("pct", pct)])
+                }
+                UpdatePhase::Ready(_) => tr("Reiniciar para atualizar").to_string(),
             };
             let on_press = if matches!(self.update_phase, UpdatePhase::Downloading(_)) {
                 None
@@ -6181,9 +6188,9 @@ impl OrbitApp {
         // Inbox de atencao: so aparece com agente aguardando entrada.
         if waiting_agents > 0 {
             let label = if waiting_agents == 1 {
-                "1 aguardando".to_string()
+                tr("1 aguardando").to_string()
             } else {
-                format!("{waiting_agents} aguardando")
+                trf("{count} aguardando", &[("count", &waiting_agents)])
             };
             right_group = right_group.push(
                 button(
@@ -6202,7 +6209,7 @@ impl OrbitApp {
             right_group = right_group.push(
                 row![
                     status_dot(tokens.accent, 6.0),
-                    status_text("Foco".to_string())
+                    status_text(tr("Foco").to_string())
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -6212,7 +6219,7 @@ impl OrbitApp {
             right_group = right_group.push(
                 row![
                     icons::icon(Icon::Zap, 12.0, tokens.text_muted),
-                    status_text("Mantendo ativo".to_string()),
+                    status_text(tr("Mantendo ativo").to_string()),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -6231,9 +6238,9 @@ impl OrbitApp {
                     .filter(|sid| self.ptys.contains_key(sid) && !self.is_agent_session(**sid))
                     .count();
                 let label = if panes > 1 {
-                    format!("Transmitindo · {panes} painéis")
+                    trf("Transmitindo · {panes} painéis", &[("panes", &panes)])
                 } else {
-                    "Transmitindo".to_string()
+                    tr("Transmitindo").to_string()
                 };
                 right_group = right_group.push(
                     row![status_dot(tokens.accent, 6.0), status_text(label)]
@@ -6307,15 +6314,18 @@ impl OrbitApp {
         if let Some(context) = context {
             let near = context.level() == agent_usage::ContextLevel::Near;
             label = label.push(
-                text(format!("contexto {}%", context.percent()))
-                    .size(size)
-                    .font(tokens.font_regular())
-                    .color(if near {
-                        tokens.warning
-                    } else {
-                        tokens.text_muted
-                    })
-                    .wrapping(Wrapping::None),
+                text(trf(
+                    "contexto {percent}%",
+                    &[("percent", &context.percent())],
+                ))
+                .size(size)
+                .font(tokens.font_regular())
+                .color(if near {
+                    tokens.warning
+                } else {
+                    tokens.text_muted
+                })
+                .wrapping(Wrapping::None),
             );
         }
         let line = |name: &str, value: u64| {
@@ -6333,21 +6343,23 @@ impl OrbitApp {
             .spacing(8)
         };
         let mut detail = column![
-            line("Entrada", usage.totals.input),
-            line("Saída", usage.totals.output),
-            line("Cache lido", usage.totals.cache_read),
+            line(tr("Entrada"), usage.totals.input),
+            line(tr("Saída"), usage.totals.output),
+            line(tr("Cache lido"), usage.totals.cache_read),
         ]
         .spacing(3);
         // O Codex não informa cache gravado; a linha só aparece quando há valor.
         if usage.totals.cache_creation > 0 {
-            detail = detail.push(line("Cache gravado", usage.totals.cache_creation));
+            detail = detail.push(line(tr("Cache gravado"), usage.totals.cache_creation));
         }
         if let Some(context) = context {
             detail = detail.push(
-                text(format!(
-                    "Contexto: {} de {} (estimado)",
-                    agent_usage::compact_count(context.used),
-                    agent_usage::compact_count(context.window)
+                text(trf(
+                    "Contexto: {used} de {window} (estimado)",
+                    &[
+                        ("used", &agent_usage::compact_count(context.used)),
+                        ("window", &agent_usage::compact_count(context.window)),
+                    ],
                 ))
                 .size(11)
                 .font(tokens.font_regular())
@@ -6397,10 +6409,10 @@ impl OrbitApp {
             let name = self
                 .session_ref(sid)
                 .and_then(|s| s.agent_kind)
-                .map_or("agente", |k| k.binary());
-            self.block_notice = Some(format!(
-                "O contexto do {name} está em {}%. Use \"Compactar contexto do agente\" na paleta para resumir a conversa.",
-                context.percent()
+                .map_or(tr("agente"), |k| k.binary());
+            self.block_notice = Some(trf(
+                "O contexto do {name} está em {percent}%. Use \"Compactar contexto do agente\" na paleta para resumir a conversa.",
+                &[("name", &name), ("percent", &context.percent())],
             ));
         }
     }
@@ -6414,25 +6426,29 @@ impl OrbitApp {
             Some(AgentKind::Claude | AgentKind::Codex) => "/compact",
             Some(AgentKind::Gemini) => "/compress",
             Some(AgentKind::Agy) => {
-                self.block_notice =
-                    Some("O Antigravity não tem um comando para compactar a conversa".to_string());
+                self.block_notice = Some(
+                    tr("O Antigravity não tem um comando para compactar a conversa").to_string(),
+                );
                 return;
             }
             None => {
                 self.block_notice =
-                    Some("Abra uma aba de agente para compactar o contexto".to_string());
+                    Some(tr("Abra uma aba de agente para compactar o contexto").to_string());
                 return;
             }
         };
         if !self.ptys.contains_key(&sid) {
-            self.block_notice = Some("O agente desta aba não está rodando".to_string());
+            self.block_notice = Some(tr("O agente desta aba não está rodando").to_string());
             return;
         }
         if let Some(tracker) = self.agent_trackers.get_mut(&sid) {
             tracker.on_user_input();
         }
         self.write_to_pty(sid, format!("{command}\r").as_bytes());
-        self.block_notice = Some(format!("Compactando a conversa ({command})"));
+        self.block_notice = Some(trf(
+            "Compactando a conversa ({command})",
+            &[("command", &command)],
+        ));
     }
 
     fn has_usage_tracked_session(&self) -> bool {
@@ -6571,14 +6587,14 @@ impl OrbitApp {
         if let Some(sid) = self.active_session_id() {
             if let Some(session) = self.session_ref(sid) {
                 if let Some(kind) = session.agent_kind {
-                    return format!("IA · {}", kind.display_name());
+                    return trf("IA · {name}", &[("name", &kind.display_name())]);
                 }
             }
         }
         if let Some(first) = self.detected_agents.iter().find(|a| a.is_available()) {
-            return format!("IA · {}", first.name);
+            return trf("IA · {name}", &[("name", &first.name)]);
         }
-        "IA · Local".to_string()
+        tr("IA · Local").to_string()
     }
 
     /// Re-evaluates the sleep inhibitor from agent activity and long-running commands.
@@ -6590,8 +6606,9 @@ impl OrbitApp {
         };
         match event {
             HotkeyEvent::Unavailable => {
-                self.block_notice = Some(format!(
-                    "O atalho global {LABEL} já está em uso por outro programa"
+                self.block_notice = Some(trf(
+                    "O atalho global {label} já está em uso por outro programa",
+                    &[("label", &LABEL)],
                 ));
                 Task::none()
             }
@@ -6802,7 +6819,7 @@ impl OrbitApp {
             container(
                 row![
                     icons::icon(Icon::Search, 14.0, tokens.text_muted),
-                    text("Buscar ou executar")
+                    text(tr("Buscar ou executar"))
                         .size(theme::type_scale::BODY)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted)
@@ -6912,7 +6929,7 @@ impl OrbitApp {
         }
         if let Some((_, draft)) = self.tab_rename.as_ref().filter(|(id, _)| *id == tab.id) {
             label = label.push(
-                text_input("Título automático", draft)
+                text_input(tr("Título automático"), draft)
                     .id(text_input::Id::new(TAB_RENAME_INPUT_ID))
                     .on_input(Message::TabRenameChanged)
                     .on_submit(Message::TabRenameConfirm)
@@ -8024,7 +8041,7 @@ impl OrbitApp {
                                 .padding([2, 6])
                                 .style(theme::status_bar_button)
                                 .on_press(Message::CopyBlameHash(blame.hash.clone())),
-                            container(ui_text("Clique para copiar o hash", tokens).size(11))
+                            container(ui_text(tr("Clique para copiar o hash"), tokens).size(11))
                                 .padding([4, 8])
                                 .style(theme::tooltip_box),
                             tooltip::Position::Bottom,
@@ -8067,7 +8084,7 @@ impl OrbitApp {
             if dirty {
                 bar_row = bar_row.push(
                     container(
-                        text("• Modificado")
+                        text(tr("• Modificado"))
                             .size(11)
                             .font(tokens.font_medium())
                             .wrapping(Wrapping::None),
@@ -8077,11 +8094,15 @@ impl OrbitApp {
                 );
             } else {
                 bar_row = bar_row.push(
-                    text(if doc.is_virtual() { "Virtual" } else { "Salvo" })
-                        .size(11)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_muted)
-                        .wrapping(Wrapping::None),
+                    text(if doc.is_virtual() {
+                        "Virtual"
+                    } else {
+                        tr("Salvo")
+                    })
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
                 );
             }
 
@@ -8093,9 +8114,9 @@ impl OrbitApp {
                     .active_file_id()
                     .is_some_and(|id| self.previews.contains_key(&id));
                 let (icon, label) = if previewing {
-                    (Icon::FileCode, "Código")
+                    (Icon::FileCode, tr("Código"))
                 } else {
-                    (Icon::FileText, "Prévia")
+                    (Icon::FileText, tr("Prévia"))
                 };
                 bar_row = bar_row.push(
                     button(
@@ -8117,7 +8138,9 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Search, 12.0, tokens.text_secondary),
-                            ui_text("Buscar", tokens).size(11).wrapping(Wrapping::None),
+                            ui_text(tr("Buscar"), tokens)
+                                .size(11)
+                                .wrapping(Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -8138,7 +8161,7 @@ impl OrbitApp {
                                     tokens.text_secondary
                                 },
                             ),
-                            text("Salvar")
+                            text(tr("Salvar"))
                                 .size(11)
                                 .font(tokens.font_medium())
                                 .wrapping(Wrapping::None),
@@ -8185,7 +8208,7 @@ impl OrbitApp {
                 };
                 (kind_icon, format!("{ws_name} / {title}"))
             }
-            _ => (Icon::Folder, format!("{ws_name} / Sem aba ativa")),
+            _ => (Icon::Folder, format!("{ws_name} / {}", tr("Sem aba ativa"))),
         };
         let header_title = truncate_single_line(&header_title_raw, adaptive_title_chars(main_pane));
 
@@ -8198,7 +8221,7 @@ impl OrbitApp {
         } else {
             active_session_id
                 .and_then(|id| self.session_status.get(&id).cloned())
-                .unwrap_or_else(|| "Pronto".to_string())
+                .unwrap_or_else(|| tr("Pronto").to_string())
         };
         let status_text = compact_status_text(&status_text_raw, compact_status);
         let is_online = active_session_id
@@ -8375,7 +8398,9 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Clear, 12.0, tokens.text_secondary),
-                            ui_text("Limpar", tokens).size(11).wrapping(Wrapping::None),
+                            ui_text(tr("Limpar"), tokens)
+                                .size(11)
+                                .wrapping(Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -8419,7 +8444,7 @@ impl OrbitApp {
 
         let mut bar = row![
             icons::icon(Icon::Search, 13.0, tokens.text_muted),
-            text_input("Buscar no scrollback", &search.query)
+            text_input(tr("Buscar no scrollback"), &search.query)
                 .id(search.input_id.clone())
                 .on_input(Message::TermSearchQueryChanged)
                 .on_submit(Message::TermSearchSubmit)
@@ -8435,7 +8460,7 @@ impl OrbitApp {
 
         if let Some(err) = &search.error {
             bar = bar.push(
-                ui_text(format!("padrão inválido: {err}"), tokens)
+                ui_text(trf("padrão inválido: {err}", &[("err", err)]), tokens)
                     .size(11.5)
                     .color(tokens.warning)
                     .wrapping(Wrapping::None),
@@ -9634,7 +9659,7 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let header = row![
             icons::icon(Icon::Alert, 16.0, tokens.warning),
-            text("Abrir link suspeito?")
+            text(tr("Abrir link suspeito?"))
                 .size(15)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
@@ -9643,13 +9668,13 @@ impl OrbitApp {
         .align_y(Alignment::Center);
 
         let actions = row![
-            button(ui_text("Cancelar", tokens).size(12))
+            button(ui_text(tr("Cancelar"), tokens).size(12))
                 .padding([7, 12])
                 .style(theme::secondary_button)
                 .on_press(Message::LinkOpenCancel),
             horizontal_space(),
             button(
-                text("Abrir mesmo assim")
+                text(tr("Abrir mesmo assim"))
                     .size(12)
                     .font(tokens.font_medium())
             )
@@ -9690,11 +9715,12 @@ impl OrbitApp {
                     .editors
                     .get(file_id)
                     .map(EditorDocument::file_name)
-                    .unwrap_or_else(|| "arquivo".to_string());
+                    .unwrap_or_else(|| tr("arquivo").to_string());
                 (
-                    "Alterações não salvas",
-                    format!(
-                        "O arquivo \"{name}\" possui alterações não salvas. Deseja salvar antes de fechar a aba?"
+                    tr("Alterações não salvas"),
+                    trf(
+                        "O arquivo \"{name}\" possui alterações não salvas. Deseja salvar antes de fechar a aba?",
+                        &[("name", &name)],
                     ),
                 )
             }
@@ -9705,14 +9731,15 @@ impl OrbitApp {
                     .take(4)
                     .collect();
                 let list = if names.is_empty() {
-                    format!("{} arquivo(s)", dirty_files.len())
+                    trf("{count} arquivo(s)", &[("count", &dirty_files.len())])
                 } else {
                     names.join(", ")
                 };
                 (
-                    "Salvar antes de sair?",
-                    format!(
-                        "Existem alterações não salvas em: {list}. Deseja salvar tudo antes de encerrar o Orbit?"
+                    tr("Salvar antes de sair?"),
+                    trf(
+                        "Existem alterações não salvas em: {list}. Deseja salvar tudo antes de encerrar o Orbit?",
+                        &[("list", &list)],
                     ),
                 )
             }
@@ -9729,19 +9756,21 @@ impl OrbitApp {
         .align_y(Alignment::Center);
 
         let actions = row![
-            button(ui_text("Cancelar", tokens).size(12))
+            button(ui_text(tr("Cancelar"), tokens).size(12))
                 .padding([7, 12])
                 .style(theme::secondary_button)
                 .on_press(Message::DirtyCloseCancel),
             horizontal_space(),
-            button(text("Descartar").size(12).font(tokens.font_medium()),)
+            button(text(tr("Descartar")).size(12).font(tokens.font_medium()),)
                 .padding([7, 12])
                 .style(theme::danger_button)
                 .on_press(Message::DirtyCloseDiscardAndProceed),
             button(
                 row![
                     icons::icon(Icon::Save, 12.0, tokens.on_accent),
-                    text("Salvar e fechar").size(12).font(tokens.font_medium()),
+                    text(tr("Salvar e fechar"))
+                        .size(12)
+                        .font(tokens.font_medium()),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -9779,7 +9808,7 @@ impl OrbitApp {
             .size(28)
             .font(tokens.font_semibold())
             .color(tokens.text_primary);
-        let subtitle = ui_text("Abra um projeto ou comece direto no terminal.", tokens)
+        let subtitle = ui_text(tr("Abra um projeto ou comece direto no terminal."), tokens)
             .size(14)
             .color(tokens.text_secondary);
 
@@ -9824,25 +9853,25 @@ impl OrbitApp {
         let start_rows = [
             (
                 Icon::FolderOpen,
-                "Abrir pasta",
+                tr("Abrir pasta"),
                 None,
                 Message::BrowseNewWorkspaceFolder(true),
             ),
             (
                 Icon::Terminal,
-                "Novo terminal",
+                tr("Novo terminal"),
                 Some("Ctrl T"),
                 Message::NewTab,
             ),
             (
                 Icon::Agent,
-                "Nova tarefa com agente",
+                tr("Nova tarefa com agente"),
                 Some("Ctrl Shift A"),
                 Message::OpenAgentPicker,
             ),
         ];
 
-        let mut start_section = column![group_label("Começar")].spacing(2);
+        let mut start_section = column![group_label(tr("Começar"))].spacing(2);
         for (index, (icon, label, shortcut, message)) in start_rows.into_iter().enumerate() {
             start_section = start_section.push(welcome_row(
                 icon,
@@ -9857,7 +9886,7 @@ impl OrbitApp {
         recent_workspaces
             .sort_by_key(|w| std::cmp::Reverse(w.last_opened_at.unwrap_or(w.created_at)));
 
-        let mut recent_section = column![group_label("Recentes")].spacing(2);
+        let mut recent_section = column![group_label(tr("Recentes"))].spacing(2);
         for workspace in recent_workspaces.into_iter().take(5) {
             let path = display_workspace_path(&workspace.cwd);
             let age = workspace
@@ -9909,7 +9938,7 @@ impl OrbitApp {
                     .size(11.5)
                     .font(FONT_REGULAR)
                     .color(tokens.text_secondary),
-                ui_text("configurações", tokens)
+                ui_text(tr("configurações"), tokens)
                     .size(11.5)
                     .color(tokens.text_muted),
             ]
@@ -9959,9 +9988,9 @@ impl OrbitApp {
                 icons::icon(Icon::Search, 16.0, tokens.text_muted),
                 text_input(
                     if file_target.is_some() {
-                        "Buscar ação..."
+                        tr("Buscar ação...")
                     } else {
-                        "Buscar ou executar..."
+                        tr("Buscar ou executar...")
                     },
                     self.palette.query()
                 )
@@ -9985,7 +10014,7 @@ impl OrbitApp {
         if items.is_empty() {
             list = list.push(
                 container(
-                    ui_text("Nenhum comando encontrado", tokens)
+                    ui_text(tr("Nenhum comando encontrado"), tokens)
                         .size(13)
                         .color(tokens.text_secondary),
                 )
@@ -10001,7 +10030,7 @@ impl OrbitApp {
                     let top = if current_group.is_none() { 4.0 } else { 12.0 };
                     list = list.push(
                         container(
-                            ui_text(group.label(), tokens)
+                            ui_text(tr(group.label()), tokens)
                                 .size(11.5)
                                 .color(tokens.text_muted),
                         )
@@ -10061,7 +10090,7 @@ impl OrbitApp {
                         item_row = item_row.push(swatches);
                         if self.config.theme.as_str() == theme_entry.id {
                             item_row = item_row
-                                .push(ui_text("Ativo", tokens).size(11.5).color(tokens.accent));
+                                .push(ui_text(tr("Ativo"), tokens).size(11.5).color(tokens.accent));
                         }
                     }
                 }
@@ -10129,14 +10158,14 @@ impl OrbitApp {
         let footer = container(
             ui_text(
                 if file_target.is_some() {
-                    "↑↓ navegar  ·  ↵ executar  ·  Shift+Tab ou Esc voltar à busca"
+                    tr("↑↓ navegar  ·  ↵ executar  ·  Shift+Tab ou Esc voltar à busca")
                 } else if matches!(
                     self.palette.selected_command(),
                     Some(Command::OpenWorkspaceFile { .. })
                 ) {
-                    "↑↓ navegar  ·  ↵ abrir  ·  Tab ações do arquivo"
+                    tr("↑↓ navegar  ·  ↵ abrir  ·  Tab ações do arquivo")
                 } else {
-                    "↑↓ navegar  ·  ↵ executar  ·  > comandos  ·  @ arquivos  ·  ? agente"
+                    tr("↑↓ navegar  ·  ↵ executar  ·  > comandos  ·  @ arquivos  ·  ? agente")
                 },
                 tokens,
             )
@@ -10269,15 +10298,21 @@ impl OrbitApp {
             .and_then(|id| self.theme_catalog.find(id))
             .map(|t| t.name.clone());
         let theme_status_label = if let Some(name) = compare_name {
-            format!("Comparando: {name}")
+            trf("Comparando: {name}", &[("name", &name)])
         } else if is_draft_preview {
-            format!("Rascunho ao vivo: {}", self.active_theme_name)
+            trf(
+                "Rascunho ao vivo: {name}",
+                &[("name", &self.active_theme_name)],
+            )
         } else if self.preview_theme_id.is_some() {
-            format!("Preview ao vivo: {}", self.active_theme_name)
+            trf(
+                "Preview ao vivo: {name}",
+                &[("name", &self.active_theme_name)],
+            )
         } else if self.config.theme.is_system() {
-            format!("Sistema: {}", self.active_theme_name)
+            trf("Sistema: {name}", &[("name", &self.active_theme_name)])
         } else {
-            format!("Ativo: {}", self.active_theme_name)
+            trf("Ativo: {name}", &[("name", &self.active_theme_name)])
         };
 
         let editor_open = self.theme_editor.is_open();
@@ -10425,7 +10460,7 @@ impl OrbitApp {
         .spacing(2);
 
         let theme_hint = ui_text(
-            "Passe o cursor sobre um tema para pré-visualizar; segure Alt para comparar sem salvar. Edite arquivos .toml em themes/ para hot-reload.",
+            tr("Passe o cursor sobre um tema para pré-visualizar; segure Alt para comparar sem salvar. Edite arquivos .toml em themes/ para hot-reload."),
             tokens,
         )
         .size(11)
@@ -15558,7 +15593,7 @@ impl OrbitApp {
         crate::tabs::resolve_tab_label(tab.custom_title.as_deref(), || {
             match tab.focused_session() {
                 Some(sid) => self.session_display_title(sid, tab.fallback_title()),
-                None => tab.fallback_title().to_string(),
+                None => tr(tab.fallback_title()).to_string(),
             }
         })
     }
