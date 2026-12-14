@@ -18,6 +18,7 @@ use orbit_core::UiLanguage;
 
 mod en_agents;
 mod en_chrome;
+mod en_editor;
 mod en_panels;
 mod en_settings;
 
@@ -27,6 +28,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_chrome::ENTRIES,
     en_panels::ENTRIES,
     en_agents::ENTRIES,
+    en_editor::ENTRIES,
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

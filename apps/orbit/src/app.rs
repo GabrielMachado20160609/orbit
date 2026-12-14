@@ -8663,9 +8663,9 @@ impl OrbitApp {
                     // No topo do histórico vivo: avisa que há linhas mais antigas compactadas.
                     let strip = container(
                         row![
-                            text(format!(
-                                "{} linhas mais antigas foram compactadas",
-                                format_thousands(archived)
+                            text(trf(
+                                "{count} linhas mais antigas foram compactadas",
+                                &[("count", &format_thousands(archived))],
                             ))
                             .size(11)
                             .font(tokens.font_regular())
@@ -9248,7 +9248,7 @@ impl OrbitApp {
         let syntax_theme = syntax_theme_for_tokens(&tokens);
         let markdown = crate::markdown_paste::is_markdown_path(&doc.path);
         let editor_widget = text_editor(&doc.content)
-            .placeholder("Arquivo vazio...")
+            .placeholder(tr("Arquivo vazio..."))
             .font(font)
             .size(Pixels(font_size))
             .line_height(LineHeight::Absolute(Pixels(line_height_px)))
@@ -9330,9 +9330,9 @@ impl OrbitApp {
 
         if doc.find_open {
             let count_text = if doc.find_query.is_empty() {
-                "Digite para buscar".to_string()
+                tr("Digite para buscar").to_string()
             } else if doc.find_matches.is_empty() {
-                "0 resultados".to_string()
+                tr("0 resultados").to_string()
             } else {
                 let current = doc.find_current.map(|i| i + 1).unwrap_or(1);
                 format!("{current} / {}", doc.find_matches.len())
@@ -9365,7 +9365,7 @@ impl OrbitApp {
             let find_row = row![
                 replace_toggle,
                 icons::icon(Icon::Search, 14.0, tokens.accent),
-                text_input("Buscar no arquivo...", &doc.find_query)
+                text_input(tr("Buscar no arquivo..."), &doc.find_query)
                     .id(doc.find_input_id.clone())
                     .on_input(Message::EditorFindQueryChanged)
                     .on_submit(Message::EditorFindSubmit)
@@ -9394,7 +9394,7 @@ impl OrbitApp {
                     .on_press(Message::EditorFindNext),
                 horizontal_space(),
                 ui_text(
-                    "Enter: Próximo · Shift+Enter: Anterior · Esc: Fechar",
+                    tr("Enter: Próximo · Shift+Enter: Anterior · Esc: Fechar"),
                     tokens
                 )
                 .size(11)
@@ -9412,15 +9412,18 @@ impl OrbitApp {
                 let has_matches = !doc.find_matches.is_empty();
                 let small = |label: String| text(label).size(12).font(tokens.font_regular());
                 let replace_all_label = if has_matches {
-                    format!("Substituir tudo ({})", doc.find_matches.len())
+                    trf(
+                        "Substituir tudo ({count})",
+                        &[("count", &doc.find_matches.len())],
+                    )
                 } else {
-                    "Substituir tudo".to_string()
+                    tr("Substituir tudo").to_string()
                 };
                 find_rows = find_rows.push(
                     row![
                         // Alinha o campo com o de busca (seta + lupa).
                         horizontal_space().width(Length::Fixed(42.0)),
-                        text_input("Substituir por...", &doc.replace_text)
+                        text_input(tr("Substituir por..."), &doc.replace_text)
                             .id(doc.replace_input_id.clone())
                             .on_input(Message::EditorReplaceChanged)
                             .on_submit(Message::EditorReplaceOne)
@@ -9429,7 +9432,7 @@ impl OrbitApp {
                             .size(13)
                             .width(Length::Fixed(280.0))
                             .style(theme::command_input_style),
-                        button(small("Substituir".to_string()))
+                        button(small(tr("Substituir").to_string()))
                             .padding([5, 10])
                             .style(theme::secondary_button)
                             .on_press_maybe(has_matches.then_some(Message::EditorReplaceOne)),
@@ -9532,7 +9535,7 @@ impl OrbitApp {
         let search_row = row![
             icons::icon(Icon::File, 15.0, tokens.accent),
             text_input(
-                "Abrir arquivo do workspace (ex: app.rs ou src/main.rs:42)...",
+                tr("Abrir arquivo do workspace (ex: app.rs ou src/main.rs:42)..."),
                 self.file_finder.query()
             )
             .id(self.file_finder.input_id())
@@ -9545,7 +9548,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Folder, 13.0, tokens.text_secondary),
-                    ui_text("Disco...", tokens).size(11),
+                    ui_text(tr("Disco..."), tokens).size(11),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -9561,9 +9564,15 @@ impl OrbitApp {
         if self.file_finder.is_loading() && entries.is_empty() {
             list = list.push(
                 container(
-                    ui_text(format!("Indexando arquivos de {ws_name}..."), tokens)
-                        .size(12)
-                        .color(tokens.text_muted),
+                    ui_text(
+                        trf(
+                            "Indexando arquivos de {ws_name}...",
+                            &[("ws_name", &ws_name)],
+                        ),
+                        tokens,
+                    )
+                    .size(12)
+                    .color(tokens.text_muted),
                 )
                 .padding([22, 16])
                 .width(Length::Fill)
@@ -9574,12 +9583,12 @@ impl OrbitApp {
                 container(
                     column![
                         icons::icon(Icon::File, 18.0, tokens.text_muted),
-                        text("Nenhum arquivo encontrado")
+                        text(tr("Nenhum arquivo encontrado"))
                             .size(13)
                             .font(tokens.font_medium())
                             .color(tokens.text_secondary),
                         ui_text(
-                            "Arquivos ignorados pelo .gitignore são omitidos. Use Ctrl+O para abrir do disco.",
+                            tr("Arquivos ignorados pelo .gitignore são omitidos. Use Ctrl+O para abrir do disco."),
                             tokens,
                         )
                         .size(11)
@@ -9663,21 +9672,23 @@ impl OrbitApp {
         }
 
         let footer = row![
-            ui_text("Setas: Navegar", tokens)
+            ui_text(tr("Setas: Navegar"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
-            ui_text("Enter: Abrir", tokens)
+            ui_text(tr("Enter: Abrir"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
-            ui_text("Esc: Fechar", tokens)
+            ui_text(tr("Esc: Fechar"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
             horizontal_space(),
             ui_text(
-                format!(
-                    "{} / {} arquivos",
-                    entries.len(),
-                    self.file_finder.total_files()
+                trf(
+                    "{shown} / {total} arquivos",
+                    &[
+                        ("shown", &entries.len()),
+                        ("total", &self.file_finder.total_files()),
+                    ],
                 ),
                 tokens,
             )
@@ -14067,11 +14078,14 @@ impl OrbitApp {
             return Task::none();
         };
         self.block_notice = Some(if !mask {
-            "Copiado como Markdown (sem mascarar)".to_string()
+            tr("Copiado como Markdown (sem mascarar)").to_string()
         } else if masked > 0 {
-            format!("Copiado como Markdown ({masked} segredo(s) mascarado(s))")
+            trf(
+                "Copiado como Markdown ({masked} segredo(s) mascarado(s))",
+                &[("masked", &masked)],
+            )
         } else {
-            "Copiado como Markdown".to_string()
+            tr("Copiado como Markdown").to_string()
         });
         iced::clipboard::write(md)
     }
@@ -17170,11 +17184,14 @@ impl OrbitApp {
             if let Some(path) = resolve_path_link(&link, &base, ws_root.as_deref()) {
                 return self.open_file_in_active_workspace(path, link.line, link.col);
             }
-            self.block_notice = Some(format!("Arquivo não encontrado: {}", link.raw_path));
+            self.block_notice = Some(trf(
+                "Arquivo não encontrado: {path}",
+                &[("path", &link.raw_path)],
+            ));
             return Task::none();
         }
 
-        self.block_notice = Some("Nenhum link ou arquivo sob o cursor".to_string());
+        self.block_notice = Some(tr("Nenhum link ou arquivo sob o cursor").to_string());
         Task::none()
     }
 

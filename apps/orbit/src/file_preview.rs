@@ -13,6 +13,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding, Pixels};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -201,12 +202,12 @@ impl FilePreview {
             Parsed::Json(Ok(value)) => self.view_json(value, tokens, mono),
             Parsed::Json(Err(err)) => container(
                 column![
-                    text("JSON inválido")
+                    text(tr("JSON inválido"))
                         .size(14)
                         .font(tokens.font_medium())
                         .color(tokens.warning),
                     text(err).size(12).font(mono).color(tokens.text_secondary),
-                    text("Desligue a prévia para corrigir o arquivo.")
+                    text(tr("Desligue a prévia para corrigir o arquivo."))
                         .size(12)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted),
@@ -250,7 +251,7 @@ impl FilePreview {
             Err(err) => {
                 return container(
                     column![
-                        text("Não foi possível desenhar o SVG")
+                        text(tr("Não foi possível desenhar o SVG"))
                             .size(14)
                             .font(tokens.font_medium())
                             .color(tokens.warning),
@@ -258,7 +259,7 @@ impl FilePreview {
                             .size(12)
                             .font(mono)
                             .color(tokens.text_secondary),
-                        text("Desligue a prévia para corrigir o arquivo.")
+                        text(tr("Desligue a prévia para corrigir o arquivo."))
                             .size(12)
                             .font(tokens.font_regular())
                             .color(tokens.text_muted),
@@ -283,7 +284,7 @@ impl FilePreview {
         };
         let (w, h) = image.size;
         let zoom_label = match self.svg_zoom {
-            None => "Ajustado".to_string(),
+            None => tr("Ajustado").to_string(),
             Some(z) => format!("{:.0}%", z * 100.0),
         };
         let tools = row![
@@ -298,13 +299,13 @@ impl FilePreview {
                 .font(tokens.font_regular())
                 .color(tokens.text_secondary),
             icon_tool(Icon::Plus, Msg::SvgZoomIn),
-            tool("Ajustar".to_string(), Msg::SvgZoomFit),
+            tool(tr("Ajustar").to_string(), Msg::SvgZoomFit),
             tool("100%".to_string(), Msg::SvgZoomActual),
             tool(
                 if self.svg_dark_background {
-                    "Fundo claro"
+                    tr("Fundo claro")
                 } else {
-                    "Fundo escuro"
+                    tr("Fundo escuro")
                 }
                 .to_string(),
                 Msg::SvgToggleBackground,
@@ -381,16 +382,16 @@ impl FilePreview {
         let total = rows.len();
         let mut col = Column::new().spacing(0);
         let tools = row![
-            text(format!("{total} linhas visíveis"))
+            text(trf("{total} linhas visíveis", &[("total", &total)]))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
             horizontal_space(),
-            button(text("Expandir tudo").size(11))
+            button(text(tr("Expandir tudo")).size(11))
                 .padding([3, 8])
                 .style(theme::secondary_button)
                 .on_press(Msg::ExpandAll),
-            button(text("Recolher").size(11))
+            button(text(tr("Recolher")).size(11))
                 .padding([3, 8])
                 .style(theme::secondary_button)
                 .on_press(Msg::CollapseAll),
@@ -408,9 +409,9 @@ impl FilePreview {
         }
         if total > MAX_JSON_ROWS {
             col = col.push(
-                text(format!(
-                    "mais {} linhas; recolha nós para ver o resto",
-                    total - MAX_JSON_ROWS
+                text(trf(
+                    "mais {count} linhas; recolha nós para ver o resto",
+                    &[("count", &(total - MAX_JSON_ROWS))],
                 ))
                 .size(11)
                 .font(tokens.font_regular())
@@ -422,8 +423,12 @@ impl FilePreview {
 }
 
 fn parse_json(source: &str) -> Result<serde_json::Value, String> {
-    serde_json::from_str(source)
-        .map_err(|e| format!("Linha {}, coluna {}: {e}", e.line(), e.column()))
+    serde_json::from_str(source).map_err(|e| {
+        trf(
+            "Linha {line}, coluna {column}: {err}",
+            &[("line", &e.line()), ("column", &e.column()), ("err", &e)],
+        )
+    })
 }
 
 fn child_path(parent: &str, key: &str) -> String {
@@ -531,7 +536,7 @@ fn items_label(n: usize) -> String {
     if n == 1 {
         "1 item".to_string()
     } else {
-        format!("{n} itens")
+        trf("{n} itens", &[("n", &n)])
     }
 }
 
@@ -667,7 +672,7 @@ pub fn parse_csv(source: &str, delimiter: u8) -> CsvTable {
 fn view_csv<'a>(table: &'a CsvTable, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg> {
     if table.rows.is_empty() {
         return container(
-            text("Arquivo vazio")
+            text(tr("Arquivo vazio"))
                 .size(12)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
@@ -719,12 +724,15 @@ fn view_csv<'a>(table: &'a CsvTable, tokens: ThemeTokens, mono: Font) -> Element
     }
     let mut notes = Vec::new();
     if table.hidden_rows > 0 {
-        notes.push(format!("mais {} linhas não mostradas", table.hidden_rows));
+        notes.push(trf(
+            "mais {count} linhas não mostradas",
+            &[("count", &table.hidden_rows)],
+        ));
     }
     if table.columns > MAX_CSV_COLUMNS {
-        notes.push(format!(
-            "mais {} colunas não mostradas",
-            table.columns - MAX_CSV_COLUMNS
+        notes.push(trf(
+            "mais {count} colunas não mostradas",
+            &[("count", &(table.columns - MAX_CSV_COLUMNS))],
         ));
     }
     if !notes.is_empty() {
@@ -757,13 +765,16 @@ fn csv_row_alt(theme: &iced::Theme) -> container::Style {
 pub fn parse_svg(source: &str) -> Result<(f32, f32), String> {
     if source.len() > MAX_SVG_BYTES {
         let mb = source.len() as f64 / (1024.0 * 1024.0);
-        return Err(format!(
-            "Arquivo com {mb:.1} MB; a prévia desenha SVG de até {} MB.",
-            MAX_SVG_BYTES / (1024 * 1024)
+        return Err(trf(
+            "Arquivo com {size} MB; a prévia desenha SVG de até {limit} MB.",
+            &[
+                ("size", &format!("{mb:.1}")),
+                ("limit", &(MAX_SVG_BYTES / (1024 * 1024))),
+            ],
         ));
     }
     if source.trim().is_empty() {
-        return Err("O arquivo está vazio.".to_string());
+        return Err(tr("O arquivo está vazio.").to_string());
     }
     let tree = usvg::Tree::from_data(source.as_bytes(), &usvg::Options::default())
         .map_err(|err| svg_error_message(&err))?;
@@ -773,9 +784,9 @@ pub fn parse_svg(source: &str) -> Result<(f32, f32), String> {
 
 fn svg_error_message(err: &usvg::Error) -> String {
     match err {
-        usvg::Error::ParsingFailed(inner) => format!("XML inválido: {inner}"),
-        usvg::Error::InvalidSize => "O SVG não tem largura e altura válidas.".to_string(),
-        usvg::Error::NotAnUtf8Str => "O arquivo não é texto UTF-8.".to_string(),
+        usvg::Error::ParsingFailed(inner) => trf("XML inválido: {inner}", &[("inner", inner)]),
+        usvg::Error::InvalidSize => tr("O SVG não tem largura e altura válidas.").to_string(),
+        usvg::Error::NotAnUtf8Str => tr("O arquivo não é texto UTF-8.").to_string(),
         other => other.to_string(),
     }
 }

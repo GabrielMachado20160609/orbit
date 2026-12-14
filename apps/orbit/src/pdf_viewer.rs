@@ -15,6 +15,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Task};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::tabs::FileId;
 use crate::theme::{self, ThemeTokens};
@@ -73,17 +74,30 @@ pub struct PdfViewer {
 
 impl PdfViewer {
     pub fn open(id: FileId, path: PathBuf) -> Result<Self, String> {
-        let meta = fs::metadata(&path)
-            .map_err(|err| format!("Não foi possível abrir {}: {err}", path.display()))?;
+        let meta = fs::metadata(&path).map_err(|err| {
+            trf(
+                "Não foi possível abrir {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            )
+        })?;
         if meta.len() > MAX_PDF_BYTES {
-            return Err(format!(
-                "PDF muito grande ({:.1} MiB; limite de {} MiB)",
-                meta.len() as f64 / (1024.0 * 1024.0),
-                MAX_PDF_BYTES / (1024 * 1024)
+            return Err(trf(
+                "PDF muito grande ({size} MiB; limite de {limit} MiB)",
+                &[
+                    (
+                        "size",
+                        &format!("{:.1}", meta.len() as f64 / (1024.0 * 1024.0)),
+                    ),
+                    ("limit", &(MAX_PDF_BYTES / (1024 * 1024))),
+                ],
             ));
         }
-        let data =
-            fs::read(&path).map_err(|err| format!("Erro ao ler {}: {err}", path.display()))?;
+        let data = fs::read(&path).map_err(|err| {
+            trf(
+                "Erro ao ler {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            )
+        })?;
         let data = Arc::new(data);
         let pages = page_sizes(&data).map_err(|err| format!("{err}: {}", path.display()))?;
         Ok(Self {
@@ -250,7 +264,7 @@ impl PdfViewer {
                     generation,
                     page,
                     result: result
-                        .unwrap_or_else(|| Err("Falha ao renderizar a página".to_string())),
+                        .unwrap_or_else(|| Err(tr("Falha ao renderizar a página").to_string())),
                 },
             ));
         }
@@ -261,9 +275,12 @@ impl PdfViewer {
     pub fn view(&self, tokens: ThemeTokens, pane_width: f32) -> Element<'_, Msg> {
         let total = self.pages.len();
         let page_label = if total == 0 {
-            "Sem páginas".to_string()
+            tr("Sem páginas").to_string()
         } else {
-            format!("Página {} de {}", self.current_page() + 1, total)
+            trf(
+                "Página {page} de {total}",
+                &[("page", &(self.current_page() + 1)), ("total", &total)],
+            )
         };
         let toolbar = row![
             icons::icon(Icon::FileText, 14.0, tokens.text_muted),
@@ -272,7 +289,7 @@ impl PdfViewer {
                 .font(tokens.font_medium())
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None),
-            text("Somente leitura")
+            text(tr("Somente leitura"))
                 .size(12.0)
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None),
@@ -331,7 +348,7 @@ impl PdfViewer {
                 } else {
                     let label = match self.failed.get(&i) {
                         Some(err) => err.clone(),
-                        None => format!("Carregando página {}…", i + 1),
+                        None => trf("Carregando página {page}…", &[("page", &(i + 1))]),
                     };
                     container(text(label).size(12.0).color(tokens.text_muted))
                         .width(w)
@@ -423,9 +440,9 @@ fn visible_pages(heights: &[f32], offset: f32, height: f32) -> (usize, usize) {
 fn page_sizes(data: &Arc<Vec<u8>>) -> Result<Vec<(f32, f32)>, String> {
     let pdf = hayro::hayro_syntax::Pdf::new(data.clone()).map_err(|err| match err {
         hayro::hayro_syntax::LoadPdfError::Decryption(_) => {
-            "PDF protegido por senha não é suportado".to_string()
+            tr("PDF protegido por senha não é suportado").to_string()
         }
-        hayro::hayro_syntax::LoadPdfError::Invalid => "PDF inválido".to_string(),
+        hayro::hayro_syntax::LoadPdfError::Invalid => tr("PDF inválido").to_string(),
     })?;
     Ok(pdf
         .pages()
@@ -437,11 +454,11 @@ fn page_sizes(data: &Arc<Vec<u8>>) -> Result<Vec<(f32, f32)>, String> {
 /// Renderiza uma pagina em RGBA. Roda fora da thread da interface.
 fn render_page(data: &Arc<Vec<u8>>, page: usize, scale: f32) -> Result<RenderedPage, String> {
     let pdf =
-        hayro::hayro_syntax::Pdf::new(data.clone()).map_err(|_| "PDF inválido".to_string())?;
+        hayro::hayro_syntax::Pdf::new(data.clone()).map_err(|_| tr("PDF inválido").to_string())?;
     let pages = pdf.pages();
     let page_ref = pages
         .get(page)
-        .ok_or_else(|| "Página não encontrada".to_string())?;
+        .ok_or_else(|| tr("Página não encontrada").to_string())?;
     let (w, h) = page_ref.render_dimensions();
     // Limita o tamanho do bitmap mantendo a proporcao.
     let largest = (w.max(h) * scale).max(1.0);
@@ -465,7 +482,7 @@ fn render_page(data: &Arc<Vec<u8>>, page: usize, scale: f32) -> Result<RenderedP
     );
     let (pw, ph) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
     if pw == 0 || ph == 0 {
-        return Err("Página vazia".to_string());
+        return Err(tr("Página vazia").to_string());
     }
     let rgba = pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::Alpha);
     Ok(RenderedPage {

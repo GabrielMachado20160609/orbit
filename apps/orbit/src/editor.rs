@@ -10,6 +10,7 @@ use iced::{Color, Element, Font, Length, Point, Rectangle, Renderer, Size, Theme
 use ignore::WalkBuilder;
 use uuid::Uuid;
 
+use crate::i18n::{tr, trf};
 use crate::palette::fuzzy_score;
 use crate::tabs::FileId;
 use crate::theme::ThemeTokens;
@@ -107,33 +108,48 @@ pub struct EditorDocument {
 impl EditorDocument {
     /// Read a UTF-8 text file from disk into an [`EditorDocument`].
     pub fn from_file(path: PathBuf) -> Result<Self, String> {
-        let meta = fs::metadata(&path)
-            .map_err(|err| format!("Não foi possível abrir {}: {err}", path.display()))?;
+        let meta = fs::metadata(&path).map_err(|err| {
+            trf(
+                "Não foi possível abrir {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            )
+        })?;
         if meta.is_dir() {
-            return Err(format!("{} é um diretório", path.display()));
+            return Err(trf("{path} é um diretório", &[("path", &path.display())]));
         }
         if meta.len() > MAX_EDITOR_FILE_BYTES {
             let mb = meta.len() as f64 / (1024.0 * 1024.0);
-            return Err(format!(
-                "Arquivo muito grande ({mb:.1} MiB; limite de {} MiB)",
-                MAX_EDITOR_FILE_BYTES / (1024 * 1024)
+            return Err(trf(
+                "Arquivo muito grande ({size} MiB; limite de {limit} MiB)",
+                &[
+                    ("size", &format!("{mb:.1}")),
+                    ("limit", &(MAX_EDITOR_FILE_BYTES / (1024 * 1024))),
+                ],
             ));
         }
 
-        let bytes =
-            fs::read(&path).map_err(|err| format!("Erro ao ler {}: {err}", path.display()))?;
+        let bytes = fs::read(&path).map_err(|err| {
+            trf(
+                "Erro ao ler {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            )
+        })?;
 
         // Reject obvious binary files (NUL byte in first 8 KiB).
         let probe_len = bytes.len().min(8192);
         if bytes[..probe_len].contains(&0) {
-            return Err(format!(
-                "Arquivo binário não suportado no editor: {}",
-                path.display()
+            return Err(trf(
+                "Arquivo binário não suportado no editor: {path}",
+                &[("path", &path.display())],
             ));
         }
 
-        let raw = String::from_utf8(bytes)
-            .map_err(|_| format!("Arquivo não é UTF-8 válido: {}", path.display()))?;
+        let raw = String::from_utf8(bytes).map_err(|_| {
+            trf(
+                "Arquivo não é UTF-8 válido: {path}",
+                &[("path", &path.display())],
+            )
+        })?;
 
         Ok(Self::from_raw(path, &raw))
     }
@@ -210,8 +226,12 @@ impl EditorDocument {
     /// Grava um buffer virtual em `path`; depois disso ele passa a ser um arquivo normal.
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
         let serialized = self.serialize_text();
-        fs::write(&path, serialized.as_bytes())
-            .map_err(|err| format!("Erro ao salvar {}: {err}", path.display()))?;
+        fs::write(&path, serialized.as_bytes()).map_err(|err| {
+            trf(
+                "Erro ao salvar {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            )
+        })?;
         let (token, label) = detect_syntax(&path);
         if token != "txt" {
             self.syntax_token = token.to_string();
@@ -233,7 +253,7 @@ impl EditorDocument {
             .file_name()
             .and_then(|n| n.to_str())
             .filter(|n| !n.is_empty())
-            .unwrap_or("arquivo")
+            .unwrap_or(tr("arquivo"))
             .to_string()
     }
 
@@ -321,11 +341,15 @@ impl EditorDocument {
     /// Write current buffer contents to disk and clear the dirty indicator.
     pub fn save(&mut self) -> Result<(), String> {
         if self.is_virtual() {
-            return Err("Buffer virtual: use Salvar como".to_string());
+            return Err(tr("Buffer virtual: use Salvar como").to_string());
         }
         let serialized = self.serialize_text();
-        fs::write(&self.path, serialized.as_bytes())
-            .map_err(|err| format!("Erro ao salvar {}: {err}", self.path.display()))?;
+        fs::write(&self.path, serialized.as_bytes()).map_err(|err| {
+            trf(
+                "Erro ao salvar {path}: {err}",
+                &[("path", &self.path.display()), ("err", &err)],
+            )
+        })?;
         self.saved_text = serialized;
         self.dirty = false;
         // The status bar already shows a "Salvo" state badge; keep notices for other messages.
@@ -562,7 +586,7 @@ impl EditorDocument {
     pub fn undo_replace(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
         let snapshot = self.replace_undo.pop()?;
         let offset = self.set_buffer(&snapshot.text, snapshot.cursor, line_height_px);
-        self.status_notice = Some("Substituição desfeita".to_string());
+        self.status_notice = Some(tr("Substituição desfeita").to_string());
         Some(offset)
     }
 
@@ -672,9 +696,9 @@ pub fn next_match_from(matches: &[SearchMatch], line: usize, col: usize) -> usiz
 /// "1 substituição" / "40 substituições".
 pub fn replacement_count_label(count: usize) -> String {
     if count == 1 {
-        "1 substituição".to_string()
+        tr("1 substituição").to_string()
     } else {
-        format!("{count} substituições")
+        trf("{count} substituições", &[("count", &count)])
     }
 }
 
@@ -1343,7 +1367,7 @@ pub fn resolve_workspace_file_query(
 
 /// Open a native OS file picker dialog asynchronously using `rfd`.
 pub async fn pick_open_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
-    let mut dialog = rfd::AsyncFileDialog::new().set_title("Abrir arquivo no Orbit");
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(tr("Abrir arquivo no Orbit"));
     if let Some(dir) = start_dir {
         if dir.is_dir() {
             dialog = dialog.set_directory(dir);

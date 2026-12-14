@@ -20,6 +20,7 @@ use ignore::WalkBuilder;
 use orbit_core::notes::VaultIndex;
 use orbit_core::{BlockId, CommandBlock, SessionId};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -407,7 +408,7 @@ impl GlobalSearch {
         let search_row = row![
             icons::icon(Icon::Search, 15.0, tokens.accent),
             text_input(
-                "Buscar em arquivos, notas e blocos do workspace...",
+                tr("Buscar em arquivos, notas e blocos do workspace..."),
                 &self.query
             )
             .id(text_input::Id::new(INPUT_ID))
@@ -436,14 +437,14 @@ impl GlobalSearch {
         let trimmed = self.query.trim();
         if trimmed.is_empty() {
             list = list.push(empty_state(
-                "Digite para buscar",
-                "Arquivos, notas dos vaults e comandos e saídas dos blocos deste workspace.",
+                tr("Digite para buscar"),
+                tr("Arquivos, notas dos vaults e comandos e saídas dos blocos deste workspace."),
                 tokens,
             ));
         } else if items.is_empty() && !self.files_loading {
             list = list.push(empty_state(
-                "Nada encontrado",
-                "Tente outras palavras. Arquivos ignorados pelo .gitignore ficam de fora.",
+                tr("Nada encontrado"),
+                tr("Tente outras palavras. Arquivos ignorados pelo .gitignore ficam de fora."),
                 tokens,
             ));
         }
@@ -451,11 +452,11 @@ impl GlobalSearch {
         // Arquivos
         if !trimmed.is_empty() && (self.files_loading || !self.files.hits.is_empty()) {
             let label = if self.files_loading {
-                "Arquivos · buscando...".to_string()
+                tr("Arquivos · buscando...").to_string()
             } else if self.files.truncated {
-                format!("Arquivos · {}+", self.files.hits.len())
+                trf("Arquivos · {count}+", &[("count", &self.files.hits.len())])
             } else {
-                format!("Arquivos · {}", self.files.hits.len())
+                trf("Arquivos · {count}", &[("count", &self.files.hits.len())])
             };
             list = list.push(group_label(label, tokens));
             for hit in self.files.hits.iter().take(MAX_ROWS_PER_GROUP) {
@@ -489,7 +490,10 @@ impl GlobalSearch {
 
         // Notas
         if !self.notes.is_empty() {
-            list = list.push(group_label(format!("Notas · {}", self.notes.len()), tokens));
+            list = list.push(group_label(
+                trf("Notas · {count}", &[("count", &self.notes.len())]),
+                tokens,
+            ));
             for hit in self.notes.iter().take(MAX_ROWS_PER_GROUP) {
                 let line = row![
                     icons::icon(Icon::FileMarkdown, 12.0, tokens.text_muted),
@@ -514,7 +518,7 @@ impl GlobalSearch {
         // Blocos
         if !self.block_hits.is_empty() {
             list = list.push(group_label(
-                format!("Blocos · {}", self.block_hits.len()),
+                trf("Blocos · {count}", &[("count", &self.block_hits.len())]),
                 tokens,
             ));
             for hit in self.block_hits.iter().take(MAX_ROWS_PER_GROUP) {
@@ -550,15 +554,15 @@ impl GlobalSearch {
         }
 
         let footer = row![
-            text("Setas: Navegar")
+            text(tr("Setas: Navegar"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
-            text("Enter: Abrir")
+            text(tr("Enter: Abrir"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
-            text("Esc: Fechar")
+            text(tr("Esc: Fechar"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),

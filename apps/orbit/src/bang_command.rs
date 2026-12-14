@@ -9,6 +9,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::i18n::{tr, trf};
+
 /// Tempo maximo de um comando local antes de ser encerrado.
 pub const LOCAL_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 /// Saida guardada por comando (o resto e cortado com aviso).
@@ -71,13 +73,13 @@ impl LocalRun {
     /// "exit 0", "exit 1", "tempo esgotado", "executando".
     pub fn status_label(&self) -> String {
         if self.running {
-            "executando".to_string()
+            tr("executando").to_string()
         } else if self.timed_out {
-            "tempo esgotado".to_string()
+            tr("tempo esgotado").to_string()
         } else {
             match self.exit_code {
                 Some(code) => format!("exit {code}"),
-                None => "encerrado".to_string(),
+                None => tr("encerrado").to_string(),
             }
         }
     }
@@ -106,16 +108,15 @@ pub fn context_block(runs: &[LocalRun]) -> String {
         } else {
             &lines[..]
         };
-        out.push_str(&format!(
-            "Saída do comando local `{}` ({}):\n",
-            run.command,
-            run.status_label()
+        out.push_str(&trf(
+            "Saída do comando local `{command}` ({status}):\n",
+            &[("command", &run.command), ("status", &run.status_label())],
         ));
         out.push_str("```text\n");
         if cut {
-            out.push_str(&format!(
-                "[... {} linhas anteriores omitidas]\n",
-                lines.len() - MAX_CONTEXT_LINES
+            out.push_str(&trf(
+                "[... {count} linhas anteriores omitidas]\n",
+                &[("count", &(lines.len() - MAX_CONTEXT_LINES))],
             ));
         }
         for line in shown {
@@ -183,7 +184,7 @@ pub fn run_local_command(cwd: &Path, command: &str, timeout: Duration) -> LocalO
         Ok(child) => child,
         Err(err) => {
             return LocalOutput {
-                output: format!("Não foi possível rodar o comando: {err}"),
+                output: trf("Não foi possível rodar o comando: {err}", &[("err", &err)]),
                 exit_code: None,
                 timed_out: false,
             }

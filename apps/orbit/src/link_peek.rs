@@ -16,6 +16,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Font, Length, Task};
 use orbit_core::link_peek::{self, PagePreview};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -79,7 +80,7 @@ impl LinkPeek {
         Task::perform(run_blocking(move || fetch_preview(&url)), move |res| {
             Msg::Loaded(
                 generation,
-                res.unwrap_or_else(|| Err("Não foi possível carregar a prévia".to_string())),
+                res.unwrap_or_else(|| Err(tr("Não foi possível carregar a prévia").to_string())),
             )
         })
     }
@@ -171,12 +172,12 @@ impl LinkPeek {
             .wrapping(Wrapping::None);
 
         let body: Element<'_, Msg> = match &self.phase {
-            None | Some(Phase::Loading) => notice("Carregando a prévia...", "", tokens),
-            Some(Phase::Failed(err)) => notice("Sem prévia para este link", err, tokens),
+            None | Some(Phase::Loading) => notice(tr("Carregando a prévia..."), "", tokens),
+            Some(Phase::Failed(err)) => notice(tr("Sem prévia para este link"), err, tokens),
             Some(Phase::Suspicious(reason)) => column![
                 row![
                     icons::icon(Icon::Alert, 14.0, tokens.warning),
-                    text("Link suspeito: a prévia não foi carregada")
+                    text(tr("Link suspeito: a prévia não foi carregada"))
                         .size(13)
                         .font(tokens.font_medium())
                         .color(tokens.warning),
@@ -195,16 +196,16 @@ impl LinkPeek {
         };
 
         let primary_label = if integrated {
-            "Abrir no navegador integrado"
+            tr("Abrir no navegador integrado")
         } else {
-            "Abrir no navegador"
+            tr("Abrir no navegador")
         };
         let mut actions = row![
-            text("Enter: Abrir")
+            text(tr("Enter: Abrir"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
-            text("Esc: Fechar")
+            text(tr("Esc: Fechar"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
@@ -214,7 +215,7 @@ impl LinkPeek {
         .align_y(Alignment::Center);
         if integrated {
             actions = actions.push(
-                button(text("Navegador do sistema").size(12))
+                button(text(tr("Navegador do sistema")).size(12))
                     .padding([5, 12])
                     .style(theme::secondary_button)
                     .on_press(Msg::OpenExternal),
@@ -278,8 +279,8 @@ fn view_preview(preview: &PagePreview, tokens: ThemeTokens) -> Element<'_, Msg> 
     }
     if preview.description.is_none() && preview.paragraphs.is_empty() {
         return notice(
-            "A página não tem texto para mostrar",
-            "Ela pode depender de scripts. Abra no navegador para ver o conteúdo.",
+            tr("A página não tem texto para mostrar"),
+            tr("Ela pode depender de scripts. Abra no navegador para ver o conteúdo."),
             tokens,
         );
     }
@@ -325,7 +326,7 @@ pub fn host_of(url: &str) -> String {
 fn fetch_preview(url: &str) -> Result<PagePreview, String> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err("Só links http e https têm prévia".to_string());
+        return Err(tr("Só links http e https têm prévia").to_string());
     }
     let client = reqwest::blocking::Client::builder()
         .timeout(FETCH_TIMEOUT)
@@ -336,7 +337,7 @@ fn fetch_preview(url: &str) -> Result<PagePreview, String> {
             " link preview)"
         ))
         .build()
-        .map_err(|e| format!("Falha ao preparar a conexão: {e}"))?;
+        .map_err(|e| trf("Falha ao preparar a conexão: {err}", &[("err", &e)]))?;
     let resp = client
         .get(url)
         .header(
@@ -346,16 +347,16 @@ fn fetch_preview(url: &str) -> Result<PagePreview, String> {
         .send()
         .map_err(|e| {
             if e.is_timeout() {
-                "A página demorou demais para responder".to_string()
+                tr("A página demorou demais para responder").to_string()
             } else {
-                "Não foi possível conectar à página".to_string()
+                tr("Não foi possível conectar à página").to_string()
             }
         })?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!(
-            "A página respondeu com o código {}",
-            status.as_u16()
+        return Err(trf(
+            "A página respondeu com o código {code}",
+            &[("code", &status.as_u16())],
         ));
     }
     let content_type = resp
@@ -366,12 +367,15 @@ fn fetch_preview(url: &str) -> Result<PagePreview, String> {
         .to_string();
     if !link_peek::is_previewable_content_type(&content_type) {
         let mime = content_type.split(';').next().unwrap_or("").trim();
-        return Err(format!("Este tipo de conteúdo não tem prévia ({mime})"));
+        return Err(trf(
+            "Este tipo de conteúdo não tem prévia ({mime})",
+            &[("mime", &mime)],
+        ));
     }
     let mut bytes = Vec::new();
     resp.take(MAX_DOWNLOAD_BYTES)
         .read_to_end(&mut bytes)
-        .map_err(|_| "A leitura da página foi interrompida".to_string())?;
+        .map_err(|_| tr("A leitura da página foi interrompida").to_string())?;
     let body = String::from_utf8_lossy(&bytes);
     let plain = content_type.to_ascii_lowercase().starts_with("text/plain");
     Ok(if plain {

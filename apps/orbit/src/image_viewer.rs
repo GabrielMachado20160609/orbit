@@ -11,6 +11,7 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Element, Length};
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::tabs::FileId;
 use crate::theme::{self, ThemeTokens};
@@ -55,19 +56,34 @@ pub fn is_image_path(path: &Path) -> bool {
 impl ImageViewer {
     pub fn open(id: FileId, path: PathBuf) -> Result<Self, String> {
         let name = file_name_of(&path);
-        let meta =
-            std::fs::metadata(&path).map_err(|e| format!("Não foi possível abrir {name}: {e}"))?;
+        let meta = std::fs::metadata(&path).map_err(|e| {
+            trf(
+                "Não foi possível abrir {name}: {err}",
+                &[("name", &name), ("err", &e)],
+            )
+        })?;
         if meta.len() > MAX_IMAGE_BYTES {
-            return Err(format!(
-                "{name} tem {} e passa do limite de {} para o visualizador",
-                format_bytes(meta.len()),
-                format_bytes(MAX_IMAGE_BYTES)
+            return Err(trf(
+                "{name} tem {size} e passa do limite de {limit} para o visualizador",
+                &[
+                    ("name", &name),
+                    ("size", &format_bytes(meta.len())),
+                    ("limit", &format_bytes(MAX_IMAGE_BYTES)),
+                ],
             ));
         }
-        let data =
-            std::fs::read(&path).map_err(|e| format!("Não foi possível abrir {name}: {e}"))?;
-        let (width, height) = image_dimensions(&data)
-            .ok_or_else(|| format!("{name} não é uma imagem PNG, JPEG ou WebP válida"))?;
+        let data = std::fs::read(&path).map_err(|e| {
+            trf(
+                "Não foi possível abrir {name}: {err}",
+                &[("name", &name), ("err", &e)],
+            )
+        })?;
+        let (width, height) = image_dimensions(&data).ok_or_else(|| {
+            trf(
+                "{name} não é uma imagem PNG, JPEG ou WebP válida",
+                &[("name", &name)],
+            )
+        })?;
         Ok(Self {
             id,
             path,
@@ -111,7 +127,7 @@ impl ImageViewer {
             .wrapping(Wrapping::None),
             horizontal_space(),
             button(
-                text("Ajustar")
+                text(tr("Ajustar"))
                     .size(12.0)
                     .color(if fit_active {
                         tokens.accent

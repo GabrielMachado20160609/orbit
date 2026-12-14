@@ -16,6 +16,7 @@ use orbit_core::command_history::HistoryRecord;
 use orbit_core::CommandBlock;
 use orbit_core::SessionId;
 
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
@@ -104,15 +105,15 @@ pub fn rank(entries: &[HistoryEntry], query: &str) -> Vec<usize> {
 pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let secs = (now - at).num_seconds().max(0);
     if secs < 60 {
-        "agora".to_string()
+        tr("agora").to_string()
     } else if secs < 3_600 {
-        format!("há {} min", secs / 60)
+        trf("há {n} min", &[("n", &(secs / 60))])
     } else if secs < 86_400 {
-        format!("há {} h", secs / 3_600)
+        trf("há {n} h", &[("n", &(secs / 3_600))])
     } else if secs < 2 * 86_400 {
-        "ontem".to_string()
+        tr("ontem").to_string()
     } else {
-        format!("há {} dias", secs / 86_400)
+        trf("há {n} dias", &[("n", &(secs / 86_400))])
     }
 }
 
@@ -225,7 +226,7 @@ impl HistorySearch {
     pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
         let search_row = row![
             icons::icon(Icon::Search, 15.0, tokens.accent),
-            text_input("Buscar no histórico de comandos...", &self.query)
+            text_input(tr("Buscar no histórico de comandos..."), &self.query)
                 .id(text_input::Id::new(INPUT_ID))
                 .on_input(Msg::Query)
                 .on_submit(Msg::Accept)
@@ -242,11 +243,14 @@ impl HistorySearch {
         if self.matches.is_empty() {
             let (title, hint) = if self.entries.is_empty() {
                 (
-                    "Nenhum comando neste workspace ainda",
-                    "Os comandos aparecem aqui depois de rodar num terminal com blocos.",
+                    tr("Nenhum comando neste workspace ainda"),
+                    tr("Os comandos aparecem aqui depois de rodar num terminal com blocos."),
                 )
             } else {
-                ("Nenhum comando encontrado", "Tente outras palavras.")
+                (
+                    tr("Nenhum comando encontrado"),
+                    tr("Tente outras palavras."),
+                )
             };
             list = list.push(
                 container(
@@ -320,11 +324,11 @@ impl HistorySearch {
             .and_then(|e| e.cwd.clone())
             .unwrap_or_default();
         let footer = row![
-            text("Enter: Inserir no prompt")
+            text(tr("Enter: Inserir no prompt"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
-            text("Esc: Fechar")
+            text(tr("Esc: Fechar"))
                 .size(11)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
@@ -334,10 +338,12 @@ impl HistorySearch {
                 .font(mono)
                 .color(tokens.text_muted)
                 .wrapping(text::Wrapping::None),
-            text(format!(
-                "{} · {} comandos",
-                self.workspace,
-                self.entries.len()
+            text(trf(
+                "{workspace} · {count} comandos",
+                &[
+                    ("workspace", &self.workspace),
+                    ("count", &self.entries.len())
+                ],
             ))
             .size(11)
             .font(tokens.font_regular())
