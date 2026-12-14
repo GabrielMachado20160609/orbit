@@ -1,4 +1,5 @@
-//! Visualizadores do editor: Markdown renderizado, JSON em árvore e CSV em tabela.
+//! Visualizadores do editor: Markdown renderizado, JSON em árvore, CSV em tabela e SVG
+//! como vetor.
 //!
 //! A prévia é um modo da própria aba de arquivo (botão "Prévia" no cabeçalho do editor): ela
 //! lê o texto do buffer ao ligar e ao atualizar, então mostra também o que ainda não foi salvo.
@@ -8,9 +9,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use iced::widget::{
-    button, column, container, horizontal_space, markdown, row, scrollable, text, Column,
+    button, column, container, horizontal_space, markdown, row, scrollable, svg, text, Column,
 };
-use iced::{Alignment, Element, Font, Length, Padding, Pixels};
+use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding, Pixels};
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -22,12 +23,17 @@ const MAX_CSV_ROWS: usize = 500;
 /// Colunas da tabela CSV desenhadas no máximo.
 const MAX_CSV_COLUMNS: usize = 40;
 const CSV_COLUMN_WIDTH: f32 = 150.0;
+/// Tamanho máximo de SVG desenhado na prévia.
+pub const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
+/// Passos de zoom da prévia de SVG (fator sobre o tamanho natural).
+const SVG_ZOOM_STEPS: &[f32] = &[0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewKind {
     Markdown,
     Json,
     Csv(u8),
+    Svg,
 }
 
 impl PreviewKind {
@@ -39,6 +45,7 @@ impl PreviewKind {
             "json" | "geojson" => Some(Self::Json),
             "csv" => Some(Self::Csv(b',')),
             "tsv" | "tab" => Some(Self::Csv(b'\t')),
+            "svg" => Some(Self::Svg),
             _ => None,
         }
     }
@@ -50,6 +57,11 @@ pub enum Msg {
     ToggleNode(String),
     ExpandAll,
     CollapseAll,
+    SvgZoomIn,
+    SvgZoomOut,
+    SvgZoomFit,
+    SvgZoomActual,
+    SvgToggleBackground,
 }
 
 /// O que o app deve fazer depois de uma mensagem.
@@ -63,12 +75,24 @@ enum Parsed {
     Markdown(Vec<markdown::Item>),
     Json(Result<serde_json::Value, String>),
     Csv(CsvTable),
+    Svg(Result<SvgImage, String>),
+}
+
+/// SVG válido pronto para desenhar.
+pub struct SvgImage {
+    source: String,
+    handle: svg::Handle,
+    /// Tamanho natural em px (largura, altura).
+    pub size: (f32, f32),
 }
 
 pub struct FilePreview {
     pub kind: PreviewKind,
     parsed: Parsed,
     expanded: HashSet<String>,
+    /// `None` ajusta o SVG à área; `Some(f)` usa `f` vezes o tamanho natural.
+    svg_zoom: Option<f32>,
+    svg_dark_background: bool,
 }
 
 impl FilePreview {
@@ -77,6 +101,8 @@ impl FilePreview {
             kind,
             parsed: Parsed::Markdown(Vec::new()),
             expanded: HashSet::new(),
+            svg_zoom: None,
+            svg_dark_background: false,
         };
         preview.refresh(source);
         if let Parsed::Json(Ok(value)) = &preview.parsed {
@@ -95,6 +121,11 @@ impl FilePreview {
             PreviewKind::Markdown => Parsed::Markdown(markdown::parse(source).collect()),
             PreviewKind::Json => Parsed::Json(parse_json(source)),
             PreviewKind::Csv(delimiter) => Parsed::Csv(parse_csv(source, delimiter)),
+            PreviewKind::Svg => Parsed::Svg(parse_svg(source).map(|size| SvgImage {
+                source: source.to_string(),
+                handle: svg_handle(source, self.svg_dark_background),
+                size,
+            })),
         };
     }
 
@@ -117,11 +148,29 @@ impl FilePreview {
                 self.expanded.clear();
                 self.expanded.insert(String::new());
             }
+            Msg::SvgZoomIn => self.svg_zoom = Some(zoom_step(self.svg_zoom_or_fit(), true)),
+            Msg::SvgZoomOut => self.svg_zoom = Some(zoom_step(self.svg_zoom_or_fit(), false)),
+            Msg::SvgZoomFit => self.svg_zoom = None,
+            Msg::SvgZoomActual => self.svg_zoom = Some(1.0),
+            Msg::SvgToggleBackground => {
+                self.svg_dark_background = !self.svg_dark_background;
+                if let Parsed::Svg(Ok(image)) = &mut self.parsed {
+                    image.handle = svg_handle(&image.source, self.svg_dark_background);
+                }
+            }
         }
         Outcome::None
     }
 
+    /// Zoom atual; em "Ajustar" conta como 100% para o próximo passo.
+    fn svg_zoom_or_fit(&self) -> f32 {
+        self.svg_zoom.unwrap_or(1.0)
+    }
+
     pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        if let Parsed::Svg(parsed) = &self.parsed {
+            return self.view_svg(parsed, tokens, mono);
+        }
         let body: Element<'_, Msg> = match &self.parsed {
             Parsed::Markdown(items) => container(
                 markdown::view(
@@ -167,6 +216,7 @@ impl FilePreview {
             .padding(24)
             .into(),
             Parsed::Csv(table) => view_csv(table, tokens, mono),
+            Parsed::Svg(_) => unreachable!("SVG tem view própria"),
         };
         let horizontal = matches!(self.parsed, Parsed::Csv(_));
         let scroll = scrollable(container(body).width(if horizontal {
@@ -187,6 +237,137 @@ impl FilePreview {
         } else {
             scroll.into()
         }
+    }
+
+    fn view_svg<'a>(
+        &'a self,
+        parsed: &'a Result<SvgImage, String>,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let image = match parsed {
+            Ok(image) => image,
+            Err(err) => {
+                return container(
+                    column![
+                        text("Não foi possível desenhar o SVG")
+                            .size(14)
+                            .font(tokens.font_medium())
+                            .color(tokens.warning),
+                        text(err.as_str())
+                            .size(12)
+                            .font(mono)
+                            .color(tokens.text_secondary),
+                        text("Desligue a prévia para corrigir o arquivo.")
+                            .size(12)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_muted),
+                    ]
+                    .spacing(8),
+                )
+                .padding(24)
+                .into();
+            }
+        };
+        let tool = |label: String, msg: Msg| {
+            button(text(label).size(11))
+                .padding([3, 8])
+                .style(theme::secondary_button)
+                .on_press(msg)
+        };
+        let icon_tool = |icon: Icon, msg: Msg| {
+            button(icons::icon(icon, 12.0, tokens.text_secondary))
+                .padding([4, 6])
+                .style(theme::secondary_button)
+                .on_press(msg)
+        };
+        let (w, h) = image.size;
+        let zoom_label = match self.svg_zoom {
+            None => "Ajustado".to_string(),
+            Some(z) => format!("{:.0}%", z * 100.0),
+        };
+        let tools = row![
+            text(format!("{} × {} px", w.round(), h.round()))
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted),
+            horizontal_space(),
+            icon_tool(Icon::Minus, Msg::SvgZoomOut),
+            text(zoom_label)
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_secondary),
+            icon_tool(Icon::Plus, Msg::SvgZoomIn),
+            tool("Ajustar".to_string(), Msg::SvgZoomFit),
+            tool("100%".to_string(), Msg::SvgZoomActual),
+            tool(
+                if self.svg_dark_background {
+                    "Fundo claro"
+                } else {
+                    "Fundo escuro"
+                }
+                .to_string(),
+                Msg::SvgToggleBackground,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let backdrop = if self.svg_dark_background {
+            Color::from_rgb8(0x1e, 0x1e, 0x22)
+        } else {
+            Color::from_rgb8(0xfa, 0xfa, 0xfa)
+        };
+        let border = tokens.border_subtle;
+        let canvas_style = move |_: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(backdrop)),
+            border: iced::border::rounded(6).color(border).width(1.0),
+            ..Default::default()
+        };
+        let stage: Element<'a, Msg> = match self.svg_zoom {
+            None => container(
+                svg(image.handle.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Contain),
+            )
+            .padding(16)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(canvas_style)
+            .into(),
+            Some(z) => {
+                let (zw, zh) = zoomed_size(image.size, z);
+                container(
+                    scrollable(
+                        container(
+                            svg(image.handle.clone())
+                                .width(Length::Fixed(zw))
+                                .height(Length::Fixed(zh))
+                                .content_fit(ContentFit::Fill),
+                        )
+                        .padding(16),
+                    )
+                    .direction(scrollable::Direction::Both {
+                        vertical: scrollable::Scrollbar::default(),
+                        horizontal: scrollable::Scrollbar::default(),
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::subtle_scrollbar),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(canvas_style)
+                .into()
+            }
+        };
+        column![tools, stage]
+            .spacing(10)
+            .padding([16, 20])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_json<'a>(
@@ -572,6 +753,75 @@ fn csv_row_alt(theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// Valida o SVG e devolve o tamanho natural (largura, altura) em px.
+pub fn parse_svg(source: &str) -> Result<(f32, f32), String> {
+    if source.len() > MAX_SVG_BYTES {
+        let mb = source.len() as f64 / (1024.0 * 1024.0);
+        return Err(format!(
+            "Arquivo com {mb:.1} MB; a prévia desenha SVG de até {} MB.",
+            MAX_SVG_BYTES / (1024 * 1024)
+        ));
+    }
+    if source.trim().is_empty() {
+        return Err("O arquivo está vazio.".to_string());
+    }
+    let tree = usvg::Tree::from_data(source.as_bytes(), &usvg::Options::default())
+        .map_err(|err| svg_error_message(&err))?;
+    let size = tree.size();
+    Ok((size.width(), size.height()))
+}
+
+fn svg_error_message(err: &usvg::Error) -> String {
+    match err {
+        usvg::Error::ParsingFailed(inner) => format!("XML inválido: {inner}"),
+        usvg::Error::InvalidSize => "O SVG não tem largura e altura válidas.".to_string(),
+        usvg::Error::NotAnUtf8Str => "O arquivo não é texto UTF-8.".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Texto do SVG para o fundo escolhido. `currentColor` herda a cor do texto, que fora de
+/// uma página é preto: no fundo escuro ele vira um tom claro para o desenho continuar visível.
+pub fn svg_for_background(source: &str, dark: bool) -> std::borrow::Cow<'_, str> {
+    if dark && source.contains("currentColor") {
+        std::borrow::Cow::Owned(source.replace("currentColor", "#f4f4f5"))
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    }
+}
+
+fn svg_handle(source: &str, dark: bool) -> svg::Handle {
+    svg::Handle::from_memory(svg_for_background(source, dark).into_owned().into_bytes())
+}
+
+/// Próximo passo de zoom a partir de `current`, para cima ou para baixo, nos limites.
+pub fn zoom_step(current: f32, up: bool) -> f32 {
+    let current = if current.is_finite() && current > 0.0 {
+        current
+    } else {
+        1.0
+    };
+    let found = if up {
+        SVG_ZOOM_STEPS.iter().copied().find(|s| *s > current + 1e-3)
+    } else {
+        SVG_ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|s| *s < current - 1e-3)
+    };
+    found.unwrap_or(if up {
+        SVG_ZOOM_STEPS[SVG_ZOOM_STEPS.len() - 1]
+    } else {
+        SVG_ZOOM_STEPS[0]
+    })
+}
+
+/// Tamanho em px do SVG com zoom, com mínimo de 1 px por lado.
+pub fn zoomed_size(size: (f32, f32), zoom: f32) -> (f32, f32) {
+    ((size.0 * zoom).max(1.0), (size.1 * zoom).max(1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -584,6 +834,7 @@ mod tests {
         assert_eq!(k("data.JSON"), Some(PreviewKind::Json));
         assert_eq!(k("a.csv"), Some(PreviewKind::Csv(b',')));
         assert_eq!(k("a.tsv"), Some(PreviewKind::Csv(b'\t')));
+        assert_eq!(k("logo.SVG"), Some(PreviewKind::Svg));
         assert_eq!(k("main.rs"), None);
         assert_eq!(k("Makefile"), None);
     }
@@ -663,5 +914,75 @@ mod tests {
             p.update(Msg::Link(url)),
             Outcome::OpenUrl("https://example.com/x".into())
         );
+    }
+
+    #[test]
+    fn svg_parsing_reads_size_and_rejects_broken_xml() {
+        let ok = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#;
+        assert_eq!(parse_svg(ok), Ok((40.0, 20.0)));
+        let view_box = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12"/>"#;
+        assert_eq!(parse_svg(view_box), Ok((24.0, 12.0)));
+        let broken = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect></svg>"#;
+        assert!(parse_svg(broken).unwrap_err().starts_with("XML inválido"));
+        assert!(parse_svg("").is_err());
+        assert!(parse_svg("não é svg").is_err());
+        let huge = format!("<svg>{}</svg>", " ".repeat(MAX_SVG_BYTES));
+        assert!(parse_svg(&huge).unwrap_err().contains("2 MB"));
+    }
+
+    #[test]
+    fn svg_preview_survives_broken_buffer_and_keeps_zoom() {
+        let ok = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+        let mut p = FilePreview::new(PreviewKind::Svg, ok);
+        assert!(matches!(p.parsed, Parsed::Svg(Ok(_))));
+        p.update(Msg::SvgZoomIn);
+        p.update(Msg::SvgToggleBackground);
+        p.refresh("<svg");
+        assert!(matches!(p.parsed, Parsed::Svg(Err(_))));
+        p.refresh(ok);
+        assert_eq!(p.svg_zoom, Some(1.5));
+        assert!(p.svg_dark_background);
+        p.update(Msg::SvgZoomFit);
+        assert_eq!(p.svg_zoom, None);
+        p.update(Msg::SvgZoomOut);
+        assert_eq!(p.svg_zoom, Some(0.75));
+    }
+
+    #[test]
+    fn zoom_steps_and_limits() {
+        assert_eq!(zoom_step(1.0, true), 1.5);
+        assert_eq!(zoom_step(1.0, false), 0.75);
+        assert_eq!(zoom_step(1.2, true), 1.5);
+        assert_eq!(zoom_step(1.2, false), 1.0);
+        assert_eq!(zoom_step(8.0, true), 8.0);
+        assert_eq!(zoom_step(0.1, false), 0.1);
+        assert_eq!(zoom_step(f32::NAN, true), 1.5);
+        assert_eq!(zoom_step(0.0, false), 0.75);
+        assert_eq!(zoomed_size((40.0, 20.0), 2.0), (80.0, 40.0));
+        assert_eq!(zoomed_size((0.0, 3.0), 0.1), (1.0, 1.0));
+    }
+
+    #[test]
+    fn real_logo_renders_as_vector() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons/orbit-logo.svg");
+        let source = std::fs::read_to_string(path).unwrap();
+        let (w, h) = parse_svg(&source).unwrap();
+        assert!(w > 0.0 && h > 0.0);
+    }
+
+    #[test]
+    fn current_color_follows_background() {
+        let src = r#"<path fill="currentColor" stroke="currentColor"/>"#;
+        assert_eq!(svg_for_background(src, false), src);
+        assert_eq!(
+            svg_for_background(src, true),
+            r##"<path fill="#f4f4f5" stroke="#f4f4f5"/>"##
+        );
+        let plain = r#"<rect fill="red"/>"#;
+        assert!(matches!(
+            svg_for_background(plain, true),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }
