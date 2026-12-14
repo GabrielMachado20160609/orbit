@@ -799,6 +799,46 @@ pub fn read_status(root: &Path) -> Result<RepoStatus, GitError> {
     Ok(parse_status_v2(&output.stdout))
 }
 
+/// Tipo de arquivo para a lista do painel Git: testes e gerados podem ficar recolhidos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathClass {
+    Code,
+    /// `*_test.*`, `*.test.*`, `*.spec.*` ou dentro de `tests/`.
+    Test,
+    /// Lockfiles e snapshots (`Cargo.lock`, `package-lock.json`, `*.snap`...).
+    Generated,
+}
+
+/// Lockfiles reconhecidos pelo nome exato.
+const LOCKFILES: [&str; 4] = [
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+];
+
+/// Classifica um caminho relativo do repositorio (separador `/` ou `\`).
+pub fn classify_path(path: &str) -> PathClass {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let Some((name, dirs)) = parts.split_last() else {
+        return PathClass::Code;
+    };
+    let lower = name.to_ascii_lowercase();
+    if LOCKFILES.contains(name) || lower.ends_with(".snap") {
+        return PathClass::Generated;
+    }
+    let (stem, has_ext) = match lower.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => (stem, true),
+        _ => (lower.as_str(), false),
+    };
+    let named_like_test =
+        has_ext && (stem.ends_with("_test") || stem.ends_with(".test") || stem.ends_with(".spec"));
+    if named_like_test || dirs.iter().any(|d| d.eq_ignore_ascii_case("tests")) {
+        return PathClass::Test;
+    }
+    PathClass::Code
+}
+
 /// Le o diff de um arquivo. `orig_path` inclui a origem de uma renomeacao preparada.
 pub fn read_diff(
     root: &Path,
@@ -1719,6 +1759,37 @@ mod tests {
             .unwrap()
             .files
             .is_empty());
+    }
+
+    #[test]
+    fn classifies_tests_and_generated_paths() {
+        use PathClass::*;
+        let cases = [
+            ("src/main.rs", Code),
+            ("pkg/server_test.go", Test),
+            ("web/app.test.ts", Test),
+            ("web/App.Spec.tsx", Test),
+            ("tests/cli.rs", Test),
+            ("crates/core/tests/fixtures/data.json", Test),
+            ("win\\tests\\a.rs", Test),
+            ("Cargo.lock", Generated),
+            ("apps/web/package-lock.json", Generated),
+            ("pnpm-lock.yaml", Generated),
+            ("yarn.lock", Generated),
+            ("src/snapshots/view__render.snap", Generated),
+            ("tests/snapshots/x.snap", Generated),
+            // Parecidos que continuam sendo codigo.
+            ("src/test_utils.rs", Code),
+            ("src/latest.rs", Code),
+            ("src/contest.spec", Code),
+            ("_test", Code),
+            ("docs/testing/guide.md", Code),
+            ("cargo.lock.md", Code),
+            ("", Code),
+        ];
+        for (path, want) in cases {
+            assert_eq!(classify_path(path), want, "{path}");
+        }
     }
 
     #[test]

@@ -16,8 +16,8 @@ use iced::widget::{
 };
 use iced::{alignment, Alignment, Background, Border, Color, Element, Font, Length, Task, Theme};
 use orbit_core::git::{
-    self, ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, LocalBranch, RepoStatus,
-    ScopeFiles, StatusEntry, Worktree,
+    self, ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, LocalBranch, PathClass,
+    RepoStatus, ScopeFiles, StatusEntry, Worktree,
 };
 use orbit_core::secrets::{StagedSecret, MAX_STAGED_SECRETS};
 
@@ -241,6 +241,56 @@ pub fn reconcile_rows(rows: &[ScopeRow], current: Option<&Selection>) -> Option<
     rows.first().map(|row| row.sel.clone())
 }
 
+/// Arquivos de um grupo depois do filtro: codigo no topo e testes/gerados a parte.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GroupListing<'a> {
+    pub main: Vec<&'a StatusEntry>,
+    /// Testes e gerados, mostrados sob a linha "Testes e gerados (N)".
+    pub folded: Vec<&'a StatusEntry>,
+}
+
+impl GroupListing<'_> {
+    pub fn len(&self) -> usize {
+        self.main.len() + self.folded.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// O caminho (ou a origem de uma renomeacao) contem o filtro, sem diferenciar maiusculas.
+pub fn matches_filter(entry: &StatusEntry, filter: &str) -> bool {
+    let needle = filter.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    std::iter::once(&entry.path)
+        .chain(entry.orig_path.as_ref())
+        .any(|path| path.to_lowercase().contains(&needle))
+}
+
+/// Separa os arquivos de um grupo. Com `collapse` desligado tudo fica em `main`. O filtro vale
+/// para os dois lados, entao tambem encontra arquivos recolhidos.
+pub fn list_group<'a>(
+    entries: Vec<&'a StatusEntry>,
+    collapse: bool,
+    filter: &str,
+) -> GroupListing<'a> {
+    let mut listing = GroupListing::default();
+    for entry in entries {
+        if !matches_filter(entry, filter) {
+            continue;
+        }
+        if collapse && git::classify_path(&entry.path) != PathClass::Code {
+            listing.folded.push(entry);
+        } else {
+            listing.main.push(entry);
+        }
+    }
+    listing
+}
+
 /// Operacao que altera o repositorio; roda uma por vez.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Op {
@@ -382,6 +432,12 @@ pub enum Msg {
     BasesLoaded(u64, Vec<String>),
     /// Arquivos de um escopo lido por `git diff --name-status`.
     ScopeFilesLoaded(u64, Scope, Result<ScopeFiles, GitError>),
+    /// Texto do filtro rapido de caminhos.
+    FilterInput(String),
+    /// Liga ou desliga o agrupamento de testes e gerados; o app salva em `config.toml`.
+    ToggleCollapseGenerated,
+    /// Abre ou fecha a linha "Testes e gerados" de um grupo.
+    ToggleFold(Group),
 }
 
 #[derive(Debug, Default)]
@@ -428,11 +484,22 @@ pub struct GitPanel {
     /// Arquivos do escopo atual quando ele vem de `git diff --name-status`.
     scope_files: Option<Result<ScopeFiles, GitError>>,
     scope_generation: u64,
+    /// Testes e gerados ficam sob uma linha recolhida (espelha `config.toml`).
+    collapse_generated: bool,
+    /// Grupos com a linha "Testes e gerados" aberta.
+    unfolded: Vec<Group>,
+    /// Filtro rapido de caminhos.
+    filter: String,
 }
 
 impl GitPanel {
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Valor salvo em `config.toml`; o app passa antes de abrir.
+    pub fn set_collapse_generated(&mut self, on: bool) {
+        self.collapse_generated = on;
     }
 
     /// Abre o painel para a pasta `cwd` e dispara a primeira leitura.
@@ -691,6 +758,22 @@ impl GitPanel {
                         Task::none()
                     }
                 }
+            }
+            Msg::FilterInput(value) => {
+                self.filter = value;
+                Task::none()
+            }
+            Msg::ToggleCollapseGenerated => {
+                self.collapse_generated = !self.collapse_generated;
+                Task::none()
+            }
+            Msg::ToggleFold(group) => {
+                if let Some(index) = self.unfolded.iter().position(|g| *g == group) {
+                    self.unfolded.remove(index);
+                } else {
+                    self.unfolded.push(group);
+                }
+                Task::none()
             }
             Msg::Approve(sel) => {
                 let next = self.next_after(&sel);
@@ -1489,18 +1572,25 @@ impl GitPanel {
         }
         if status.is_clean() {
             list = list.push(container(muted_line("Nada para commitar", tokens)).padding([12, 6]));
+        } else {
+            list = list.push(self.view_list_tools(tokens, mono));
         }
+        let filtering = !self.filter.trim().is_empty();
+        let mut any_listed = false;
         for group in Group::ALL {
-            let entries = group.entries(status);
-            if entries.is_empty() {
+            let all_entries = group.entries(status);
+            let listing = list_group(all_entries.clone(), self.collapse_generated, &self.filter);
+            if listing.is_empty() {
                 continue;
             }
+            any_listed = true;
+            let entries = all_entries;
             let mut header = row![
                 text(group.title())
                     .font(tokens.font_medium())
                     .size(11.5)
                     .color(tokens.text_muted),
-                text(entries.len().to_string())
+                text(listing.len().to_string())
                     .font(mono)
                     .size(11.5)
                     .color(tokens.text_muted),
@@ -1517,7 +1607,22 @@ impl GitPanel {
                 bottom: 2.0,
                 left: 6.0,
             }));
-            for entry in entries {
+            let unfolded = filtering || self.unfolded.contains(&group);
+            let folded_count = listing.folded.len();
+            // `None` marca a linha "Testes e gerados", entre o codigo e os recolhidos.
+            let mut rows: Vec<Option<&StatusEntry>> = listing.main.into_iter().map(Some).collect();
+            if folded_count > 0 {
+                rows.push(None);
+            }
+            if unfolded {
+                rows.extend(listing.folded.into_iter().map(Some));
+            }
+            for row_entry in rows {
+                let Some(entry) = row_entry else {
+                    list =
+                        list.push(self.view_fold_row(group, folded_count, unfolded, tokens, mono));
+                    continue;
+                };
                 let sel = Selection::for_entry(entry, group.side());
                 let selected = self.selected.as_ref() == Some(&sel);
                 let kind = group.kind(entry);
@@ -1563,6 +1668,15 @@ impl GitPanel {
                     .align_y(Alignment::Center),
                 );
             }
+        }
+        if filtering && !any_listed {
+            list = list.push(
+                container(muted_line(
+                    format!("Nenhum caminho com \u{201c}{}\u{201d}", self.filter.trim()),
+                    tokens,
+                ))
+                .padding([12, 6]),
+            );
         }
         if status.truncated {
             list = list.push(
@@ -1736,6 +1850,70 @@ impl GitPanel {
             }
         }
         bar.into()
+    }
+
+    /// Filtro rapido de caminhos e o botao que recolhe testes e gerados.
+    fn view_list_tools<'a>(&self, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg> {
+        let filter = text_input("Filtrar caminhos", &self.filter)
+            .on_input(Msg::FilterInput)
+            .font(mono)
+            .size(12)
+            .padding([4, 8])
+            .width(Length::Fill)
+            .style(theme::command_input_style);
+        let toggle = button(
+            text("Recolher testes/gerados")
+                .font(tokens.font_regular())
+                .size(11.5)
+                .wrapping(Wrapping::None),
+        )
+        .padding([3, 8])
+        .style(theme::settings_segment_button(self.collapse_generated))
+        .on_press(Msg::ToggleCollapseGenerated);
+        container(row![filter, toggle].spacing(6).align_y(Alignment::Center))
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 6.0,
+            })
+            .into()
+    }
+
+    /// Linha expansivel "Testes e gerados (N)" de um grupo.
+    fn view_fold_row<'a>(
+        &self,
+        group: Group,
+        count: usize,
+        open: bool,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let chevron = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        button(
+            row![
+                icons::icon(chevron, 12.0, tokens.text_muted),
+                text("Testes e gerados")
+                    .font(tokens.font_regular())
+                    .size(12)
+                    .color(tokens.text_secondary),
+                text(count.to_string())
+                    .font(mono)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([4, 6])
+        .style(theme::palette_row_button(false))
+        .on_press(Msg::ToggleFold(group))
+        .into()
     }
 
     fn action_button<'a>(&self, icon: Icon, op: Op, tokens: ThemeTokens) -> Element<'a, Msg> {
@@ -2685,6 +2863,71 @@ mod tests {
         );
         assert!(base.lists_from_diff() && Scope::Uncommitted.lists_from_diff());
         assert!(!Scope::Staged.lists_from_diff() && !Scope::Changes.lists_from_diff());
+    }
+
+    fn mixed() -> RepoStatus {
+        status(&[
+            "# branch.head main",
+            "1 .M N... 100644 100644 100644 a b src/lib.rs",
+            "1 .M N... 100644 100644 100644 a b Cargo.lock",
+            "1 .M N... 100644 100644 100644 a b tests/cli.rs",
+            "1 .M N... 100644 100644 100644 a b web/App.spec.tsx",
+            "1 .M N... 100644 100644 100644 a b src/view.rs",
+            "2 R. N... 100644 100644 100644 a b R100 src/renamed.rs",
+            "src/OldName.rs",
+        ])
+    }
+
+    fn paths<'a>(entries: &[&'a StatusEntry]) -> Vec<&'a str> {
+        entries.iter().map(|e| e.path.as_str()).collect()
+    }
+
+    #[test]
+    fn collapsing_keeps_code_on_top() {
+        let st = mixed();
+        let listing = list_group(Group::Unstaged.entries(&st), true, "");
+        assert_eq!(paths(&listing.main), vec!["src/lib.rs", "src/view.rs"]);
+        assert_eq!(
+            paths(&listing.folded),
+            vec!["Cargo.lock", "tests/cli.rs", "web/App.spec.tsx"]
+        );
+        assert_eq!(listing.len(), 5);
+
+        let flat = list_group(Group::Unstaged.entries(&st), false, "");
+        assert!(flat.folded.is_empty());
+        assert_eq!(flat.main.len(), 5);
+    }
+
+    #[test]
+    fn filter_finds_collapsed_files_and_renames() {
+        let st = mixed();
+        let listing = list_group(Group::Unstaged.entries(&st), true, "  SPEC ");
+        assert!(listing.main.is_empty());
+        assert_eq!(paths(&listing.folded), vec!["web/App.spec.tsx"]);
+
+        let listing = list_group(Group::Unstaged.entries(&st), true, "lib");
+        assert_eq!(paths(&listing.main), vec!["src/lib.rs"]);
+        assert!(listing.folded.is_empty());
+
+        // A origem de uma renomeacao tambem conta.
+        let listing = list_group(Group::Staged.entries(&st), true, "oldname");
+        assert_eq!(paths(&listing.main), vec!["src/renamed.rs"]);
+
+        assert!(list_group(Group::Unstaged.entries(&st), true, "nada-assim").is_empty());
+    }
+
+    #[test]
+    fn list_tools_messages_update_the_panel() {
+        let mut panel = GitPanel::default();
+        panel.set_collapse_generated(true);
+        let _ = panel.update(Msg::ToggleCollapseGenerated);
+        assert!(!panel.collapse_generated);
+        let _ = panel.update(Msg::FilterInput("src".into()));
+        assert_eq!(panel.filter, "src");
+        let _ = panel.update(Msg::ToggleFold(Group::Staged));
+        assert_eq!(panel.unfolded, vec![Group::Staged]);
+        let _ = panel.update(Msg::ToggleFold(Group::Staged));
+        assert!(panel.unfolded.is_empty());
     }
 
     #[test]

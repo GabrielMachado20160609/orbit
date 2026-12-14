@@ -162,6 +162,9 @@ pub struct AppConfig {
     /// Abas numa coluna a esquerda em vez da barra superior (Configurações > Aparência).
     #[serde(default, skip_serializing_if = "is_false")]
     pub vertical_tabs: bool,
+    /// Painel Git: agrupa arquivos de teste e gerados numa linha recolhida.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub git_collapse_generated: bool,
 }
 
 fn default_true() -> bool {
@@ -351,6 +354,7 @@ impl Default for AppConfig {
             orchestrator_advisor: None,
             keybindings: Default::default(),
             vertical_tabs: false,
+            git_collapse_generated: true,
         }
     }
 }
@@ -1371,6 +1375,8 @@ host = "-oProxyCommand=x"
         assert!(!text.contains("block_density"), "{text}");
         assert!(!text.contains("always_show_block_actions"), "{text}");
         assert!(!text.contains("vertical_tabs"), "{text}");
+        assert!(old.git_collapse_generated);
+        assert!(!text.contains("git_collapse_generated"), "{text}");
 
         let compact = AppConfig {
             block_density: BlockDensity::Compact,
@@ -1548,6 +1554,7 @@ host = "-oProxyCommand=x"
             }),
             keybindings: Default::default(),
             vertical_tabs: true,
+            git_collapse_generated: false,
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1620,6 +1627,7 @@ host = "-oProxyCommand=x"
             }),
             keybindings: Default::default(),
             vertical_tabs: false,
+            git_collapse_generated: true,
         }
         .sanitized();
         assert_eq!(
