@@ -251,6 +251,41 @@ pub enum BrowserRoute {
 pub const WEBVIEW2_MISSING_NOTICE: &str =
     "WebView2 não está instalado. Os links abrem no navegador do sistema.";
 
+/// Arguments for the WebView2 runtime. The first part repeats wry's defaults (setting our own
+/// replaces them); the second turns on single sign-on with the Windows account, the same
+/// sign-in Edge uses, so a work device signed in to Microsoft passes company sign-in pages.
+#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+pub const WEBVIEW2_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+     --enable-features=msSingleSignOnOSForPrimaryAccountIsShared";
+
+/// What the integrated browser does when a page asks for a new window (`window.open`,
+/// `target=_blank`). Sign-in pages such as Microsoft's open a pop-up and wait for it.
+#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupAction {
+    /// WebView2 opens its own pop-up in the same session, so the page that opened it
+    /// still receives the result of the sign-in.
+    Allow,
+    /// Not a web page (mailto:, app schemes): ignored, as before.
+    Deny,
+}
+
+/// Pure decision for a new-window request, tested on every platform.
+#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+pub fn popup_action(url: &str) -> PopupAction {
+    let lower = url.trim().to_ascii_lowercase();
+    let web = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.is_empty()
+        || lower == "about:blank";
+    if web {
+        PopupAction::Allow
+    } else {
+        PopupAction::Deny
+    }
+}
+
 /// Pure routing decision, kept separate from the Windows backend so it is tested everywhere.
 pub fn choose_browser_route(
     native_backend: bool,
@@ -574,9 +609,9 @@ mod embedded_windows {
     use wry::raw_window_handle::{
         HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
     };
-    use wry::{Rect, WebView, WebViewBuilder};
+    use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-    use super::{BrowserEvent, Viewport};
+    use super::{popup_action, BrowserEvent, PopupAction, Viewport, WEBVIEW2_BROWSER_ARGS};
     use crate::i18n::{tr, trf};
 
     /// The main Orbit window, by its `HWND`.
@@ -618,6 +653,15 @@ mod embedded_windows {
         }
     }
 
+    /// Sign-in pop-ups (Microsoft and others) open in WebView2's own window, in the same
+    /// session. Without a handler wry refused every pop-up, so those logins never finished.
+    fn new_window_response(url: &str) -> NewWindowResponse {
+        match popup_action(url) {
+            PopupAction::Allow => NewWindowResponse::Allow,
+            PopupAction::Deny => NewWindowResponse::Deny,
+        }
+    }
+
     impl EmbeddedBrowser {
         pub fn set_parent(&mut self, hwnd: Option<isize>) {
             self.parent = hwnd.and_then(NonZeroIsize::new);
@@ -656,6 +700,8 @@ mod embedded_windows {
                 .with_url(url)
                 .with_bounds(rect(self.viewport.unwrap_or_default()))
                 .with_visible(false)
+                .with_additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+                .with_new_window_req_handler(|url, _features| new_window_response(&url))
                 .with_navigation_handler(move |url| {
                     push_event(&nav_events, BrowserEvent::UrlChanged(url));
                     true
@@ -737,9 +783,9 @@ mod native_windows {
     use tao::platform::run_return::EventLoopExtRunReturn;
     use tao::platform::windows::EventLoopBuilderExtWindows;
     use tao::window::{Icon as TaoIcon, WindowBuilder};
-    use wry::WebViewBuilder;
+    use wry::{NewWindowResponse, WebViewBuilder, WebViewBuilderExtWindows};
 
-    use super::BrowserEvent;
+    use super::{popup_action, BrowserEvent, PopupAction, WEBVIEW2_BROWSER_ARGS};
     use crate::i18n::{tr, trf};
 
     const BROWSER_ICON_RGBA: &[u8] = include_bytes!("../../../assets/icons/orbit-64.rgba");
@@ -877,6 +923,15 @@ mod native_windows {
         }
     }
 
+    /// Sign-in pop-ups (Microsoft and others) open in WebView2's own window, in the same
+    /// session. Without a handler wry refused every pop-up, so those logins never finished.
+    fn new_window_response(url: &str) -> NewWindowResponse {
+        match popup_action(url) {
+            PopupAction::Allow => NewWindowResponse::Allow,
+            PopupAction::Deny => NewWindowResponse::Deny,
+        }
+    }
+
     fn run_browser_thread(
         initial_url: String,
         ready_tx: mpsc::Sender<Result<EventLoopProxy<BrowserCommand>, String>>,
@@ -914,6 +969,8 @@ mod native_windows {
         let title_events = Arc::clone(&events);
         let webview = match WebViewBuilder::new()
             .with_url(&initial_url)
+            .with_additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+            .with_new_window_req_handler(|url, _features| new_window_response(&url))
             .with_navigation_handler(move |url| {
                 push_event(&nav_events, BrowserEvent::UrlChanged(url));
                 true
@@ -994,6 +1051,32 @@ mod native_windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popups_for_web_pages_are_allowed_and_other_schemes_denied() {
+        assert_eq!(
+            popup_action("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"),
+            PopupAction::Allow
+        );
+        assert_eq!(popup_action("HTTP://intranet.local/"), PopupAction::Allow);
+        assert_eq!(popup_action("about:blank"), PopupAction::Allow);
+        assert_eq!(popup_action(""), PopupAction::Allow);
+        assert_eq!(popup_action("mailto:alguem@exemplo.com"), PopupAction::Deny);
+        assert_eq!(popup_action("ms-teams://l/chat"), PopupAction::Deny);
+        assert_eq!(popup_action("javascript:alert(1)"), PopupAction::Deny);
+    }
+
+    #[test]
+    fn webview2_args_keep_wry_defaults_and_enable_windows_sso() {
+        assert!(WEBVIEW2_BROWSER_ARGS
+            .contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(WEBVIEW2_BROWSER_ARGS
+            .contains("--enable-features=msSingleSignOnOSForPrimaryAccountIsShared"));
+        assert_eq!(
+            WEBVIEW2_BROWSER_ARGS.matches("--enable-features").count(),
+            1
+        );
+    }
 
     #[test]
     fn normalizes_urls_and_rejects_unsafe_schemes() {
