@@ -619,11 +619,11 @@ fn empty_state(
                 .font(tokens.font_medium())
                 .color(tokens.text_secondary),
             text(hint)
-                .size(11)
+                .size(12)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
         ]
-        .spacing(5)
+        .spacing(6)
         .align_x(Alignment::Center),
     )
     .padding([22, 16])

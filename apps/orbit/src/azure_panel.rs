@@ -531,10 +531,10 @@ impl AzurePanel {
         };
         let loading = matches!(self.phase, Phase::Loading);
         let header = row![
-            icons::icon(Icon::Blocks, 15.0, tokens.accent),
+            icons::icon(Icon::Blocks, 16.0, tokens.text_secondary),
             text(title)
-                .size(14)
-                .font(tokens.font_medium())
+                .size(15)
+                .font(tokens.font_semibold())
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None),
             text(subtitle)
@@ -543,19 +543,19 @@ impl AzurePanel {
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None),
             horizontal_space(),
-            button(icons::icon(Icon::Refresh, 13.0, tokens.text_muted))
-                .padding([5, 6])
+            button(icons::icon(Icon::Refresh, 14.0, tokens.text_muted))
+                .padding([6, 6])
                 .style(theme::icon_ghost_button)
                 .on_press_maybe(
                     (!loading && !matches!(self.phase, Phase::NotConfigured))
                         .then_some(Msg::Refresh)
                 ),
-            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
-                .padding([5, 6])
+            button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
+                .padding([6, 6])
                 .style(theme::icon_ghost_button)
                 .on_press(Msg::Close),
         ]
-        .spacing(10)
+        .spacing(8)
         .align_y(Alignment::Center);
 
         let body: Element<'_, Msg> = match &self.phase {
@@ -640,14 +640,14 @@ impl AzurePanel {
         container(
             column![
                 header,
-                horizontal_rule(1).style(theme::subtle_rule),
+                horizontal_rule(1).style(theme::hairline_rule),
                 body,
-                horizontal_rule(1).style(theme::subtle_rule),
+                horizontal_rule(1).style(theme::hairline_rule),
                 footer,
             ]
-            .spacing(10),
+            .spacing(12),
         )
-        .padding(14)
+        .padding(16)
         .width(Length::Fixed(760.0))
         .max_height(560.0)
         .style(theme::palette_card)
