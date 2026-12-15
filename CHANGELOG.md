@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-15
+
+### Added
+- **Agentes**: grafo da execucao da aba do Claude. Clicar no contador de tokens da barra de status (ou "Ver execucao do agente em grafo" na paleta) abre um painel com o pedido, os lotes de ferramentas em paralelo, os subagentes e a resposta, com estado por cor, duracao, linha do tempo e detalhe de entrada e resultado; atualiza a cada segundo a partir do transcript local do Claude Code.
+- **Agentes**: cartao "Padroes do Claude" em Configuracoes > Agentes (`[claude_defaults]` no `config.toml`): pular permissoes, modelo padrao e modelo do advisor para abas novas e restauradas do Claude; o modelo escolhido na aba vence o padrao.
+
 ## [0.48.1] - 2026-12-15
 
 ### Fixed

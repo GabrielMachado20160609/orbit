@@ -37,6 +37,8 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Model orchestrator: pick a provider, let AUTO mode plan a task into dependent subtasks with Light/Standard/Heavy tiers, or assign tiers manually. Subtasks run headless, up to three in parallel, in isolated git worktrees when they change code.
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
+- Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output.
+- Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
 ### Editor and explorer
 
@@ -97,6 +99,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - **Integrated browser**: on Windows it is a dedicated WebView2 window rather than an embedded view; other platforms use the OS default browser.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
 - **Auto-update**: in-app install is Windows only.
+- **Agent execution graph**: available for Claude tabs only; a subagent shows as one step, without its inner steps.
 - **Orbit Remote**: relay state (pairings, push subscriptions) is held in memory only. See [docs/REMOTE.md](docs/REMOTE.md).
 
 ## Workspace layout
