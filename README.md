@@ -39,7 +39,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Model orchestrator: pick a provider, let AUTO mode plan a task into dependent subtasks with Light/Standard/Heavy tiers, or assign tiers manually. Subtasks run headless, up to three in parallel, in isolated git worktrees when they change code.
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
-- Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output.
+- Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
 ### Editor and explorer
@@ -73,7 +73,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Themes and appearance
 
 - TOML themes with live hover preview, temporary comparison by holding `Alt` or the Compare button, hot reload, WCAG AA (>= 4.5:1) text contrast across built-in themes, a theme editor, import, and a "System" mode that follows the OS light/dark setting. See [docs/THEMES.md](docs/THEMES.md) and [docs/CONTRAST-AA.md](docs/CONTRAST-AA.md).
-- Interface language selector in Settings > Appearance (`Automatic`, `Português`, `English`; `language = "system" | "pt" | "en"` in `config.toml`), with full English translation of the UI (Settings, main window chrome, welcome screen, Command Palette with bilingual search and context status, panels including explorer/Git/processes/Docker/Azure DevOps/notes/browser, Project Links, agents, Orchestrator, terminal blocks and Block AI, "fix with agent" prompt, paste/close guards, detached and floating windows, snippet runner, editor and Git Blame, previews, quick open, global search, command history, notifications, Orbit Remote notices, and in-app updater), switching live without restart. See [docs/I18N.md](docs/I18N.md).
+- Interface language selector in Settings > Appearance (`Automatic`, `Português`, `English`; `language = "system" | "pt" | "en"` in `config.toml`), with full English translation of the UI (Settings, main window chrome, welcome screen, Command Palette with bilingual search and context status, panels including explorer/Git/processes/Docker/Azure DevOps/notes/browser, Project Links, agents, Orchestrator, terminal blocks and Block AI, "fix with agent" prompt, paste/close guards, detached and floating windows, snippet runner, editor and Git Blame, previews, quick open, global search, command history, notifications, Orbit Remote notices, and in-app updater), switching live without restart; core error messages (Git, Azure DevOps, `config.toml`, notes, themes, language servers, Orchestrator) follow the interface language. See [docs/I18N.md](docs/I18N.md).
 - Keyboard `Tab` / `Shift+Tab` field navigation across Settings, snippet forms, and Project Links.
 - `config.toml` is reloaded automatically; an invalid file keeps the previous configuration.
 - Comfortable or compact density, embedded Inter and JetBrains Mono fonts, vector icons, and no emojis.
@@ -101,7 +101,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - **Integrated browser**: on Windows it is a dedicated WebView2 window rather than an embedded view; other platforms use the OS default browser.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
 - **Auto-update**: in-app install is Windows only.
-- **Agent execution graph**: available for Claude tabs only; a subagent shows as one step, without its inner steps.
+- **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
 - **Orbit Remote**: relay state (pairings, push subscriptions) is held in memory only. See [docs/REMOTE.md](docs/REMOTE.md).
 
 ## Workspace layout

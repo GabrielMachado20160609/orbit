@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-15
+
+### Added
+- **Agentes**: no grafo da execucao do Claude, o detalhe de um subagente ganha "Ver os N passos", que abre no mesmo grafo os passos de dentro dele (pedido, lotes de ferramentas, resposta), lidos de `<sessao>/subagents/agent-<id>.jsonl`; "Sessao" volta ao grafo da conversa.
+
+### Changed
+- **Idioma**: mensagens de erro do nucleo (Git, Azure DevOps, `config.toml`, regras de link, snippets, agentes, notas, temas, servidores de linguagem e Orquestrador) seguem o idioma da interface.
+
 ## [0.51.0] - 2026-12-15
 
 ### Added
