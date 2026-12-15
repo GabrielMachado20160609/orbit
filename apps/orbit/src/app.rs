@@ -570,6 +570,8 @@ pub enum Message {
     AgentRunTick,
     AgentRunLoaded(SessionId, Box<ClaudeTraceReader>, bool),
     AgentRunSelect(String),
+    /// Mostra no grafo os passos de dentro de um subagente (`None` volta a sessao toda).
+    AgentRunFocus(Option<String>),
     AgentRunGraphView(GraphView),
     FocusAgentNotification(SessionId),
     DismissAgentNotification(SessionId),
@@ -4095,6 +4097,13 @@ impl OrbitApp {
                     panel.view = view;
                 }
             }
+            Message::AgentRunFocus(id) => {
+                if let Some(panel) = self.agent_run.as_mut() {
+                    panel.focus = id;
+                    panel.selected = None;
+                    panel.view = GraphView::FIT;
+                }
+            }
             Message::ProcessesClose => {
                 self.processes.close();
                 self.sync_terminal_focus();
@@ -6852,16 +6861,42 @@ impl OrbitApp {
         let Some(panel) = &self.agent_run else {
             return Space::new(Length::Shrink, Length::Shrink).into();
         };
-        let tab = self
-            .session_ref(panel.sid)
-            .map(|s| s.title.clone())
-            .unwrap_or_default();
+        let (steps, focused) = panel.shown();
+        let tab = match focused {
+            Some(sub) => trf(
+                "Subagente · {kind} · {title}",
+                &[("kind", &sub.tool), ("title", &sub.title)],
+            ),
+            None => self
+                .session_ref(panel.sid)
+                .map(|s| s.title.clone())
+                .unwrap_or_default(),
+        };
+        let back: Element<'_, Message> = if focused.is_some() {
+            button(
+                row![
+                    icons::icon(Icon::ChevronLeft, 13.0, tokens.text_secondary),
+                    ui_text(tr("Sessão"), tokens)
+                        .size(12)
+                        .color(tokens.text_secondary),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(theme::secondary_button)
+            .on_press(Message::AgentRunFocus(None))
+            .into()
+        } else {
+            Space::new(Length::Shrink, Length::Shrink).into()
+        };
         let header = row![
             icons::icon(Icon::AgentClaude, 15.0, tokens.text_muted),
             text(tr("Execução"))
                 .size(15)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
+            back,
             ui_text(tab, tokens).size(12).color(tokens.text_muted),
             horizontal_space(),
             button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
@@ -6874,7 +6909,9 @@ impl OrbitApp {
         let mut body = column![header].spacing(12).height(Length::Fill);
         let empty = if !panel.found {
             Some(tr("A conversa desta aba ainda não tem registro. Ele aparece depois da primeira mensagem ao Claude."))
-        } else if panel.steps.is_empty() {
+        } else if focused.is_some() && steps.is_empty() {
+            Some(tr("Este subagente ainda não tem passos no registro."))
+        } else if steps.is_empty() {
             Some(tr("Nenhum passo ainda. Mande uma mensagem ao Claude."))
         } else {
             None
@@ -6883,7 +6920,7 @@ impl OrbitApp {
             body = body.push(ui_text(msg, tokens).size(12.5).color(tokens.text_muted));
         } else {
             let graph = GraphCanvas::from_trace(
-                &panel.steps,
+                steps,
                 panel.selected.as_deref(),
                 panel.view,
                 tokens,
@@ -6912,7 +6949,7 @@ impl OrbitApp {
                     .style(theme::subtle_scrollbar),
                 );
             }
-            if panel.hidden_turns > 0 {
+            if panel.hidden_turns > 0 && focused.is_none() {
                 body = body.push(
                     ui_text(
                         trf(
@@ -6928,7 +6965,7 @@ impl OrbitApp {
             let selected = panel
                 .selected
                 .as_deref()
-                .and_then(|id| panel.steps.iter().find(|s| s.id == id));
+                .and_then(|id| steps.iter().find(|s| s.id == id));
             if let Some(step) = selected {
                 body = body.push(horizontal_rule(1).style(theme::hairline_rule));
                 body = body.push(view_agent_run_step(step, tokens, mono));
@@ -20094,6 +20131,37 @@ fn view_agent_run_step(
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    let head: Element<'_, Message> = if step.kind != StepKind::Subagent {
+        head.into()
+    } else if step.inner.is_empty() {
+        column![
+            head,
+            ui_text(
+                tr("Os passos deste subagente não aparecem no registro local do Claude Code."),
+                tokens,
+            )
+            .size(11.5)
+            .color(tokens.text_muted),
+        ]
+        .spacing(4)
+        .into()
+    } else {
+        let inner = step
+            .inner
+            .iter()
+            .filter(|s| s.kind != StepKind::Prompt)
+            .count();
+        row![
+            head,
+            horizontal_space(),
+            button(ui_text(trf("Ver os {count} passos", &[("count", &inner)]), tokens).size(12))
+                .padding([4, 10])
+                .style(theme::secondary_button)
+                .on_press(Message::AgentRunFocus(Some(step.id.clone()))),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    };
     let mut col = column![head].spacing(6);
     let block = |label: &'static str, value: &str| {
         column![
@@ -21635,9 +21703,23 @@ pub struct AgentRunPanel {
     hidden_turns: usize,
     selected: Option<String>,
     view: GraphView,
+    /// Subagente aberto no grafo, pelo id do passo que o chamou.
+    focus: Option<String>,
 }
 
 impl AgentRunPanel {
+    /// Passos no grafo: os da sessao, ou os de dentro do subagente aberto (com o passo dele).
+    fn shown(&self) -> (&[TraceStep], Option<&TraceStep>) {
+        match self
+            .focus
+            .as_deref()
+            .and_then(|id| self.steps.iter().find(|s| s.id == id))
+        {
+            Some(sub) => (&sub.inner, Some(sub)),
+            None => (&self.steps, None),
+        }
+    }
+
     fn new(sid: SessionId) -> Self {
         Self {
             sid,
@@ -21647,6 +21729,7 @@ impl AgentRunPanel {
             hidden_turns: 0,
             selected: None,
             view: GraphView::FIT,
+            focus: None,
         }
     }
 
@@ -21655,6 +21738,10 @@ impl AgentRunPanel {
         let (steps, hidden) = recent_steps(reader.turns(), AGENT_RUN_MAX_STEPS);
         self.steps = steps;
         self.hidden_turns = hidden;
+        if self.shown().1.is_none() {
+            // O subagente saiu dos pedidos mostrados.
+            self.focus = None;
+        }
         self.reader = Some(reader);
     }
 }
