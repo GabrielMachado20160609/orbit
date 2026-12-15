@@ -11,7 +11,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ### Terminal and command blocks
 
-- Full VT/ANSI emulation through `alacritty_terminal`: 16/256/truecolor, scrollback, selection, bracketed paste, Kitty keyboard protocol (`CSI u`, configurable in Settings > Terminal > Keyboard), explicit OSC 8 hyperlinks (hover destination tooltip, `Ctrl+click` open, `Shift+click` Peek, misleading-text/suspicious-link guard, workspace-scoped `file://`), dynamic PTY resizing, and interactive TUIs (`vim`, `htop`, `less`, agent CLIs).
+- Full VT/ANSI emulation through `alacritty_terminal`: 16/256/truecolor, scrollback, selection, bracketed paste, Kitty keyboard protocol (`CSI u`, configurable in Settings > Terminal > Keyboard), explicit OSC 8 hyperlinks (hover destination tooltip, `Ctrl+click` open, `Shift+click` Peek, misleading-text/suspicious-link guard, workspace-scoped `file://`), dynamic PTY resizing, and interactive TUIs (`vim`, `htop`, `less`, agent CLIs; the mouse wheel is forwarded to TUIs that request mouse reporting).
 - Shell integration for Bash, Zsh, and PowerShell (OSC 133 / 633 / 7) turns each command into a borderless block with working directory, duration, and exit code. On Windows, PowerShell 7 is discovered automatically across `PATH`, Microsoft Store/MSIX (`WindowsApps` and `Microsoft.PowerShell*` packages), `Program Files`, and `App Paths`, preferring PowerShell 7 over Windows PowerShell 5.1. A floating action bar offers Copy command, Copy output, Rerun, and More; failed blocks offer "fix with agent" and running blocks offer Stop. Scrolling a long block keeps a sticky command header pinned at the top (click to jump back to the block start; configurable in Settings > Terminal > Scroll), and clicking inside an active prompt repositions the shell cursor.
 - Drag and drop files from the OS or from Orbit's file explorer onto any terminal pane (including detached windows and floating panes) to insert shell-quoted paths at the prompt without executing them, with per-shell escaping (PowerShell, cmd, POSIX/ANSI-C, and automatic `/mnt/<drive>` / `\\wsl$` path conversion for WSL).
 - Safety guards for everyday terminal work: multiline/escape paste confirmation (with single-line paste option and control-sequence sanitization) and close confirmation before closing a tab, pane, or window with a running command or live agent, both configurable in Settings > Terminal.
@@ -76,7 +76,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ### Orbit Remote
 
-- Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections.
+- Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
 - Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
 
 ## Keyboard shortcuts

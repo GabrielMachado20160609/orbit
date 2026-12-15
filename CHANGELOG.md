@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.1] - 2026-12-15
+
+### Fixed
+- **Terminal**: a roda do mouse vira evento de mouse em TUIs que pedem mouse (ex.: CLIs de agentes), rolando a conversa em vez do historico do terminal.
+- **Acesso remoto**: o cliente do relay conecta em `wss://` (rustls com raizes webpki, sem OpenSSL); antes relays `https://` ficavam em erro com "TLS support not compiled in".
+
 ## [0.48.0] - 2026-12-15
 
 ### Added
