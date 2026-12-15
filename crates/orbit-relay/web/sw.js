@@ -1,4 +1,4 @@
-const CACHE = "orbit-remote-shell-v7";
+const CACHE = "orbit-remote-shell-v8";
 const SHELL = [
   "./",
   "./index.html",
@@ -7,6 +7,7 @@ const SHELL = [
   "./push.js",
   "./ui.js",
   "./vendor/noble-crypto.js",
+  "./vendor/jsQR.min.js",
   "./manifest.webmanifest",
   "./icon.svg",
   "./icon-192.png",

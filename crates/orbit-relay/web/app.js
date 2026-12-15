@@ -732,6 +732,8 @@ function renderPairing() {
       ${state.scanHint ? `<p class="push-hint" role="status">${escapeHtml(state.scanHint)}</p>` : ""}
       <div class="pairing-actions">
         <button class="button primary large wide" id="scan-start" ${state.busy ? "disabled" : ""}>${icon("scan")} ${state.scanning ? "Parar câmera" : "Escanear código"}</button>
+        <button class="button large wide" id="photo-scan" ${state.busy ? "disabled" : ""}>${icon("scan")} Tirar foto do QR</button>
+        <input id="photo-input" type="file" accept="image/*" capture="environment" hidden>
         ${state.pasteOpen ? "" : '<button class="text-button" id="paste-toggle">Colar link de pareamento</button>'}
       </div>
       ${paste}
@@ -1065,10 +1067,37 @@ function render() {
   syncOrchestratorPolling();
 }
 
-const scanner = { stream: null, timer: null, detector: null, busy: false };
+const scanner = { stream: null, timer: null, canvas: null, busy: false };
 
-function scanSupported() {
-  return Boolean(navigator.mediaDevices?.getUserMedia && "BarcodeDetector" in window);
+function cameraSupported() {
+  return Boolean(navigator.mediaDevices?.getUserMedia);
+}
+
+/** Decodes a QR code from pixels with jsQR (works on every browser, including iOS Safari). */
+function decodeQrPixels(source, width, height, maxSide = 800) {
+  if (!width || !height || !window.jsQR) return null;
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  const w = Math.round(width * scale);
+  const h = Math.round(height * scale);
+  const canvas = scanner.canvas ?? (scanner.canvas = document.createElement("canvas"));
+  canvas.width = w;
+  canvas.height = h;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.drawImage(source, 0, 0, w, h);
+  const { data } = context.getImageData(0, 0, w, h);
+  return window.jsQR(data, w, h)?.data ?? null;
+}
+
+/** Turns a decoded QR text into a pairing attempt. Returns false when the text is not an Orbit code. */
+async function handleQrText(text) {
+  const url = extractPairingUrl(text);
+  if (!url) return false;
+  stopScan();
+  const pairing = parsePairingUrl(url);
+  if (!pairing.pairingSecret) throw new Error("A URL do QR precisa incluir o segredo ps.");
+  state.pasteValue = url;
+  await connectPairing(pairing);
+  return true;
 }
 
 function stopScan(rerender = false) {
@@ -1084,15 +1113,14 @@ function stopScan(rerender = false) {
 async function startScan() {
   state.error = "";
   state.scanHint = "";
-  if (!scanSupported()) {
+  if (!cameraSupported()) {
     state.pasteOpen = true;
-    state.scanHint = "Este navegador não lê QR Code. Cole o link de pareamento.";
+    state.scanHint = "Este navegador não tem acesso à câmera. Tire uma foto do QR ou cole o link.";
     render();
     return;
   }
   try {
     scanner.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
-    scanner.detector = new BarcodeDetector({ formats: ["qr_code"] });
     state.scanning = true;
     render();
     scanner.timer = setInterval(scanTick, 300);
@@ -1101,6 +1129,28 @@ async function startScan() {
     state.pasteOpen = true;
     state.scanHint = "Não foi possível usar a câmera. Cole o link de pareamento.";
     render();
+  }
+}
+
+/** Reads the QR from a photo taken with the phone camera (or picked from the gallery). */
+async function scanPhoto(file) {
+  state.error = "";
+  state.scanHint = "";
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const text = decodeQrPixels(image, image.naturalWidth, image.naturalHeight, 1280);
+    if (!text) {
+      setError("Não encontrei um QR Code nessa foto. Tente de mais perto e com boa luz.");
+    } else if (!(await handleQrText(text))) {
+      setError("Esse QR não é de pareamento do Orbit.");
+    }
+  } catch (error) {
+    setError(error.message || "Não consegui ler essa foto.");
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -1116,17 +1166,8 @@ async function scanTick() {
   if (scanner.busy || !video || video.readyState < 2) return;
   scanner.busy = true;
   try {
-    const codes = await scanner.detector.detect(video);
-    for (const code of codes) {
-      const url = extractPairingUrl(code.rawValue);
-      if (!url) continue;
-      stopScan();
-      const pairing = parsePairingUrl(url);
-      if (!pairing.pairingSecret) throw new Error("A URL do QR precisa incluir o segredo ps.");
-      state.pasteValue = url;
-      await connectPairing(pairing);
-      break;
-    }
+    const text = decodeQrPixels(video, video.videoWidth, video.videoHeight);
+    if (text) await handleQrText(text);
   } catch (error) {
     stopScan();
     setError(error.message);
@@ -1137,6 +1178,12 @@ async function scanTick() {
 
 function bindEvents() {
   $("#scan-start")?.addEventListener("click", () => (state.scanning ? stopScan(true) : startScan()));
+  $("#photo-scan")?.addEventListener("click", () => $("#photo-input")?.click());
+  $("#photo-input")?.addEventListener("change", (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) scanPhoto(file);
+  });
   $("#paste-toggle")?.addEventListener("click", () => { state.pasteOpen = true; state.scanHint = ""; render(); $("#pairing-url")?.focus(); });
   $("#pairing-url")?.addEventListener("input", (event) => { state.pasteValue = event.target.value; });
   $("#pair-url")?.addEventListener("click", async () => {
