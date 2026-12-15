@@ -51,6 +51,8 @@ pub enum Command {
     ToggleFocusMode,
     NewWorkspace,
     OpenSettings,
+    /// Reabre o guia do primeiro uso.
+    OpenFirstRun,
     SelectTheme(String),
     QuickOpenFile,
     OpenFileDialog,
@@ -488,6 +490,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Settings",
         shortcut: Some("Ctrl+,"),
         keywords: "settings configuracoes preferences preferencias theme tema font fonte shell",
+    },
+    StaticCommand {
+        command: Command::OpenFirstRun,
+        title: "Primeiro uso: guia de configuração",
+        category: "Settings",
+        shortcut: None,
+        keywords: "first run welcome onboarding primeiro uso boas vindas guia inicial setup",
     },
     StaticCommand {
         command: Command::QuickOpenFile,

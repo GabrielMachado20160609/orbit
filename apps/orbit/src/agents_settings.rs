@@ -130,7 +130,10 @@ fn caption<'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, Msg> {
         .into()
 }
 
-fn view_claude_defaults<'a>(claude: &'a ClaudeDefaults, tokens: ThemeTokens) -> Element<'a, Msg> {
+pub(crate) fn view_claude_defaults<'a>(
+    claude: &'a ClaudeDefaults,
+    tokens: ThemeTokens,
+) -> Element<'a, Msg> {
     let label = |t: &'a str| {
         text(t)
             .size(12.5)

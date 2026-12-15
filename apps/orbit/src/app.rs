@@ -7,6 +7,7 @@ use std::time::Duration as StdDuration;
 use std::time::Instant;
 
 mod detached;
+mod first_run;
 mod floating;
 mod vertical_tabs;
 
@@ -459,6 +460,7 @@ pub enum Message {
     SetStickyCommandHeader(bool),
     SetVerticalTabs(bool),
     SetUiLanguage(orbit_core::UiLanguage),
+    FirstRunClose,
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
@@ -912,6 +914,8 @@ pub struct OrbitApp {
     focus_mode: FocusModeState,
     /// Fechamento aguardando confirmação porque ainda há agente ou comando rodando.
     pending_close: Option<close_guard::PendingClose<TabId, pane_grid::Pane, window::Id>>,
+    /// Guia do primeiro uso aberto (primeira abertura ou paleta).
+    first_run_open: bool,
     pending_dirty_close: Option<DirtyCloseAction>,
     pending_link_open: Option<PendingLinkOpen>,
     /// Colar aguardando confirmação (texto com várias linhas ou caracteres de controle).
@@ -1156,6 +1160,7 @@ fn broadcast_targets(
 impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
+        let first_run = storage.is_new_install();
         let mut config = storage.load_config();
         crate::i18n::apply_preference(config.language);
         crate::shortcuts::set_overrides(&config.keybindings);
@@ -1405,6 +1410,7 @@ impl OrbitApp {
             inspector_visible: false,
             focus_mode: FocusModeState::default(),
             pending_close: None,
+            first_run_open: first_run,
             pending_dirty_close: None,
             pending_link_open: None,
             pending_paste: None,
@@ -1602,6 +1608,8 @@ impl OrbitApp {
             event::listen_with(listen_link_confirm_events)
         } else if self.pending_paste.is_some() {
             event::listen_with(listen_paste_guard_events)
+        } else if self.first_run_open {
+            event::listen_with(first_run::listen_first_run_events)
         } else if self.block_ai.is_open() {
             event::listen_with(listen_block_ai_events)
         } else if self.peek.is_open() {
@@ -2811,6 +2819,7 @@ impl OrbitApp {
                 }
             },
             Message::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
+            Message::FirstRunClose => self.close_first_run(),
             Message::AgentsSettings(msg) => {
                 if agents_settings::update(
                     &mut self.agents_form,
@@ -4726,6 +4735,30 @@ impl OrbitApp {
                 .align_x(Alignment::Center)
                 .padding(Padding {
                     top: 110.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+            return stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        if self.first_run_open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::FirstRunClose);
+            let overlay = container(mouse_area(self.view_first_run()).on_press(Message::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 90.0,
                     right: 24.0,
                     bottom: 24.0,
                     left: 24.0,
@@ -12717,6 +12750,7 @@ impl OrbitApp {
                 task = self.open_new_workspace_form();
             }
             Command::OpenSettings => task = self.open_settings(),
+            Command::OpenFirstRun => self.open_first_run(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
             Command::QuickOpenFile => task = self.toggle_file_finder(),
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
@@ -13021,6 +13055,7 @@ impl OrbitApp {
             || self.pending_dirty_close.is_some()
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
+            || self.first_run_open
             || self.peek.is_open()
             || self.agent_picker_open
             || self.settings_open

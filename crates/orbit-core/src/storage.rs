@@ -982,6 +982,12 @@ impl OrbitStorage {
         self.config_dir.join(LINKS_FILE_NAME)
     }
 
+    /// No `config.toml` and no `state.json` yet: Orbit is opening for the first time on this
+    /// machine. Check it before anything is written.
+    pub fn is_new_install(&self) -> bool {
+        !self.config_path().exists() && !self.state_path().exists()
+    }
+
     /// Load `config.toml`, gracefully falling back to [`AppConfig::default`] if missing or corrupt.
     pub fn load_config(&self) -> AppConfig {
         let path = self.config_path();
@@ -1227,6 +1233,19 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn new_install_means_no_config_and_no_state() {
+        let dir = temp_test_dir("new-install");
+        let storage = OrbitStorage::new(&dir);
+        assert!(storage.is_new_install());
+        storage.save_config(&AppConfig::default()).unwrap();
+        assert!(!storage.is_new_install());
+        fs::remove_file(storage.config_path()).unwrap();
+        fs::write(storage.state_path(), "{}").unwrap();
+        assert!(!storage.is_new_install());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
