@@ -171,6 +171,42 @@ pub struct AppConfig {
         skip_serializing_if = "crate::agent_options::ClaudeDefaults::is_default"
     )]
     pub claude_defaults: crate::agent_options::ClaudeDefaults,
+    /// Painéis menos usados mostrados na barra de atividades e na paleta. Config antiga sem
+    /// a chave mostra todos; instalações novas começam no modo essencial.
+    #[serde(default, skip_serializing_if = "PanelVisibility::is_default")]
+    pub panels: PanelVisibility,
+}
+
+/// Quais painéis menos usados aparecem (Configurações > Aparência > Painéis).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelVisibility {
+    pub notes: bool,
+    pub docker: bool,
+    pub azure_devops: bool,
+}
+
+impl Default for PanelVisibility {
+    fn default() -> Self {
+        Self {
+            notes: true,
+            docker: true,
+            azure_devops: true,
+        }
+    }
+}
+
+impl PanelVisibility {
+    /// Modo essencial: só o que quase todo mundo usa; os demais ligam em Configurações.
+    pub const ESSENTIAL: Self = Self {
+        notes: false,
+        docker: false,
+        azure_devops: false,
+    };
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn default_true() -> bool {
@@ -362,6 +398,7 @@ impl Default for AppConfig {
             vertical_tabs: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            panels: PanelVisibility::default(),
         }
     }
 }
@@ -1396,8 +1433,11 @@ host = "-oProxyCommand=x"
         assert_eq!(old.block_density, BlockDensity::Comfortable);
         assert!(!old.always_show_block_actions);
         assert!(!old.vertical_tabs);
+        // Config antiga, sem a chave dos painéis, continua mostrando todos.
+        assert_eq!(old.panels, PanelVisibility::default());
 
         let text = toml::to_string(&AppConfig::default()).expect("serialize default");
+        assert!(!text.contains("panels"), "{text}");
         assert!(!text.contains("block_density"), "{text}");
         assert!(!text.contains("always_show_block_actions"), "{text}");
         assert!(!text.contains("vertical_tabs"), "{text}");
@@ -1586,6 +1626,10 @@ host = "-oProxyCommand=x"
                 model: Some("sonnet".into()),
                 advisor: Some("opus".into()),
             },
+            panels: PanelVisibility {
+                docker: true,
+                ..PanelVisibility::ESSENTIAL
+            },
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1598,6 +1642,7 @@ host = "-oProxyCommand=x"
         assert_eq!(loaded.block_density, BlockDensity::Compact);
         assert!(loaded.always_show_block_actions);
         assert!(loaded.vertical_tabs);
+        assert!(loaded.panels.docker && !loaded.panels.notes && !loaded.panels.azure_devops);
         assert_eq!(loaded.orchestrator_provider.as_deref(), Some("codex"));
         assert_eq!(loaded.orchestrator_mode, OrchestratorMode::Manual);
         assert_eq!(
@@ -1660,6 +1705,7 @@ host = "-oProxyCommand=x"
             vertical_tabs: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            panels: PanelVisibility::default(),
         }
         .sanitized();
         assert_eq!(

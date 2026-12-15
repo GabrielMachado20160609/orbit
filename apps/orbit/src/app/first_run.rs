@@ -181,6 +181,9 @@ impl OrbitApp {
                 detected,
                 horizontal_rule(1).style(theme::subtle_rule),
                 preferences,
+                muted(tr(
+                    "Notas, Docker e Azure DevOps começam escondidos. Ligue cada um em Configurações > Aparência > Painéis."
+                )),
                 horizontal_rule(1).style(theme::subtle_rule),
                 claude,
                 horizontal_rule(1).style(theme::subtle_rule),

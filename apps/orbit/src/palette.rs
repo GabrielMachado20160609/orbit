@@ -682,6 +682,20 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
 ];
 
+/// O comando pertence a um painel que o usuário escondeu? Os demais sempre aparecem.
+pub fn command_panel_visible(command: &Command, panels: orbit_core::PanelVisibility) -> bool {
+    match command {
+        Command::ToggleNotes
+        | Command::OpenProjectNote
+        | Command::OpenDailyNote
+        | Command::CreateNote
+        | Command::RenameTag => panels.notes,
+        Command::ToggleDocker => panels.docker,
+        Command::AzureBoards => panels.azure_devops,
+        _ => true,
+    }
+}
+
 pub fn static_commands() -> Vec<CommandDescriptor> {
     STATIC_COMMANDS
         .iter()
@@ -1150,6 +1164,8 @@ pub struct CommandPalette {
     file_actions: Option<FileActionsMode>,
     /// Idioma em que `commands` foi montado; ao abrir em outro idioma, monta de novo.
     built_language: crate::i18n::Language,
+    /// Painéis escondidos não aparecem na paleta (modo essencial).
+    panels: orbit_core::PanelVisibility,
 }
 
 impl Default for CommandPalette {
@@ -1178,6 +1194,15 @@ impl CommandPalette {
             files_root: None,
             file_actions: None,
             built_language: crate::i18n::language(),
+            panels: orbit_core::PanelVisibility::default(),
+        }
+    }
+
+    /// Esconde da paleta os comandos dos painéis desligados em Configurações.
+    pub fn set_panels(&mut self, panels: orbit_core::PanelVisibility) {
+        if self.panels != panels {
+            self.panels = panels;
+            self.rebuild_commands();
         }
     }
 
@@ -1274,6 +1299,9 @@ impl CommandPalette {
                 .insert(at + offset, custom_agent_descriptor(id, name));
         }
         self.commands.extend(self.snippet_commands.iter().cloned());
+        let panels = self.panels;
+        self.commands
+            .retain(|c| command_panel_visible(&c.command, panels));
         let len = self.filtered_commands().len();
         if len == 0 {
             self.selected_index = 0;
@@ -2248,5 +2276,23 @@ mod tests {
         assert_eq!((title.as_ref(), keywords.as_ref()), ("Nova aba", "new tab"));
         let (title, keywords) = localized_title_in(Language::English, "Git", "git");
         assert_eq!((title.as_ref(), keywords.as_ref()), ("Git", "git"));
+    }
+
+    #[test]
+    fn hidden_panels_leave_the_palette_and_the_rest_stays() {
+        let mut palette = CommandPalette::new();
+        palette.set_panels(orbit_core::PanelVisibility {
+            docker: true,
+            ..orbit_core::PanelVisibility::ESSENTIAL
+        });
+        let has = |p: &CommandPalette, c: Command| p.commands.iter().any(|d| d.command == c);
+        assert!(!has(&palette, Command::ToggleNotes));
+        assert!(!has(&palette, Command::OpenDailyNote));
+        assert!(!has(&palette, Command::AzureBoards));
+        assert!(has(&palette, Command::ToggleDocker));
+        assert!(has(&palette, Command::ToggleGit));
+        palette.set_panels(orbit_core::PanelVisibility::default());
+        assert!(has(&palette, Command::ToggleNotes));
+        assert!(has(&palette, Command::AzureBoards));
     }
 }

@@ -463,6 +463,7 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetVerticalTabs(bool),
+    SetPanels(orbit_core::PanelVisibility),
     SetUiLanguage(orbit_core::UiLanguage),
     FirstRunClose,
     SetInheritCwdNewTab(bool),
@@ -1175,6 +1176,10 @@ impl OrbitApp {
         let storage = OrbitStorage::default_store();
         let first_run = storage.is_new_install();
         let mut config = storage.load_config();
+        if first_run {
+            // Modo essencial: os painéis menos usados ligam em Configurações > Aparência.
+            config.panels = orbit_core::PanelVisibility::ESSENTIAL;
+        }
         crate::i18n::apply_preference(config.language);
         crate::shortcuts::set_overrides(&config.keybindings);
         let mut remote = RemoteState::load(storage.config_dir());
@@ -1211,6 +1216,7 @@ impl OrbitApp {
 
         let detected_agents = detect_agents();
         let mut palette = CommandPalette::new();
+        palette.set_panels(config.panels);
         palette.set_detected_agents(&detected_agents);
         palette.set_themes(theme_catalog.themes());
         let initial_agent_sel = first_available_agent_index(&detected_agents);
@@ -2499,6 +2505,13 @@ impl OrbitApp {
             Message::SetVerticalTabs(on) => {
                 if self.config.vertical_tabs != on {
                     self.config.vertical_tabs = on;
+                    self.persist_config();
+                }
+            }
+            Message::SetPanels(panels) => {
+                if self.config.panels != panels {
+                    self.config.panels = panels;
+                    self.palette.set_panels(panels);
                     self.persist_config();
                 }
             }
@@ -4332,6 +4345,7 @@ impl OrbitApp {
         match self.active_activity {
             ActivityItem::Sessions => self.view_sidebar(),
             ActivityItem::Files => self.view_explorer_panel(),
+            ActivityItem::Notes if !self.config.panels.notes => self.view_sidebar(),
             ActivityItem::Notes => container(self.view_notes_sidebar())
                 .width(Length::Fixed(248.0))
                 .height(Length::Fill)
@@ -5432,45 +5446,47 @@ impl OrbitApp {
         let settings_active = self.settings_open;
         let is_active = |item: ActivityItem| !settings_active && self.active_activity == item;
 
-        let top_group = column![
-            activity_slot(
+        let mut top_group = Column::new()
+            .push(activity_slot(
                 Icon::Terminal,
                 tr("Sessões e Workspaces"),
                 is_active(ActivityItem::Sessions),
                 Message::ActivitySelect(ActivityItem::Sessions),
                 false,
-            ),
-            activity_slot(
+            ))
+            .push(activity_slot(
                 Icon::FolderTree,
                 tr("Arquivos do projeto"),
                 is_active(ActivityItem::Files),
                 Message::ActivitySelect(ActivityItem::Files),
                 false,
-            ),
-            activity_slot(
+            ));
+        if self.config.panels.notes {
+            top_group = top_group.push(activity_slot(
                 Icon::FileText,
                 tr("Notas (Vault)"),
                 is_active(ActivityItem::Notes),
                 Message::ActivitySelect(ActivityItem::Notes),
                 false,
-            ),
-            activity_slot(
+            ));
+        }
+        let top_group = top_group
+            .push(activity_slot(
                 Icon::GitFork,
                 tr("Orquestrador e Agentes"),
                 is_active(ActivityItem::Orchestrator),
                 Message::ActivitySelect(ActivityItem::Orchestrator),
                 false,
-            ),
-            activity_slot(
+            ))
+            .push(activity_slot(
                 Icon::Globe,
                 tr("Navegador integrado"),
                 is_active(ActivityItem::Browser),
                 Message::ActivitySelect(ActivityItem::Browser),
                 false,
-            ),
-        ]
-        .spacing(6)
-        .align_x(Alignment::Center);
+            ))
+            .spacing(6)
+            .align_x(Alignment::Center);
 
         let settings_msg = if self.settings_open {
             Message::CloseSettings
@@ -11220,6 +11236,44 @@ impl OrbitApp {
         let vertical_tabs_toggle = toggler(self.config.vertical_tabs)
             .size(18)
             .on_toggle(Message::SetVerticalTabs);
+        let panels = self.config.panels;
+        let panel_toggle = |on: bool, set: fn(&mut orbit_core::PanelVisibility, bool)| {
+            toggler(on).size(18).on_toggle(move |value| {
+                let mut next = panels;
+                set(&mut next, value);
+                Message::SetPanels(next)
+            })
+        };
+        let panels_block = column![
+            settings_ui::section_title(tr("Painéis"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    tr("Notas"),
+                    tr("Vault do Obsidian na barra de atividades e comandos de notas na paleta."),
+                    panel_toggle(panels.notes, |p, v| p.notes = v).into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Docker",
+                    tr("Painel de containers na paleta de comandos."),
+                    panel_toggle(panels.docker, |p, v| p.docker = v).into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Azure DevOps",
+                    tr("Itens do sprint na paleta de comandos."),
+                    panel_toggle(panels.azure_devops, |p, v| p.azure_devops = v).into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+            ]),
+        ];
         let tabs_block = column![
             settings_ui::section_title(tr("Abas"), tokens),
             settings_ui::hairline(),
@@ -11876,6 +11930,7 @@ impl OrbitApp {
                 accent_block,
                 font_block,
                 tabs_block,
+                panels_block,
                 density_block,
                 language_block,
                 background_block

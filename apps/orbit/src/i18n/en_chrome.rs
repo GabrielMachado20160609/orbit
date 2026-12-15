@@ -76,6 +76,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("DETECTADO", "DETECTED"),
     ("Nenhum agente encontrado no PATH. Instale um e use Reescanear agentes no PATH na paleta.", "No agent found on PATH. Install one and use Rescan agents on PATH in the palette."),
     ("Reabra pela paleta: Primeiro uso.", "Reopen it from the palette: First run."),
+    ("Notas, Docker e Azure DevOps começam escondidos. Ligue cada um em Configurações > Aparência > Painéis.", "Notes, Docker and Azure DevOps start hidden. Turn each on in Settings > Appearance > Panels."),
     ("Pular", "Skip"),
     ("Primeiro uso: guia de configuração", "First run: setup guide"),
     ("Recentes", "Recent"),
