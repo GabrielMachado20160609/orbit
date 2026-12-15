@@ -8,6 +8,7 @@
 //!
 //! Sem servidor no PATH tudo vira no-op: nenhum processo e criado e `diagnostics` devolve vazio.
 
+use crate::i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -444,11 +445,11 @@ impl LspServer {
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| io::Error::other("stdin do servidor indisponivel"))?;
+            .ok_or_else(|| io::Error::other(tr("stdin do servidor indisponível")))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| io::Error::other("stdout do servidor indisponivel"))?;
+            .ok_or_else(|| io::Error::other(tr("stdout do servidor indisponível")))?;
 
         let (out_tx, out_rx) = mpsc::channel::<Value>();
         let writer = thread::Builder::new()
@@ -717,7 +718,7 @@ fn worker_loop(
         None => {
             if !shared.stop.load(Ordering::SeqCst) {
                 shared.set_state(LspServerState::Failed(
-                    "sem resposta ao initialize".to_string(),
+                    tr("sem resposta ao initialize").to_string(),
                 ));
             }
             kill_child(&shared);

@@ -3,6 +3,7 @@
 //! Pure core: no UI, no network. Every function is defensive (no panics);
 //! unreadable or corrupt files are skipped instead of failing the whole load.
 
+use crate::i18n::{tr, trf};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -158,15 +159,15 @@ pub fn relative_time(started_at: &str, now: DateTime<FixedOffset>) -> String {
     };
     let secs = (now - t).num_seconds();
     if secs < 60 {
-        "agora".to_string()
+        tr("agora").to_string()
     } else if secs < 3600 {
-        format!("há {} min", secs / 60)
+        trf("há {n} min", &[("n", &(secs / 60))])
     } else if secs < 86_400 {
-        format!("há {} h", secs / 3600)
+        trf("há {n} h", &[("n", &(secs / 3600))])
     } else if secs < 2 * 86_400 {
-        "ontem".to_string()
+        tr("ontem").to_string()
     } else {
-        format!("há {} dias", secs / 86_400)
+        trf("há {n} dias", &[("n", &(secs / 86_400))])
     }
 }
 

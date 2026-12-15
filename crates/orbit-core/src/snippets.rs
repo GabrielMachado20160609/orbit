@@ -11,6 +11,7 @@
 //! `{{nome:valor}}` gives the variable a default value. A variable used more than once
 //! is asked once.
 
+use crate::i18n::trf;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -46,14 +47,19 @@ pub fn load(path: &Path) -> Result<Vec<Snippet>, String> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(format!("Não foi possível ler {}: {err}", path.display())),
+        Err(err) => {
+            return Err(trf(
+                "Não foi possível ler {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            ))
+        }
     };
     parse(&raw)
 }
 
 pub fn parse(raw: &str) -> Result<Vec<Snippet>, String> {
-    let file: SnippetFile =
-        toml::from_str(raw).map_err(|err| format!("snippets.toml inválido: {}", err.message()))?;
+    let file: SnippetFile = toml::from_str(raw)
+        .map_err(|err| trf("snippets.toml inválido: {err}", &[("err", &err.message())]))?;
     Ok(file
         .snippets
         .into_iter()

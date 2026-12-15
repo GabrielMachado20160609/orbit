@@ -4,6 +4,7 @@
 //! thread propria. A interpretacao da saida (`status --porcelain=v2 -z` e diff unificado)
 //! e pura e testada sem processo externo.
 
+use crate::i18n::{tr, trf};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -296,7 +297,10 @@ impl DiffSide {
             DiffSide::Uncommitted => Ok(Some("HEAD".to_string())),
             DiffSide::AgainstBase(base) => {
                 if !is_valid_base(base) {
-                    return Err(GitError::Failed(format!("Base inválida: {base}")));
+                    return Err(GitError::Failed(trf(
+                        "Base inválida: {base}",
+                        &[("base", base)],
+                    )));
                 }
                 Ok(Some(format!("{base}...HEAD")))
             }
@@ -712,8 +716,8 @@ pub enum GitError {
 impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled => f.write_str("git não encontrado no PATH"),
-            Self::NotARepository => f.write_str("Esta pasta não está em um repositório git"),
+            Self::NotInstalled => f.write_str(tr("git não encontrado no PATH")),
+            Self::NotARepository => f.write_str(tr("Esta pasta não está em um repositório git")),
             Self::Failed(msg) => f.write_str(msg),
         }
     }
@@ -760,7 +764,7 @@ fn failure(output: &Output) -> GitError {
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .unwrap_or("git falhou");
+        .unwrap_or(tr("git falhou"));
     if line.contains("not a git repository") {
         GitError::NotARepository
     } else {
@@ -987,7 +991,9 @@ pub fn commit(root: &Path, message: &str) -> Result<String, GitError> {
     use std::io::Write;
 
     let Some(message) = normalize_commit_message(message) else {
-        return Err(GitError::Failed("Escreva uma mensagem de commit".into()));
+        return Err(GitError::Failed(
+            tr("Escreva uma mensagem de commit").into(),
+        ));
     };
     let mut child = git_command(root)
         .args(["commit", "--quiet", "--cleanup=strip", "-F", "-"])
@@ -1027,7 +1033,7 @@ fn commit_failure(output: &Output) -> GitError {
         .chain(stdout.lines())
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .unwrap_or("git commit falhou");
+        .unwrap_or(tr("git commit falhou"));
     GitError::Failed(line.to_string())
 }
 
@@ -1179,14 +1185,20 @@ pub fn list_worktrees(root: &Path) -> Result<Vec<Worktree>, GitError> {
 pub fn check_branch_name(root: &Path, name: &str) -> Result<String, GitError> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(GitError::Failed("Escreva o nome da branch".into()));
+        return Err(GitError::Failed(tr("Escreva o nome da branch").into()));
     }
     if name.starts_with('-') {
-        return Err(GitError::Failed(format!("Nome de branch inválido: {name}")));
+        return Err(GitError::Failed(trf(
+            "Nome de branch inválido: {name}",
+            &[("name", &name)],
+        )));
     }
     let output = run(root, &["check-ref-format", "--branch", name])?;
     if !output.status.success() {
-        return Err(GitError::Failed(format!("Nome de branch inválido: {name}")));
+        return Err(GitError::Failed(trf(
+            "Nome de branch inválido: {name}",
+            &[("name", &name)],
+        )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -1230,9 +1242,9 @@ pub fn suggested_worktree_path(root: &Path, branch: &str) -> PathBuf {
 pub fn add_worktree(root: &Path, path: &Path, branch: &str) -> Result<(), GitError> {
     let branch = check_branch_name(root, branch)?;
     if path.exists() {
-        return Err(GitError::Failed(format!(
-            "A pasta {} já existe",
-            path.display()
+        return Err(GitError::Failed(trf(
+            "A pasta {path} já existe",
+            &[("path", &path.display())],
         )));
     }
     let path = path.to_string_lossy();
@@ -1326,7 +1338,7 @@ pub fn blame_file(file: &Path) -> Result<Vec<BlameLine>, GitError> {
         .ok_or(GitError::NotARepository)?;
     let name = file
         .file_name()
-        .ok_or_else(|| GitError::Failed("caminho sem nome de arquivo".to_string()))?;
+        .ok_or_else(|| GitError::Failed(tr("caminho sem nome de arquivo").to_string()))?;
     let output = git_command(dir)
         .args(["blame", "--line-porcelain", "--"])
         .arg(name)

@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -1194,7 +1195,7 @@ pub fn create_note_in_vault(
     if trimmed.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Informe um nome para a nota",
+            tr("Informe um nome para a nota"),
         ));
     }
 
@@ -1208,7 +1209,7 @@ pub fn create_note_in_vault(
     if rel_path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Use um caminho relativo dentro do vault",
+            tr("Use um caminho relativo dentro do vault"),
         ));
     }
     for comp in rel_path.components() {
@@ -1217,7 +1218,7 @@ pub fn create_note_in_vault(
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "Caminho de nota inválido",
+                    tr("Caminho de nota inválido"),
                 ));
             }
         }

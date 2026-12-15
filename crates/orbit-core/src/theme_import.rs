@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -100,15 +101,24 @@ impl fmt::Display for ThemeImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyInput => {
-                f.write_str("Conteúdo vazio. Cole um tema ou selecione um arquivo.")
+                f.write_str(tr("Conteúdo vazio. Cole um tema ou selecione um arquivo."))
             }
-            Self::UnsupportedFormat(msg) => write!(f, "Formato de tema não reconhecido: {msg}"),
-            Self::ParseError(msg) => write!(f, "Erro ao interpretar arquivo de tema: {msg}"),
-            Self::InvalidColor { field, value } => {
-                write!(f, "Cor inválida em '{field}': '{value}'")
+            Self::UnsupportedFormat(msg) => f.write_str(&trf(
+                "Formato de tema não reconhecido: {msg}",
+                &[("msg", msg)],
+            )),
+            Self::ParseError(msg) => f.write_str(&trf(
+                "Erro ao interpretar arquivo de tema: {msg}",
+                &[("msg", msg)],
+            )),
+            Self::InvalidColor { field, value } => f.write_str(&trf(
+                "Cor inválida em '{field}': '{value}'",
+                &[("field", field), ("value", value)],
+            )),
+            Self::MissingColors(msg) => {
+                f.write_str(&trf("Cores obrigatórias ausentes: {msg}", &[("msg", msg)]))
             }
-            Self::MissingColors(msg) => write!(f, "Cores obrigatórias ausentes: {msg}"),
-            Self::Io(msg) => write!(f, "Erro ao ler arquivo: {msg}"),
+            Self::Io(msg) => f.write_str(&trf("Erro ao ler arquivo: {msg}", &[("msg", msg)])),
         }
     }
 }
@@ -160,7 +170,7 @@ pub fn import_themes_from_str(
         match serde_json::from_str::<JsonValue>(json_candidate) {
             Ok(value) => return parse_json_theme(&value, fallback_name),
             Err(err) => {
-                json_parse_err = Some(format!("JSON inválido: {err}"));
+                json_parse_err = Some(trf("JSON inválido: {err}", &[("err", &err)]));
             }
         }
     }
@@ -181,7 +191,7 @@ pub fn import_themes_from_str(
             });
         }
         return Err(ThemeImportError::UnsupportedFormat(
-            "TOML não corresponde ao formato Alacritty ([colors.primary]/[colors.normal]) nem Orbit."
+            tr("TOML não corresponde ao formato Alacritty ([colors.primary]/[colors.normal]) nem Orbit.")
                 .to_string(),
         ));
     }
@@ -357,7 +367,7 @@ impl ImportedColorInputs {
     fn build_theme_file(self) -> Result<ThemeFile, ThemeImportError> {
         if !self.has_any_color() {
             return Err(ThemeImportError::MissingColors(
-                "nenhuma cor de terminal ou interface encontrada".to_string(),
+                tr("nenhuma cor de terminal ou interface encontrada").to_string(),
             ));
         }
 
@@ -717,14 +727,14 @@ fn parse_json_theme(
 
     let obj = value.as_object().ok_or_else(|| {
         ThemeImportError::UnsupportedFormat(
-            "JSON precisa ser um objeto ou lista de esquemas.".into(),
+            tr("JSON precisa ser um objeto ou lista de esquemas.").into(),
         )
     })?;
 
     // Windows Terminal settings.json with "schemes": [...]
     if let Some(schemes_val) = obj.get("schemes") {
         let arr = schemes_val.as_array().ok_or_else(|| {
-            ThemeImportError::ParseError("Campo 'schemes' deve ser um array.".into())
+            ThemeImportError::ParseError(tr("Campo 'schemes' deve ser um array.").into())
         })?;
         let themes = parse_wt_scheme_array(arr, fallback_name)?;
         return Ok(ThemeImportResult {
@@ -752,7 +762,7 @@ fn parse_json_theme(
     }
 
     Err(ThemeImportError::UnsupportedFormat(
-        "JSON não parece um esquema do Windows Terminal nem um tema do VS Code.".to_string(),
+        tr("JSON não parece um esquema do Windows Terminal nem um tema do VS Code.").to_string(),
     ))
 }
 
@@ -776,13 +786,16 @@ fn parse_wt_scheme_array(
 ) -> Result<Vec<ThemeFile>, ThemeImportError> {
     if arr.is_empty() {
         return Err(ThemeImportError::MissingColors(
-            "lista 'schemes' está vazia".to_string(),
+            tr("lista 'schemes' está vazia").to_string(),
         ));
     }
     let mut themes = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
         let obj = item.as_object().ok_or_else(|| {
-            ThemeImportError::ParseError(format!("esquema #{idx} em 'schemes' não é um objeto"))
+            ThemeImportError::ParseError(trf(
+                "esquema #{idx} em 'schemes' não é um objeto",
+                &[("idx", &idx)],
+            ))
         })?;
         let item_fallback = if arr.len() == 1 {
             fallback_name.to_string()
@@ -974,7 +987,7 @@ fn parse_alacritty_toml(
     let colors = val
         .get("colors")
         .and_then(toml::Value::as_table)
-        .ok_or_else(|| ThemeImportError::MissingColors("seção [colors] ausente".into()))?;
+        .ok_or_else(|| ThemeImportError::MissingColors(tr("seção [colors] ausente").into()))?;
 
     let mut inputs = ImportedColorInputs {
         name: fallback_name.to_string(),
@@ -1100,7 +1113,7 @@ fn plist_opt_color(
     let PlistValue::Dict(map) = entry else {
         return Err(ThemeImportError::InvalidColor {
             field: key.to_string(),
-            value: "esperado <dict> de componentes RGB".to_string(),
+            value: tr("esperado <dict> de componentes RGB").to_string(),
         });
     };
 
@@ -1200,17 +1213,16 @@ impl<'a> PlistXmlParser<'a> {
     fn parse_root_dict(&mut self) -> Result<BTreeMap<String, PlistValue>, ThemeImportError> {
         self.skip_ws_and_comments();
         if self.rest().starts_with("<plist") {
-            let close = self
-                .rest()
-                .find('>')
-                .ok_or_else(|| ThemeImportError::ParseError("tag <plist> não fechada".into()))?;
+            let close = self.rest().find('>').ok_or_else(|| {
+                ThemeImportError::ParseError(tr("tag <plist> não fechada").into())
+            })?;
             self.pos += close + 1;
             self.skip_ws_and_comments();
         }
         match self.parse_value()? {
             PlistValue::Dict(map) => Ok(map),
             _ => Err(ThemeImportError::ParseError(
-                "plist .itermcolors deve conter um <dict> raiz".into(),
+                tr("plist .itermcolors deve conter um <dict> raiz").into(),
             )),
         }
     }
@@ -1219,13 +1231,13 @@ impl<'a> PlistXmlParser<'a> {
         self.skip_ws_and_comments();
         if !self.rest().starts_with('<') {
             return Err(ThemeImportError::ParseError(
-                "esperada tag XML em .itermcolors".into(),
+                tr("esperada tag XML em .itermcolors").into(),
             ));
         }
         let close = self
             .rest()
             .find('>')
-            .ok_or_else(|| ThemeImportError::ParseError("tag XML não fechada".into()))?;
+            .ok_or_else(|| ThemeImportError::ParseError(tr("tag XML não fechada").into()))?;
         let raw_inner = self.rest()[1..close].trim();
         self.pos += close + 1;
 
@@ -1242,7 +1254,10 @@ impl<'a> PlistXmlParser<'a> {
     fn read_text_until_close(&mut self, expected_tag: &str) -> Result<String, ThemeImportError> {
         let close_marker = format!("</{expected_tag}>");
         let end = self.rest().find(&close_marker).ok_or_else(|| {
-            ThemeImportError::ParseError(format!("tag de fechamento </{expected_tag}> ausente"))
+            ThemeImportError::ParseError(trf(
+                "tag de fechamento </{tag}> ausente",
+                &[("tag", &expected_tag)],
+            ))
         })?;
         let raw_text = &self.rest()[..end];
         self.pos += end + close_marker.len();
@@ -1252,8 +1267,9 @@ impl<'a> PlistXmlParser<'a> {
     fn parse_value(&mut self) -> Result<PlistValue, ThemeImportError> {
         let (tag, is_closing, is_self_closing) = self.read_tag()?;
         if is_closing {
-            return Err(ThemeImportError::ParseError(format!(
-                "tag de fechamento inesperada </{tag}>"
+            return Err(ThemeImportError::ParseError(trf(
+                "tag de fechamento inesperada </{tag}>",
+                &[("tag", &tag)],
             )));
         }
 
@@ -1271,8 +1287,9 @@ impl<'a> PlistXmlParser<'a> {
                     }
                     let (ktag, kclose, kself) = self.read_tag()?;
                     if ktag != "key" || kclose || kself {
-                        return Err(ThemeImportError::ParseError(format!(
-                            "esperada tag <key> dentro de <dict>, encontrado <{ktag}>"
+                        return Err(ThemeImportError::ParseError(trf(
+                            "esperada tag <key> dentro de <dict>, encontrado <{tag}>",
+                            &[("tag", &ktag)],
                         )));
                     }
                     let key_name = self.read_text_until_close("key")?;
@@ -1283,7 +1300,7 @@ impl<'a> PlistXmlParser<'a> {
             }
             "real" => {
                 if is_self_closing {
-                    return Err(ThemeImportError::ParseError("tag <real/> vazia".into()));
+                    return Err(ThemeImportError::ParseError(tr("tag <real/> vazia").into()));
                 }
                 let text = self.read_text_until_close("real")?;
                 let num =
@@ -1297,7 +1314,9 @@ impl<'a> PlistXmlParser<'a> {
             }
             "integer" => {
                 if is_self_closing {
-                    return Err(ThemeImportError::ParseError("tag <integer/> vazia".into()));
+                    return Err(ThemeImportError::ParseError(
+                        tr("tag <integer/> vazia").into(),
+                    ));
                 }
                 let text = self.read_text_until_close("integer")?;
                 let num =

@@ -1,3 +1,4 @@
+use crate::i18n::trf;
 use std::fs;
 use std::io;
 use std::ops::Range;
@@ -219,7 +220,10 @@ pub fn load_links_config(path: &Path) -> (LinksConfigFile, Vec<String>) {
         Ok(cfg) => (cfg, Vec::new()),
         Err(err) => (
             LinksConfigFile::default(),
-            vec![format!("Erro ao ler {}: {err}", path.display())],
+            vec![trf(
+                "Erro ao ler {path}: {err}",
+                &[("path", &path.display()), ("err", &err)],
+            )],
         ),
     }
 }
@@ -351,9 +355,9 @@ impl LinkDetector {
             let pattern = rule.pattern.trim();
             let url = rule.url.trim();
             if name.is_empty() || pattern.is_empty() || url.is_empty() {
-                warnings.push(format!(
-                    "Regra de link ignorada por campos vazios: '{}'",
-                    rule.name
+                warnings.push(trf(
+                    "Regra de link ignorada por campos vazios: '{name}'",
+                    &[("name", &rule.name)],
                 ));
                 continue;
             }
@@ -363,9 +367,10 @@ impl LinkDetector {
                     regex,
                     url_template: url.to_string(),
                 }),
-                Err(err) => {
-                    warnings.push(format!("Regex inválido na regra de link '{name}': {err}"))
-                }
+                Err(err) => warnings.push(trf(
+                    "Regex inválido na regra de link '{name}': {err}",
+                    &[("name", &name), ("err", &err)],
+                )),
             }
         }
 

@@ -4,6 +4,7 @@
 //! como `[[custom_agents]]` e aparecem no iniciador de agentes ao lado dos detectados no PATH.
 //! O comando roda direto, sem shell, então `|`, `&&` e variáveis não são interpretados.
 
+use crate::i18n::{tr, trf};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -144,33 +145,41 @@ pub fn validate_new(
     let name = name.trim();
     let command = command.trim();
     if name.is_empty() {
-        return Err("Dê um nome ao agente.".to_string());
+        return Err(tr("Dê um nome ao agente.").to_string());
     }
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("Use até {MAX_NAME_CHARS} caracteres no nome."));
+        return Err(trf(
+            "Use até {max} caracteres no nome.",
+            &[("max", &MAX_NAME_CHARS)],
+        ));
     }
     let id = slug(name);
     if id.is_empty() {
-        return Err("Use letras ou números no nome.".to_string());
+        return Err(tr("Use letras ou números no nome.").to_string());
     }
     if AgentKind::from_id(&id).is_some() {
-        return Err("Esse nome já é de um agente embutido.".to_string());
+        return Err(tr("Esse nome já é de um agente embutido.").to_string());
     }
     if existing.iter().any(|a| a.id == id) {
-        return Err("Já existe um agente com esse nome.".to_string());
+        return Err(tr("Já existe um agente com esse nome.").to_string());
     }
     if existing.len() >= MAX_CUSTOM_AGENTS {
-        return Err(format!("O limite é de {MAX_CUSTOM_AGENTS} agentes."));
+        return Err(trf(
+            "O limite é de {max} agentes.",
+            &[("max", &MAX_CUSTOM_AGENTS)],
+        ));
     }
     if command.is_empty() {
-        return Err("Informe o comando que abre o agente.".to_string());
+        return Err(tr("Informe o comando que abre o agente.").to_string());
     }
     if command.chars().count() > MAX_COMMAND_CHARS || command.contains(['\n', '\r']) {
-        return Err("O comando deve ser uma única linha curta.".to_string());
+        return Err(tr("O comando deve ser uma única linha curta.").to_string());
     }
     match split_command(command) {
-        None => Err("Há aspas sem fechar no comando.".to_string()),
-        Some(words) if words.is_empty() => Err("Informe o comando que abre o agente.".to_string()),
+        None => Err(tr("Há aspas sem fechar no comando.").to_string()),
+        Some(words) if words.is_empty() => {
+            Err(tr("Informe o comando que abre o agente.").to_string())
+        }
         Some(_) => Ok(CustomAgent {
             id,
             name: name.to_string(),

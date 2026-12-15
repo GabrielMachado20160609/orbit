@@ -51,6 +51,8 @@ fn language_code(language: Language) -> u8 {
 /// Troca o idioma da interface.
 pub fn set_language(language: Language) {
     CURRENT.store(language_code(language), Ordering::Relaxed);
+    // Erros e mensagens que já saem prontos do núcleo (Git, Azure DevOps, temas...).
+    orbit_core::i18n::set_language(language);
 }
 
 /// Aplica a preferência salva em `config.toml`; `Automático` segue o idioma do sistema,

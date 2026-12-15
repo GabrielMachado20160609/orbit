@@ -4,6 +4,7 @@
 //! sejam testadas sem rede. O token nunca passa por aqui como texto guardado: quem chama lê do
 //! cofre de credenciais do sistema e o descarta depois da requisição.
 
+use crate::i18n::{tr, trf};
 use serde_json::Value;
 
 const API_VERSION: &str = "7.1";
@@ -118,7 +119,8 @@ fn date_part(v: Option<&Value>) -> Option<String> {
 }
 
 pub fn parse_current_iteration(body: &str) -> Result<Option<Iteration>, String> {
-    let v: Value = serde_json::from_str(body).map_err(|e| format!("Resposta inválida: {e}"))?;
+    let v: Value =
+        serde_json::from_str(body).map_err(|e| trf("Resposta inválida: {err}", &[("err", &e)]))?;
     let Some(first) = v
         .get("value")
         .and_then(Value::as_array)
@@ -129,7 +131,7 @@ pub fn parse_current_iteration(body: &str) -> Result<Option<Iteration>, String> 
     let id = first
         .get("id")
         .and_then(Value::as_str)
-        .ok_or("Sprint sem id na resposta")?
+        .ok_or(tr("Sprint sem id na resposta"))?
         .to_string();
     let attrs = first.get("attributes");
     Ok(Some(Iteration {
@@ -151,7 +153,8 @@ pub fn parse_current_iteration(body: &str) -> Result<Option<Iteration>, String> 
 
 /// Ids dos itens do sprint, na ordem da resposta e sem repetição (pais e filhos aparecem).
 pub fn parse_iteration_item_ids(body: &str) -> Result<Vec<u64>, String> {
-    let v: Value = serde_json::from_str(body).map_err(|e| format!("Resposta inválida: {e}"))?;
+    let v: Value =
+        serde_json::from_str(body).map_err(|e| trf("Resposta inválida: {err}", &[("err", &e)]))?;
     let mut ids = Vec::new();
     for rel in v
         .get("workItemRelations")
@@ -175,7 +178,8 @@ pub fn parse_iteration_item_ids(body: &str) -> Result<Vec<u64>, String> {
 }
 
 pub fn parse_work_items(body: &str) -> Result<Vec<WorkItem>, String> {
-    let v: Value = serde_json::from_str(body).map_err(|e| format!("Resposta inválida: {e}"))?;
+    let v: Value =
+        serde_json::from_str(body).map_err(|e| trf("Resposta inválida: {err}", &[("err", &e)]))?;
     let mut items = Vec::new();
     for item in v
         .get("value")
@@ -218,14 +222,14 @@ pub fn sort_for_board(items: &mut [WorkItem], order: &[u64]) {
     items.sort_by_key(|it| (StateGroup::of(&it.state), pos(it.id)));
 }
 
-/// Mensagem em português para um status HTTP de erro.
+/// Mensagem, no idioma da interface, para um status HTTP de erro.
 pub fn http_error_message(status: u16) -> String {
     match status {
-        401 => "O token foi recusado (401). Gere um PAT com permissão de leitura em Work Items e salve de novo.".to_string(),
-        403 => "Sem permissão para ler este projeto (403). Confira o escopo do PAT.".to_string(),
-        404 => "Organização ou projeto não encontrado (404). Confira em Links do projeto.".to_string(),
-        429 => "O Azure DevOps limitou as requisições (429). Tente de novo em instantes.".to_string(),
-        s => format!("O Azure DevOps respondeu com erro {s}."),
+        401 => tr("O token foi recusado (401). Gere um PAT com permissão de leitura em Work Items e salve de novo.").to_string(),
+        403 => tr("Sem permissão para ler este projeto (403). Confira o escopo do PAT.").to_string(),
+        404 => tr("Organização ou projeto não encontrado (404). Confira em Links do projeto.").to_string(),
+        429 => tr("O Azure DevOps limitou as requisições (429). Tente de novo em instantes.").to_string(),
+        s => trf("O Azure DevOps respondeu com erro {status}.", &[("status", &s)]),
     }
 }
 

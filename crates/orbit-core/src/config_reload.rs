@@ -3,6 +3,7 @@
 //! Pure helpers ([`parse_config`], [`evaluate_reload`], [`Debouncer`]) hold the decision logic and
 //! are unit tested; [`ConfigWatcher`] feeds them with `notify` filesystem events.
 
+use crate::i18n::trf;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -25,8 +26,14 @@ pub struct ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.line {
-            Some(line) => write!(f, "config.toml invalido na linha {line}: {}", self.message),
-            None => write!(f, "config.toml invalido: {}", self.message),
+            Some(line) => f.write_str(&trf(
+                "config.toml inválido na linha {line}: {message}",
+                &[("line", &line), ("message", &self.message)],
+            )),
+            None => f.write_str(&trf(
+                "config.toml inválido: {message}",
+                &[("message", &self.message)],
+            )),
         }
     }
 }

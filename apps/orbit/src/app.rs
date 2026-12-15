@@ -983,6 +983,9 @@ pub struct OrbitApp {
     session_counter: usize,
     default_display_mode: DisplayMode,
     block_notice: Option<String>,
+    /// Texto do aviso de `config.toml` rejeitado, para limpar só esse aviso quando o arquivo
+    /// volta a ser válido. Comparar com o texto exibido não depende do idioma da mensagem.
+    config_error_notice: Option<String>,
     /// Aba de terminal com transmissao de entrada ativa (broadcast). Escopo por
     /// aba e nao persistido: ao reabrir o app comeca desligado, por seguranca.
     broadcast_tab: Option<TabId>,
@@ -1466,6 +1469,7 @@ impl OrbitApp {
             session_counter,
             default_display_mode: DisplayMode::Blocks,
             block_notice: None,
+            config_error_notice: None,
             broadcast_tab: None,
             update_available: None,
             update_download: None,
@@ -13281,28 +13285,19 @@ impl OrbitApp {
             Ok(raw) => raw,
             Err(_) => return,
         };
-        match evaluate_reload(&raw, &self.config) {
-            ReloadOutcome::Unchanged => self.clear_config_error_notice(),
-            ReloadOutcome::Rejected(err) => self.block_notice = Some(err.to_string()),
-            ReloadOutcome::Applied(next) => {
-                self.clear_config_error_notice();
-                self.config = *next;
-                if self.config.theme.is_system() {
-                    self.os_dark = orbit_core::system_prefers_dark();
-                }
-                self.preview_theme_id = None;
-                self.apply_config_live(true);
+        let outcome = evaluate_reload(&raw, &self.config);
+        config_reload_notice(
+            &outcome,
+            &mut self.block_notice,
+            &mut self.config_error_notice,
+        );
+        if let ReloadOutcome::Applied(next) = outcome {
+            self.config = *next;
+            if self.config.theme.is_system() {
+                self.os_dark = orbit_core::system_prefers_dark();
             }
-        }
-    }
-
-    fn clear_config_error_notice(&mut self) {
-        if self
-            .block_notice
-            .as_deref()
-            .is_some_and(|n| n.starts_with("config.toml invalido"))
-        {
-            self.block_notice = None;
+            self.preview_theme_id = None;
+            self.apply_config_live(true);
         }
     }
 
@@ -21678,8 +21673,51 @@ struct UsageJob {
     launched_at: DateTime<Utc>,
 }
 
+/// Aviso de `config.toml` depois de reler o arquivo. Rejeitado mostra o erro e guarda o texto
+/// em `shown`; válido de novo tira esse aviso, mas só se ele ainda é o que está na tela. Compara
+/// pelo texto guardado, então funciona em qualquer idioma.
+fn config_reload_notice(
+    outcome: &orbit_core::config_reload::ReloadOutcome,
+    notice: &mut Option<String>,
+    shown: &mut Option<String>,
+) {
+    if let orbit_core::config_reload::ReloadOutcome::Rejected(err) = outcome {
+        let text = err.to_string();
+        *shown = Some(text.clone());
+        *notice = Some(text);
+    } else if let Some(text) = shown.take() {
+        if notice.as_deref() == Some(text.as_str()) {
+            *notice = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_config_error_notice_goes_away_once_the_file_is_valid_again() {
+        use super::config_reload_notice;
+        use orbit_core::config_reload::{evaluate_reload, ReloadOutcome};
+        use orbit_core::AppConfig;
+        let current = AppConfig::default();
+        let broken = evaluate_reload("theme = [", &current);
+        assert!(matches!(broken, ReloadOutcome::Rejected(_)));
+        let valid = evaluate_reload("", &current);
+        assert!(!matches!(valid, ReloadOutcome::Rejected(_)));
+
+        let (mut notice, mut shown) = (None, None);
+        config_reload_notice(&broken, &mut notice, &mut shown);
+        assert!(notice.is_some(), "o erro aparece");
+        config_reload_notice(&valid, &mut notice, &mut shown);
+        assert_eq!(notice, None, "corrigido, o aviso some");
+
+        config_reload_notice(&broken, &mut notice, &mut shown);
+        notice = Some("Link copiado".into());
+        config_reload_notice(&valid, &mut notice, &mut shown);
+        assert_eq!(notice.as_deref(), Some("Link copiado"), "outro aviso fica");
+        assert_eq!(shown, None);
+    }
+
     #[test]
     fn quick_select_keys_map_to_labels_backspace_and_escape() {
         use super::{quick_select_key_message, Key, Message, Named};

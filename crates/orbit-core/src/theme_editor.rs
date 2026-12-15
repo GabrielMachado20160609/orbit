@@ -1,3 +1,4 @@
+use crate::i18n::{tr, trf};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -269,14 +270,20 @@ pub enum ThemeOperationError {
 impl fmt::Display for ThemeOperationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyName => f.write_str("Informe um nome para o tema."),
-            Self::BuiltinReadOnly(id) => write!(
-                f,
-                "O tema integrado '{id}' é somente leitura. Salve como novo tema."
-            ),
-            Self::NotFound(id) => write!(f, "Tema '{id}' não encontrado em themes/."),
-            Self::InvalidTheme(msg) => write!(f, "Tema inválido: {msg}"),
-            Self::Io(msg) => write!(f, "Erro ao acessar arquivo de tema: {msg}"),
+            Self::EmptyName => f.write_str(tr("Informe um nome para o tema.")),
+            Self::BuiltinReadOnly(id) => f.write_str(&trf(
+                "O tema integrado '{id}' é somente leitura. Salve como novo tema.",
+                &[("id", id)],
+            )),
+            Self::NotFound(id) => f.write_str(&trf(
+                "Tema '{id}' não encontrado em themes/.",
+                &[("id", id)],
+            )),
+            Self::InvalidTheme(msg) => f.write_str(&trf("Tema inválido: {msg}", &[("msg", msg)])),
+            Self::Io(msg) => f.write_str(&trf(
+                "Erro ao acessar arquivo de tema: {msg}",
+                &[("msg", msg)],
+            )),
         }
     }
 }

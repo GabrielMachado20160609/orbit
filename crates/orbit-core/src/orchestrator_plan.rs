@@ -4,6 +4,7 @@
 //! command lines, builds the planning prompt and validates the plan returned
 //! by the planner model.
 
+use crate::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
@@ -207,16 +208,21 @@ pub enum PlanError {
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoJson => write!(f, "nenhum objeto JSON encontrado na resposta"),
-            Self::Invalid(e) => write!(f, "plano invalido: {e}"),
-            Self::Empty => write!(f, "o plano nao tem subtarefas"),
-            Self::EmptyId => write!(f, "subtarefa com id vazio"),
-            Self::DuplicateId(id) => write!(f, "id duplicado: {id}"),
-            Self::UnknownDependency { id, dep } => {
-                write!(f, "subtarefa {id} depende de id inexistente: {dep}")
+            Self::NoJson => f.write_str(tr("nenhum objeto JSON encontrado na resposta")),
+            Self::Invalid(e) => f.write_str(&trf("plano inválido: {err}", &[("err", e)])),
+            Self::Empty => f.write_str(tr("o plano não tem subtarefas")),
+            Self::EmptyId => f.write_str(tr("subtarefa com id vazio")),
+            Self::DuplicateId(id) => f.write_str(&trf("id duplicado: {id}", &[("id", id)])),
+            Self::UnknownDependency { id, dep } => f.write_str(&trf(
+                "subtarefa {id} depende de id inexistente: {dep}",
+                &[("id", id), ("dep", dep)],
+            )),
+            Self::SelfDependency(id) => {
+                f.write_str(&trf("subtarefa {id} depende de si mesma", &[("id", id)]))
             }
-            Self::SelfDependency(id) => write!(f, "subtarefa {id} depende de si mesma"),
-            Self::Cycle(id) => write!(f, "ciclo de dependencias envolvendo {id}"),
+            Self::Cycle(id) => {
+                f.write_str(&trf("ciclo de dependências envolvendo {id}", &[("id", id)]))
+            }
         }
     }
 }

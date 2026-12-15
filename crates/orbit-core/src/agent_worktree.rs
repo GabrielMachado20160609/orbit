@@ -1,6 +1,7 @@
 //! Worktree isolada para um agente: uma branch e uma pasta próprias, criadas a partir do
 //! commit atual do repositório, para que o agente trabalhe sem mexer na árvore principal.
 
+use crate::i18n::tr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,7 @@ pub fn prepare(cwd: &Path, kind: AgentKind, suffix: &str) -> Result<IsolatedStar
     let branch_info = git::read_status(&root)?.branch;
     let Some(oid) = branch_info.oid else {
         return Err(GitError::Failed(
-            "O repositório ainda não tem commits; faça o primeiro commit antes de isolar um agente"
+            tr("O repositório ainda não tem commits; faça o primeiro commit antes de isolar um agente")
                 .to_string(),
         ));
     };
