@@ -689,3 +689,37 @@ fn establish_desktop_session(
 
     Ok((session, desktop_eph.public_key_b64()))
 }
+
+#[cfg(test)]
+mod tls_tests {
+    use std::net::TcpListener;
+
+    use tokio_tungstenite::tungstenite::error::UrlError;
+    use tokio_tungstenite::tungstenite::Error as WsError;
+
+    /// Um relay `wss://` precisa do TLS compilado. Sem ele, a conexao falhava antes de sair
+    /// da maquina com "TLS support not compiled in". Aqui o servidor local aceita e fecha:
+    /// o erro tem de vir do handshake TLS/rede, nunca da falta de suporte a TLS.
+    #[tokio::test]
+    async fn wss_relay_url_reaches_the_tls_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+
+        let url = format!("wss://localhost:{port}/ws/desktop");
+        let result = tokio_tungstenite::connect_async(&url).await;
+        let _ = server.join();
+
+        match result {
+            Ok(_) => panic!("um servidor que fecha a conexao nao completa o handshake"),
+            Err(WsError::Url(UrlError::TlsFeatureNotEnabled)) => {
+                panic!("TLS nao compilado: relays wss:// nao funcionam")
+            }
+            Err(_) => {}
+        }
+    }
+}
