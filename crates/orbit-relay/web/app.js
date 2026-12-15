@@ -1338,7 +1338,12 @@ function bindEvents() {
     event.preventDefault();
     const input = $("#terminal-input");
     if (!input.value) return;
-    sendApp({ type: "input", session_id: state.activeSession, data: `${input.value}\n` });
+    // Text and Enter go as separate writes: TUIs in raw mode (e.g. Claude Code)
+    // treat a single chunk ending in "\n" as a paste and never submit it, and
+    // Enter is "\r" there, not "\n".
+    const sessionId = state.activeSession;
+    sendApp({ type: "input", session_id: sessionId, data: input.value });
+    setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), 60);
     input.value = "";
   });
   app.querySelectorAll("[data-key]").forEach((button) => {

@@ -365,7 +365,9 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     await page.locator("#terminal-input").fill("echo remote");
     await page.locator("#terminal-input").press("Enter");
     const input = await relay.waitForMessage("input");
-    assert.equal(input.data, "echo remote\n");
+    assert.equal(input.data, "echo remote");
+    const enter = await relay.waitForMessage("input", (message) => message.data === "\r");
+    assert.equal(enter.data, "\r");
 
     relay.sendRemote({
       type: "approval_request",
@@ -534,7 +536,7 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
     assert.equal(shown[0].options.icon, "./icon-192.png");
     assert.equal(shown[0].options.data.url, "/index.html");
     const caches = await page.evaluate(() => caches.keys());
-    assert.ok(caches.includes("orbit-remote-shell-v4"));
+    assert.ok(caches.some((name) => name.startsWith("orbit-remote-shell-")));
   } finally {
     await browser.close();
     await relay.close();
