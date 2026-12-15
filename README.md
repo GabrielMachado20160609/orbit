@@ -64,7 +64,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing (including `Ctrl+V` URL-over-selection link creation), `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), an "Obsidian" button in the note header that opens the note in Obsidian (`obsidian://open`), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
 - Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
 - Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
-- Optional integrated browser (`Ctrl+Shift+O`) through WebView2 on Windows builds with `--features browser`, with sign-in pop-ups (for example Microsoft work accounts) kept in the same session and single sign-on with the primary Windows account; other platforms use the system browser.
+- Integrated browser (`Ctrl+Shift+O`), on by default: WebView2 on Windows and WebKitGTK on Linux, with sign-in pop-ups (for example Microsoft work accounts) kept in the same session and single sign-on with the primary Windows account; macOS uses the system browser.
 
 ### Notifications
 
@@ -99,7 +99,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 - **Editor cursor placement**: Iced 0.13 cannot position the cursor by absolute offset, so find and path navigation scroll to any line but only place the cursor within the first 4,000 lines; beyond that the target line is highlighted in the gutter.
 - **Links in the editor**: Iced's `text_editor` cannot underline inline alongside syntax highlighting; `Ctrl+click` at the cursor still opens links. Underlines appear in the terminal.
-- **Integrated browser**: on Windows it is a dedicated WebView2 window rather than an embedded view; other platforms use the OS default browser.
+- **Integrated browser**: on Windows (WebView2) and Linux (WebKitGTK) it is a dedicated window rather than an embedded view; macOS uses the OS default browser. Linux builds need `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
 - **Auto-update**: in-app install is Windows only.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
@@ -122,7 +122,7 @@ orbit/
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile web app (+ Dockerfile)
 ├── apps/
-│   └── orbit/                  # Native Iced desktop app (optional WebView2 browser feature)
+│   └── orbit/                  # Native Iced desktop app (WebView2/WebKitGTK browser feature, on by default)
 ├── docs/
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
@@ -167,10 +167,10 @@ cargo run --package orbit
 cargo build --release --package orbit
 ```
 
-On Windows, enable the WebView2 browser integration with:
+The integrated browser (`browser` feature) is on by default. To build without it (no WebView2/WebKitGTK dependency):
 
 ```bash
-cargo build --release --package orbit --features browser
+cargo build --release --package orbit --no-default-features
 ```
 
 The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).

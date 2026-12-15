@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-15
+
+### Added
+- **Navegador integrado no Linux**: janela WebKitGTK com o mesmo roteamento e politica de pop-up do Windows (login Microsoft). O navegador passa a vir ligado por padrao (WebView2 no Windows, WebKitGTK no Linux); os pacotes `.deb`/`.rpm` dependem de WebKitGTK 4.1 e GTK 3.
+
+### Fixed
+- **Status do agente**: eco de tecla, scroll, foco e redimensionamento nao marcam mais o agente como Rodando.
+- **Orbit Remote (web)**: o Enter do terminal e enviado separado (`\r`), entao comandos digitados no celular sao submetidos em TUIs como o Claude Code.
+
 ## [0.53.0] - 2026-12-15
 
 ### Added
