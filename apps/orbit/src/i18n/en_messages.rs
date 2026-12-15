@@ -1,6 +1,11 @@
 //! Mensagens, avisos e rótulos espalhados pela interface, em inglês.
 
 pub const ENTRIES: &[(&str, &str)] = &[
+    ("Falha ao criar janela do navegador", "Failed to create the browser window"),
+    (
+        "Navegador integrado indisponível ({err}); usando navegador do sistema",
+        "Built-in browser unavailable ({err}); using the system browser",
+    ),
     ("URL não pode ficar vazia", "URL cannot be empty"),
     ("URL não pode conter espaços", "URL cannot contain spaces"),
     ("Apenas URLs http:// ou https:// são suportadas", "Only http:// or https:// URLs are supported"),

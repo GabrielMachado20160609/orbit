@@ -7,7 +7,8 @@ repository.workspace = true
 description = "Terminal workspace with command blocks, agent control and remote access"
 
 [features]
-default = []
+# O navegador integrado vem ligado: WebView2 no Windows, WebKitGTK no Linux.
+default = ["browser"]
 browser = ["dep:tao", "dep:wry"]
 
 [dependencies]
@@ -43,6 +44,10 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_UI_Wind
 tao = { version = "0.38", optional = true }
 wry = { version = "0.58", optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
@@ -57,7 +62,7 @@ maintainer = "Caio Pracideli <cpracideli@users.noreply.github.com>"
 section = "devel"
 priority = "optional"
 extended-description = "Orbit is a terminal workspace written in Rust: command blocks, AI agent control, editor and remote access."
-depends = "$auto, libxkbcommon0, libwayland-client0, libx11-6, libxcursor1, libxrandr2, libxi6, libfontconfig1, libvulkan1 | libgl1"
+depends = "$auto, libxkbcommon0, libwebkit2gtk-4.1-0, libgtk-3-0, libwayland-client0, libx11-6, libxcursor1, libxrandr2, libxi6, libfontconfig1, libvulkan1 | libgl1"
 assets = [
     ["../../target/release/orbit", "usr/bin/orbit", "755"],
     ["../../packaging/orbit.desktop", "usr/share/applications/orbit.desktop", "644"],
@@ -85,3 +90,5 @@ libXrandr = "*"
 libXi = "*"
 fontconfig = "*"
 vulkan-loader = "*"
+"webkit2gtk4.1" = "*"
+gtk3 = "*"

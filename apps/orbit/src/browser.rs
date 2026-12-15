@@ -1,12 +1,13 @@
-use std::collections::VecDeque;
-
 use crate::links::normalize_web_url;
 
 /// Maximum number of navigation entries kept in the in-memory browser history.
 pub const MAX_BROWSER_HISTORY: usize = 100;
 
 /// Events emitted asynchronously by the native WebView window back to the Orbit UI.
-#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserEvent {
     /// The WebView navigated to a new URL (e.g. user clicked a link inside the page).
@@ -59,7 +60,10 @@ impl BrowserState {
 
     /// Returns `true` when this binary was compiled with the native WebView backend enabled.
     pub const fn has_native_backend() -> bool {
-        cfg!(all(feature = "browser", target_os = "windows"))
+        cfg!(all(
+            feature = "browser",
+            any(target_os = "windows", target_os = "linux")
+        ))
     }
 
     pub fn current_url(&self) -> Option<&str> {
@@ -226,7 +230,10 @@ impl BrowserState {
 }
 
 /// Whether the WebView2 runtime the integrated browser needs is present on this machine.
-#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebViewRuntime {
     Installed,
@@ -254,6 +261,10 @@ pub const WEBVIEW2_MISSING_NOTICE: &str =
 /// Arguments for the WebView2 runtime. The first part repeats wry's defaults (setting our own
 /// replaces them); the second turns on single sign-on with the Windows account, the same
 /// sign-in Edge uses, so a work device signed in to Microsoft passes company sign-in pages.
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
 pub const WEBVIEW2_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
@@ -261,7 +272,10 @@ pub const WEBVIEW2_BROWSER_ARGS: &str =
 
 /// What the integrated browser does when a page asks for a new window (`window.open`,
 /// `target=_blank`). Sign-in pages such as Microsoft's open a pop-up and wait for it.
-#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupAction {
     /// WebView2 opens its own pop-up in the same session, so the page that opened it
@@ -272,7 +286,10 @@ pub enum PopupAction {
 }
 
 /// Pure decision for a new-window request, tested on every platform.
-#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 pub fn popup_action(url: &str) -> PopupAction {
     let lower = url.trim().to_ascii_lowercase();
     let web = lower.starts_with("https://")
@@ -361,9 +378,9 @@ impl BrowserFallback {
 pub struct NativeBrowser {
     #[cfg(all(feature = "browser", target_os = "windows"))]
     embedded: embedded_windows::EmbeddedBrowser,
-    #[cfg(all(feature = "browser", target_os = "windows"))]
+    #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
     inner: native_windows::WindowsBrowser,
-    #[cfg(not(all(feature = "browser", target_os = "windows")))]
+    #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
     _stub: (),
     fallback: BrowserFallback,
 }
@@ -379,24 +396,28 @@ impl NativeBrowser {
         Self {
             #[cfg(all(feature = "browser", target_os = "windows"))]
             embedded: embedded_windows::EmbeddedBrowser::default(),
-            #[cfg(all(feature = "browser", target_os = "windows"))]
+            #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
             inner: native_windows::WindowsBrowser::new(),
-            #[cfg(not(all(feature = "browser", target_os = "windows")))]
+            #[cfg(not(all(
+                feature = "browser",
+                any(target_os = "windows", target_os = "linux")
+            )))]
             _stub: (),
             fallback: BrowserFallback::default(),
         }
     }
 
-    /// Checks once whether the WebView2 runtime is installed.
+    /// Checks once whether the WebView runtime (WebView2 on Windows, WebKitGTK on Linux) is
+    /// installed.
     fn probe_runtime() -> WebViewRuntime {
-        #[cfg(all(feature = "browser", target_os = "windows"))]
+        #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
         {
             match wry::webview_version() {
                 Ok(_) => WebViewRuntime::Installed,
                 Err(_) => WebViewRuntime::Missing,
             }
         }
-        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
         {
             WebViewRuntime::NotApplicable
         }
@@ -419,7 +440,7 @@ impl NativeBrowser {
             .integrated_enabled(BrowserState::has_native_backend())
     }
 
-    /// Main Orbit window (`HWND`) that hosts the embedded WebView.
+    /// Main Orbit window (`HWND`) that hosts the embedded WebView (Windows only).
     pub fn set_parent_window(&mut self, hwnd: Option<isize>) {
         #[cfg(all(feature = "browser", target_os = "windows"))]
         {
@@ -478,8 +499,9 @@ impl NativeBrowser {
 
     /// Open (or focus) the WebView and load `url`.
     pub fn open_or_navigate(&mut self, url: &str) -> Result<(), String> {
-        #[cfg(all(feature = "browser", target_os = "windows"))]
+        #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
         {
+            #[cfg(all(feature = "browser", target_os = "windows"))]
             if self.embedded.is_created() || self.embedded.can_create() {
                 // A pagina embutida usa a mesma fila de eventos da janela separada.
                 let events = self.inner.events();
@@ -492,7 +514,7 @@ impl NativeBrowser {
             }
             self.inner.open_or_navigate(url)
         }
-        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
         {
             let _ = url;
             Err(crate::i18n::tr("Navegador integrado indisponível neste build").to_string())
@@ -501,14 +523,15 @@ impl NativeBrowser {
 
     /// Reload the active page.
     pub fn reload(&self) -> Result<(), String> {
-        #[cfg(all(feature = "browser", target_os = "windows"))]
+        #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
         {
+            #[cfg(all(feature = "browser", target_os = "windows"))]
             if self.embedded.is_created() {
                 return self.embedded.reload();
             }
             self.inner.reload()
         }
-        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
         {
             Err(crate::i18n::tr("Navegador integrado indisponível neste build").to_string())
         }
@@ -516,14 +539,15 @@ impl NativeBrowser {
 
     /// Bring the native WebView window to the front if it has been created.
     pub fn show(&self) -> Result<(), String> {
-        #[cfg(all(feature = "browser", target_os = "windows"))]
+        #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
         {
+            #[cfg(all(feature = "browser", target_os = "windows"))]
             if self.embedded.is_created() {
                 return Ok(());
             }
             self.inner.show()
         }
-        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
         {
             Err(crate::i18n::tr("Navegador integrado indisponível neste build").to_string())
         }
@@ -531,7 +555,7 @@ impl NativeBrowser {
 
     /// Hide the native WebView window without destroying its session.
     pub fn hide(&self) {
-        #[cfg(all(feature = "browser", target_os = "windows"))]
+        #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
         {
             self.inner.hide();
         }
@@ -543,7 +567,14 @@ impl NativeBrowser {
         {
             self.embedded.is_created() || self.inner.is_running()
         }
-        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        #[cfg(all(
+            all(feature = "browser", any(target_os = "windows", target_os = "linux")),
+            not(all(feature = "browser", target_os = "windows"))
+        ))]
+        {
+            self.inner.is_running()
+        }
+        #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
         {
             false
         }
@@ -551,13 +582,12 @@ impl NativeBrowser {
 
     /// Drain pending asynchronous events from the native WebView window.
     pub fn drain_events(&self) -> Vec<BrowserEvent> {
-        #[cfg(all(feature = "browser", target_os = "windows"))]
+        #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
         {
             self.inner.drain_events()
         }
-        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
         {
-            let _ = VecDeque::<BrowserEvent>::new();
             Vec::new()
         }
     }
@@ -567,6 +597,9 @@ impl NativeBrowser {
         #[cfg(all(feature = "browser", target_os = "windows"))]
         {
             self.embedded.shutdown();
+        }
+        #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
+        {
             self.inner.shutdown();
         }
     }
@@ -770,7 +803,7 @@ impl Drop for NativeBrowser {
     }
 }
 
-#[cfg(all(feature = "browser", target_os = "windows"))]
+#[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
 mod native_windows {
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
@@ -781,11 +814,20 @@ mod native_windows {
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
     use tao::platform::run_return::EventLoopExtRunReturn;
+    #[cfg(target_os = "linux")]
+    use tao::platform::unix::{EventLoopBuilderExtUnix, WindowExtUnix};
+    #[cfg(target_os = "windows")]
     use tao::platform::windows::EventLoopBuilderExtWindows;
     use tao::window::{Icon as TaoIcon, WindowBuilder};
-    use wry::{NewWindowResponse, WebViewBuilder, WebViewBuilderExtWindows};
+    #[cfg(target_os = "linux")]
+    use wry::WebViewBuilderExtUnix;
+    #[cfg(target_os = "windows")]
+    use wry::WebViewBuilderExtWindows;
+    use wry::{NewWindowResponse, WebViewBuilder};
 
-    use super::{popup_action, BrowserEvent, PopupAction, WEBVIEW2_BROWSER_ARGS};
+    #[cfg(target_os = "windows")]
+    use super::WEBVIEW2_BROWSER_ARGS;
+    use super::{popup_action, BrowserEvent, PopupAction};
     use crate::i18n::{tr, trf};
 
     const BROWSER_ICON_RGBA: &[u8] = include_bytes!("../../../assets/icons/orbit-64.rgba");
@@ -862,6 +904,7 @@ mod native_windows {
             }
         }
 
+        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
         pub fn events(&self) -> Arc<Mutex<VecDeque<BrowserEvent>>> {
             Arc::clone(&self.events)
         }
@@ -967,9 +1010,10 @@ mod native_windows {
 
         let nav_events = Arc::clone(&events);
         let title_events = Arc::clone(&events);
-        let webview = match WebViewBuilder::new()
-            .with_url(&initial_url)
-            .with_additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+        let builder = WebViewBuilder::new().with_url(&initial_url);
+        #[cfg(target_os = "windows")]
+        let builder = builder.with_additional_browser_args(WEBVIEW2_BROWSER_ARGS);
+        let builder = builder
             .with_new_window_req_handler(|url, _features| new_window_response(&url))
             .with_navigation_handler(move |url| {
                 push_event(&nav_events, BrowserEvent::UrlChanged(url));
@@ -977,13 +1021,23 @@ mod native_windows {
             })
             .with_document_title_changed_handler(move |title| {
                 push_event(&title_events, BrowserEvent::TitleChanged(title));
-            })
-            .build(&window)
-        {
+            });
+        // No Linux o WebKitGTK precisa de um container GTK; `build(&window)` so funciona em X11.
+        #[cfg(target_os = "linux")]
+        let built = match window.default_vbox() {
+            Some(vbox) => builder.build_gtk(vbox),
+            None => {
+                let _ = ready_tx.send(Err(tr("Falha ao criar janela do navegador").to_string()));
+                return;
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let built = builder.build(&window);
+        let webview = match built {
             Ok(wv) => wv,
             Err(err) => {
                 let _ = ready_tx.send(Err(trf(
-                    "WebView2 indisponível ({err}); usando navegador do sistema",
+                    "Navegador integrado indisponível ({err}); usando navegador do sistema",
                     &[("err", &err)],
                 )));
                 return;
