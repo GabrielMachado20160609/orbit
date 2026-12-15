@@ -33,7 +33,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ### AI agents and orchestrator
 
-- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, and `agy` on `PATH`, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input banners.
+- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, and `agy` on `PATH` and in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm, Bun, Volta, `%APPDATA%\npm`), so agents are found even when Orbit is opened from the desktop menu, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input banners.
 - Model orchestrator: pick a provider, let AUTO mode plan a task into dependent subtasks with Light/Standard/Heavy tiers, or assign tiers manually. Subtasks run headless, up to three in parallel, in isolated git worktrees when they change code.
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-15
+
+### Added
+- **Agentes**: deteccao do `claude`, `codex`, `gemini` e `agy` tambem nas pastas de instalacao usuais (`~/.local/bin`, `~/.claude/local`, prefixo global do npm, nvm com a versao mais nova primeiro, Bun, Volta, pnpm, `%APPDATA%\npm`), para achar o agente quando o Orbit e aberto pelo menu do sistema no Linux; a pasta do agente entra no `PATH` da sessao para o CLI achar o `node` instalado junto.
+
+### Fixed
+- **Agentes**: o aviso de espera por resposta e enviado uma unica vez, sem repetir ao abrir uma sessao nova.
+
 ## [0.47.0] - 2026-12-15
 
 ### Added
