@@ -15922,6 +15922,9 @@ impl OrbitApp {
             .map(|t| t.resize(cols, rows))
             .unwrap_or(false);
         if changed {
+            if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                tracker.on_resize(Utc::now());
+            }
             if let Some(pty) = self.ptys.get(&session_id) {
                 let _ = pty.resize(cols, rows);
             }
@@ -15973,6 +15976,9 @@ impl OrbitApp {
     fn write_to_pty(&mut self, session_id: SessionId, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
+        }
+        if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+            tracker.on_pty_write(bytes, Utc::now());
         }
         if let Some(pty) = self.ptys.get(&session_id) {
             if let Err(err) = pty.write_bytes(bytes) {

@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 /// from [`AgentStatus::Running`] to [`AgentStatus::WaitingInput`].
 pub const DEFAULT_WAITING_INPUT_MS: i64 = 2_500;
 
+/// Janela em que a saida logo apos uma tecla (eco) nao conta como atividade do agente.
+pub const ECHO_QUIET_MS: i64 = 400;
+
+/// Janela apos redimensionar a aba: o agente redesenha a tela inteira.
+pub const RESIZE_QUIET_MS: i64 = 800;
+
 /// Supported local AI coding agent CLIs detected automatically on `PATH`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentKind {
@@ -503,6 +509,9 @@ pub struct AgentStateMachine {
     wait_announced: bool,
     /// A espera atual e a primeira desde a ultima entrada do usuario (merece aviso).
     wait_is_new: bool,
+    /// Ate quando a saida e so eco ou redesenho (tecla, scroll, foco, resize) e nao
+    /// significa que o agente voltou a trabalhar.
+    quiet_until: Option<DateTime<Utc>>,
 }
 
 impl AgentStateMachine {
@@ -530,6 +539,7 @@ impl AgentStateMachine {
             waiting_since: None,
             wait_announced: false,
             wait_is_new: false,
+            quiet_until: None,
         }
     }
 
@@ -572,12 +582,31 @@ impl AgentStateMachine {
         if !is_meaningful_agent_output(bytes) {
             return;
         }
+        if self.quiet_until.is_some_and(|until| now < until) {
+            return;
+        }
 
         self.status = AgentStatus::Running;
         self.last_output_at = Some(now);
         self.has_unacknowledged_output = true;
         self.pending_notification = false;
         self.notification_at = None;
+    }
+
+    /// Record bytes the user (or the terminal) wrote to the PTY. Teclas, eventos de mouse
+    /// (scroll) e relatorios de foco fazem o agente ecoar ou redesenhar a tela; essa saida
+    /// nao e trabalho. Um Enter (`\r`/`\n`) e um envio de verdade e encerra a janela.
+    pub fn on_pty_write(&mut self, bytes: &[u8], now: DateTime<Utc>) {
+        if bytes.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+            self.quiet_until = None;
+        } else {
+            self.quiet_until = Some(now + Duration::milliseconds(ECHO_QUIET_MS));
+        }
+    }
+
+    /// Record that the terminal was resized; the redraw that follows is not agent work.
+    pub fn on_resize(&mut self, now: DateTime<Utc>) {
+        self.quiet_until = Some(now + Duration::milliseconds(RESIZE_QUIET_MS));
     }
 
     /// Advance time and infer whether a quiet running agent is now waiting for input.
@@ -1139,5 +1168,48 @@ mod tests {
         assert_eq!(AgentStatus::Idle.label(), "Ocioso");
         assert_eq!(AgentStatus::WaitingInput.label(), "Aguardando");
         assert_eq!(AgentStatus::Exited.label(), "Encerrado");
+    }
+
+    #[test]
+    fn echo_after_keystroke_does_not_mark_running() {
+        let t0 = Utc::now();
+        let mut sm = AgentStateMachine::new(AgentKind::Claude, t0);
+        sm.on_output(b"ready", t0);
+        sm.tick(t0 + Duration::milliseconds(DEFAULT_WAITING_INPUT_MS + 1));
+        assert_eq!(sm.status(), AgentStatus::WaitingInput);
+
+        let t1 = t0 + Duration::seconds(5);
+        sm.on_pty_write(b"a", t1);
+        sm.on_output(b"a", t1 + Duration::milliseconds(20));
+        assert_eq!(sm.status(), AgentStatus::WaitingInput);
+    }
+
+    #[test]
+    fn resize_redraw_does_not_mark_running() {
+        let t0 = Utc::now();
+        let mut sm = AgentStateMachine::new(AgentKind::Claude, t0);
+        sm.on_output(b"ready", t0);
+        sm.on_user_input();
+        assert_eq!(sm.status(), AgentStatus::Idle);
+        sm.on_resize(t0);
+        sm.on_output(b"redraw", t0 + Duration::milliseconds(100));
+        assert_eq!(sm.status(), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn submit_and_later_output_mark_running() {
+        let t0 = Utc::now();
+        let mut sm = AgentStateMachine::new(AgentKind::Claude, t0);
+        sm.on_user_input();
+        sm.on_pty_write(b"a", t0);
+        sm.on_pty_write(b"\r", t0 + Duration::milliseconds(10));
+        sm.on_output(b"thinking", t0 + Duration::milliseconds(20));
+        assert_eq!(sm.status(), AgentStatus::Running);
+
+        let mut sm = AgentStateMachine::new(AgentKind::Claude, t0);
+        sm.on_user_input();
+        sm.on_pty_write(b"a", t0);
+        sm.on_output(b"late", t0 + Duration::milliseconds(ECHO_QUIET_MS + 1));
+        assert_eq!(sm.status(), AgentStatus::Running);
     }
 }
