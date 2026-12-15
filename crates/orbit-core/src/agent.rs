@@ -382,6 +382,12 @@ pub struct AgentStateMachine {
     notification_at: Option<DateTime<Utc>>,
     /// Quando a sessao passou a aguardar entrada (vale enquanto o status for `WaitingInput`).
     waiting_since: Option<DateTime<Utc>>,
+    /// A espera atual ja foi anunciada desde a ultima entrada do usuario. Redesenhos da tela
+    /// sem nada pedido (como o texto de exemplo que gira na caixa vazia do Claude) voltam a
+    /// `WaitingInput` sem novo aviso.
+    wait_announced: bool,
+    /// A espera atual e a primeira desde a ultima entrada do usuario (merece aviso).
+    wait_is_new: bool,
 }
 
 impl AgentStateMachine {
@@ -407,6 +413,8 @@ impl AgentStateMachine {
             pending_notification: false,
             notification_at: None,
             waiting_since: None,
+            wait_announced: false,
+            wait_is_new: false,
         }
     }
 
@@ -420,6 +428,12 @@ impl AgentStateMachine {
 
     pub fn notification_at(&self) -> Option<DateTime<Utc>> {
         self.notification_at
+    }
+
+    /// `true` quando a espera atual e a primeira desde a ultima entrada do usuario. Uma volta
+    /// a `WaitingInput` so por redesenho da tela devolve `false` e nao deve gerar aviso.
+    pub fn wait_is_new(&self) -> bool {
+        self.status == AgentStatus::WaitingInput && self.wait_is_new
     }
 
     /// Desde quando a sessao aguarda entrada; `None` se ela nao esta aguardando.
@@ -470,12 +484,19 @@ impl AgentStateMachine {
         }
 
         if self.has_unacknowledged_output {
+            let fresh = !self.wait_announced;
             self.status = AgentStatus::WaitingInput;
             self.has_unacknowledged_output = false;
-            self.pending_notification = true;
-            self.notification_at = Some(now);
-            self.waiting_since = Some(now);
-            true
+            self.wait_is_new = fresh;
+            self.wait_announced = true;
+            if fresh {
+                self.pending_notification = true;
+                self.notification_at = Some(now);
+                self.waiting_since = Some(now);
+            } else if self.waiting_since.is_none() {
+                self.waiting_since = Some(now);
+            }
+            fresh
         } else {
             // Started or resumed without emitting meaningful output yet -> settle to Idle.
             self.status = AgentStatus::Idle;
@@ -495,6 +516,9 @@ impl AgentStateMachine {
         self.notification_at = None;
         self.has_unacknowledged_output = false;
         self.status = AgentStatus::Idle;
+        self.wait_announced = false;
+        self.wait_is_new = false;
+        self.waiting_since = None;
     }
 
     /// Record that the user explicitly focused this agent session.
@@ -824,6 +848,44 @@ mod tests {
         assert!(!sm.has_pending_notification());
         sm.on_output(b"late bytes", t2 + Duration::seconds(20));
         assert_eq!(sm.status(), AgentStatus::Exited);
+    }
+
+    #[test]
+    fn screen_redraws_without_user_input_do_not_announce_a_new_wait() {
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut sm =
+            AgentStateMachine::with_threshold(AgentKind::Claude, t0, Duration::milliseconds(2_500));
+
+        // Nova sessao: a tela inicial aparece e para -> um aviso.
+        sm.on_output(
+            b"Welcome to Claude Code\r\n> ",
+            t0 + Duration::milliseconds(300),
+        );
+        assert!(sm.tick(t0 + Duration::seconds(3)));
+        assert!(sm.wait_is_new());
+
+        // Olhar a aba reconhece a espera.
+        sm.on_focus();
+        assert_eq!(sm.status(), AgentStatus::Idle);
+
+        // O texto de exemplo da caixa vazia gira varias vezes: volta a aguardar, sem aviso.
+        for i in 0..5 {
+            let at = t0 + Duration::seconds(10 + i * 5);
+            sm.on_output(b"> Try \"fix the failing test\"", at);
+            assert_eq!(sm.status(), AgentStatus::Running);
+            assert!(!sm.tick(at + Duration::seconds(3)));
+            assert_eq!(sm.status(), AgentStatus::WaitingInput);
+            assert!(!sm.wait_is_new());
+            assert!(!sm.has_pending_notification());
+        }
+
+        // Depois da primeira mensagem, a proxima pausa do agente volta a avisar.
+        sm.on_user_input();
+        let t1 = t0 + Duration::seconds(60);
+        sm.on_output(b"Done. Anything else?", t1);
+        assert!(sm.tick(t1 + Duration::seconds(3)));
+        assert!(sm.wait_is_new());
+        assert!(sm.has_pending_notification());
     }
 
     #[test]

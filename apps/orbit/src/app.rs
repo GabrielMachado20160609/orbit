@@ -16358,7 +16358,11 @@ impl OrbitApp {
 
     /// Notifica (uma vez) quando um agente passa a aguardar voce ou encerra.
     fn notify_agent_transition(&mut self, sid: SessionId) {
-        let Some(status) = self.agent_trackers.get(&sid).map(AgentStateMachine::status) else {
+        let Some((status, new_wait)) = self
+            .agent_trackers
+            .get(&sid)
+            .map(|t| (t.status(), t.wait_is_new()))
+        else {
             return;
         };
         let title = self
@@ -16370,6 +16374,7 @@ impl OrbitApp {
             self.config.notify_agent_events,
             sid,
             status,
+            new_wait,
             &title,
             Instant::now(),
         ) {

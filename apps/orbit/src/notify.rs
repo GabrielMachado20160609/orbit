@@ -68,11 +68,14 @@ impl Notifier {
 
     /// Observa o status atual de um agente. Notifica so nas transicoes para
     /// WaitingInput e Exited; a primeira observacao apenas registra o estado.
+    /// `new_wait` e falso quando a espera so voltou por redesenho da tela, sem nada pedido
+    /// desde o ultimo aviso; nesse caso nao ha aviso.
     pub fn agent_status(
         &mut self,
         enabled: bool,
         sid: SessionId,
         status: AgentStatus,
+        new_wait: bool,
         tab_title: &str,
         now: Instant,
     ) -> Option<Notification> {
@@ -81,7 +84,7 @@ impl Notifier {
             return None;
         }
         let title = match (prev, status) {
-            (AgentStatus::Running | AgentStatus::Idle, AgentStatus::WaitingInput) => {
+            (AgentStatus::Running | AgentStatus::Idle, AgentStatus::WaitingInput) if new_wait => {
                 tr("Agente aguarda você")
             }
             (AgentStatus::Running | AgentStatus::WaitingInput, AgentStatus::Exited) => {
@@ -390,9 +393,9 @@ mod tests {
         assert!(n
             .command_finished(false, s, "x", Duration::from_secs(60), Some(0), t)
             .is_none());
-        n.agent_status(false, s, AgentStatus::Running, "Claude", t);
+        n.agent_status(false, s, AgentStatus::Running, true, "Claude", t);
         assert!(n
-            .agent_status(false, s, AgentStatus::WaitingInput, "Claude", t)
+            .agent_status(false, s, AgentStatus::WaitingInput, true, "Claude", t)
             .is_none());
     }
 
@@ -420,10 +423,10 @@ mod tests {
         let s = sid();
         let t = Instant::now();
         assert!(n
-            .agent_status(true, s, AgentStatus::Running, "Claude", t)
+            .agent_status(true, s, AgentStatus::Running, true, "Claude", t)
             .is_none());
         let got = n
-            .agent_status(true, s, AgentStatus::WaitingInput, "Claude", t)
+            .agent_status(true, s, AgentStatus::WaitingInput, true, "Claude", t)
             .expect("transicao notifica");
         assert_eq!(got.title, "Agente aguarda você");
         assert_eq!(got.body, "Claude");
@@ -432,6 +435,7 @@ mod tests {
                 true,
                 s,
                 AgentStatus::WaitingInput,
+                true,
                 "Claude",
                 t + Duration::from_secs(1)
             )
@@ -444,13 +448,14 @@ mod tests {
         let s = sid();
         let t = Instant::now();
         assert!(n
-            .agent_status(true, s, AgentStatus::WaitingInput, "Codex", t)
+            .agent_status(true, s, AgentStatus::WaitingInput, true, "Codex", t)
             .is_none());
         let got = n
             .agent_status(
                 true,
                 s,
                 AgentStatus::Exited,
+                true,
                 "Codex",
                 t + Duration::from_secs(5),
             )
@@ -461,6 +466,7 @@ mod tests {
                 true,
                 s,
                 AgentStatus::Exited,
+                true,
                 "Codex",
                 t + Duration::from_secs(9)
             )
@@ -468,13 +474,32 @@ mod tests {
     }
 
     #[test]
+    fn wait_back_from_a_redraw_does_not_notify() {
+        let mut n = Notifier::default();
+        let s = sid();
+        let t = Instant::now();
+        n.agent_status(true, s, AgentStatus::Running, true, "Claude", t);
+        assert!(n
+            .agent_status(true, s, AgentStatus::WaitingInput, true, "Claude", t)
+            .is_some());
+        // Redesenhos sem nada pedido: Idle/Running -> WaitingInput repetido, bem depois do cooldown.
+        for i in 1..6u64 {
+            let later = t + Duration::from_secs(i * 10);
+            n.agent_status(true, s, AgentStatus::Running, false, "Claude", later);
+            assert!(n
+                .agent_status(true, s, AgentStatus::WaitingInput, false, "Claude", later)
+                .is_none());
+        }
+    }
+
+    #[test]
     fn idle_to_exited_does_not_notify() {
         let mut n = Notifier::default();
         let s = sid();
         let t = Instant::now();
-        n.agent_status(true, s, AgentStatus::Idle, "x", t);
+        n.agent_status(true, s, AgentStatus::Idle, true, "x", t);
         assert!(n
-            .agent_status(true, s, AgentStatus::Exited, "x", t)
+            .agent_status(true, s, AgentStatus::Exited, true, "x", t)
             .is_none());
     }
 }
