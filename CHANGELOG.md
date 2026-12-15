@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-15
+
+### Added
+- **Notas**: botao "Obsidian" no cabecalho da nota abre a mesma nota no Obsidian, no vault onde ela esta (`obsidian://open`, com espacos e acentos codificados).
+
+### Fixed
+- **Terminal (Windows)**: o titulo da aba nao pisca mais ao abrir o shell; titulos OSC so aparecem depois de estaveis por 400 ms e o caminho do `.exe` do ConPTY e ignorado.
+
 ## [0.49.0] - 2026-12-15
 
 ### Added
