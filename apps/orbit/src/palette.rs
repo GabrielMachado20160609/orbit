@@ -22,6 +22,7 @@ pub enum Command {
     LaunchCustomAgent(String),
     RescanAgents,
     CompactAgentContext,
+    ShowAgentRun,
     ClosePane,
     SplitVertical,
     SplitHorizontal,
@@ -283,6 +284,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "compactar compact compress contexto context resumir conversa tokens limite agente",
+    },
+    StaticCommand {
+        command: Command::ShowAgentRun,
+        title: "Ver execução do agente em grafo",
+        category: "Agents",
+        shortcut: None,
+        keywords: "execucao grafo graph fluxo passos ferramentas subagentes linha do tempo trace claude agente",
     },
     StaticCommand {
         command: Command::RescanAgents,

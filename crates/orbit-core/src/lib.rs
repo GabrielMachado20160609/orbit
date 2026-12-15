@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod agent_options;
 pub mod agent_resume;
+pub mod agent_trace;
 pub mod agent_usage;
 pub mod agent_worktree;
 pub mod azure_boards;

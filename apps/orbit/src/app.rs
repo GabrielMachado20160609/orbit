@@ -27,6 +27,7 @@ use iced::{
     Task, Theme,
 };
 use orbit_core::agent_resume::{self, LaunchMode};
+use orbit_core::agent_trace::{recent_steps, ClaudeTraceReader, StepKind, TraceStep};
 use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::codex_usage::{self, CodexUsageReader};
@@ -83,7 +84,7 @@ use crate::links::{
 };
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
-    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
+    state_color, GraphCanvas, GraphView, OrchestratorState, Phase, ProviderPick, RunnerConfig,
 };
 use crate::palette::{
     mention_for_path, Command, CommandPalette, FileAction, FileActionTarget, PaletteGroup,
@@ -108,6 +109,7 @@ use crate::theme_editor::{
     ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState, ThemeIoPanel,
 };
 use crate::window_chrome::{self, ClickTracker, DragArm, PanelFrame, ResizeEdge, ResizeSession};
+use orbit_core::SubtaskState;
 use orbit_remote_client::DesktopEvent;
 
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
@@ -555,6 +557,13 @@ pub enum Message {
     AgentStatusTick,
     AgentUsageTick,
     AgentUsageLoaded(Vec<(SessionId, UsageReader, Option<SessionUsage>)>),
+    AgentRunOpen,
+    AgentRunClose,
+    AgentRunNoop,
+    AgentRunTick,
+    AgentRunLoaded(SessionId, Box<ClaudeTraceReader>, bool),
+    AgentRunSelect(String),
+    AgentRunGraphView(GraphView),
     FocusAgentNotification(SessionId),
     DismissAgentNotification(SessionId),
 
@@ -925,6 +934,8 @@ pub struct OrbitApp {
     /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
     agent_usage: HashMap<SessionId, SessionUsage>,
     usage_readers: HashMap<SessionId, UsageReader>,
+    /// Grafo da execucao da aba do Claude, aberto pela barra de status ou pela paleta.
+    agent_run: Option<AgentRunPanel>,
     /// Quando cada agente foi iniciado; liga a aba do Codex ao rollout criado depois disso.
     agent_launched_at: HashMap<SessionId, DateTime<Utc>>,
     usage_polling: bool,
@@ -1407,6 +1418,7 @@ impl OrbitApp {
             pending_agent_input: HashMap::new(),
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
+            agent_run: None,
             agent_launched_at: HashMap::new(),
             usage_polling: false,
             context_warned: HashSet::new(),
@@ -1593,6 +1605,8 @@ impl OrbitApp {
             event::listen_with(listen_shortcut_recording_events)
         } else if self.settings_open {
             event::listen_with(listen_settings_events)
+        } else if self.agent_run.is_some() {
+            event::listen_with(listen_agent_run_events)
         } else if self.processes.is_open() {
             event::listen_with(listen_processes_events)
         } else if self.snippet_runner.is_open() {
@@ -1666,6 +1680,9 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(StdDuration::from_millis(530)).map(|_| Message::CursorBlinkTick),
             );
+        }
+        if self.agent_run.is_some() {
+            subs.push(iced::time::every(AGENT_RUN_INTERVAL).map(|_| Message::AgentRunTick));
         }
         if self.processes.is_open() && process_panel::SUPPORTED {
             // Apenas drena o canal da thread de coleta (a coleta em si ocorre a cada 2 s).
@@ -3997,6 +4014,28 @@ impl OrbitApp {
                 }
                 return task;
             }
+            Message::AgentRunOpen => return self.open_agent_run(),
+            Message::AgentRunClose => {
+                self.agent_run = None;
+                self.sync_terminal_focus();
+            }
+            Message::AgentRunNoop => {}
+            Message::AgentRunTick => return self.poll_agent_run(),
+            Message::AgentRunLoaded(sid, reader, found) => {
+                if let Some(panel) = self.agent_run.as_mut().filter(|p| p.sid == sid) {
+                    panel.loaded(*reader, found);
+                }
+            }
+            Message::AgentRunSelect(id) => {
+                if let Some(panel) = self.agent_run.as_mut() {
+                    panel.selected = (panel.selected.as_deref() != Some(&id)).then_some(id);
+                }
+            }
+            Message::AgentRunGraphView(view) => {
+                if let Some(panel) = self.agent_run.as_mut() {
+                    panel.view = view;
+                }
+            }
             Message::ProcessesClose => {
                 self.processes.close();
                 self.sync_terminal_focus();
@@ -4807,6 +4846,29 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.agent_run.is_some() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::AgentRunClose);
+            let overlay =
+                container(mouse_area(self.view_agent_run()).on_press(Message::AgentRunNoop))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 56.0,
+                        right: 24.0,
+                        bottom: 40.0,
+                        left: 24.0,
+                    });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -6414,9 +6476,23 @@ impl OrbitApp {
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
         );
+        // Nas abas do Claude, o clique abre o grafo da execucao.
+        let claude = self
+            .active_session_id()
+            .and_then(|sid| self.session_ref(sid))
+            .and_then(|s| s.agent_kind)
+            == Some(AgentKind::Claude);
+        let item: Element<'_, Message> = if claude {
+            mouse_area(container(label).padding([2, 4]))
+                .on_press(Message::AgentRunOpen)
+                .interaction(iced::mouse::Interaction::Pointer)
+                .into()
+        } else {
+            container(label).padding([2, 4]).into()
+        };
         Some(
             tooltip(
-                container(label).padding([2, 4]),
+                item,
                 container(detail).padding([6, 10]).style(theme::tooltip_box),
                 tooltip::Position::Top,
             )
@@ -6574,6 +6650,145 @@ impl OrbitApp {
             },
             Message::AgentUsageLoaded,
         )
+    }
+
+    /// Abre o grafo da execucao da aba ativa (so abas do Claude).
+    fn open_agent_run(&mut self) -> Task<Message> {
+        let sid = self.active_session_id().filter(|sid| {
+            self.session_ref(*sid).and_then(|s| s.agent_kind) == Some(AgentKind::Claude)
+        });
+        let Some(sid) = sid else {
+            self.block_notice =
+                Some(tr("Abra uma aba do Claude para ver a execução em grafo").to_string());
+            return Task::none();
+        };
+        self.agent_run = Some(AgentRunPanel::new(sid));
+        self.sync_terminal_focus();
+        self.poll_agent_run()
+    }
+
+    /// Le, numa thread, as linhas novas do transcript da aba do grafo aberto.
+    fn poll_agent_run(&mut self) -> Task<Message> {
+        let Some(panel) = self.agent_run.as_mut() else {
+            return Task::none();
+        };
+        let Some(dir) = agent_resume::claude_config_dir() else {
+            return Task::none();
+        };
+        let Some(mut reader) = panel.reader.take() else {
+            return Task::none();
+        };
+        let sid = panel.sid;
+        Task::perform(
+            async move {
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let found = reader.poll(&dir, sid).is_some();
+                    let _ = tx.send((reader, found));
+                });
+                rx.await.unwrap_or_default()
+            },
+            move |(reader, found)| Message::AgentRunLoaded(sid, Box::new(reader), found),
+        )
+    }
+
+    /// Grafo da execucao: pedido, lotes de ferramentas (em paralelo na mesma coluna),
+    /// subagentes e resposta, com a linha do tempo embaixo e o detalhe do passo escolhido.
+    fn view_agent_run(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let mono = self.appearance.font_for_style(false, false);
+        let Some(panel) = &self.agent_run else {
+            return Space::new(Length::Shrink, Length::Shrink).into();
+        };
+        let tab = self
+            .session_ref(panel.sid)
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
+        let header = row![
+            icons::icon(Icon::AgentClaude, 15.0, tokens.text_muted),
+            text(tr("Execução"))
+                .size(15)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            ui_text(tab, tokens).size(12).color(tokens.text_muted),
+            horizontal_space(),
+            button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
+                .padding([6, 6])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::AgentRunClose),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let mut body = column![header].spacing(12).height(Length::Fill);
+        let empty = if !panel.found {
+            Some(tr("A conversa desta aba ainda não tem registro. Ele aparece depois da primeira mensagem ao Claude."))
+        } else if panel.steps.is_empty() {
+            Some(tr("Nenhum passo ainda. Mande uma mensagem ao Claude."))
+        } else {
+            None
+        };
+        if let Some(msg) = empty {
+            body = body.push(ui_text(msg, tokens).size(12.5).color(tokens.text_muted));
+        } else {
+            let graph = GraphCanvas::from_trace(
+                &panel.steps,
+                panel.selected.as_deref(),
+                panel.view,
+                tokens,
+                tokens.font_medium(),
+                crate::terminal::FONT_REGULAR,
+                Utc::now(),
+                Message::AgentRunSelect,
+                Message::AgentRunGraphView,
+            );
+            let waterfall = graph.waterfall();
+            body = body.push(
+                iced::widget::Canvas::new(graph)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            );
+            if let Some(w) = waterfall {
+                let (h, ch) = (w.visible_height(), w.content_height());
+                body = body.push(horizontal_rule(1).style(theme::hairline_rule));
+                body = body.push(
+                    scrollable(
+                        iced::widget::Canvas::new(w)
+                            .width(Length::Fill)
+                            .height(Length::Fixed(ch)),
+                    )
+                    .height(Length::Fixed(h))
+                    .style(theme::subtle_scrollbar),
+                );
+            }
+            if panel.hidden_turns > 0 {
+                body = body.push(
+                    ui_text(
+                        trf(
+                            "Mostrando os pedidos mais recentes; {count} anteriores ficaram de fora.",
+                            &[("count", &panel.hidden_turns)],
+                        ),
+                        tokens,
+                    )
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                );
+            }
+            let selected = panel
+                .selected
+                .as_deref()
+                .and_then(|id| panel.steps.iter().find(|s| s.id == id));
+            if let Some(step) = selected {
+                body = body.push(horizontal_rule(1).style(theme::hairline_rule));
+                body = body.push(view_agent_run_step(step, tokens, mono));
+            }
+        }
+        container(body)
+            .padding(16)
+            .width(Length::Fill)
+            .max_width(1100)
+            .height(Length::Fill)
+            .style(theme::palette_card)
+            .into()
     }
 
     fn toggle_agent_inbox(&mut self) {
@@ -12375,6 +12590,7 @@ impl OrbitApp {
             Command::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
             Command::RescanAgents => self.rescan_agents(),
             Command::CompactAgentContext => self.compact_agent_context(),
+            Command::ShowAgentRun => return self.open_agent_run(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
             Command::AgentGrid => self.open_agent_grid(),
@@ -12791,6 +13007,7 @@ impl OrbitApp {
             || self.agent_picker_open
             || self.settings_open
             || self.processes.is_open()
+            || self.agent_run.is_some()
             || self.history.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -19638,6 +19855,88 @@ fn listen_tab_rename_events(
     }
 }
 
+/// Detalhe de um passo do grafo da execucao: o que rodou e o inicio do resultado.
+fn view_agent_run_step(
+    step: &TraceStep,
+    tokens: ThemeTokens,
+    mono: iced::Font,
+) -> Element<'_, Message> {
+    let kind = match step.kind {
+        StepKind::Prompt => tr("Pedido").to_string(),
+        StepKind::Reply => tr("Resposta").to_string(),
+        StepKind::Tool => step.tool.clone(),
+        StepKind::Subagent => trf("Subagente · {kind}", &[("kind", &step.tool)]),
+    };
+    let state = match step.state {
+        SubtaskState::Running => tr("Em execução"),
+        SubtaskState::Failed => tr("Falhou"),
+        SubtaskState::Skipped => tr("Interrompido"),
+        _ => tr("Concluído"),
+    };
+    let head = row![
+        text(kind)
+            .size(12.5)
+            .font(tokens.font_semibold())
+            .color(tokens.text_primary),
+        text(state)
+            .size(11.5)
+            .color(state_color(step.state, &tokens)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let mut col = column![head].spacing(6);
+    let block = |label: &'static str, value: &str| {
+        column![
+            text(label)
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            text(value.to_string())
+                .size(11.5)
+                .font(mono)
+                .color(tokens.text_primary),
+        ]
+        .spacing(2)
+    };
+    if !step.input.is_empty() {
+        col = col.push(block(
+            if matches!(step.kind, StepKind::Prompt | StepKind::Reply) {
+                tr("TEXTO")
+            } else {
+                tr("ENTRADA")
+            },
+            &step.input,
+        ));
+    }
+    if !step.output.is_empty() {
+        col = col.push(block(tr("RESULTADO"), &step.output));
+    }
+    scrollable(col)
+        .height(Length::Fixed(150.0))
+        .style(theme::subtle_scrollbar)
+        .into()
+}
+
+fn listen_agent_run_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::AgentRunClose),
+        _ => None,
+    }
+}
+
 fn listen_processes_events(
     event: Event,
     _status: event::Status,
@@ -20676,6 +20975,10 @@ fn resolve_inherited_cwd(
 const ACTIVITY_BAR_WIDTH: f32 = theme::dim::RAIL_WIDTH;
 /// Intervalo da leitura do consumo de tokens das sessoes de agente.
 const AGENT_USAGE_INTERVAL: StdDuration = StdDuration::from_secs(5);
+/// Releitura do transcript enquanto o grafo da execucao esta aberto.
+const AGENT_RUN_INTERVAL: StdDuration = StdDuration::from_secs(1);
+/// Passos mostrados no grafo da execucao (os pedidos mais recentes que cabem).
+const AGENT_RUN_MAX_STEPS: usize = 40;
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
 const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
 const SIDEBAR_MIN_WIDTH: f32 = 196.0;
@@ -21106,6 +21409,43 @@ fn palette_icon(category: &str) -> Icon {
         "Tasks" | "SSH" => Icon::Terminal,
         "Snippets" => Icon::Zap,
         _ => Icon::Command,
+    }
+}
+
+/// Grafo da execucao de uma aba do Claude.
+#[derive(Debug)]
+pub struct AgentRunPanel {
+    sid: SessionId,
+    /// `None` enquanto uma leitura roda numa thread.
+    reader: Option<ClaudeTraceReader>,
+    /// O transcript da conversa ja foi encontrado.
+    found: bool,
+    /// Passos mostrados e quantos pedidos anteriores ficaram de fora.
+    steps: Vec<TraceStep>,
+    hidden_turns: usize,
+    selected: Option<String>,
+    view: GraphView,
+}
+
+impl AgentRunPanel {
+    fn new(sid: SessionId) -> Self {
+        Self {
+            sid,
+            reader: Some(ClaudeTraceReader::default()),
+            found: false,
+            steps: Vec::new(),
+            hidden_turns: 0,
+            selected: None,
+            view: GraphView::FIT,
+        }
+    }
+
+    fn loaded(&mut self, reader: ClaudeTraceReader, found: bool) {
+        self.found |= found;
+        let (steps, hidden) = recent_steps(reader.turns(), AGENT_RUN_MAX_STEPS);
+        self.steps = steps;
+        self.hidden_turns = hidden;
+        self.reader = Some(reader);
     }
 }
 
