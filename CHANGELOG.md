@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-15
+
+### Added
+- **Modo essencial**: instalacoes novas comecam com Notas, Docker e Azure DevOps escondidos (fora da barra de atividades e da paleta). Configuracoes > Aparencia > Paineis tem um interruptor para cada um (`[panels]` no `config.toml`); o primeiro uso avisa onde ligar. Configs antigas, sem `[panels]`, continuam mostrando todos.
+
+### Changed
+- **Paineis**: Azure DevOps usa o mesmo cabecalho de Git, Docker e Processos; os cabecalhos laterais do Orquestrador e do inspetor seguem Notas e Navegador; estados vazios com icone e titulo de mesmo tamanho.
+
 ## [0.52.0] - 2026-12-15
 
 ### Added
