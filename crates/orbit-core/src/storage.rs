@@ -165,6 +165,12 @@ pub struct AppConfig {
     /// Painel Git: agrupa arquivos de teste e gerados numa linha recolhida.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub git_collapse_generated: bool,
+    /// Padrões de cada aba nova do Claude (Configurações > Agentes): permissões, modelo, advisor.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_options::ClaudeDefaults::is_default"
+    )]
+    pub claude_defaults: crate::agent_options::ClaudeDefaults,
 }
 
 fn default_true() -> bool {
@@ -355,6 +361,7 @@ impl Default for AppConfig {
             keybindings: Default::default(),
             vertical_tabs: false,
             git_collapse_generated: true,
+            claude_defaults: Default::default(),
         }
     }
 }
@@ -1555,6 +1562,11 @@ host = "-oProxyCommand=x"
             keybindings: Default::default(),
             vertical_tabs: true,
             git_collapse_generated: false,
+            claude_defaults: crate::agent_options::ClaudeDefaults {
+                skip_permissions: true,
+                model: Some("sonnet".into()),
+                advisor: Some("opus".into()),
+            },
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1628,6 +1640,7 @@ host = "-oProxyCommand=x"
             keybindings: Default::default(),
             vertical_tabs: false,
             git_collapse_generated: true,
+            claude_defaults: Default::default(),
         }
         .sanitized();
         assert_eq!(

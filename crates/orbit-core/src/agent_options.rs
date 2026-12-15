@@ -112,6 +112,62 @@ pub fn option_args(kind: AgentKind, options: &AgentRunOptions) -> Vec<String> {
     args
 }
 
+/// Defaults for every new Claude tab (Configurações > Agentes), saved in `config.toml` as
+/// `[claude_defaults]`. All off by default, so Claude Code keeps its own defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClaudeDefaults {
+    /// Start with `--dangerously-skip-permissions` (no permission prompts).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skip_permissions: bool,
+    /// `--model` when the tab did not pick one in "Modelo e esforço".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `--advisor`: stronger model Claude Code consults at key moments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<String>,
+}
+
+impl ClaudeDefaults {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Models offered as Claude's default main model (aliases Claude Code resolves itself).
+pub const CLAUDE_MODEL_CHOICES: &[&str] = &["sonnet", "opus", "haiku", "fable"];
+/// Models offered as Claude's advisor. Haiku can't act as one.
+pub const CLAUDE_ADVISOR_CHOICES: &[&str] = &["opus", "sonnet", "fable"];
+
+/// Arguments the defaults add to a Claude tab. A model picked for the tab wins over the
+/// default model; odd names (hand-edited config) are dropped.
+pub fn claude_default_args(defaults: &ClaudeDefaults, tab: &AgentRunOptions) -> Vec<String> {
+    let mut args = Vec::new();
+    if defaults.skip_permissions {
+        args.push("--dangerously-skip-permissions".to_string());
+    }
+    let tab_has_model = tab.clone().sanitized(AgentKind::Claude).model.is_some();
+    if !tab_has_model {
+        if let Some(model) = defaults
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| is_model_name(m))
+        {
+            args.extend(["--model".to_string(), model.to_string()]);
+        }
+    }
+    if let Some(advisor) = defaults
+        .advisor
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| is_model_name(m))
+    {
+        args.extend(["--advisor".to_string(), advisor.to_string()]);
+    }
+    args
+}
+
 /// Short text for the tab chip, e.g. `sonnet · alto`; `None` on defaults.
 pub fn summary(options: &AgentRunOptions) -> Option<String> {
     let parts: Vec<String> = options
@@ -137,6 +193,59 @@ mod tests {
             model: model.map(str::to_string),
             effort: effort.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn claude_defaults_add_flags_and_tab_model_wins() {
+        let defaults = ClaudeDefaults {
+            skip_permissions: true,
+            model: Some("sonnet".into()),
+            advisor: Some("opus".into()),
+        };
+        assert_eq!(
+            claude_default_args(&defaults, &AgentRunOptions::default()),
+            [
+                "--dangerously-skip-permissions",
+                "--model",
+                "sonnet",
+                "--advisor",
+                "opus"
+            ]
+        );
+        assert_eq!(
+            claude_default_args(&defaults, &opts(Some("opus"), None)),
+            ["--dangerously-skip-permissions", "--advisor", "opus"]
+        );
+        assert!(claude_default_args(&ClaudeDefaults::default(), &opts(None, None)).is_empty());
+        let odd = ClaudeDefaults {
+            skip_permissions: false,
+            model: Some("--rm -rf".into()),
+            advisor: Some(" ".into()),
+        };
+        assert!(claude_default_args(&odd, &opts(None, None)).is_empty());
+    }
+
+    #[test]
+    fn claude_defaults_round_trip_and_stay_out_of_config_when_unset() {
+        #[derive(Serialize, Deserialize, Default)]
+        struct Wrap {
+            #[serde(default, skip_serializing_if = "ClaudeDefaults::is_default")]
+            claude_defaults: ClaudeDefaults,
+        }
+        assert_eq!(toml::to_string(&Wrap::default()).unwrap().trim(), "");
+        let set = Wrap {
+            claude_defaults: ClaudeDefaults {
+                skip_permissions: true,
+                model: Some("sonnet".into()),
+                advisor: Some("opus".into()),
+            },
+        };
+        let text = toml::to_string(&set).unwrap();
+        let back: Wrap = toml::from_str(&text).unwrap();
+        assert_eq!(back.claude_defaults, set.claude_defaults);
+        let partial: Wrap = toml::from_str("[claude_defaults]\nadvisor = \"opus\"\n").unwrap();
+        assert!(!partial.claude_defaults.skip_permissions);
+        assert_eq!(partial.claude_defaults.advisor.as_deref(), Some("opus"));
     }
 
     #[test]

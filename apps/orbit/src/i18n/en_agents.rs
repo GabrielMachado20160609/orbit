@@ -1,6 +1,12 @@
 //! Textos em inglês dos agentes, do orquestrador e da IA do terminal.
 
 pub const ENTRIES: &[(&str, &str)] = &[
+    ("PADRÕES DO CLAUDE", "CLAUDE DEFAULTS"),
+    ("Nenhum", "None"),
+    ("Pular permissões", "Skip permissions"),
+    ("Padrão do Claude", "Claude default"),
+    ("Abre com --dangerously-skip-permissions: o Claude roda comandos e edita arquivos sem perguntar. Use só em pastas em que você confia.", "Starts with --dangerously-skip-permissions: Claude runs commands and edits files without asking. Use it only in folders you trust."),
+    ("Valem para abas novas do Claude. O modelo escolhido em Modelo e esforço vence o padrão. O advisor precisa de um Claude Code recente e de um modelo principal compatível.", "Apply to new Claude tabs. A model picked in Model and effort wins over the default. The advisor needs a recent Claude Code and a compatible main model."),
     (" há {n} h", " {n} h ago"),
     (" há {n} min", " {n} min ago"),
     ("1 aguardando entrada", "1 waiting for input"),

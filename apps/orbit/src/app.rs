@@ -2788,6 +2788,7 @@ impl OrbitApp {
                     &mut self.agents_form,
                     msg,
                     &mut self.config.custom_agents,
+                    &mut self.config.claude_defaults,
                 ) {
                     self.persist_config();
                     self.refresh_custom_agents();
@@ -11497,6 +11498,7 @@ impl OrbitApp {
                 &self.agents_form,
                 &self.custom_agent_paths,
                 &self.detected_agents,
+                &self.config.claude_defaults,
                 tokens,
                 self.appearance.font_for_style(false, false),
             )
@@ -16073,6 +16075,12 @@ impl OrbitApp {
                 kind,
                 &session.agent_options,
             ));
+            if kind == AgentKind::Claude {
+                args.extend(orbit_core::agent_options::claude_default_args(
+                    &self.config.claude_defaults,
+                    &session.agent_options,
+                ));
+            }
         }
         let vaults = self.active_linked_vaults();
         if !vaults.is_empty() {
