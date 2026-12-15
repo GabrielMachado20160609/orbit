@@ -480,6 +480,7 @@ pub enum Message {
     SetInheritCwdSplit(bool),
     SetRestoreScrollback(bool),
     SaveScrollbackTick,
+    TitleSettleTick,
     Noop,
 
     // Settings & Themes
@@ -942,6 +943,8 @@ pub struct OrbitApp {
     /// Sessoes ja avisadas de contexto perto do limite (sai quando o uso volta a cair).
     context_warned: HashSet<SessionId>,
     session_titles: HashMap<SessionId, String>,
+    /// Títulos OSC esperando parar de mudar antes de ir para a aba (veja `title_settle`).
+    title_settle: crate::title_settle::TitleSettle<SessionId>,
     session_shells: HashMap<SessionId, String>,
     session_display_modes: HashMap<SessionId, DisplayMode>,
     session_inner_bounds: HashMap<SessionId, (f32, f32)>,
@@ -1423,6 +1426,7 @@ impl OrbitApp {
             usage_polling: false,
             context_warned: HashSet::new(),
             session_titles: HashMap::new(),
+            title_settle: Default::default(),
             session_shells: HashMap::new(),
             session_display_modes,
             session_inner_bounds: HashMap::new(),
@@ -1709,6 +1713,11 @@ impl OrbitApp {
         }
         if !self.lsp_files.is_empty() {
             subs.push(iced::time::every(StdDuration::from_millis(500)).map(|_| Message::LspTick));
+        }
+        if !self.title_settle.is_empty() {
+            subs.push(
+                iced::time::every(crate::title_settle::TICK).map(|_| Message::TitleSettleTick),
+            );
         }
         if self.config.restore_scrollback && !self.terminals.is_empty() {
             subs.push(
@@ -2437,6 +2446,7 @@ impl OrbitApp {
                 }
             }
             Message::SaveScrollbackTick => self.save_scrollbacks(true),
+            Message::TitleSettleTick => self.apply_settled_titles(),
             Message::SetInheritCwdSplit(on) => {
                 if self.config.inherit_cwd_split != on {
                     self.config.inherit_cwd_split = on;
@@ -15249,6 +15259,7 @@ impl OrbitApp {
             self.composer.forget(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
+            self.title_settle.forget(&sid);
             self.session_shells.remove(&sid);
             self.session_display_modes.remove(&sid);
             self.session_inner_bounds.remove(&sid);
@@ -15840,10 +15851,22 @@ impl OrbitApp {
                                 tasks.push(iced::clipboard::write(text));
                             }
                             TermEvent::Title(title) => {
-                                self.session_titles.insert(session_id, title);
+                                let shown = self.session_titles.get(&session_id);
+                                self.title_settle.request(
+                                    session_id,
+                                    Some(title),
+                                    shown.map(String::as_str),
+                                    Instant::now(),
+                                );
                             }
                             TermEvent::ResetTitle => {
-                                self.session_titles.remove(&session_id);
+                                let shown = self.session_titles.get(&session_id);
+                                self.title_settle.request(
+                                    session_id,
+                                    None,
+                                    shown.map(String::as_str),
+                                    Instant::now(),
+                                );
                             }
                             TermEvent::Bell => {}
                         }
@@ -15923,6 +15946,20 @@ impl OrbitApp {
             Task::none()
         } else {
             Task::batch(tasks)
+        }
+    }
+
+    /// Leva para a aba os títulos OSC que pararam de mudar.
+    fn apply_settled_titles(&mut self) {
+        for (sid, title) in self.title_settle.settled(Instant::now()) {
+            match title {
+                Some(title) => {
+                    self.session_titles.insert(sid, title);
+                }
+                None => {
+                    self.session_titles.remove(&sid);
+                }
+            }
         }
     }
 

@@ -950,7 +950,10 @@ pub fn resolve_tab_title(
     cwd: Option<&Path>,
     fallback: &str,
 ) -> String {
-    if let Some(title) = osc_title.map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(title) = osc_title
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !is_executable_path(t))
+    {
         return truncate_title(title, 32);
     }
 
@@ -965,6 +968,13 @@ pub fn resolve_tab_title(
     };
 
     truncate_title(&resolved, 32)
+}
+
+/// Título que é só o caminho de um executável (`C:\Program Files\PowerShell\7\pwsh.exe`):
+/// o ConPTY do Windows usa isso como título inicial. A aba mostra `pwsh: pasta` no lugar.
+fn is_executable_path(title: &str) -> bool {
+    let unquoted = title.trim_matches('"');
+    unquoted.contains(['\\', '/']) && unquoted.to_ascii_lowercase().ends_with(".exe")
 }
 
 fn short_shell_name(raw: &str) -> Option<String> {
@@ -1385,6 +1395,27 @@ mod tests {
             "pwsh: orbit"
         );
         assert_eq!(resolve_tab_title(None, None, None, "Shell 1"), "Shell 1");
+    }
+
+    #[test]
+    fn executable_path_title_from_conpty_falls_back_to_shell_and_folder() {
+        let cwd = PathBuf::from("/c/Users/caio/orbit");
+        let shell = Some("pwsh.exe");
+        for osc in [
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r#""C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.EXE""#,
+        ] {
+            assert_eq!(
+                resolve_tab_title(Some(osc), shell, Some(&cwd), "Shell 1"),
+                "pwsh: orbit",
+                "{osc}"
+            );
+        }
+        // Um título comum com .exe no meio continua valendo.
+        assert_eq!(
+            resolve_tab_title(Some("cargo run --bin x.exe"), shell, Some(&cwd), "Shell 1"),
+            "cargo run --bin x.exe"
+        );
     }
 
     #[test]

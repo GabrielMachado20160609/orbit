@@ -52,6 +52,7 @@ mod terminal;
 mod theme;
 mod theme_compare;
 mod theme_editor;
+mod title_settle;
 mod update_check;
 mod update_install;
 mod webview_slot;
