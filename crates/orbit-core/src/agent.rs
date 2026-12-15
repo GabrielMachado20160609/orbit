@@ -126,10 +126,125 @@ impl DetectedAgent {
 
 /// Detect all known local agents (`claude`, `codex`, `gemini`, `agy`) using the
 /// current process environment (`PATH` and `PATHEXT`).
+///
+/// Besides `PATH`, also looks in the usual install folders of these CLIs. An app opened from
+/// the desktop menu (GNOME on Fedora, for example) gets the session `PATH`, which often lacks
+/// what the shell adds in `~/.bashrc`: `~/.local/bin`, `~/.claude/local` (an alias), npm's
+/// global prefix or nvm.
 pub fn detect_agents() -> Vec<DetectedAgent> {
+    let is_windows = cfg!(windows);
     let path_var = std::env::var_os("PATH");
     let pathext_var = std::env::var_os("PATHEXT");
-    detect_agents_from_env(path_var.as_deref(), pathext_var.as_deref(), cfg!(windows))
+    let mut dirs = path_var
+        .as_deref()
+        .and_then(|v| v.to_str())
+        .map(|raw| split_path_entries(raw, is_windows))
+        .unwrap_or_default();
+    let home_var = if is_windows { "USERPROFILE" } else { "HOME" };
+    let home = std::env::var_os(home_var).map(PathBuf::from);
+    let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let mut extra = fallback_agent_dirs(home.as_deref(), &env, is_windows);
+    if let Some(home) = home.as_deref() {
+        extra.extend(nvm_bin_dirs(
+            &home.join(".nvm").join("versions").join("node"),
+        ));
+    }
+    for dir in extra {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    let pathext = pathext_var.as_deref().and_then(|v| v.to_str());
+    detect_agents_in_dirs(&dirs, pathext, is_windows)
+}
+
+/// Usual install folders of the agent CLIs, searched after `PATH`. `env` reads an environment
+/// variable; only folders that are listed here are returned, existing or not.
+pub fn fallback_agent_dirs(
+    home: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<PathBuf>,
+    is_windows: bool,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if is_windows {
+        if let Some(home) = home {
+            // Instalador nativo do Claude Code no Windows.
+            dirs.push(home.join(".local").join("bin"));
+        }
+        if let Some(appdata) = env("APPDATA") {
+            dirs.push(appdata.join("npm"));
+        }
+        return dirs;
+    }
+    if let Some(prefix) = env("NPM_CONFIG_PREFIX") {
+        dirs.push(prefix.join("bin"));
+    }
+    if let Some(home) = home {
+        for rel in [
+            ".local/bin",
+            // Instalacao "local" antiga do Claude Code: so um alias no shell aponta para ela.
+            ".claude/local",
+            "bin",
+            ".npm-global/bin",
+            ".npm/bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".yarn/bin",
+            ".local/share/pnpm",
+            ".deno/bin",
+            ".cargo/bin",
+        ] {
+            dirs.push(home.join(rel));
+        }
+    }
+    for abs in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"] {
+        dirs.push(PathBuf::from(abs));
+    }
+    dirs
+}
+
+/// `PATH` for an agent found outside `PATH`: its folder goes first, so a CLI installed with
+/// npm (via nvm, for example) also finds `node` next to it. `None` when it is already listed.
+pub fn path_with_agent_dir(
+    current: Option<&str>,
+    agent_dir: &Path,
+    is_windows: bool,
+) -> Option<String> {
+    let current = current.unwrap_or_default();
+    if split_path_entries(current, is_windows)
+        .iter()
+        .any(|dir| dir == agent_dir)
+    {
+        return None;
+    }
+    let sep = if is_windows { ';' } else { ':' };
+    let dir = agent_dir.to_str()?;
+    if current.is_empty() {
+        Some(dir.to_string())
+    } else {
+        Some(format!("{dir}{sep}{current}"))
+    }
+}
+
+/// `bin` folders of the Node versions installed by nvm, newest version first.
+pub fn nvm_bin_dirs(versions_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(versions_dir) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            let numbers = name
+                .trim_start_matches('v')
+                .split('.')
+                .map(|part| part.parse::<u64>().ok())
+                .collect::<Option<Vec<u64>>>()?;
+            Some((numbers, entry.path().join("bin")))
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    versions.into_iter().map(|(_, bin)| bin).collect()
 }
 
 /// Detect all known local agents from explicit `PATH` and `PATHEXT` environment
@@ -663,6 +778,104 @@ mod tests {
         }
         #[cfg(not(unix))]
         let _ = executable;
+    }
+
+    #[test]
+    fn fallback_dirs_cover_user_installs_on_linux() {
+        let home = PathBuf::from("/home/caio");
+        let env = |name: &str| match name {
+            "NPM_CONFIG_PREFIX" => Some(PathBuf::from("/home/caio/.npm-prefix")),
+            _ => None,
+        };
+        let dirs = fallback_agent_dirs(Some(&home), &env, false);
+        for expected in [
+            "/home/caio/.npm-prefix/bin",
+            "/home/caio/.local/bin",
+            "/home/caio/.claude/local",
+            "/home/caio/.npm-global/bin",
+            "/usr/local/bin",
+        ] {
+            assert!(dirs.contains(&PathBuf::from(expected)), "{expected}");
+        }
+        assert!(fallback_agent_dirs(None, &|_| None, false)
+            .iter()
+            .all(|d| d.is_absolute()));
+    }
+
+    #[test]
+    fn fallback_dirs_on_windows_use_profile_and_appdata() {
+        let home = PathBuf::from(r"C:\Users\caio");
+        let env = |name: &str| {
+            (name == "APPDATA").then(|| PathBuf::from(r"C:\Users\caio\AppData\Roaming"))
+        };
+        let dirs = fallback_agent_dirs(Some(&home), &env, true);
+        assert_eq!(
+            dirs,
+            vec![
+                home.join(".local").join("bin"),
+                PathBuf::from(r"C:\Users\caio\AppData\Roaming").join("npm"),
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_dir_goes_first_in_path_only_when_missing() {
+        let dir = Path::new("/home/caio/.nvm/versions/node/v22.1.0/bin");
+        assert_eq!(
+            path_with_agent_dir(Some("/usr/bin:/bin"), dir, false).as_deref(),
+            Some("/home/caio/.nvm/versions/node/v22.1.0/bin:/usr/bin:/bin")
+        );
+        assert_eq!(
+            path_with_agent_dir(
+                Some("/usr/bin:/home/caio/.nvm/versions/node/v22.1.0/bin"),
+                dir,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            path_with_agent_dir(None, dir, false).as_deref(),
+            Some("/home/caio/.nvm/versions/node/v22.1.0/bin")
+        );
+    }
+
+    #[test]
+    fn nvm_bin_dirs_lists_newest_version_first_and_skips_junk() {
+        let root = make_temp_dir("nvm");
+        for name in ["v18.19.0", "v20.11.1", "v20.9.0", "system", "v22.1.0"] {
+            fs::create_dir_all(root.join(name).join("bin")).unwrap();
+        }
+        let dirs = nvm_bin_dirs(&root);
+        let names: Vec<String> = dirs
+            .iter()
+            .map(|d| {
+                d.parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, vec!["v22.1.0", "v20.11.1", "v20.9.0", "v18.19.0"]);
+        assert!(nvm_bin_dirs(&root.join("missing")).is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_in_old_local_install_is_found_through_fallback_dirs() {
+        let home = make_temp_dir("home");
+        fs::create_dir_all(home.join(".claude").join("local")).unwrap();
+        write_file(&home.join(".claude").join("local").join("claude"), true);
+        let dirs = fallback_agent_dirs(Some(&home), &|_| None, false);
+        let found = detect_agents_in_dirs(&dirs, None, false);
+        let claude = found.iter().find(|a| a.kind == AgentKind::Claude).unwrap();
+        assert_eq!(
+            claude.resolved_path.as_deref(),
+            Some(home.join(".claude").join("local").join("claude").as_path())
+        );
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]

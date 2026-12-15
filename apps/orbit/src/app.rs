@@ -16084,9 +16084,19 @@ impl OrbitApp {
                 mode,
             ));
         }
+        // Agente achado fora do PATH (app aberto pelo menu do sistema no Linux): a pasta dele
+        // entra no PATH da sessao, para o CLI achar o `node` instalado junto (npm, nvm).
+        let agent_path = binary_path
+            .parent()
+            .filter(|_| !cfg!(windows))
+            .and_then(|dir| {
+                let current = std::env::var("PATH").ok();
+                orbit_core::path_with_agent_dir(current.as_deref(), dir, false)
+            });
         let config = ShellConfig::for_agent_with_args(program_str, args, cwd)
             .with_size(size.cols, size.rows)
-            .with_extra_env(agent_resume::vault_env(&vaults));
+            .with_extra_env(agent_resume::vault_env(&vaults))
+            .with_extra_env(agent_path.map(|path| ("PATH".to_string(), path)));
         let waker = self.make_pty_waker();
 
         match LocalPtySession::spawn_with_waker(config, Some(waker)) {

@@ -36,9 +36,10 @@ pub mod theme_import;
 pub mod ui_language;
 
 pub use agent::{
-    detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
-    parse_windows_pathext, split_path_entries, AgentKind, AgentStateMachine, AgentStatus,
-    DetectedAgent, DEFAULT_WAITING_INPUT_MS,
+    detect_agents, detect_agents_from_env, detect_agents_in_dirs, fallback_agent_dirs,
+    is_meaningful_agent_output, nvm_bin_dirs, parse_windows_pathext, path_with_agent_dir,
+    split_path_entries, AgentKind, AgentStateMachine, AgentStatus, DetectedAgent,
+    DEFAULT_WAITING_INPUT_MS,
 };
 pub use background::{
     assess_background_contrast, average_rgba_color, blend_background_color,
