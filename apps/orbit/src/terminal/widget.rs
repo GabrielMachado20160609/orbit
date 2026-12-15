@@ -18,9 +18,9 @@ use orbit_core::{
     BlockId, BlockStatus, LinkDetector, SessionId, TerminalCursorStyle, WorkspaceLinkContext,
 };
 use orbit_term::{
-    block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, sticky_header_block,
-    AnsiColor, CellFlags, CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side,
-    TermMode, TerminalHyperlink,
+    block_visual_span, encode_mouse_wheel_alt_scroll, encode_mouse_wheel_report, point_to_viewport,
+    sticky_header_block, AnsiColor, CellFlags, CursorShape, GridSize, NamedColor, Rgb, Scroll,
+    SelectionType, Side, TermMode, TerminalHyperlink,
 };
 
 use super::input::{map_iced_key, KeyAction};
@@ -30,6 +30,13 @@ use crate::i18n::{tr, trf};
 
 const DOUBLE_CLICK_MS: u64 = 400;
 const WHEEL_LINES_PER_NOTCH: f32 = 3.0;
+
+/// Wheel steps for mouse reports: one per notch, at least one per event.
+fn wheel_steps(lines: i32) -> i32 {
+    let notch = WHEEL_LINES_PER_NOTCH as i32;
+    let steps = (lines.abs() + notch - 1) / notch;
+    steps.max(1) * lines.signum()
+}
 
 /// Events emitted by [`TerminalWidget`] back to [`crate::app::OrbitApp`].
 #[derive(Debug, Clone)]
@@ -561,7 +568,19 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
                 if lines != 0 {
                     let mode = self.session.emulator().mode();
-                    if mode.contains(TermMode::ALT_SCREEN)
+                    if mode.intersects(TermMode::MOUSE_MODE) && !state.modifiers.shift() {
+                        // O programa pediu o mouse (TUI em tela cheia, como o Claude): a roda vai
+                        // como evento de mouse e ele rola o proprio conteudo. Antes virava seta
+                        // para cima/baixo, que no Claude navega o historico de mensagens.
+                        // Shift+roda continua rolando o historico do Orbit.
+                        let pos = cursor.position().unwrap_or(bounds.center());
+                        let (col, row, _) = self.position_to_cell(bounds, pos);
+                        let steps = wheel_steps(lines);
+                        let seq = encode_mouse_wheel_report(steps, col, row, mode);
+                        if !seq.is_empty() {
+                            shell.publish((self.on_event)(session_id, TerminalEvent::Input(seq)));
+                        }
+                    } else if mode.contains(TermMode::ALT_SCREEN)
                         && mode.contains(TermMode::ALTERNATE_SCROLL)
                     {
                         let seq = encode_mouse_wheel_alt_scroll(lines, mode);
@@ -2570,6 +2589,15 @@ fn draw_spinner(frame: &mut Frame, center: Point, radius: f32, millis: u32, colo
 mod tests {
     use super::*;
     use crate::terminal::{cell_metrics_for_font_size, FONT_SIZE};
+
+    #[test]
+    fn wheel_steps_are_one_per_notch_and_keep_direction() {
+        assert_eq!(wheel_steps(3), 1);
+        assert_eq!(wheel_steps(-6), -2);
+        assert_eq!(wheel_steps(1), 1);
+        assert_eq!(wheel_steps(-1), -1);
+        assert_eq!(wheel_steps(4), 2);
+    }
 
     #[test]
     fn hyperlink_tip_keeps_host_and_end_of_long_uris() {

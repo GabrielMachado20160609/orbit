@@ -20,8 +20,8 @@ pub use blocks::{
 };
 pub use emulator::{GridSize, TermEvent, TerminalEmulator, TerminalHyperlink};
 pub use input::{
-    encode_key, encode_mouse_wheel_alt_scroll, encode_paste, is_unsafe_paste_char, sanitize_paste,
-    TermKey, TermModifiers,
+    encode_key, encode_mouse_wheel_alt_scroll, encode_mouse_wheel_report, encode_paste,
+    is_unsafe_paste_char, sanitize_paste, TermKey, TermModifiers,
 };
 pub use orbit_pty::ProgressState;
 pub use palette::{

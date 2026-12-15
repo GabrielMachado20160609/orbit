@@ -352,6 +352,38 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
+/// Wheel turned over a program that asked for mouse reports (DECSET 1000/1002/1003), such as
+/// a full-screen TUI that scrolls its own content. `reports` is the number of wheel steps,
+/// positive up; `col`/`row` are the 0-based cell under the pointer. Uses SGR (1006) when the
+/// program asked for it, UTF-8 (1005) or the legacy X10 bytes otherwise. Empty when the
+/// program did not ask for mouse reports.
+pub fn encode_mouse_wheel_report(reports: i32, col: usize, row: usize, mode: TermMode) -> Vec<u8> {
+    if reports == 0 || !mode.intersects(TermMode::MOUSE_MODE) {
+        return Vec::new();
+    }
+    let button: u32 = if reports > 0 { 64 } else { 65 };
+    let x = col as u32 + 1;
+    let y = row as u32 + 1;
+    let one: Vec<u8> = if mode.contains(TermMode::SGR_MOUSE) {
+        format!("\x1b[<{button};{x};{y}M").into_bytes()
+    } else {
+        let mut seq = b"\x1b[M".to_vec();
+        for value in [button, x, y] {
+            let code = 32 + value;
+            if mode.contains(TermMode::UTF8_MOUSE) {
+                let ch = char::from_u32(code.min(2047)).unwrap_or(' ');
+                let mut buf = [0u8; 4];
+                seq.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            } else {
+                seq.push(code.min(255) as u8);
+            }
+        }
+        seq
+    };
+    let count = reports.unsigned_abs().min(32) as usize;
+    one.repeat(count)
+}
+
 /// Encode mouse wheel lines into arrow key sequences when in alternate screen with
 /// `ALTERNATE_SCROLL` enabled (e.g., `less`, `vim`, `man`).
 pub fn encode_mouse_wheel_alt_scroll(delta_lines: i32, mode: TermMode) -> Vec<u8> {
@@ -808,6 +840,40 @@ mod tests {
         assert_eq!(sanitize_paste(""), "");
         assert!(is_unsafe_paste_char('\x1b'));
         assert!(!is_unsafe_paste_char('\t'));
+    }
+
+    #[test]
+    fn wheel_reports_use_sgr_when_requested() {
+        let mode = TermMode::default()
+            | TermMode::ALT_SCREEN
+            | TermMode::MOUSE_REPORT_CLICK
+            | TermMode::SGR_MOUSE;
+        assert_eq!(encode_mouse_wheel_report(1, 4, 9, mode), b"\x1b[<64;5;10M");
+        assert_eq!(
+            encode_mouse_wheel_report(-2, 0, 0, mode),
+            b"\x1b[<65;1;1M\x1b[<65;1;1M"
+        );
+    }
+
+    #[test]
+    fn wheel_reports_fall_back_to_x10_and_utf8() {
+        let x10 = TermMode::default() | TermMode::MOUSE_DRAG;
+        assert_eq!(
+            encode_mouse_wheel_report(1, 0, 2, x10),
+            vec![0x1b, b'[', b'M', 32 + 64, 32 + 1, 32 + 3]
+        );
+        let utf8 = TermMode::default() | TermMode::MOUSE_REPORT_CLICK | TermMode::UTF8_MOUSE;
+        let seq = encode_mouse_wheel_report(-1, 299, 0, utf8);
+        assert_eq!(&seq[..4], &[0x1b, b'[', b'M', 32 + 65]);
+        assert_eq!(std::str::from_utf8(&seq[4..]).unwrap(), "\u{14c}!");
+    }
+
+    #[test]
+    fn wheel_reports_need_mouse_mode() {
+        let mode = TermMode::default() | TermMode::ALT_SCREEN | TermMode::SGR_MOUSE;
+        assert!(encode_mouse_wheel_report(3, 1, 1, mode).is_empty());
+        let on = mode | TermMode::MOUSE_REPORT_CLICK;
+        assert!(encode_mouse_wheel_report(0, 1, 1, on).is_empty());
     }
 
     #[test]
