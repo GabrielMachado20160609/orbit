@@ -737,6 +737,7 @@ pub enum Message {
     ComposerSuggestionPick(usize),
     NotesSaveActive,
     NotesOpenInEditorTab(PathBuf),
+    NotesOpenInObsidian,
     NotesMarkdownLinkClicked(markdown::Url),
     NotesOpenProjectNote,
     NotesOpenDailyNote,
@@ -3681,6 +3682,13 @@ impl OrbitApp {
             }
             Message::NotesOpenInEditorTab(path) => {
                 return self.open_file_in_active_workspace(path, None, None);
+            }
+            Message::NotesOpenInObsidian => {
+                if let Some(url) = self.notes.active_note_meta().and_then(|m| m.obsidian_url()) {
+                    if let Err(err) = crate::links::open_url_after_confirmation(&url) {
+                        self.notes.error = Some(err);
+                    }
+                }
             }
             Message::NotesMarkdownLinkClicked(url) => {
                 if url.scheme() == ORBIT_NOTE_SCHEME {
@@ -19095,6 +19103,27 @@ impl OrbitApp {
                     .padding([4, 8])
                     .style(theme::secondary_button)
                     .on_press(Message::NotesToggleEdit(true)),
+                );
+            }
+
+            if note_meta.is_some_and(|m| m.obsidian_url().is_some()) {
+                note_header = note_header.push(
+                    tooltip(
+                        button(ui_text("Obsidian", tokens).size(10))
+                            .padding([4, 8])
+                            .style(theme::secondary_button)
+                            .on_press(Message::NotesOpenInObsidian),
+                        container(
+                            text(tr("Abrir no Obsidian"))
+                                .size(11)
+                                .font(tokens.font_medium())
+                                .color(tokens.text_primary),
+                        )
+                        .padding([4, 8])
+                        .style(theme::tooltip_box),
+                        tooltip::Position::Bottom,
+                    )
+                    .gap(6),
                 );
             }
 

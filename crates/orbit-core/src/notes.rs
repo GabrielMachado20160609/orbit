@@ -74,6 +74,26 @@ impl NoteMeta {
     pub fn relative_stem(&self) -> &str {
         strip_md_extension(&self.relative_path)
     }
+
+    /// `obsidian://` link that opens this note in its own vault.
+    pub fn obsidian_url(&self) -> Option<String> {
+        obsidian_open_url(&self.vault_root, &self.relative_path)
+    }
+}
+
+/// `obsidian://open?vault=…&file=…` for a note inside `vault_root`. Obsidian names a vault
+/// after its folder, so the folder name is the vault name. `None` when the root has no name.
+pub fn obsidian_open_url(vault_root: &Path, relative_path: &str) -> Option<String> {
+    let vault = vault_root.file_name()?.to_str()?;
+    let file = strip_md_extension(relative_path.trim_start_matches('/'));
+    if vault.is_empty() || file.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "obsidian://open?vault={}&file={}",
+        percent_encode(vault),
+        percent_encode(file)
+    ))
 }
 
 /// Incoming link pointing to a target note from another note in the vault index.
@@ -1632,6 +1652,22 @@ pub fn apply_tag_rename(paths: &[PathBuf], old: &str, new: &str) -> TagRenameOut
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn obsidian_url_names_the_vault_folder_and_the_note() {
+        assert_eq!(
+            obsidian_open_url(
+                Path::new("/home/caio/Segundo Cérebro"),
+                "Projetos/orbit app.md"
+            ),
+            Some(
+                "obsidian://open?vault=Segundo%20C%C3%A9rebro&file=Projetos%2Forbit%20app"
+                    .to_string()
+            )
+        );
+        assert_eq!(obsidian_open_url(Path::new("/"), "nota.md"), None);
+        assert_eq!(obsidian_open_url(Path::new("/vault"), ""), None);
+    }
 
     struct TempDir {
         path: PathBuf,

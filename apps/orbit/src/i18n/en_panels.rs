@@ -118,6 +118,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nota", "Note"),
     ("Ver", "View"),
     ("Editar", "Edit"),
+    ("Abrir no Obsidian", "Open in Obsidian"),
     ("Seção: #{heading}", "Section: #{heading}"),
     ("Escreva sua nota em Markdown...", "Write your note in Markdown..."),
     ("Nenhuma outra nota aponta para esta.", "No other note links here."),
