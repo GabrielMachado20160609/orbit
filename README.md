@@ -59,7 +59,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing (including `Ctrl+V` URL-over-selection link creation), `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
 - Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
 - Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
-- Optional integrated browser (`Ctrl+Shift+O`) through WebView2 on Windows builds with `--features browser`; other platforms use the system browser.
+- Optional integrated browser (`Ctrl+Shift+O`) through WebView2 on Windows builds with `--features browser`, with sign-in pop-ups (for example Microsoft work accounts) kept in the same session and single sign-on with the primary Windows account; other platforms use the system browser.
 
 ### Notifications
 
@@ -77,7 +77,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Orbit Remote
 
 - Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections.
-- Installable mobile web app served by `orbit-relay`: QR or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
+- Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
 
 ## Keyboard shortcuts
 

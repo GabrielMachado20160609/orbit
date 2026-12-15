@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-15
+
+### Added
+- **Navegador integrado (Windows)**: pop-ups de paginas web (`window.open`, `target=_blank`) abrem na janela de pop-up do WebView2 na mesma sessao, o que permite concluir logins Microsoft de empresa; o WebView2 sobe com SSO da conta principal do Windows. Esquemas que nao sao web (`mailto:`, `ms-teams://`) continuam recusados.
+- **Orbit Remoto (web mobile)**: leitura do QR de pareamento com jsQR, funcionando no Safari do iPhone, e opcao de tirar foto do QR.
+
 ## [0.46.0] - 2026-12-14
 
 ### Added
