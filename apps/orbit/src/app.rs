@@ -390,6 +390,10 @@ pub enum Message {
     ConfirmNewWorkspace,
     RemoveWorkspace(WorkspaceId),
     SelectSession(SessionId),
+    /// Fecha a sessão pela barra lateral, com a mesma confirmação do fechar aba/painel.
+    CloseSession(SessionId),
+    SidebarSessionHover(Option<SessionId>),
+    SidebarSessionMenu(SessionId),
     NewSession(SessionKind),
 
     // Welcome (empty) screen
@@ -966,6 +970,10 @@ pub struct OrbitApp {
     title_drag: DragArm,
     manual_resize: Option<ResizeSession>,
     hovered_tab: Option<TabId>,
+    /// Sessão sob o mouse na lista da barra lateral (mostra o botão de fechar).
+    hovered_sidebar_session: Option<SessionId>,
+    /// Sessão com o menu do botão direito aberto na barra lateral.
+    sidebar_menu_session: Option<SessionId>,
     /// Aba com o titulo em edicao (F2) e o texto digitado.
     tab_rename: Option<(TabId, String)>,
     hovered_window_control: Option<WindowControl>,
@@ -1449,6 +1457,8 @@ impl OrbitApp {
             title_drag: DragArm::default(),
             manual_resize: None,
             hovered_tab: None,
+            hovered_sidebar_session: None,
+            sidebar_menu_session: None,
             tab_rename: None,
             hovered_window_control: None,
             welcome_focus: 0,
@@ -1846,7 +1856,25 @@ impl OrbitApp {
             Message::RemoveWorkspace(workspace_id) => {
                 self.remove_workspace(workspace_id);
             }
+            Message::CloseSession(session_id) => {
+                self.sidebar_menu_session = None;
+                self.close_session_from_sidebar(session_id);
+            }
+            Message::SidebarSessionHover(session) => {
+                self.hovered_sidebar_session = session;
+                if self.sidebar_menu_session != session {
+                    self.sidebar_menu_session = None;
+                }
+            }
+            Message::SidebarSessionMenu(session_id) => {
+                self.sidebar_menu_session = if self.sidebar_menu_session == Some(session_id) {
+                    None
+                } else {
+                    Some(session_id)
+                };
+            }
             Message::SelectSession(session_id) => {
+                self.sidebar_menu_session = None;
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_session(session_id);
                 }
@@ -5468,6 +5496,71 @@ impl OrbitApp {
             .into()
     }
 
+    /// Canto direito de uma sessão na barra lateral: o botão de fechar sob o mouse,
+    /// senão `idle` (o ponto de estado do agente, ou nada).
+    fn sidebar_session_trailing<'a>(
+        &self,
+        session_id: SessionId,
+        idle: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let content: Element<'a, Message> = if self.hovered_sidebar_session == Some(session_id) {
+            button(
+                container(icons::icon(Icon::Close, 10.0, tokens.text_muted))
+                    .center_x(Length::Fixed(16.0))
+                    .center_y(Length::Fixed(16.0)),
+            )
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0))
+            .padding(0)
+            .style(theme::tab_close_button)
+            .on_press(Message::CloseSession(session_id))
+            .into()
+        } else {
+            idle
+        };
+        container(content)
+            .center_x(Length::Fixed(16.0))
+            .center_y(Length::Fixed(16.0))
+            .into()
+    }
+
+    /// Item da lista de sessões: botão do meio fecha, botão direito abre o menu.
+    fn sidebar_session_item<'a>(
+        &self,
+        session_id: SessionId,
+        item: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let mut body = column![item.into()].spacing(2);
+        if self.sidebar_menu_session == Some(session_id) {
+            let close = button(
+                row![
+                    icons::icon(Icon::Close, 11.0, tokens.text_secondary),
+                    ui_text(tr("Fechar"), tokens).size(12),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 10])
+            .style(theme::nav_item_button(false))
+            .on_press(Message::CloseSession(session_id));
+            body = body.push(
+                container(close)
+                    .padding(3)
+                    .width(Length::Fill)
+                    .style(theme::palette_card),
+            );
+        }
+        mouse_area(body)
+            .on_middle_press(Message::CloseSession(session_id))
+            .on_right_press(Message::SidebarSessionMenu(session_id))
+            .on_enter(Message::SidebarSessionHover(Some(session_id)))
+            .on_exit(Message::SidebarSessionHover(None))
+            .into()
+    }
+
     fn view_sidebar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let active_session = self.active_session_id();
@@ -5704,7 +5797,7 @@ impl OrbitApp {
                                     tokens.text_secondary
                                 }),
                             horizontal_space(),
-                            status_dot(dot_color, 7.0),
+                            self.sidebar_session_trailing(session.id, status_dot(dot_color, 7.0)),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center);
@@ -5728,7 +5821,8 @@ impl OrbitApp {
                                 self.pulse_phase,
                             ))
                             .on_press(Message::SelectSession(session.id));
-                        session_list = session_list.push(btn);
+                        session_list =
+                            session_list.push(self.sidebar_session_item(session.id, btn));
                     } else {
                         let shell_row = row![
                             icons::icon(
@@ -5752,6 +5846,8 @@ impl OrbitApp {
                                 } else {
                                     tokens.text_secondary
                                 }),
+                            horizontal_space(),
+                            self.sidebar_session_trailing(session.id, Space::new(0, 0).into()),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center);
@@ -5761,7 +5857,8 @@ impl OrbitApp {
                             .padding([7, 10])
                             .style(theme::nav_item_button(active))
                             .on_press(Message::SelectSession(session.id));
-                        session_list = session_list.push(btn);
+                        session_list =
+                            session_list.push(self.sidebar_session_item(session.id, btn));
                     }
                 }
             }
@@ -15231,6 +15328,23 @@ impl OrbitApp {
             return;
         }
         self.close_pane_now(pane);
+    }
+
+    /// Fecha a sessão de qualquer aba do workspace: traz a aba dela para a frente e
+    /// fecha o painel, passando pela confirmação de comando ou agente rodando.
+    fn close_session_from_sidebar(&mut self, session_id: SessionId) {
+        let pane = self.active_tabs_mut().and_then(|tabs| {
+            if !tabs.focus_session(session_id) {
+                return None;
+            }
+            tabs.active_tab()
+                .and_then(|tab| tab.contains_session(session_id))
+        });
+        let Some(pane) = pane else {
+            return;
+        };
+        self.sync_terminal_focus();
+        self.close_pane(pane);
     }
 
     fn close_pane_now(&mut self, pane: pane_grid::Pane) {
