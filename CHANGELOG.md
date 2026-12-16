@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-16
+
+### Added
+- **Filtrar a saida de um bloco**: o funil na barra do bloco (ou `Ctrl+K` > "Filtrar saida do bloco") abre a saida com filtro ao vivo (texto sem diferenciar maiusculas por padrao, com Regex, Aa e Inverter) e numeros de linha; `Enter` copia as linhas que batem e "Abrir no editor" leva o resultado para um buffer nao salvo.
+- **Blocos no fish**: o fish ganha a mesma integracao de Bash, Zsh e PowerShell (pasta, duracao e codigo de saida por bloco). O script carrega depois do `config.fish`, entao prompts como starship e tide continuam iguais; as marcas OSC 133 proprias do fish 4 nao geram bloco duplicado.
+
 ## [0.55.0] - 2026-12-16
 
 ### Added
