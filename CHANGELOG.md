@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-16
+
+### Added
+- **Sugestao do proximo comando**: com Configuracoes > Terminal > "Sugestoes no prompt" ligado (desligado por padrao), texto cinza depois do cursor completa o ultimo comando do historico do workspace que comeca com o que foi digitado, ou, com o prompt vazio, sugere o comando que costuma vir depois do ultimo; a seta para a direita aceita. No fish so aparece a sugestao do prompt vazio.
+- **Cadernos nas Notas**: no modo leitura, blocos cercados de shell (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd` e afins) viram celulas com **Rodar** e **Inserir no prompt**; variaveis `{{assim}}` abrem o formulario dos snippets e, em blocos `console`, so as linhas com `$ `/`> ` sao usadas.
+
 ## [0.57.0] - 2026-12-16
 
 ### Added

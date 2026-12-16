@@ -23,6 +23,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Multiline prompt composer (`Ctrl+Shift+I`) with `@` file autocomplete, image paste, per-session drafts, and local `!cmd` execution inside agent sessions (runs in the workspace shell without calling the model, displays output in a card, and attaches it as context to the next message; `\!` sends a literal `!`).
 - Open terminal output or a selection in the editor, or save the scrollback to a file, from the palette.
 - Process panel (`Ctrl+Shift+P`) with PID, CPU, memory, and safe terminate/kill.
+- Prompt suggestions (Settings > Terminal, off by default): gray text after the cursor completes the latest command from the workspace history that starts with what you typed, or, on an empty prompt, offers the command that usually follows the last one; the right arrow accepts it. Under fish, only the empty-prompt suggestion is shown, since fish completes as you type.
 
 ### Tabs, splits, and workspaces
 
@@ -66,6 +67,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Notes, links, and browser
 
 - Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing (including `Ctrl+V` URL-over-selection link creation), `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), an "Obsidian" button in the note header that opens the note in Obsidian (`obsidian://open`), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
+- Runnable notes: in the note reader, fenced shell blocks (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd`, ...) become command cells with **Run** and **Insert at prompt** buttons; `{{variables}}` open the same form as snippets, and `console` blocks keep only the `$ `/`> ` lines.
 - Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
 - Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
 - Integrated browser (`Ctrl+Shift+O`), on by default: WebView2 on Windows and WebKitGTK on Linux, with sign-in pop-ups (for example Microsoft work accounts) kept in the same session and single sign-on with the primary Windows account; macOS uses the system browser.
