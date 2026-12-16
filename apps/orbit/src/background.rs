@@ -44,6 +44,12 @@ pub enum BackgroundImageMessage {
     BlurChanged(f32),
     BlurReleased,
     AdjustContrast,
+    /// Cria um tema com as cores da imagem de fundo atual.
+    ThemeFromImage,
+    /// Abre o seletor para criar um tema a partir de outra imagem.
+    PickThemeImage,
+    ThemeImagePicked(Option<PathBuf>),
+    ThemeFromImageBuilt(Result<orbit_core::ThemeFile, String>),
     ImageDecoded {
         generation: u64,
         request: BackgroundDecodeRequest,
@@ -483,6 +489,33 @@ impl BackgroundImageState {
         }
 
         let mut body = column![file_row].spacing(10);
+
+        if has_path {
+            body = body.push(
+                row![
+                    text(tr("Gera um tema novo com as cores desta imagem."))
+                        .size(11.5)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                    horizontal_space(),
+                    button(
+                        row![
+                            icons::icon(Icon::Image, 11.0, tokens.text_primary),
+                            text(tr("Criar tema com estas cores"))
+                                .size(11)
+                                .font(tokens.font_regular()),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 10])
+                    .style(theme::secondary_button)
+                    .on_press(BackgroundImageMessage::ThemeFromImage),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
 
         // Missing or corrupt file warning (graceful fallback to solid background)
         if let Some(err) = &self.error {
@@ -937,6 +970,33 @@ fn truncate_label(raw: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
+}
+
+/// Decodifica a imagem, reduz e monta um tema com as cores dela (fora da thread da UI).
+pub async fn build_theme_from_image_async(path: PathBuf) -> BackgroundImageMessage {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(build_theme_from_image(&path));
+    });
+    let result = rx
+        .await
+        .unwrap_or_else(|_| Err(tr("Falha interna ao decodificar imagem.").to_string()));
+    BackgroundImageMessage::ThemeFromImageBuilt(result)
+}
+
+fn build_theme_from_image(path: &Path) -> Result<orbit_core::ThemeFile, String> {
+    let img = image::open(path).map_err(|err| err.to_string())?;
+    let small = img.thumbnail(96, 96).to_rgb8();
+    let pixels: Vec<[u8; 3]> = small.pixels().map(|p| p.0).collect();
+    let palette = orbit_core::extract_palette(&pixels)
+        .ok_or_else(|| tr("A imagem está vazia.").to_string())?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("imagem");
+    let name = trf("Tema de {name}", &[("name", &stem)]);
+    Ok(orbit_core::theme_from_palette(&name, &palette))
 }
 
 #[cfg(test)]

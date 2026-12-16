@@ -35,6 +35,7 @@ pub mod storage;
 pub mod text_fold;
 pub mod theme;
 pub mod theme_editor;
+pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
 
@@ -129,6 +130,7 @@ pub use theme_editor::{
     ThemeOperationError, ThemeTokenGroup, ALL_THEME_COLOR_TOKENS, ANSI_BRIGHT_TOKENS,
     ANSI_NORMAL_TOKENS, INTERFACE_TOKENS, TERMINAL_TOKENS, WCAG_AA_MIN_CONTRAST,
 };
+pub use theme_from_image::{extract_palette, theme_from_palette, ImagePalette};
 pub use theme_import::{
     export_alacritty_toml, export_theme, export_windows_terminal_json, import_themes_from_path,
     import_themes_from_str, strip_jsonc, ThemeExportFormat, ThemeImportError, ThemeImportFormat,

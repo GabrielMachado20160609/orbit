@@ -62,7 +62,8 @@ use crate::agent_inbox;
 use crate::agent_options;
 use crate::agents_settings;
 use crate::background::{
-    decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
+    build_theme_from_image_async, decode_background_image_async, BackgroundImageMessage,
+    BackgroundImageState,
 };
 use crate::block_ai::{self, BlockAi};
 use crate::block_filter;
@@ -13257,6 +13258,11 @@ impl OrbitApp {
             Command::OpenSettings => task = self.open_settings(),
             Command::OpenFirstRun => self.open_first_run(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
+            Command::ThemeFromImage => {
+                task = self.update(Message::BackgroundImage(
+                    BackgroundImageMessage::PickThemeImage,
+                ));
+            }
             Command::QuickOpenFile => task = self.toggle_file_finder(),
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
             Command::SaveFile => task = self.save_active_editor(),
@@ -14096,6 +14102,55 @@ impl OrbitApp {
                 return self.spawn_background_decode_task();
             }
             BackgroundImageMessage::FilePicked(None) => {}
+            BackgroundImageMessage::ThemeFromImage => {
+                if let Some(path) = self.config.background.normalized_path() {
+                    return Task::perform(
+                        build_theme_from_image_async(path.to_path_buf()),
+                        Message::BackgroundImage,
+                    );
+                }
+            }
+            BackgroundImageMessage::PickThemeImage => {
+                let start_dir = self
+                    .config
+                    .background
+                    .normalized_path()
+                    .and_then(|p| p.parent().map(PathBuf::from))
+                    .or_else(|| self.active_workspace().map(|w| w.cwd.clone()));
+                return Task::perform(pick_theme_image_file(start_dir), |path| {
+                    Message::BackgroundImage(BackgroundImageMessage::ThemeImagePicked(path))
+                });
+            }
+            BackgroundImageMessage::ThemeImagePicked(Some(path)) => {
+                return Task::perform(build_theme_from_image_async(path), Message::BackgroundImage);
+            }
+            BackgroundImageMessage::ThemeImagePicked(None) => {}
+            BackgroundImageMessage::ThemeFromImageBuilt(Ok(file)) => {
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let name = file.name.clone();
+                return match save_as_new_theme(&themes_dir, &file, &name) {
+                    Ok(saved) => {
+                        self.reload_themes_after_internal_write();
+                        self.config.theme = ThemeSelection::new(&saved.id);
+                        self.persist_config();
+                        self.sync_active_theme_live();
+                        self.flash_update_notice(&trf(
+                            "Tema \"{name}\" criado e aplicado ({id}.toml).",
+                            &[("name", &saved.name), ("id", &saved.id)],
+                        ))
+                    }
+                    Err(err) => self.flash_update_notice(&trf(
+                        "Não foi possível criar o tema: {err}",
+                        &[("err", &err.to_string())],
+                    )),
+                };
+            }
+            BackgroundImageMessage::ThemeFromImageBuilt(Err(err)) => {
+                return self.flash_update_notice(&trf(
+                    "Não foi possível criar o tema: {err}",
+                    &[("err", &err)],
+                ));
+            }
             BackgroundImageMessage::RemoveImage => {
                 self.config.background.path = None;
                 self.background_image.clear();
@@ -20465,6 +20520,21 @@ async fn pick_theme_export_file(
     }
     dialog
         .save_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+async fn pick_theme_image_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(tr("Escolher imagem para o tema"))
+        .add_filter(tr("Imagens"), SUPPORTED_BACKGROUND_EXTENSIONS);
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .pick_file()
         .await
         .map(|handle| handle.path().to_path_buf())
 }

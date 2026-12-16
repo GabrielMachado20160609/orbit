@@ -60,6 +60,8 @@ pub enum Command {
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
     SelectTheme(String),
+    /// Escolhe uma imagem e cria um tema com as cores dela.
+    ThemeFromImage,
     QuickOpenFile,
     OpenFileDialog,
     SaveFile,
@@ -534,6 +536,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Settings",
         shortcut: Some("Ctrl+,"),
         keywords: "settings configuracoes preferences preferencias theme tema font fonte shell",
+    },
+    StaticCommand {
+        command: Command::ThemeFromImage,
+        title: "Criar tema a partir de uma imagem...",
+        category: "Themes",
+        shortcut: None,
+        keywords: "tema theme imagem image foto photo wallpaper papel de parede cores colors paleta palette gerar generate",
     },
     StaticCommand {
         command: Command::OpenFirstRun,
