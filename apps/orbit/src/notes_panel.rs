@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use chrono::Local;
 
 use crate::i18n::{tr, trf};
-use iced::widget::{markdown, text_editor};
+use iced::widget::text_editor;
 use orbit_core::{
     apply_tag_rename, atomic_write, clean_tag_name, create_note_in_vault, ensure_daily_note,
     ensure_project_note, notes_with_tag, preprocess_markdown_for_render,
@@ -42,7 +42,7 @@ pub struct NotesPanel {
     active_note_path: Option<PathBuf>,
     active_heading: Option<String>,
     active_content: String,
-    markdown_items: Vec<markdown::Item>,
+    segments: Vec<crate::note_cells::NoteSegment>,
     editing: bool,
     pub editor_content: text_editor::Content,
     /// Desfazer da última colagem de URL que virou link Markdown.
@@ -69,7 +69,7 @@ impl NotesPanel {
             active_note_path: None,
             active_heading: None,
             active_content: String::new(),
-            markdown_items: Vec::new(),
+            segments: Vec::new(),
             editing: false,
             editor_content: text_editor::Content::new(),
             link_paste_undo: None,
@@ -107,8 +107,9 @@ impl NotesPanel {
         self.active_heading.as_deref()
     }
 
-    pub fn markdown_items(&self) -> &[markdown::Item] {
-        &self.markdown_items
+    /// The note split into Markdown and runnable shell cells.
+    pub fn segments(&self) -> &[crate::note_cells::NoteSegment] {
+        &self.segments
     }
 
     pub fn is_editing(&self) -> bool {
@@ -245,7 +246,7 @@ impl NotesPanel {
         self.active_note_path = None;
         self.active_heading = None;
         self.active_content.clear();
-        self.markdown_items.clear();
+        self.segments.clear();
         self.editing = false;
         self.editor_content = text_editor::Content::new();
         self.editor_dirty = false;
@@ -590,7 +591,7 @@ impl NotesPanel {
 
     fn rebuild_markdown_preview(&mut self) {
         let processed = preprocess_markdown_for_render(&self.active_content);
-        self.markdown_items = markdown::parse(&processed).collect();
+        self.segments = crate::note_cells::build_segments(&processed);
     }
 }
 

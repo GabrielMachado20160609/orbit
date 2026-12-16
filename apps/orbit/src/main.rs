@@ -35,6 +35,7 @@ mod keyboard_focus;
 mod link_peek;
 mod links;
 mod markdown_paste;
+mod note_cells;
 mod notes_panel;
 mod notify;
 mod orchestrator_ui;

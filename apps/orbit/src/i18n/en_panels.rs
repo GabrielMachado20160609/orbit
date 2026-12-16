@@ -129,6 +129,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Selecione uma nota na lista ao lado.", "Select a note in the list."),
     ("Nota de hoje", "Today's note"),
     ("Nota", "Note"),
+    ("Rodar", "Run"),
     ("Ver", "View"),
     ("Editar", "Edit"),
     ("Abrir no Obsidian", "Open in Obsidian"),
