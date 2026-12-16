@@ -96,6 +96,23 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Abrir arquivo: {path}", "Open file: {path}"),
     ("Tema: {name}", "Theme: {name}"),
     ("Abrir no editor", "Open in editor"),
+    ("Abrir no VS Code", "Open in VS Code"),
+    ("Abrir no Cursor", "Open in Cursor"),
+    ("Abrir pasta no VS Code", "Open folder in VS Code"),
+    ("Abrir pasta no Cursor", "Open folder in Cursor"),
+    ("Abrindo no {editor}", "Opening in {editor}"),
+    (
+        "Não foi possível abrir no {editor}: {err}",
+        "Could not open in {editor}: {err}",
+    ),
+    (
+        "{editor} não foi encontrado neste computador",
+        "{editor} was not found on this computer",
+    ),
+    (
+        "VS Code ou Cursor não foram encontrados neste computador",
+        "Neither VS Code nor Cursor was found on this computer",
+    ),
     ("Copiar caminho relativo", "Copy relative path"),
     ("Copiar caminho absoluto", "Copy absolute path"),
     ("Revelar no explorador", "Reveal in explorer"),

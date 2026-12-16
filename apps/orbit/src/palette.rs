@@ -5,6 +5,7 @@ use iced::widget::text_input;
 use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ProjectTask, ResolvedTheme};
 
 use crate::editor::{resolve_workspace_file_query, score_workspace_file, WorkspaceFileEntry};
+use crate::external_editor::ExternalEditor;
 use crate::i18n::trf;
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
@@ -102,12 +103,16 @@ pub enum Command {
     },
     /// Action of the file submenu (`Tab` on a file in the palette).
     FileAction(FileAction),
+    /// Opens the current folder (the pane's or the workspace's) in VS Code or Cursor.
+    OpenFolderInExternalEditor(ExternalEditor),
 }
 
 /// Actions offered for a file highlighted in the palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileAction {
     OpenInEditor,
+    OpenInVsCode,
+    OpenInCursor,
     CopyRelativePath,
     CopyAbsolutePath,
     RevealInExplorer,
@@ -116,8 +121,10 @@ pub enum FileAction {
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 6] = [
+    pub const ALL: [FileAction; 8] = [
         FileAction::OpenInEditor,
+        FileAction::OpenInVsCode,
+        FileAction::OpenInCursor,
         FileAction::CopyRelativePath,
         FileAction::CopyAbsolutePath,
         FileAction::RevealInExplorer,
@@ -128,6 +135,8 @@ impl FileAction {
     pub fn title(self) -> &'static str {
         match self {
             Self::OpenInEditor => "Abrir no editor",
+            Self::OpenInVsCode => "Abrir no VS Code",
+            Self::OpenInCursor => "Abrir no Cursor",
             Self::CopyRelativePath => "Copiar caminho relativo",
             Self::CopyAbsolutePath => "Copiar caminho absoluto",
             Self::RevealInExplorer => "Revelar no explorador",
@@ -139,6 +148,8 @@ impl FileAction {
     fn keywords(self) -> &'static str {
         match self {
             Self::OpenInEditor => "open edit editar",
+            Self::OpenInVsCode => "vscode code visual studio externo external",
+            Self::OpenInCursor => "cursor ide externo external",
             Self::CopyRelativePath => "copy relative path copiar",
             Self::CopyAbsolutePath => "copy absolute full path copiar completo",
             Self::RevealInExplorer => "reveal show explorer arvore files mostrar",
@@ -570,6 +581,20 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Layout",
         shortcut: Some("Ctrl+I"),
         keywords: "inspector inspetor contexto links projeto painel lateral direito",
+    },
+    StaticCommand {
+        command: Command::OpenFolderInExternalEditor(ExternalEditor::VsCode),
+        title: "Abrir pasta no VS Code",
+        category: "Files",
+        shortcut: None,
+        keywords: "vscode code visual studio editor externo external folder pasta projeto",
+    },
+    StaticCommand {
+        command: Command::OpenFolderInExternalEditor(ExternalEditor::Cursor),
+        title: "Abrir pasta no Cursor",
+        category: "Files",
+        shortcut: None,
+        keywords: "cursor ide editor externo external folder pasta projeto",
     },
     StaticCommand {
         command: Command::ToggleExplorer,
@@ -2181,14 +2206,14 @@ mod tests {
             .iter()
             .map(|d| d.title.to_string())
             .collect();
-        assert_eq!(titles.len(), 5, "sem alteração Git não oferece diff");
+        assert_eq!(titles.len(), 7, "sem alteração Git não oferece diff");
         assert!(!titles.contains(&"Abrir diff no painel Git".to_string()));
 
         // O status Git de outro arquivo não muda nada; o do arquivo libera o diff.
         palette.set_file_action_changed(Path::new("/ws/outro.rs"), true);
-        assert_eq!(palette.filtered_commands().len(), 5);
+        assert_eq!(palette.filtered_commands().len(), 7);
         palette.set_file_action_changed(&file, true);
-        assert_eq!(palette.filtered_commands().len(), 6);
+        assert_eq!(palette.filtered_commands().len(), 8);
 
         palette.set_query("rel".into());
         assert_eq!(
@@ -2245,6 +2270,8 @@ mod tests {
         }
         for action in [
             FileAction::OpenInEditor,
+            FileAction::OpenInVsCode,
+            FileAction::OpenInCursor,
             FileAction::CopyRelativePath,
             FileAction::CopyAbsolutePath,
             FileAction::RevealInExplorer,

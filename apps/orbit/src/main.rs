@@ -20,6 +20,7 @@ mod docker_panel;
 mod drop_paths;
 mod editor;
 mod explorer;
+mod external_editor;
 mod file_preview;
 mod git_blame;
 mod git_panel;
