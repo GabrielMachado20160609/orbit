@@ -14,6 +14,8 @@ use crate::i18n::trf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     NewTab,
+    /// Reabre a última aba ou painel fechado do workspace.
+    ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
     LaunchAgent(AgentKind),
@@ -258,6 +260,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Tabs",
         shortcut: Some("Ctrl+T"),
         keywords: "nova aba new tab open shell terminal create",
+    },
+    StaticCommand {
+        command: Command::ReopenClosed,
+        title: "Reabrir aba fechada",
+        category: "Tabs",
+        shortcut: Some("Ctrl+Shift+T"),
+        keywords: "reabrir aba fechada painel desfazer fechar reopen closed tab pane undo restore",
     },
     StaticCommand {
         command: Command::OpenAgentPicker,

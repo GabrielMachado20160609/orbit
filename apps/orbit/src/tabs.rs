@@ -601,6 +601,15 @@ impl TabManager {
         id
     }
 
+    /// Põe uma aba reaberta de volta na posição que tinha (ou no fim) e a seleciona.
+    pub fn insert_reopened_tab(&mut self, index: usize, tab: TerminalTab) -> TabId {
+        let id = tab.id;
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.active_index = Some(index);
+        id
+    }
+
     pub fn select_tab(&mut self, tab_id: TabId) -> Option<SessionId> {
         let idx = self.tabs.iter().position(|t| t.id == tab_id)?;
         self.active_index = Some(idx);
@@ -1019,6 +1028,19 @@ fn truncate_title(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn reopened_tab_goes_back_to_its_place_and_is_selected() {
+        let mut mgr = TabManager::new();
+        let a = mgr.open_tab(Uuid::new_v4(), "a");
+        let c = mgr.open_tab(Uuid::new_v4(), "c");
+        let b = mgr.insert_reopened_tab(1, TerminalTab::new(Uuid::new_v4(), "b"));
+        let order: Vec<TabId> = mgr.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(order, vec![a, b, c]);
+        assert_eq!(mgr.active_index(), Some(1));
+        let d = mgr.insert_reopened_tab(99, TerminalTab::new(Uuid::new_v4(), "d"));
+        assert_eq!(mgr.tabs().last().map(|t| t.id), Some(d));
+    }
 
     #[test]
     fn keyboard_resize_moves_in_five_percent_steps_within_limits() {

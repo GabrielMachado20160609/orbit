@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod closed_tabs;
 mod detached;
 mod first_run;
 mod floating;
@@ -1046,6 +1047,8 @@ pub struct OrbitApp {
     remote: RemoteState,
     /// Cursor position of each shell session at its last scrollback save.
     scrollback_saved: HashMap<SessionId, (i64, usize)>,
+    /// Abas e painéis fechados, para o Ctrl+Shift+T (ver `closed_tabs`).
+    closed_tabs: closed_tabs::ClosedStack,
 }
 
 struct PendingSessionRestore {
@@ -1529,6 +1532,7 @@ impl OrbitApp {
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
             remote,
             scrollback_saved: HashMap::new(),
+            closed_tabs: closed_tabs::ClosedStack::default(),
         };
 
         app.refresh_active_workspace_links_state();
@@ -12699,6 +12703,7 @@ impl OrbitApp {
                 Task::none()
             }
             AppShortcut::NewTab => self.execute_command(Command::NewTab),
+            AppShortcut::ReopenClosed => self.execute_command(Command::ReopenClosed),
             AppShortcut::ClosePane => self.execute_command(Command::ClosePane),
             AppShortcut::SplitVertical => self.execute_command(Command::SplitVertical),
             AppShortcut::SplitHorizontal => self.execute_command(Command::SplitHorizontal),
@@ -12829,6 +12834,7 @@ impl OrbitApp {
         let mut task = Task::none();
         match command {
             Command::NewTab => self.open_new_tab(SessionKind::Shell),
+            Command::ReopenClosed => task = self.reopen_closed(),
             Command::OpenAgentPicker => self.open_agent_picker(),
             Command::ToggleAgentInbox => self.toggle_agent_inbox(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
@@ -15081,6 +15087,7 @@ impl OrbitApp {
         let Some(idx) = self.workspaces.iter().position(|w| w.id == workspace_id) else {
             return;
         };
+        self.closed_tabs.forget_workspace(workspace_id);
 
         let session_ids: Vec<SessionId> =
             self.workspaces[idx].sessions.iter().map(|s| s.id).collect();
@@ -15387,6 +15394,7 @@ impl OrbitApp {
     }
 
     fn close_focused_pane_now(&mut self) {
+        self.remember_closed_pane(None);
         let outcome = self
             .active_tabs_mut()
             .and_then(TabManager::close_focused_pane);
@@ -15437,6 +15445,7 @@ impl OrbitApp {
     }
 
     fn close_pane_now(&mut self, pane: pane_grid::Pane) {
+        self.remember_closed_pane(Some(pane));
         let outcome = self
             .active_tabs_mut()
             .and_then(|tabs| tabs.close_pane_in_active_tab(pane));
@@ -15448,6 +15457,7 @@ impl OrbitApp {
     }
 
     fn close_tab(&mut self, tab_id: TabId) {
+        self.remember_closed_tab(tab_id);
         let outcome = self
             .active_tabs_mut()
             .and_then(|tabs| tabs.close_tab(tab_id));

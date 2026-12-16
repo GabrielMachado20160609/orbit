@@ -133,4 +133,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{count} nota(s) indexada(s)", "{count} note(s) indexed"),
     ("{title} (histórico completo)", "{title} (full history)"),
     ("── sessão anterior ──", "── previous session ──"),
+    ("── aba reaberta ──", "── reopened tab ──"),
+    ("Reabrir aba fechada", "Reopen closed tab"),
+    ("Nenhuma aba fechada para reabrir", "No closed tab to reopen"),
+    (
+        "O arquivo {path} não existe mais",
+        "The file {path} no longer exists",
+    ),
 ];

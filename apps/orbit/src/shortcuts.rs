@@ -6,6 +6,8 @@ use iced::keyboard::{Key, Modifiers};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppShortcut {
     NewTab,
+    /// Ctrl+Shift+T: reabre a última aba ou painel fechado.
+    ReopenClosed,
     ClosePane,
     SplitVertical,
     SplitHorizontal,
@@ -133,6 +135,9 @@ fn match_default_shortcut(
             if is_named_key(key, modified_key, named) {
                 return Some(AppShortcut::ResizePane(step));
             }
+        }
+        if is_char_key(key, modified_key, 't') {
+            return Some(AppShortcut::ReopenClosed);
         }
         if is_char_key(key, modified_key, 'a') {
             return Some(AppShortcut::OpenAgentPicker);
@@ -433,6 +438,12 @@ pub const REMAPPABLE: &[Remappable] = &[
         Chord::ctrl('k'),
     ),
     entry(AppShortcut::NewTab, "new_tab", "Nova aba", Chord::ctrl('t')),
+    entry(
+        AppShortcut::ReopenClosed,
+        "reopen_closed",
+        "Reabrir aba fechada",
+        Chord::ctrl_shift('t'),
+    ),
     entry(
         AppShortcut::ClosePane,
         "close_pane",
@@ -901,7 +912,7 @@ mod tests {
         );
 
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
-        for unmapped in ["t", "w", "k", "x", "z"] {
+        for unmapped in ["w", "k", "x", "z"] {
             assert_eq!(
                 match_shortcut(&char_key(unmapped), &char_key(unmapped), ctrl_shift),
                 None,
