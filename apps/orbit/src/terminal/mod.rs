@@ -178,6 +178,8 @@ pub struct TerminalAppearance {
     pub cursor_blink_visible: bool,
     /// Honor the Kitty keyboard protocol when a program asks for it.
     pub kitty_keyboard: bool,
+    /// Desenha as ligaduras da fonte (`=>`, `!=`, `->`) nas linhas do terminal.
+    pub ligatures: bool,
 }
 
 impl TerminalAppearance {
@@ -199,6 +201,7 @@ impl TerminalAppearance {
             cursor_blink: config.cursor_blink,
             cursor_blink_visible: true,
             kitty_keyboard: config.kitty_keyboard,
+            ligatures: config.font_ligatures,
         }
     }
 

@@ -829,6 +829,7 @@ impl TextRun {
         }
         let x = TERMINAL_LEFT_PADDING + self.start_col as f32 * appearance.cell_width;
         let y = TERMINAL_PADDING + self.y;
+        let shaping = run_shaping(appearance.ligatures, &self.text);
         frame.fill_text(CanvasText {
             content: std::mem::take(&mut self.text),
             position: Point::new(x, y),
@@ -838,9 +839,51 @@ impl TextRun {
             font: appearance.font_for_style(self.style.bold, self.style.italic),
             horizontal_alignment: alignment::Horizontal::Left,
             vertical_alignment: alignment::Vertical::Top,
-            shaping: Shaping::Basic,
+            shaping,
         });
     }
+}
+
+/// Moldagem do texto de uma linha: a basica e mais rapida, mas so a avancada aplica as
+/// ligaduras da fonte. Com ligaduras ligadas, usa a avancada so onde ha pontuacao que
+/// pode virar ligadura; palavras e numeros seguem pela basica.
+fn run_shaping(ligatures: bool, text: &str) -> Shaping {
+    if ligatures && text.bytes().any(is_ligature_byte) {
+        Shaping::Advanced
+    } else {
+        Shaping::Basic
+    }
+}
+
+fn is_ligature_byte(b: u8) -> bool {
+    matches!(
+        b,
+        b'=' | b'-'
+            | b'<'
+            | b'>'
+            | b'!'
+            | b'&'
+            | b'|'
+            | b'+'
+            | b'*'
+            | b'/'
+            | b':'
+            | b'.'
+            | b'~'
+            | b'#'
+            | b'%'
+            | b'?'
+            | b'_'
+            | b'$'
+            | b'^'
+            | b'@'
+            | b'\\'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b';'
+    )
 }
 
 struct BgRun {
@@ -2821,6 +2864,14 @@ fn draw_spinner(frame: &mut Frame, center: Point, radius: f32, millis: u32, colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ligatures_use_advanced_shaping_only_for_punctuation_runs() {
+        assert_eq!(run_shaping(false, "a => b"), Shaping::Basic);
+        assert_eq!(run_shaping(true, "a => b"), Shaping::Advanced);
+        assert_eq!(run_shaping(true, "x != y"), Shaping::Advanced);
+        assert_eq!(run_shaping(true, "palavras e 123"), Shaping::Basic);
+    }
 
     #[test]
     fn prompt_chips_sit_at_the_right_and_give_way_to_long_input() {

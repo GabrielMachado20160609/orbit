@@ -143,6 +143,9 @@ pub struct AppConfig {
     /// Blink the terminal cursor while its pane is focused.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cursor_blink: bool,
+    /// Junta sequencias como `=>`, `!=` e `->` em um so desenho quando a fonte tem ligaduras.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub font_ligatures: bool,
     /// Ask before pasting multi-line or control-carrying text into the terminal.
     #[serde(default, skip_serializing_if = "PasteConfirmMode::is_default")]
     pub paste_confirm: PasteConfirmMode,
@@ -465,6 +468,7 @@ impl Default for AppConfig {
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
             cursor_blink: false,
+            font_ligatures: false,
             paste_confirm: PasteConfirmMode::default(),
             focus_follows_mouse: false,
             orchestrator_provider: None,
@@ -1768,6 +1772,7 @@ host = "-oProxyCommand=x"
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
             cursor_blink: true,
+            font_ligatures: false,
             paste_confirm: PasteConfirmMode::Always,
             focus_follows_mouse: true,
             orchestrator_provider: Some("codex".to_string()),
@@ -1858,6 +1863,7 @@ host = "-oProxyCommand=x"
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),
             cursor_blink: false,
+            font_ligatures: false,
             paste_confirm: PasteConfirmMode::Never,
             focus_follows_mouse: false,
             orchestrator_provider: Some("  ".to_string()),
