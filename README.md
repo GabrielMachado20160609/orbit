@@ -30,6 +30,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Workspaces, tabs, splits, open files, and block history persist across restarts. The Welcome screen lists recent workspaces.
 - Frameless window with a custom title bar and integrated tabs; optional vertical tab bar (Settings > Appearance).
 - Floating panel: the palette command makes the active terminal tab float over the layout.
+- Reopen a closed tab or pane with `Ctrl+Shift+T` (or the palette, "Reopen closed tab"): up to 20 per workspace; shells come back in the same folder with the previous screen and blocks, agent tabs resume the same conversation, panes return as a split of their tab.
 - Close terminals and agents from the Sessions sidebar: hover shows a close button, middle-click closes, right-click opens a menu; running commands or agents ask for confirmation first.
 - First-run guide: on a fresh install (no `config.toml` and no `state.json`) a welcome card shows the detected shell and agents, language, theme, and Claude defaults; reopen it from the palette ("First run: setup guide").
 - Essential mode: fresh installs start with Notes, Docker, and Azure DevOps hidden from the activity bar and palette; turn each on in Settings > Appearance > Panels (`[panels]` in `config.toml`). Older configs without `[panels]` keep every panel visible.
@@ -69,6 +70,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Notifications
 
 - Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
+- Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
 - Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
 
 ### Themes and appearance
@@ -86,7 +88,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ## Keyboard shortcuts
 
-- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
+- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Shift+T` reopen closed tab or pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
 - `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally, `Ctrl+Shift+Arrows` (`Home`/`End`) resize split
 - `Ctrl+K` command palette, `Ctrl+,` settings
 - `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy, `Ctrl+Shift+Space` quick select

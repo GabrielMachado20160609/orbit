@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-16
+
+### Added
+- **Reabrir aba fechada**: `Ctrl+Shift+T` (ou a paleta, "Reabrir aba fechada") traz de volta a ultima aba ou painel fechado do workspace, ate 20 na memoria. O shell volta na mesma pasta com a tela e os blocos anteriores, a aba de agente retoma a mesma conversa e o painel volta como divisao da aba de origem.
+- **Sino do terminal**: Configuracoes > Notificacoes > "Sino do terminal" com Ignorar (padrao), Marcar a aba e Marcar e notificar (`terminal_bell` no `config.toml`). A marca some quando a aba e vista; o aviso do sistema sai uma vez por aba ate ela ser vista.
+
 ## [0.54.0] - 2026-12-15
 
 ### Added
