@@ -57,6 +57,7 @@ pub enum Icon {
     AgentCodex,
     AgentGemini,
     AgentAgy,
+    Bell,
 }
 
 /// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
@@ -115,6 +116,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::WindowMaximize,
     Icon::WindowRestore,
     Icon::Smartphone,
+    Icon::Bell,
     Icon::Zap,
     Icon::Container,
     Icon::AgentClaude,
@@ -526,6 +528,26 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 let bot = Path::rounded_rectangle(p(2.4, 9.2), sz(11.2, 4.4), (1.3 * scale).into());
                 frame.stroke(&top, stroke);
                 frame.stroke(&bot, stroke);
+            }
+            Icon::Bell => {
+                let body = Path::new(|b| {
+                    b.move_to(p(3.2, 11.6));
+                    b.line_to(p(4.6, 10.0));
+                    b.line_to(p(4.6, 7.0));
+                    b.quadratic_curve_to(p(4.6, 3.4), p(8.0, 3.4));
+                    b.quadratic_curve_to(p(11.4, 3.4), p(11.4, 7.0));
+                    b.line_to(p(11.4, 10.0));
+                    b.line_to(p(12.8, 11.6));
+                    b.close();
+                    b.move_to(p(8.0, 2.0));
+                    b.line_to(p(8.0, 3.4));
+                });
+                frame.stroke(&body, stroke);
+                let clapper = Path::new(|b| {
+                    b.move_to(p(6.6, 13.4));
+                    b.quadratic_curve_to(p(8.0, 14.8), p(9.4, 13.4));
+                });
+                frame.stroke(&clapper, stroke);
             }
             Icon::Alert => {
                 let tri = Path::new(|b| {
@@ -1186,7 +1208,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 50);
+        assert_eq!(ALL_ICONS.len(), 51);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
