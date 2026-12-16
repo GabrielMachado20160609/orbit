@@ -519,6 +519,40 @@ impl BlockTracker {
         self.blocks.get(next)
     }
 
+    /// Flip the favorite mark of `id`. Returns the new state, or `None` if the block is gone.
+    pub fn toggle_bookmark(&mut self, id: BlockId) -> Option<bool> {
+        let block = self.blocks.iter_mut().find(|b| b.id == id)?;
+        block.bookmarked = !block.bookmarked;
+        Some(block.bookmarked)
+    }
+
+    /// Select the next favorite block after the selected one (older when `older`), wrapping
+    /// around. Returns the newly selected block, or `None` when no block is a favorite.
+    pub fn select_bookmarked(&mut self, older: bool) -> Option<&CommandBlock> {
+        let marked: Vec<usize> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.bookmarked)
+            .map(|(idx, _)| idx)
+            .collect();
+        let first = *marked.first()?;
+        let last = *marked.last()?;
+        let next = match (self.selected_block_idx, older) {
+            (Some(cur), true) => marked
+                .iter()
+                .rev()
+                .copied()
+                .find(|&i| i < cur)
+                .unwrap_or(last),
+            (Some(cur), false) => marked.iter().copied().find(|&i| i > cur).unwrap_or(first),
+            (None, true) => last,
+            (None, false) => first,
+        };
+        self.selected_block_idx = Some(next);
+        self.blocks.get(next)
+    }
+
     /// Select the block whose visual span covers `abs_line`. Returns `true` if selection changed.
     pub fn select_at_abs_line(&mut self, abs_line: i64, cursor_abs_line: i64) -> bool {
         let found = self.blocks.iter().enumerate().rev().find_map(|(idx, b)| {
@@ -1296,5 +1330,33 @@ mod tests {
         assert!(tracker.progress().is_some());
         tracker.feed_at(&mut emu, b"\x1b]133;A\x07$ ", t0);
         assert!(tracker.progress().is_none());
+    }
+
+    #[test]
+    fn bookmarks_toggle_and_cycle_in_both_directions() {
+        let mut tracker = BlockTracker::new();
+        let blocks: Vec<CommandBlock> = (0..5)
+            .map(|n| {
+                let mut b = CommandBlock::new(format!("cmd {n}"));
+                b.status = BlockStatus::Succeeded;
+                b
+            })
+            .collect();
+        let ids: Vec<BlockId> = blocks.iter().map(|b| b.id).collect();
+        tracker.restore_blocks(blocks);
+        assert!(tracker.select_bookmarked(true).is_none());
+
+        assert_eq!(tracker.toggle_bookmark(ids[1]), Some(true));
+        assert_eq!(tracker.toggle_bookmark(ids[3]), Some(true));
+        // Selection starts on the newest block, so going back lands on #3, then #1, then wraps.
+        assert_eq!(tracker.select_bookmarked(true).unwrap().id, ids[3]);
+        assert_eq!(tracker.select_bookmarked(true).unwrap().id, ids[1]);
+        assert_eq!(tracker.select_bookmarked(true).unwrap().id, ids[3]);
+        assert_eq!(tracker.select_bookmarked(false).unwrap().id, ids[1]);
+        assert_eq!(tracker.select_bookmarked(false).unwrap().id, ids[3]);
+
+        assert_eq!(tracker.toggle_bookmark(ids[3]), Some(false));
+        assert_eq!(tracker.select_bookmarked(false).unwrap().id, ids[1]);
+        assert!(tracker.toggle_bookmark(CommandBlock::new("x").id).is_none());
     }
 }

@@ -13270,6 +13270,24 @@ impl OrbitApp {
                     }
                 }
             }
+            Command::ToggleBlockBookmark => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    self.toggle_block_bookmark(sid, bid);
+                }
+            }
+            Command::SelectPrevBookmarkedBlock | Command::SelectNextBookmarkedBlock => {
+                let older = command == Command::SelectPrevBookmarkedBlock;
+                if let Some(sid) = self.active_session_id() {
+                    let found = self
+                        .terminals
+                        .get_mut(&sid)
+                        .is_some_and(|term| term.select_bookmarked_block(older));
+                    self.block_notice = (!found).then(|| {
+                        tr("Nenhum bloco favorito nesta aba. Marque um pela estrela na barra do bloco.")
+                            .to_string()
+                    });
+                }
+            }
             Command::SelectNextBlock => {
                 if let Some(sid) = self.active_session_id() {
                     self.block_notice = None;
@@ -15017,6 +15035,23 @@ impl OrbitApp {
             .unwrap_or(false)
     }
 
+    fn toggle_block_bookmark(&mut self, session_id: SessionId, block_id: BlockId) {
+        let state = self
+            .terminals
+            .get_mut(&session_id)
+            .and_then(|term| term.toggle_block_bookmark(block_id));
+        if let Some(on) = state {
+            self.block_notice = Some(
+                if on {
+                    tr("Bloco favoritado")
+                } else {
+                    tr("Bloco tirado dos favoritos")
+                }
+                .to_string(),
+            );
+        }
+    }
+
     fn active_selected_block_ids(&self) -> Option<(SessionId, BlockId)> {
         let sid = self.active_session_id()?;
         let bid = self.terminals.get(&sid)?.blocks().selected_block()?.id;
@@ -15187,6 +15222,7 @@ impl OrbitApp {
             }
             BlockAction::FixWithAgent => self.fix_block_with_agent(session_id, block_id),
             BlockAction::ExplainError => return self.explain_block_error(session_id, block_id),
+            BlockAction::Bookmark => self.toggle_block_bookmark(session_id, block_id),
             BlockAction::More => {
                 // Focus the block so the palette's block commands act on it.
                 if let Some(term) = self.terminals.get_mut(&session_id) {

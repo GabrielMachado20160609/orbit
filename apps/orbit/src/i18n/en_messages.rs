@@ -49,6 +49,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Copiar comando", "Copy command"),
     ("Copiar como Markdown", "Copy as Markdown"),
     ("Reexecutar", "Rerun"),
+    ("Favoritar bloco", "Bookmark block"),
+    ("Tirar dos favoritos", "Remove bookmark"),
     ("Mais", "More"),
     ("Mostrar menos", "Show less"),
     ("Mostrar mais {count} linhas", "Show {count} more lines"),

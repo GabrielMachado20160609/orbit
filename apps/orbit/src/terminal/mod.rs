@@ -872,6 +872,31 @@ impl TerminalSession {
         true
     }
 
+    /// Marca ou desmarca o bloco como favorito. Devolve o novo estado.
+    pub fn toggle_block_bookmark(&mut self, block_id: BlockId) -> Option<bool> {
+        let state = self.blocks.toggle_bookmark(block_id)?;
+        self.cache.clear();
+        Some(state)
+    }
+
+    /// Seleciona o proximo bloco favorito (`older` = para cima) e rola ate ele.
+    pub fn select_bookmarked_block(&mut self, older: bool) -> bool {
+        let Some(block) = self.blocks.select_bookmarked(older) else {
+            return false;
+        };
+        let id = block.id;
+        let line = block
+            .prompt_start_line
+            .or(block.command_start_line)
+            .or(block.output_start_line);
+        self.focused_block = Some(id);
+        if let Some(line) = line {
+            self.emulator.scroll_to_abs_line(line);
+        }
+        self.cache.clear();
+        true
+    }
+
     /// Scroll back so the header of `block_id` shows again (sticky command header click).
     pub fn scroll_to_block_start(&mut self, block_id: BlockId) -> bool {
         let Some(block) = self.blocks.block_by_id(block_id) else {

@@ -1595,6 +1595,8 @@ pub enum BlockAction {
     /// Filtrar as linhas da saída (ver `block_filter`).
     Filter,
     Rerun,
+    /// Marca ou desmarca o bloco como favorito.
+    Bookmark,
     More,
 }
 
@@ -1609,6 +1611,7 @@ impl BlockAction {
             Self::CopyMarkdown => tr("Copiar como Markdown"),
             Self::Filter => tr("Filtrar saída"),
             Self::Rerun => tr("Reexecutar"),
+            Self::Bookmark => tr("Favoritar bloco"),
             Self::More => tr("Mais"),
         }
     }
@@ -1626,12 +1629,27 @@ pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
             CopyMarkdown,
             Filter,
             Rerun,
+            Bookmark,
             More,
         ],
-        BlockStatus::Running | BlockStatus::Pending => {
-            &[Stop, CopyCommand, CopyOutput, CopyMarkdown, Filter, More]
-        }
-        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, CopyMarkdown, Filter, Rerun, More],
+        BlockStatus::Running | BlockStatus::Pending => &[
+            Stop,
+            CopyCommand,
+            CopyOutput,
+            CopyMarkdown,
+            Filter,
+            Bookmark,
+            More,
+        ],
+        BlockStatus::Succeeded => &[
+            CopyCommand,
+            CopyOutput,
+            CopyMarkdown,
+            Filter,
+            Rerun,
+            Bookmark,
+            More,
+        ],
     }
 }
 
@@ -2216,7 +2234,7 @@ fn draw_block_overlay(
             );
             if bar.x > TERMINAL_LEFT_PADDING + 80.0 {
                 let hovered = hovered_block.and(hovered_action);
-                draw_action_bar(frame, bar, actions, appearance, hovered);
+                draw_action_bar(frame, bar, actions, appearance, hovered, block.bookmarked);
                 continue;
             }
         }
@@ -2251,8 +2269,22 @@ fn draw_block_overlay(
             },
         };
         let right = size.width - TERMINAL_PADDING;
+        let text_w = content.chars().count() as f32 * meta_size * 0.6;
+        if block.bookmarked {
+            let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
+            let offset = if running { 30.0 } else { 12.0 };
+            draw_star(
+                frame,
+                Point::new(
+                    right - text_w - offset,
+                    visible.y_top + appearance.cell_height / 2.0,
+                ),
+                meta_size,
+                tokens.accent,
+                true,
+            );
+        }
         if matches!(block.status, BlockStatus::Running | BlockStatus::Pending) {
-            let text_w = content.chars().count() as f32 * meta_size * 0.6;
             let center = Point::new(
                 right - text_w - 10.0,
                 visible.y_top + appearance.cell_height / 2.0,
@@ -2403,6 +2435,7 @@ fn draw_action_bar(
     actions: &[BlockAction],
     appearance: TerminalAppearance,
     hovered_action: Option<BlockAction>,
+    bookmarked: bool,
 ) {
     let tokens = &appearance.tokens;
     let panel_bg = rgb_to_color(appearance.palette().default_bg);
@@ -2431,12 +2464,20 @@ fn draw_action_bar(
         } else {
             tokens.text_muted
         };
-        draw_action_icon(frame, *action, rect.center(), ACTION_ICON_SIZE, color);
+        if *action == BlockAction::Bookmark && bookmarked {
+            draw_star(frame, rect.center(), ACTION_ICON_SIZE, tokens.accent, true);
+        } else {
+            draw_action_icon(frame, *action, rect.center(), ACTION_ICON_SIZE, color);
+        }
     }
 
     if let Some((action, rect)) = tooltip {
         let font_size = 11.5;
-        let label = action.label();
+        let label = if action == BlockAction::Bookmark && bookmarked {
+            tr("Tirar dos favoritos")
+        } else {
+            action.label()
+        };
         let width = label.chars().count() as f32 * font_size * 0.6 + 16.0;
         let height = 24.0;
         let x = (rect.center_x() - width / 2.0).min(bar.x + bar.width - width);
@@ -2564,6 +2605,7 @@ fn draw_action_icon(
     };
 
     match action {
+        BlockAction::Bookmark => draw_star(frame, center, size, color, false),
         BlockAction::CopyCommand => {
             frame.stroke(
                 &Path::rounded_rectangle(
@@ -2693,6 +2735,39 @@ fn draw_action_icon(
                 stroke,
             );
         }
+    }
+}
+
+/// Estrela de cinco pontas (favorito): contorno, ou cheia quando `filled`.
+fn draw_star(frame: &mut Frame, center: Point, size: f32, color: Color, filled: bool) {
+    let outer = size * 0.46;
+    let inner = outer * 0.45;
+    let star = Path::new(|b| {
+        for i in 0..10 {
+            let radius = if i % 2 == 0 { outer } else { inner };
+            let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+            let point = Point::new(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            );
+            if i == 0 {
+                b.move_to(point);
+            } else {
+                b.line_to(point);
+            }
+        }
+        b.close();
+    });
+    if filled {
+        frame.fill(&star, color);
+    } else {
+        frame.stroke(
+            &star,
+            Stroke::default()
+                .with_color(color)
+                .with_width(1.5)
+                .with_line_join(iced::widget::canvas::LineJoin::Round),
+        );
     }
 }
 
@@ -3038,7 +3113,7 @@ mod tests {
         let actions = block_actions(BlockStatus::Failed(2));
         assert_eq!(actions[0], BlockAction::FixWithAgent);
         let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
-        assert_eq!(bar.width, 8.0 * 28.0 + 4.0);
+        assert_eq!(bar.width, 9.0 * 28.0 + 4.0);
         assert_eq!(bar.height, 32.0);
         assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
         assert_eq!(bar.y, 94.0);
@@ -3074,6 +3149,10 @@ mod tests {
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(7)),
+            Some(BlockAction::Bookmark)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(8)),
             Some(BlockAction::More)
         );
         // Bar padding, above the bar and left of it are not buttons.
@@ -3101,6 +3180,7 @@ mod tests {
                 BlockAction::CopyMarkdown,
                 BlockAction::Filter,
                 BlockAction::Rerun,
+                BlockAction::Bookmark,
                 BlockAction::More
             ]
         );

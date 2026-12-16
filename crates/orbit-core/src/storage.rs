@@ -661,6 +661,8 @@ pub struct PersistedBlock {
     pub finished_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bookmarked: bool,
 }
 
 impl PersistedBlock {
@@ -681,6 +683,7 @@ impl PersistedBlock {
             started_at: block.started_at,
             finished_at: block.finished_at,
             duration_us: block.duration_us,
+            bookmarked: block.bookmarked,
         })
     }
 
@@ -701,6 +704,7 @@ impl PersistedBlock {
             started_at: self.started_at,
             finished_at: self.finished_at,
             duration_us: self.duration_us,
+            bookmarked: self.bookmarked,
         }
     }
 
@@ -1598,6 +1602,24 @@ host = "-oProxyCommand=x"
             let back: AppConfig = toml::from_str(&text).expect("parse paste_confirm");
             assert_eq!(back.paste_confirm, mode);
         }
+    }
+
+    #[test]
+    fn bookmarked_blocks_survive_persistence() {
+        let mut block = CommandBlock::new("cargo test");
+        block.status = BlockStatus::Succeeded;
+        block.finished_at = Some(block.started_at);
+        block.bookmarked = true;
+        let persisted = PersistedBlock::from_command_block(&block).expect("finished block");
+        assert!(persisted.bookmarked);
+        let json = serde_json::to_string(&persisted).expect("serialize block");
+        let back: PersistedBlock = serde_json::from_str(&json).expect("parse block");
+        assert!(back.to_command_block().bookmarked);
+
+        block.bookmarked = false;
+        let plain = PersistedBlock::from_command_block(&block).expect("finished block");
+        let json = serde_json::to_string(&plain).expect("serialize plain block");
+        assert!(!json.contains("bookmarked"), "{json}");
     }
 
     #[test]

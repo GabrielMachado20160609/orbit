@@ -210,6 +210,9 @@ pub struct CommandBlock {
     /// (e.g. `OSC 133;D;<exit>;dur_us=<micros>`), when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_us: Option<u64>,
+    /// Marked as favorite by the user, to find it again later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarked: bool,
 }
 
 impl CommandBlock {
@@ -232,6 +235,7 @@ impl CommandBlock {
             output_end_line: None,
             started_at,
             finished_at: None,
+            bookmarked: false,
             duration_us: None,
         }
     }
