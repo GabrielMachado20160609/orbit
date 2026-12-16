@@ -40,6 +40,7 @@ pub enum Command {
     SelectNextBlock,
     CopyBlockCmd,
     CopyBlockOutput,
+    FilterBlockOutput,
     CopyBlockMarkdown,
     CopyBlockMarkdownRaw,
     OpenBlockOutputInEditor,
@@ -414,6 +415,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Blocks",
         shortcut: None,
         keywords: "copiar saida bloco copy selected block output",
+    },
+    StaticCommand {
+        command: Command::FilterBlockOutput,
+        title: "Filtrar saída do bloco",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "filtrar filtro linhas saida bloco grep buscar filter lines block output regex",
     },
     StaticCommand {
         command: Command::CopyBlockMarkdown,

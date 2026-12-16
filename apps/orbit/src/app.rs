@@ -62,6 +62,7 @@ use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
 use crate::block_ai::{self, BlockAi};
+use crate::block_filter;
 use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING_NOTICE};
 use crate::close_guard::{self, CloseChoice};
 use crate::composer::{self, ComposerState};
@@ -792,6 +793,7 @@ pub enum Message {
     /// Painel Git (paleta: "Git", Ctrl+Shift+G).
     Git(git_panel::Msg),
     History(history_search::Msg),
+    BlockFilter(block_filter::Msg),
     Global(global_search::Msg),
     BlockAi(block_ai::Msg),
     Docker(docker_panel::Msg),
@@ -902,6 +904,8 @@ pub struct OrbitApp {
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
     history: history_search::HistorySearch,
+    /// Filtro de linhas da saída de um bloco (ver `block_filter`).
+    block_filter: block_filter::BlockFilter,
     global: global_search::GlobalSearch,
     block_ai: BlockAi,
     docker: DockerPanel,
@@ -1418,6 +1422,7 @@ impl OrbitApp {
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
             history: history_search::HistorySearch::default(),
+            block_filter: block_filter::BlockFilter::default(),
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
             docker: DockerPanel::default(),
@@ -1659,6 +1664,8 @@ impl OrbitApp {
             event::listen_with(listen_git_events)
         } else if self.history.is_open() {
             event::listen_with(listen_history_events)
+        } else if self.block_filter.is_open() {
+            event::listen_with(listen_block_filter_events)
         } else if self.global.is_open() {
             event::listen_with(listen_global_events)
         } else if self.docker.is_open() {
@@ -4007,6 +4014,20 @@ impl OrbitApp {
                 history_search::Outcome::Closed => self.sync_terminal_focus(),
                 history_search::Outcome::None => {}
             },
+            Message::BlockFilter(msg) => match self.block_filter.update(msg) {
+                block_filter::Outcome::Copy(text) => {
+                    self.block_notice = Some(tr("Linhas filtradas copiadas").to_string());
+                    self.sync_terminal_focus();
+                    return iced::clipboard::write(text);
+                }
+                block_filter::Outcome::OpenInEditor(title, text) => {
+                    let task = self.open_virtual_buffer(title, &text);
+                    self.sync_terminal_focus();
+                    return task;
+                }
+                block_filter::Outcome::Closed => self.sync_terminal_focus(),
+                block_filter::Outcome::None => {}
+            },
             Message::AgentOptions(msg) => match self.agent_options.update(msg) {
                 agent_options::Outcome::Apply(session, options) => {
                     self.apply_agent_options(session, options);
@@ -5191,6 +5212,36 @@ impl OrbitApp {
                 .map(Message::History);
             let overlay =
                 container(mouse_area(card).on_press(Message::History(history_search::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 68.0,
+                        right: 24.0,
+                        bottom: 24.0,
+                        left: 24.0,
+                    });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.block_filter.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::BlockFilter(block_filter::Msg::Close));
+            let card = self
+                .block_filter
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::BlockFilter);
+            let overlay =
+                container(mouse_area(card).on_press(Message::BlockFilter(block_filter::Msg::Noop)))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(Alignment::Center)
@@ -12945,6 +12996,13 @@ impl OrbitApp {
                     task = self.copy_block_output(sid, bid);
                 }
             }
+            Command::FilterBlockOutput => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    task = self.open_block_filter(sid, bid);
+                } else {
+                    self.block_notice = Some(tr("Selecione um bloco primeiro").to_string());
+                }
+            }
             Command::CopyBlockMarkdown | Command::CopyBlockMarkdownRaw => {
                 let mask = command == Command::CopyBlockMarkdown;
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
@@ -13308,6 +13366,7 @@ impl OrbitApp {
             || self.processes.is_open()
             || self.agent_run.is_some()
             || self.history.is_open()
+            || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
             || self.azure.is_open()
@@ -14647,6 +14706,26 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Abre o filtro de linhas com a saída atual do bloco.
+    fn open_block_filter(&mut self, session_id: SessionId, block_id: BlockId) -> Task<Message> {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return Task::none();
+        };
+        let Some(command) = term
+            .blocks()
+            .block_by_id(block_id)
+            .map(|b| b.command.clone())
+        else {
+            return Task::none();
+        };
+        let output = term.extract_block_output(block_id).unwrap_or_default();
+        self.palette.close();
+        self.history.close();
+        let task = self.block_filter.open(&command, &output);
+        self.sync_terminal_focus();
+        task
+    }
+
     /// Abre `text` num buffer virtual (sem arquivo) numa aba de editor do workspace ativo.
     fn open_virtual_buffer(&mut self, title: String, text: &str) -> Task<Message> {
         let doc = EditorDocument::from_virtual(title, text);
@@ -14716,6 +14795,7 @@ impl OrbitApp {
         match action {
             BlockAction::CopyCommand => return self.copy_block_command(session_id, block_id),
             BlockAction::CopyOutput => return self.copy_block_output(session_id, block_id),
+            BlockAction::Filter => return self.open_block_filter(session_id, block_id),
             BlockAction::CopyMarkdown => {
                 return self.copy_block_markdown(session_id, block_id, true)
             }
@@ -20380,6 +20460,17 @@ fn listen_agent_options_events(
         return Some(msg);
     }
     agent_options::key_msg(&event, status).map(Message::AgentOptions)
+}
+
+fn listen_block_filter_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    block_filter::key_msg(&event, status).map(Message::BlockFilter)
 }
 
 fn listen_history_events(

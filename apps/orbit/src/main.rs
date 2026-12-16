@@ -9,6 +9,7 @@ mod azure_panel;
 mod background;
 mod bang_command;
 mod block_ai;
+mod block_filter;
 mod block_markdown;
 mod browser;
 mod close_guard;
