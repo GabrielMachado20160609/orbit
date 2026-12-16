@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-16
+
+### Added
+- **Blocos em SSH, docker e subshells**: `Ctrl+K` > "Ligar blocos neste shell" digita uma linha que instala os marcadores OSC 133 no bash ou zsh em execucao (sessao SSH, `docker exec`, `kubectl exec`, subshell), sem gravar arquivo do outro lado. fish e PowerShell remotos recebem um aviso.
+- **Compartilhar aba por link (so leitura)**: com o Orbit Remote conectado, "Compartilhar esta aba por link (so leitura)" na paleta copia um link de uso unico, com a mesma criptografia ponta a ponta. O convidado ve so aquela aba, sem digitar nem ver outras abas ou agentes, e perde o acesso em 8 horas, quando a aba fecha ou com "Parar de compartilhar esta aba".
+
 ## [0.62.0] - 2026-12-16
 
 ### Added
