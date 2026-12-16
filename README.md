@@ -23,6 +23,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Multiline prompt composer (`Ctrl+Shift+I`) with `@` file autocomplete, image paste, per-session drafts, and local `!cmd` execution inside agent sessions (runs in the workspace shell without calling the model, displays output in a card, and attaches it as context to the next message; `\!` sends a literal `!`).
 - Open terminal output or a selection in the editor, or save the scrollback to a file, from the palette.
 - Process panel (`Ctrl+Shift+P`) with PID, CPU, memory, and safe terminate/kill.
+- Hide secrets on screen (Settings > Terminal > Secrets, or **Hide or show secrets on screen** in the palette; off by default): the same token, password and URL-credential patterns show as dots in the terminal; copying a selection still copies the real value. A secret wrapped across two lines is not detected.
 - Prompt suggestions (Settings > Terminal, off by default): gray text after the cursor completes the latest command from the workspace history that starts with what you typed, or, on an empty prompt, offers the command that usually follows the last one; the right arrow accepts it. Under fish, only the empty-prompt suggestion is shown, since fish completes as you type.
 
 ### Tabs, splits, and workspaces
@@ -61,6 +62,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Scrollback search (`Ctrl+F` in the terminal) with highlighted matches, counter, and navigation across collapsed blocks.
 - Global search (`Ctrl+Shift+F`): files (name and content, respecting `.gitignore`), vault notes, and command blocks of the workspace, grouped; Enter opens the file at the line, the note, or jumps to the block.
 - Searchable command history (`Ctrl+R`).
+- Named layouts (launch configurations) in `layouts.toml`: **Save tabs as layout** in the palette stores the workspace tabs with their split panes and folders; `Layout: <name>` reopens them, running each pane's `commands` or opening an `agent` (`claude`, `codex`, `gemini`, `agy`) in it.
 - Snippets with `{{name}}` / `{{name:default}}` variables from `snippets.toml`, run from the palette with a preview form.
 - Visual shortcut editor in Settings > Shortcuts, with conflict warnings.
 
