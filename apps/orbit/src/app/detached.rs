@@ -179,6 +179,8 @@ impl OrbitApp {
             min_size: Some(Size::new(420.0, 260.0)),
             icon: crate::load_window_icon(),
             exit_on_close_request: false,
+            // Mesma transparencia da janela principal: os tokens de cor sao compartilhados.
+            transparent: self.window_transparent,
             ..Default::default()
         });
         self.detached

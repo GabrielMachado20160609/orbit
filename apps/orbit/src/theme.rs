@@ -336,6 +336,16 @@ impl ThemeTokens {
         self
     }
 
+    /// Janela translucida: paineis com a opacidade pedida e terminal sem fundo proprio,
+    /// para a area de trabalho aparecer atras. `opacity >= 1.0` nao muda nada.
+    pub fn with_window_opacity(mut self, opacity: f32) -> Self {
+        if opacity < 1.0 {
+            self.transparent_terminal_bg = true;
+            self.panel_surface_alpha = self.panel_surface_alpha.min(opacity.max(0.0));
+        }
+        self
+    }
+
     pub fn radius_xs(self) -> f32 {
         (self.radius_base * (4.0 / 6.0)).round().clamp(0.0, 12.0)
     }

@@ -73,8 +73,10 @@ pub(crate) fn load_window_icon() -> Option<window::Icon> {
 
 /// Janela principal. Com `iced::daemon` ela e aberta pelo proprio app em `OrbitApp::new`,
 /// o que permite abrir janelas extras (abas destacadas) no mesmo processo.
-pub(crate) fn main_window_settings() -> window::Settings {
+/// `transparent` cria a janela com canal alfa (opacidade da janela abaixo de 100%).
+pub(crate) fn main_window_settings(transparent: bool) -> window::Settings {
     window::Settings {
+        transparent,
         size: Size::new(1280.0, 800.0),
         min_size: Some(window_chrome::MIN_WINDOW_SIZE),
         icon: load_window_icon(),
@@ -96,6 +98,7 @@ fn main() -> iced::Result {
     };
     iced::daemon(OrbitApp::title, update, OrbitApp::view)
         .theme(OrbitApp::theme)
+        .style(OrbitApp::window_style)
         .subscription(OrbitApp::subscription)
         .antialiasing(true)
         .default_font(theme::UI_FONT_REGULAR)
