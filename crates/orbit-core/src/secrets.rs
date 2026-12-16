@@ -108,6 +108,57 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
     (out, count + n)
 }
 
+/// Trechos (em bytes) de `text` que [`mask_secrets`] trocaria por [`MASK`], em ordem e sem
+/// sobreposição. Serve para esconder segredos na tela sem mudar o texto.
+pub fn secret_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let p = patterns();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for c in p.url_credentials.captures_iter(text) {
+        ranges.extend(c.get(2).map(|m| m.range()));
+    }
+    for c in p.url_userinfo_token.captures_iter(text) {
+        if let Some(m) = c.get(2).filter(|m| looks_like_credential(m.as_str())) {
+            ranges.push(m.range());
+        }
+    }
+    for c in p.password.captures_iter(text) {
+        ranges.extend(c.get(3).map(|m| m.range()));
+    }
+    for c in p.bearer.captures_iter(text) {
+        if let Some(m) = c
+            .get(2)
+            .filter(|m| !m.as_str().chars().all(|ch| ch.is_ascii_alphabetic()))
+        {
+            ranges.push(m.range());
+        }
+    }
+    for re in [&p.github_token, &p.sk_key, &p.google_key] {
+        ranges.extend(re.find_iter(text).map(|m| m.range()));
+    }
+    for m in p.alnum_run.find_iter(text) {
+        let s = m.as_str();
+        if matches!(s.len(), 52 | 84)
+            && s.bytes().any(|b| b.is_ascii_uppercase())
+            && s.bytes().any(|b| b.is_ascii_lowercase())
+            && s.bytes().any(|b| b.is_ascii_digit())
+            && is_token_boundary(text[..m.start()].chars().next_back())
+            && is_token_boundary(text[m.end()..].chars().next())
+        {
+            ranges.push(m.range());
+        }
+    }
+    ranges.retain(|r| !r.is_empty());
+    ranges.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
 /// Regra para o valor antes do `@` em `esquema://valor@host`: é credencial se tiver 20+ caracteres
 /// alfanuméricos, ou misturar maiúscula, minúscula e dígito. Assim `docs@host` e `user@host` ficam
 /// intactos, e `MASK` já aplicado não é contado de novo.
@@ -631,5 +682,31 @@ mod tests {
         assert_eq!(found[49].line, 50);
         assert!(found[0].preview.chars().count() <= 80);
         assert!(found[0].preview.ends_with('…'));
+    }
+
+    #[test]
+    fn secret_ranges_cover_what_mask_secrets_hides() {
+        let samples = [
+            "export GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB",
+            "curl -H 'Authorization: Bearer abc.def-123456789xyz' https://x",
+            "psql postgres://ana:s3cr3t@db:5432/app",
+            "git clone https://AbcdefGhijk1234567890xyz@dev.azure.com/org",
+            "Server=x;Password=hunter2;User=sa",
+            "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz",
+            "nada aqui, só texto e um hash 3f786850e387550fdab836ed7e6dc881de23001b",
+        ];
+        for text in samples {
+            let ranges = secret_ranges(text);
+            let mut rebuilt = String::new();
+            let mut last = 0;
+            for r in &ranges {
+                rebuilt.push_str(&text[last..r.start]);
+                rebuilt.push_str(MASK);
+                last = r.end;
+            }
+            rebuilt.push_str(&text[last..]);
+            assert_eq!(rebuilt, mask_secrets(text).0, "{text}");
+        }
+        assert!(secret_ranges("Bearer authentication").is_empty());
     }
 }

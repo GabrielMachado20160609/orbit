@@ -165,6 +165,8 @@ pub struct TerminalAppearance {
     pub always_show_block_actions: bool,
     /// Pin the command of the block at the top of the viewport while its output scrolls.
     pub sticky_command_header: bool,
+    /// Draw dots over tokens, passwords and URL credentials found in the visible rows.
+    pub hide_secrets: bool,
     /// Preferred cursor shape; a program may override it via DECSCUSR.
     pub cursor_style: TerminalCursorStyle,
     /// Blink the cursor while the pane is focused.
@@ -189,6 +191,7 @@ impl TerminalAppearance {
             density: DensityMetrics::for_density(config.block_density),
             always_show_block_actions: config.always_show_block_actions,
             sticky_command_header: config.sticky_command_header,
+            hide_secrets: config.hide_secrets_on_screen,
             cursor_style: config.cursor_style,
             cursor_blink: config.cursor_blink,
             cursor_blink_visible: true,

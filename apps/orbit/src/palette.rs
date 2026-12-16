@@ -52,6 +52,8 @@ pub enum Command {
     ClearTerminal,
     SendInterrupt,
     ToggleBroadcastInput,
+    /// Liga/desliga os pontos sobre segredos no terminal.
+    ToggleHideSecrets,
     ToggleFocusMode,
     NewWorkspace,
     OpenSettings,
@@ -503,6 +505,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Terminal",
         shortcut: Some("Ctrl+C"),
         keywords: "interromper cancelar send interrupt stop sigint",
+    },
+    StaticCommand {
+        command: Command::ToggleHideSecrets,
+        title: "Ocultar ou mostrar segredos na tela",
+        category: "Terminal",
+        shortcut: None,
+        keywords: "segredos secrets redact redaction ocultar mostrar token senha password chave api mask mascarar",
     },
     StaticCommand {
         command: Command::ToggleBroadcastInput,

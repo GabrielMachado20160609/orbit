@@ -28,6 +28,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Conexão SSH {name} não encontrada", "SSH connection {name} not found"),
     ("Configuração Azure DevOps salva", "Azure DevOps settings saved"),
     ("Copiado", "Copied"),
+    ("Segredos ocultos na tela", "Secrets hidden on screen"),
+    ("Segredos visíveis na tela", "Secrets visible on screen"),
     ("Criando a worktree do agente", "Creating the agent worktree"),
     ("Digite uma URL ou clique em um link para abrir no WebView2.", "Type a URL or click a link to open it in WebView2."),
     ("Digite uma URL para abrir o navegador", "Type a URL to open the browser"),

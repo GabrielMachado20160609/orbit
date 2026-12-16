@@ -109,6 +109,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Confirmar ao colar várias linhas", "Confirm when pasting multiple lines"),
     ("Mostra uma prévia antes de colar texto com quebras de linha ou caracteres de controle. Sem bracketed paste (cmd, PowerShell, SSH) cada linha executa na hora.", "Shows a preview before pasting text with line breaks or control characters. Without bracketed paste (cmd, PowerShell, SSH) each line runs right away."),
     ("Rolagem", "Scrolling"),
+    ("Segredos", "Secrets"),
+    ("Ocultar segredos na tela", "Hide secrets on screen"),
+    (
+        "Tokens, chaves de API, senhas e credenciais em URL aparecem como pontos no terminal. Copiar uma seleção ainda copia o valor real.",
+        "Tokens, API keys, passwords and URL credentials show as dots in the terminal. Copying a selection still copies the real value.",
+    ),
     ("Cabeçalho fixo do bloco ao rolar", "Sticky block header while scrolling"),
     ("Ao rolar uma saída longa, o comando do bloco fica preso no topo. Clique nele para voltar ao início do bloco.", "When scrolling long output, the block's command stays pinned at the top. Click it to go back to the start of the block."),
     ("Foco", "Focus"),

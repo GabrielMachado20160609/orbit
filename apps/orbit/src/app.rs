@@ -469,6 +469,7 @@ pub enum Message {
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
+    SetHideSecretsOnScreen(bool),
     SetPromptSuggestions(bool),
     SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
@@ -2579,6 +2580,13 @@ impl OrbitApp {
             Message::SetStickyCommandHeader(on) => {
                 if self.config.sticky_command_header != on {
                     self.config.sticky_command_header = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetHideSecretsOnScreen(on) => {
+                if self.config.hide_secrets_on_screen != on {
+                    self.config.hide_secrets_on_screen = on;
                     self.persist_config();
                     self.apply_config_live(false);
                 }
@@ -11774,6 +11782,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let hide_secrets_toggle = toggler(self.config.hide_secrets_on_screen)
+            .size(18)
+            .on_toggle(Message::SetHideSecretsOnScreen);
+        let secrets_block = column![
+            settings_ui::section_title(tr("Segredos"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Ocultar segredos na tela"),
+                tr("Tokens, chaves de API, senhas e credenciais em URL aparecem como pontos no terminal. Copiar uma seleção ainda copia o valor real."),
+                hide_secrets_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
@@ -12175,6 +12199,7 @@ impl OrbitApp {
                 cursor_block,
                 paste_block,
                 blocks_scroll_block,
+                secrets_block,
                 focus_block,
                 keyboard_block,
                 suggestions_block,
@@ -13185,6 +13210,20 @@ impl OrbitApp {
             Command::ClearTerminal => self.clear_active_terminal(),
             Command::SendInterrupt => self.send_interrupt_to_active(),
             Command::ToggleBroadcastInput => self.toggle_broadcast_input(),
+            Command::ToggleHideSecrets => {
+                let on = !self.config.hide_secrets_on_screen;
+                self.config.hide_secrets_on_screen = on;
+                self.persist_config();
+                self.apply_config_live(false);
+                self.block_notice = Some(
+                    if on {
+                        tr("Segredos ocultos na tela")
+                    } else {
+                        tr("Segredos visíveis na tela")
+                    }
+                    .to_string(),
+                );
+            }
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }

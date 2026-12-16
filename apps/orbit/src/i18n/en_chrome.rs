@@ -144,6 +144,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Limpar terminal", "Clear terminal"),
     ("Interromper (SIGINT)", "Interrupt (SIGINT)"),
     ("Transmitir entrada para os painéis", "Broadcast input to panes"),
+    ("Ocultar ou mostrar segredos na tela", "Hide or show secrets on screen"),
     ("Ir para arquivo (Quick Open)...", "Go to file (Quick Open)..."),
     ("Abrir arquivo (diálogo do sistema)...", "Open file (system dialog)..."),
     ("Alternar Git Blame", "Toggle Git Blame"),
