@@ -1348,6 +1348,10 @@ fn draw_terminal(
         draw_search_highlights(frame, search, emu, &row_layout, appearance);
     }
 
+    if appearance.prompt_chips {
+        draw_prompt_chips(frame, session, size, appearance, &row_layout);
+    }
+
     // Hover/focus background, metadata and the floating action bar go on top of the grid.
     if blocks_mode {
         draw_block_overlay(frame, session, size, appearance, hover.0, hover.1);
@@ -1376,6 +1380,74 @@ fn draw_terminal(
     }
 }
 
+/// Horizontal room the chips take, or `None` when they would cover the typed text.
+fn prompt_chips_x(chip_widths: &[f32], gap: f32, right_edge: f32, text_end: f32) -> Option<f32> {
+    if chip_widths.is_empty() {
+        return None;
+    }
+    let total: f32 = chip_widths.iter().sum::<f32>() + gap * (chip_widths.len() - 1) as f32;
+    let x = right_edge - total;
+    (x >= text_end).then_some(x)
+}
+
+/// Chips de contexto à direita da linha do prompt, só quando o texto digitado não chega lá.
+fn draw_prompt_chips(
+    frame: &mut Frame,
+    session: &TerminalSession,
+    size: Size,
+    appearance: TerminalAppearance,
+    row_layout: &BlockRowLayout,
+) {
+    let chips = session.prompt_chips();
+    let Some(row) = session.prompt_cursor_row() else {
+        return;
+    };
+    if chips.is_empty() || row_layout.is_hidden_row(row) {
+        return;
+    }
+    let cell_w = appearance.cell_width;
+    let cell_h = appearance.cell_height;
+    let font_size = (appearance.font_size * 0.85).max(9.0);
+    let char_w = cell_w * 0.85;
+    let pad = 6.0;
+    let gap = 6.0;
+    let widths: Vec<f32> = chips
+        .iter()
+        .map(|c| c.text.chars().count() as f32 * char_w + pad * 2.0)
+        .collect();
+    let used_cols = session
+        .emulator()
+        .visible_line_text(row)
+        .chars()
+        .count()
+        .max(session.emulator().cursor_column() + 1);
+    let text_end = TERMINAL_LEFT_PADDING + (used_cols + 2) as f32 * cell_w;
+    let Some(mut x) = prompt_chips_x(&widths, gap, size.width - 16.0, text_end) else {
+        return;
+    };
+    let tokens = &appearance.tokens;
+    let y = TERMINAL_PADDING + row_layout.row_y(row) + 1.0;
+    let h = (cell_h - 2.0).max(1.0);
+    for (chip, width) in chips.iter().zip(widths) {
+        let base = tokens.text_muted;
+        frame.fill(
+            &Path::rounded_rectangle(Point::new(x, y), Size::new(width, h), (h / 2.0).into()),
+            Color::from_rgba(base.r, base.g, base.b, 0.22),
+        );
+        frame.fill_text(CanvasText {
+            content: chip.text.clone(),
+            position: Point::new(x + pad, y + h / 2.0),
+            color: tokens.text_secondary,
+            size: Pixels(font_size),
+            line_height: LineHeight::Absolute(Pixels(h)),
+            font: appearance.font_for_style(false, false),
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Center,
+            shaping: Shaping::Advanced,
+        });
+        x += width + gap;
+    }
+}
 /// Columns of each secret in a visible row, where `line` has one char per column (as
 /// `visible_line_text` gives it).
 fn secret_columns(line: &str) -> Vec<std::ops::Range<usize>> {
@@ -2674,6 +2746,16 @@ fn draw_spinner(frame: &mut Frame, center: Point, radius: f32, millis: u32, colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_chips_sit_at_the_right_and_give_way_to_long_input() {
+        assert_eq!(
+            prompt_chips_x(&[40.0, 60.0], 6.0, 500.0, 100.0),
+            Some(394.0)
+        );
+        assert_eq!(prompt_chips_x(&[40.0, 60.0], 6.0, 500.0, 395.0), None);
+        assert_eq!(prompt_chips_x(&[], 6.0, 500.0, 0.0), None);
+    }
 
     #[test]
     fn secret_columns_count_chars_not_bytes() {

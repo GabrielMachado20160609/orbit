@@ -61,6 +61,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Painel de containers na paleta de comandos.", "Containers panel in the command palette."),
     ("Itens do sprint na paleta de comandos.", "Sprint items in the command palette."),
     ("Mostra as abas numa coluna à esquerda em vez da barra superior.", "Shows tabs in a column on the left instead of the top bar."),
+    ("Contexto do prompt", "Prompt context"),
+    ("Chips de contexto no prompt", "Context chips on the prompt"),
+    (
+        "Mostra a pasta e o branch do Git à direita da linha do prompt. Somem quando o comando digitado chega perto.",
+        "Shows the folder and the Git branch at the right of the prompt line. They hide when the typed command gets close.",
+    ),
     ("Automático", "Automatic"),
     ("Idioma", "Language"),
     ("Idioma dos textos da interface. Automático segue o idioma do sistema.", "Language of the interface text. Automatic follows the system language."),
