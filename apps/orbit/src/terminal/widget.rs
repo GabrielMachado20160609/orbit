@@ -627,6 +627,19 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     }
                 }
 
+                // → no fim do prompt aceita a sugestão em cinza.
+                if let Some(ghost) = self.session.ghost_suggestion() {
+                    if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowRight))
+                        && modifiers.is_empty()
+                    {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::Input(ghost.as_bytes().to_vec()),
+                        ));
+                        return event::Status::Captured;
+                    }
+                }
+
                 let mode = self.session.emulator().mode();
                 if let Some(action) =
                     map_iced_key(&key, &modified_key, modifiers, text.as_deref(), mode)
@@ -1228,6 +1241,28 @@ fn draw_terminal(
                 Size::new(span as f32 * cell_w, 1.0),
                 link_underline_color,
             );
+        }
+    }
+
+    // Sugestão em cinza depois do cursor do prompt (histórico do workspace).
+    if let (Some(ghost), Some(vp), 0) = (session.ghost_suggestion(), cursor_vp, display_offset) {
+        let free = usize::from(emu.size().cols).saturating_sub(vp.column.0);
+        let shown: String = ghost.chars().take(free).collect();
+        if !shown.is_empty() && !row_layout.is_hidden_row(vp.line) {
+            frame.fill_text(CanvasText {
+                content: shown,
+                position: Point::new(
+                    TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w,
+                    TERMINAL_PADDING + row_layout.row_y(vp.line),
+                ),
+                color: appearance.tokens.text_muted,
+                size: Pixels(appearance.font_size),
+                line_height: LineHeight::Absolute(Pixels(cell_h)),
+                font: appearance.font_for_style(false, false),
+                horizontal_alignment: alignment::Horizontal::Left,
+                vertical_alignment: alignment::Vertical::Top,
+                shaping: Shaping::Advanced,
+            });
         }
     }
 
