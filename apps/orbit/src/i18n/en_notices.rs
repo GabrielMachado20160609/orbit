@@ -154,6 +154,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{count} nota(s) indexada(s)", "{count} note(s) indexed"),
     ("{title} (histórico completo)", "{title} (full history)"),
     ("── sessão anterior ──", "── previous session ──"),
+    ("Comando não encontrado. Deixei \"{command}\" no prompt: Enter roda, Ctrl+U apaga.", "Command not found. I left \"{command}\" at the prompt: Enter runs it, Ctrl+U clears it."),
     ("Ligue o Orbit Remote em Configurações > Remoto para compartilhar por link.", "Turn on Orbit Remote in Settings > Remote to share by link."),
     ("Convidado: {title}", "Guest: {title}"),
     ("Só dá para compartilhar uma aba de terminal aberta.", "Only an open terminal tab can be shared."),

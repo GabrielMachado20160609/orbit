@@ -69,6 +69,7 @@ use crate::block_ai::{self, BlockAi};
 use crate::block_filter;
 use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING_NOTICE};
 use crate::close_guard::{self, CloseChoice};
+use crate::command_correction;
 use crate::composer::{self, ComposerState};
 use crate::density::DensityMetrics;
 use crate::docker_panel::{self, DockerPanel};
@@ -292,6 +293,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Sugerir correção de comando",
+            description: "Escreve no prompt o programa mais parecido quando o comando não existe.",
+            keywords: "correcao corrigir typo erro digitacao comando nao encontrado 127 did you mean",
+        },
+        E {
+            section: T,
             label: "Cabeçalho fixo do bloco ao rolar",
             description: "Comando do bloco preso no topo ao rolar a saída.",
             keywords: "sticky cabecalho fixo rolagem scroll bloco comando",
@@ -489,6 +496,7 @@ pub enum Message {
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
+    SetCommandCorrections(bool),
     /// Opacidade da janela em porcentagem (50 a 100).
     SetWindowOpacity(f32),
     SetPromptChips(bool),
@@ -1039,6 +1047,10 @@ pub struct OrbitApp {
     session_counter: usize,
     default_display_mode: DisplayMode,
     block_notice: Option<String>,
+    /// Programas do PATH para a correção de comandos, com a hora da leitura.
+    path_commands: Option<(Instant, Vec<String>)>,
+    /// Correção à espera do próximo prompt de cada sessão.
+    pending_corrections: HashMap<SessionId, (String, Instant)>,
     /// Texto do aviso de `config.toml` rejeitado, para limpar só esse aviso quando o arquivo
     /// volta a ser válido. Comparar com o texto exibido não depende do idioma da mensagem.
     config_error_notice: Option<String>,
@@ -1547,6 +1559,8 @@ impl OrbitApp {
             session_counter,
             default_display_mode: DisplayMode::Blocks,
             block_notice: None,
+            path_commands: None,
+            pending_corrections: HashMap::new(),
             config_error_notice: None,
             broadcast_tab: None,
             update_available: None,
@@ -2710,6 +2724,15 @@ impl OrbitApp {
                     self.config.language = language;
                     crate::i18n::apply_preference(language);
                     self.persist_config();
+                }
+            }
+            Message::SetCommandCorrections(on) => {
+                if self.config.command_corrections != on {
+                    self.config.command_corrections = on;
+                    self.persist_config();
+                    if !on {
+                        self.pending_corrections.clear();
+                    }
                 }
             }
             Message::SetWindowOpacity(pct) => {
@@ -12082,6 +12105,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let corrections_toggle = toggler(self.config.command_corrections)
+            .size(18)
+            .on_toggle(Message::SetCommandCorrections);
+        let corrections_block = column![
+            settings_ui::section_title(tr("Comando não encontrado"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Sugerir correção de comando"),
+                tr("Quando o shell não acha o programa (\"gti status\"), escreve no prompt o nome mais parecido (\"git status\") sem rodar. Enter roda, Ctrl+U apaga."),
+                corrections_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let prompt_chips_toggle = toggler(self.config.prompt_chips)
             .size(18)
             .on_toggle(Message::SetPromptChips);
@@ -12516,6 +12555,7 @@ impl OrbitApp {
                 cursor_block,
                 paste_block,
                 blocks_scroll_block,
+                corrections_block,
                 prompt_chips_block,
                 secrets_block,
                 focus_block,
@@ -16927,6 +16967,7 @@ impl OrbitApp {
         let mut bells: Vec<SessionId> = Vec::new();
         // Sessoes em que um pedido de senha ou confirmacao acabou de aparecer.
         let mut credential_prompts: Vec<SessionId> = Vec::new();
+        // Sessoes cujo prompt acabou de ficar pronto (OSC 133 B).
         let mut prompt_ready: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
@@ -17098,7 +17139,7 @@ impl OrbitApp {
             }
         }
 
-        for sid in prompt_ready {
+        for sid in prompt_ready.iter().copied() {
             self.type_deep_link_text(sid);
         }
         for sid in credential_prompts {
@@ -17116,6 +17157,12 @@ impl OrbitApp {
             ) {
                 crate::notify::deliver(n);
             }
+            if code == Some(command_correction::NOT_FOUND_EXIT_CODE) {
+                self.prepare_command_correction(sid);
+            }
+        }
+        for sid in prompt_ready {
+            self.type_command_correction(sid);
         }
 
         // Shell panes close automatically on exit; agent sessions stay open with Exited status.
@@ -20898,6 +20945,62 @@ impl OrbitApp {
 
     fn active_session_id(&self) -> Option<SessionId> {
         self.active_tabs().and_then(TabManager::active_session)
+    }
+
+    /// Guarda a correção de um comando que o shell não achou, para escrever no próximo prompt.
+    fn prepare_command_correction(&mut self, sid: SessionId) {
+        if !self.config.command_corrections || self.is_agent_session(sid) {
+            return;
+        }
+        // O texto digitado fica nos blocos do terminal (o bloco da sessão só tem o resumo).
+        let Some(command) = self
+            .terminals
+            .get(&sid)
+            .and_then(|t| t.blocks().blocks().last())
+            .filter(|b| b.exit_code == Some(command_correction::NOT_FOUND_EXIT_CODE))
+            .map(|b| b.command.clone())
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let stale = self
+            .path_commands
+            .as_ref()
+            .is_none_or(|(at, _)| now.duration_since(*at) > StdDuration::from_secs(300));
+        if stale {
+            self.path_commands = Some((now, command_correction::path_executables()));
+        }
+        let known = self
+            .path_commands
+            .as_ref()
+            .map(|(_, names)| names.as_slice())
+            .unwrap_or_default();
+        let history: Vec<String> = self
+            .terminals
+            .values()
+            .flat_map(|t| t.blocks().blocks())
+            .filter(|b| b.exit_code == Some(0))
+            .map(|b| b.command.clone())
+            .collect();
+        if let Some(fixed) = command_correction::suggest(&command, known, &history) {
+            let fixed: String = fixed.chars().filter(|c| !c.is_control()).collect();
+            self.pending_corrections.insert(sid, (fixed, now));
+        }
+    }
+
+    /// Escreve a correção pendente no prompt recém-aberto, sem Enter.
+    fn type_command_correction(&mut self, sid: SessionId) {
+        let Some((fixed, at)) = self.pending_corrections.remove(&sid) else {
+            return;
+        };
+        if at.elapsed() > StdDuration::from_secs(3) || !self.ptys.contains_key(&sid) {
+            return;
+        }
+        self.write_to_pty(sid, fixed.as_bytes());
+        self.block_notice = Some(trf(
+            "Comando não encontrado. Deixei \"{command}\" no prompt: Enter roda, Ctrl+U apaga.",
+            &[("command", &fixed)],
+        ));
     }
 
     fn session_ref(&self, id: SessionId) -> Option<&Session> {

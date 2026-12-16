@@ -13,6 +13,7 @@ mod block_filter;
 mod block_markdown;
 mod browser;
 mod close_guard;
+mod command_correction;
 mod composer;
 mod deep_link;
 mod density;
