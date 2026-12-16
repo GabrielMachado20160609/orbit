@@ -153,6 +153,9 @@ pub struct AppConfig {
     /// Global show/hide shortcut (Win + the key left of 1). Windows only.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub global_hotkey: bool,
+    /// Orbit registrado como programa dos enderecos `orbit://` (Raycast, Alfred, lancadores).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub url_scheme: bool,
     /// Ask before closing a tab, pane or the window with an agent or command still running.
     #[serde(default, skip_serializing_if = "CloseConfirmMode::is_default")]
     pub close_confirm: CloseConfirmMode,
@@ -457,6 +460,7 @@ impl Default for AppConfig {
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::default(),
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
@@ -1759,6 +1763,7 @@ host = "-oProxyCommand=x"
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::MultipleTabs,
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
@@ -1848,6 +1853,7 @@ host = "-oProxyCommand=x"
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::Never,
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),

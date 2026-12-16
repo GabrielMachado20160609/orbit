@@ -14,6 +14,7 @@ mod block_markdown;
 mod browser;
 mod close_guard;
 mod composer;
+mod deep_link;
 mod density;
 mod diagnostics;
 mod docker_panel;
@@ -88,6 +89,14 @@ pub(crate) fn main_window_settings(transparent: bool) -> window::Settings {
 }
 
 fn main() -> iced::Result {
+    // `orbit orbit://...` (Raycast, Alfred, atalhos): entrega ao Orbit aberto e sai.
+    if let Some(link) = deep_link::from_args(std::env::args()) {
+        let config_dir = orbit_core::resolve_config_dir();
+        if deep_link::forward_to_running(&config_dir, &link) {
+            return Ok(());
+        }
+        deep_link::set_pending(link);
+    }
     // Depois de cada mensagem, o WebView embutido (janela nativa filha) acompanha a tela:
     // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
     let update = |app: &mut OrbitApp, message| {

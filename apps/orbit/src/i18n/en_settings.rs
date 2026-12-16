@@ -400,4 +400,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Agente ou comando ativo", "Active agent or command"),
     ("Várias abas", "Multiple tabs"),
     ("Sem bracketed paste", "Without bracketed paste"),
+    ("Abrir endereços orbit://", "Open orbit:// addresses"),
+    ("Deixa Raycast, Alfred e lançadores abrirem pastas e abas no Orbit.", "Lets Raycast, Alfred and launchers open folders and tabs in Orbit."),
+    ("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://open?path=PASTA, orbit://new-tab?cwd=PASTA&text=COMANDO (o comando só fica digitado, sem rodar) e orbit://palette.", "Raycast, Alfred and other launchers open Orbit with orbit://open?path=FOLDER, orbit://new-tab?cwd=FOLDER&text=COMMAND (the command is only typed, never run) and orbit://palette."),
+    ("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://. Disponível no Windows e no Linux.", "Raycast, Alfred and other launchers open Orbit with orbit://. Available on Windows and Linux."),
 ];

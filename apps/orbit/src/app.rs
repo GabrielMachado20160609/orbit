@@ -316,6 +316,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Abrir endereços orbit://",
+            description: "Deixa Raycast, Alfred e lançadores abrirem pastas e abas no Orbit.",
+            keywords: "url endereco link raycast alfred lancador deep link protocolo orbit://",
+        },
+        E {
+            section: T,
             label: "Confirmar ao fechar",
             description: "Pergunta antes de fechar com agente ou comando rodando.",
             keywords: "fechar aba janela sair confirmar agente comando ativo encerrar",
@@ -496,6 +502,12 @@ pub enum Message {
     /// Abre o histórico completo (arquivo compactado + scrollback) num buffer.
     OpenFullScrollback(SessionId),
     SetGlobalHotkey(bool),
+    /// Registra ou desfaz o Orbit como programa dos enderecos `orbit://`.
+    SetUrlScheme(bool),
+    /// Endereco `orbit://` vindo da linha de comando ou de outro processo `orbit`.
+    DeepLink(String),
+    /// Digita (sem Enter) o texto pendente de um `orbit://new-tab` na aba.
+    DeepLinkType(SessionId),
     GlobalHotkey(crate::global_hotkey::Event),
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
@@ -998,6 +1010,8 @@ pub struct OrbitApp {
     main_window_id: Option<window::Id>,
     /// A janela foi escondida pelo atalho global.
     window_hidden: bool,
+    /// Texto de um `orbit://new-tab?text=` esperando o primeiro prompt da aba nova.
+    deep_link_typed: HashMap<SessionId, String>,
     detached: detached::DetachedWindows,
     floating: floating::FloatingPanel,
     window_maximized: bool,
@@ -1509,6 +1523,7 @@ impl OrbitApp {
             window_focused: true,
             main_window_id: None,
             window_hidden: false,
+            deep_link_typed: HashMap::new(),
             detached: detached::DetachedWindows::default(),
             floating: floating::FloatingPanel::default(),
             window_maximized: false,
@@ -1898,6 +1913,12 @@ impl OrbitApp {
             crate::global_hotkey::subscription(self.config.global_hotkey)
                 .map(Message::GlobalHotkey),
         );
+        if self.config.url_scheme {
+            subs.push(
+                crate::deep_link::subscription(self.storage.config_dir().to_path_buf())
+                    .map(Message::DeepLink),
+            );
+        }
         if self.manual_resize.is_some() {
             subs.push(event::listen_with(listen_manual_resize_events));
         }
@@ -2241,8 +2262,12 @@ impl OrbitApp {
             Message::MainWindowResolved(id) => {
                 self.main_window_id = id;
                 if let Some(id) = id {
-                    return crate::browser::parent_window_task(id)
-                        .map(Message::BrowserParentWindow);
+                    let browser =
+                        crate::browser::parent_window_task(id).map(Message::BrowserParentWindow);
+                    return match crate::deep_link::take_pending() {
+                        Some(link) => Task::batch([browser, self.handle_deep_link(&link)]),
+                        None => browser,
+                    };
                 }
             }
             Message::TitleBarPressed => {
@@ -2559,6 +2584,24 @@ impl OrbitApp {
                 }
             }
             Message::GlobalHotkey(event) => return self.handle_global_hotkey(event),
+            Message::SetUrlScheme(on) => {
+                if self.config.url_scheme != on {
+                    match crate::deep_link::set_registered(on) {
+                        Ok(()) => {
+                            self.config.url_scheme = on;
+                            self.persist_config();
+                        }
+                        Err(err) => {
+                            self.block_notice = Some(trf(
+                                "Não foi possível registrar os endereços orbit://: {err}",
+                                &[("err", &err)],
+                            ));
+                        }
+                    }
+                }
+            }
+            Message::DeepLink(raw) => return self.handle_deep_link(&raw),
+            Message::DeepLinkType(session_id) => self.type_deep_link_text(session_id),
             Message::SetKeepAwake(mode) => {
                 if self.config.keep_awake != mode {
                     self.config.keep_awake = mode;
@@ -7366,6 +7409,99 @@ impl OrbitApp {
         }
     }
 
+    /// Trata um endereco `orbit://` (ou uma pasta solta): traz a janela para frente e faz
+    /// o pedido. Nada roda sozinho: um comando so fica digitado no prompt.
+    fn handle_deep_link(&mut self, raw: &str) -> Task<Message> {
+        use crate::deep_link::DeepLink;
+        let link = match crate::deep_link::parse(raw) {
+            Ok(link) => link,
+            Err(err) => {
+                self.block_notice =
+                    Some(trf("Endereço orbit:// inválido: {err}", &[("err", &err)]));
+                return self.bring_main_window_to_front();
+            }
+        };
+        let front = self.bring_main_window_to_front();
+        let action = match link {
+            DeepLink::Open { path } => {
+                if !path.is_dir() {
+                    self.block_notice = Some(trf(
+                        "Pasta não encontrada: {path}",
+                        &[("path", &path.display().to_string())],
+                    ));
+                    return front;
+                }
+                let path = dunce::canonicalize(&path).unwrap_or(path);
+                if let Some(id) = self.workspaces.iter().find(|w| w.cwd == path).map(|w| w.id) {
+                    self.update(Message::SelectWorkspace(id))
+                } else {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| path.display().to_string());
+                    self.add_workspace_with(name, path);
+                    Task::none()
+                }
+            }
+            DeepLink::NewTab { cwd, text } => {
+                let cwd = cwd.filter(|c| c.is_dir());
+                if let Some((session_id, title)) =
+                    self.create_session_in_active_workspace_with_cwd(SessionKind::Shell, cwd)
+                {
+                    let ws_id = self.active_workspace;
+                    self.workspace_tabs
+                        .entry(ws_id)
+                        .or_default()
+                        .open_tab(session_id, title);
+                    self.sync_terminal_focus();
+                    self.persist_state();
+                    if let Some(text) = text {
+                        // Digita quando o shell mostra o prompt (OSC 133 B); sem integracao,
+                        // digita depois de 3 s.
+                        self.deep_link_typed.insert(session_id, text);
+                        return Task::batch([
+                            front,
+                            Task::perform(
+                                async { std::thread::sleep(StdDuration::from_secs(3)) },
+                                move |()| Message::DeepLinkType(session_id),
+                            ),
+                        ]);
+                    }
+                }
+                Task::none()
+            }
+            DeepLink::Palette => {
+                if self.palette.is_open() {
+                    Task::none()
+                } else {
+                    self.handle_shortcut(AppShortcut::ToggleCommandPalette)
+                }
+            }
+        };
+        Task::batch([front, action])
+    }
+
+    fn type_deep_link_text(&mut self, session_id: SessionId) {
+        if let Some(text) = self.deep_link_typed.remove(&session_id) {
+            if let Some(pty) = self.ptys.get(&session_id) {
+                let _ = pty.write_bytes(text.as_bytes());
+            }
+        }
+    }
+
+    fn bring_main_window_to_front(&mut self) -> Task<Message> {
+        let Some(id) = self.main_window_id else {
+            return Task::none();
+        };
+        self.window_hidden = false;
+        Task::batch([
+            window::change_mode(id, window::Mode::Windowed),
+            window::minimize(id, false),
+            window::gain_focus(id),
+        ])
+    }
+
     fn refresh_keep_awake(&mut self) {
         let (running_agents, _) = self.status_bar_agent_counts();
         let running: std::collections::HashSet<SessionId> = self
@@ -11782,6 +11918,17 @@ impl OrbitApp {
         } else {
             tr("Win + ` (a tecla à esquerda do 1). Disponível só no Windows.")
         };
+        let url_toggle =
+            toggler(self.config.url_scheme && crate::deep_link::REGISTRATION_SUPPORTED)
+                .size(18)
+                .on_toggle_maybe(
+                    crate::deep_link::REGISTRATION_SUPPORTED.then_some(Message::SetUrlScheme),
+                );
+        let url_hint = if crate::deep_link::REGISTRATION_SUPPORTED {
+            tr("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://open?path=PASTA, orbit://new-tab?cwd=PASTA&text=COMANDO (o comando só fica digitado, sem rodar) e orbit://palette.")
+        } else {
+            tr("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://. Disponível no Windows e no Linux.")
+        };
         let window_block = column![
             settings_ui::section_title(tr("Janela"), tokens),
             settings_ui::hairline(),
@@ -11790,6 +11937,14 @@ impl OrbitApp {
                     tr("Atalho global para mostrar e esconder"),
                     hotkey_hint,
                     hotkey_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    tr("Abrir endereços orbit://"),
+                    url_hint,
+                    url_toggle.into(),
                     narrow,
                     density,
                     tokens,
@@ -16574,6 +16729,7 @@ impl OrbitApp {
         let mut bells: Vec<SessionId> = Vec::new();
         // Sessoes em que um pedido de senha ou confirmacao acabou de aparecer.
         let mut credential_prompts: Vec<SessionId> = Vec::new();
+        let mut prompt_ready: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
 
@@ -16615,6 +16771,9 @@ impl OrbitApp {
                                 }
                             }
                         } else if let Some(session) = self.session_mut(session_id) {
+                            if matches!(osc_event, Osc133Event::CommandStart) {
+                                prompt_ready.push(session_id);
+                            }
                             let finished = matches!(osc_event, Osc133Event::CommandFinished { .. });
                             apply_osc133_to_session(session, osc_event);
                             if finished {
@@ -16741,6 +16900,9 @@ impl OrbitApp {
             }
         }
 
+        for sid in prompt_ready {
+            self.type_deep_link_text(sid);
+        }
         for sid in credential_prompts {
             self.notify_credential_prompt(sid);
         }
