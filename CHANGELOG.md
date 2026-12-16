@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-16
+
+### Added
+- **Pedir comando a IA com #**: com Configuracoes > Terminal > "IA no prompt" ligado (desligado por padrao), escrever `# o que quero fazer` no prompt e apertar Enter apaga a linha e envia o pedido ao CLI de IA local; o comando gerado volta ao prompt para conferir antes de rodar. `#!` e `#` sozinho seguem para o shell.
+- **Abrir no VS Code ou no Cursor**: a paleta abre a pasta atual no VS Code ou no Cursor, o submenu de arquivo (`Tab` em `Ctrl+K`) abre o arquivo na linha e o rodape do painel Arquivos abre o item selecionado no primeiro editor instalado (comando `code`/`cursor` ou endereco `vscode://`/`cursor://`).
+
 ## [0.56.0] - 2026-12-16
 
 ### Added
