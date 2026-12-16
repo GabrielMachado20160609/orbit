@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-16
+
+### Added
+- **Opacidade da janela**: Configuracoes > Aparencia > Transparencia > "Opacidade da janela" (50% a 100%, `window_opacity` no `config.toml`, opaca por padrao) deixa a area de trabalho aparecer atras do Orbit. Passar de opaca para transparente pede reinicio; no Linux precisa de compositor. Ainda indisponivel no Windows.
+- **Blocos favoritos**: a estrela na barra de acoes do bloco marca o bloco como favorito; na paleta, "Proximo bloco favorito" e "Bloco favorito anterior" pulam entre eles. A marca fica salva com o historico de blocos.
+
 ## [0.60.0] - 2026-12-16
 
 ### Added

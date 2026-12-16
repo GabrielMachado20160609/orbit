@@ -26,6 +26,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Hide secrets on screen (Settings > Terminal > Secrets, or **Hide or show secrets on screen** in the palette; off by default): the same token, password and URL-credential patterns show as dots in the terminal; copying a selection still copies the real value. A secret wrapped across two lines is not detected.
 - Prompt suggestions (Settings > Terminal, off by default): gray text after the cursor completes the latest command from the workspace history that starts with what you typed, or, on an empty prompt, offers the command that usually follows the last one; the right arrow accepts it. Under fish, only the empty-prompt suggestion is shown, since fish completes as you type.
 - Prompt context chips (Settings > Terminal > Prompt context, off by default): the shell folder and Git branch show at the right of the prompt line and hide when the typed command gets close.
+- Bookmarked blocks: the star on the block action bar (or the palette command "Bookmark or unbookmark the selected block") marks a block with a star; "Next bookmarked block" and "Previous bookmarked block" in the palette jump between them. Bookmarks are saved with the block history.
 
 ### Tabs, splits, and workspaces
 
@@ -87,6 +88,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Interface language selector in Settings > Appearance (`Automatic`, `Português`, `English`; `language = "system" | "pt" | "en"` in `config.toml`), with full English translation of the UI (Settings, main window chrome, welcome screen, Command Palette with bilingual search and context status, panels including explorer/Git/processes/Docker/Azure DevOps/notes/browser, Project Links, agents, Orchestrator, terminal blocks and Block AI, "fix with agent" prompt, paste/close guards, detached and floating windows, snippet runner, editor and Git Blame, previews, quick open, global search, command history, notifications, Orbit Remote notices, and in-app updater), switching live without restart; core error messages (Git, Azure DevOps, `config.toml`, notes, themes, language servers, Orchestrator) follow the interface language. See [docs/I18N.md](docs/I18N.md).
 - Keyboard `Tab` / `Shift+Tab` field navigation across Settings, snippet forms, and Project Links.
 - Theme from an image: Settings > Appearance > Background image > "Create theme from these colors", or the palette command "Create theme from an image...", builds a new light or dark theme from the image's main and most vivid colors (text kept at WCAG AA contrast), saves it in `themes/` and applies it.
+- Window opacity: Settings > Appearance > Transparency > "Window opacity" (50% to 100%, `window_opacity` in `config.toml`, default opaque) lets the desktop show through behind Orbit. Going from opaque to transparent needs a restart; on Linux it needs a window compositor. Not available on Windows yet, because the graphics backend only offers opaque windows there.
 - `config.toml` is reloaded automatically; an invalid file keeps the previous configuration.
 - Comfortable or compact density, embedded Inter and JetBrains Mono fonts, vector icons, and no emojis.
 
@@ -113,6 +115,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - **Integrated browser**: on Windows (WebView2) and Linux (WebKitGTK) it is a dedicated window rather than an embedded view; macOS uses the OS default browser. Linux builds need `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
 - **Auto-update**: in-app install is Windows only.
+- **Window opacity**: not available on Windows (the graphics backend only offers opaque windows there); on Linux it needs a window compositor.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
 - **Orbit Remote**: relay state (pairings, push subscriptions) is held in memory only. See [docs/REMOTE.md](docs/REMOTE.md).
 
