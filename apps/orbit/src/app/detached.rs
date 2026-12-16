@@ -179,6 +179,7 @@ impl OrbitApp {
             min_size: Some(Size::new(420.0, 260.0)),
             icon: crate::load_window_icon(),
             exit_on_close_request: false,
+            platform_specific: crate::linux_platform_specific(),
             ..Default::default()
         });
         self.detached

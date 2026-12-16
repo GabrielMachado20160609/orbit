@@ -64,6 +64,17 @@ impl ThemeMode {
     }
 }
 
+/// Intensidade padrão do efeito vidro.
+pub const DEFAULT_GLASS_INTENSITY: f32 = 0.5;
+
+fn default_glass_intensity() -> f32 {
+    DEFAULT_GLASS_INTENSITY
+}
+
+fn is_default_glass_intensity(v: &f32) -> bool {
+    (*v - DEFAULT_GLASS_INTENSITY).abs() < 1e-6
+}
+
 /// User preferences persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -79,6 +90,12 @@ pub struct AppConfig {
     pub notes_template: Option<PathBuf>,
     #[serde(default)]
     pub background: BackgroundImageConfig,
+    /// Efeito vidro: janela translúcida, deixando ver o que há atrás dela.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub window_glass: bool,
+    /// Intensidade do vidro (0.0 = quase opaco, 1.0 = bem transparente).
+    #[serde(default = "default_glass_intensity", skip_serializing_if = "is_default_glass_intensity")]
+    pub window_glass_intensity: f32,
     #[serde(default)]
     pub remote: RemoteConfig,
     /// Idioma da interface (Configurações > Aparência). `system` segue o sistema.
@@ -349,6 +366,8 @@ impl Default for AppConfig {
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
             cursor_blink: false,
+            window_glass: false,
+            window_glass_intensity: DEFAULT_GLASS_INTENSITY,
             paste_confirm: PasteConfirmMode::default(),
             focus_follows_mouse: false,
             orchestrator_provider: None,
@@ -1520,6 +1539,8 @@ host = "-oProxyCommand=x"
             default_shell: Some("/bin/zsh".to_string()),
             vaults: vec![PathBuf::from("/notes/main"), PathBuf::from("/notes/work")],
             notes_template: Some(PathBuf::from("/notes/main/Templates/Nota.md")),
+            window_glass: true,
+            window_glass_intensity: 0.7,
             background: BackgroundImageConfig {
                 path: Some(PathBuf::from("/wallpapers/nebula.png")),
                 mode: crate::BackgroundFitMode::Contain,
@@ -1599,6 +1620,8 @@ host = "-oProxyCommand=x"
                 PathBuf::from("/vault/a"),
             ],
             notes_template: None,
+            window_glass: false,
+            window_glass_intensity: DEFAULT_GLASS_INTENSITY,
             background: BackgroundImageConfig {
                 path: Some(PathBuf::from("   ")),
                 opacity: -0.5,

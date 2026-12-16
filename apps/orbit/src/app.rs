@@ -510,6 +510,8 @@ pub enum Message {
     SystemThemeDetected(bool),
     ThemeEditor(ThemeEditorMessage),
     BackgroundImage(BackgroundImageMessage),
+    SetWindowGlass(bool),
+    SetWindowGlassIntensity(f32),
     SetFontFamilyInput(String),
     SelectFontPreset(String),
     DecreaseFontSize,
@@ -2392,6 +2394,21 @@ impl OrbitApp {
                 if self.config.cursor_style != style {
                     self.config.cursor_style = style;
                     self.cursor_blink_visible = true;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetWindowGlass(on) => {
+                if self.config.window_glass != on {
+                    self.config.window_glass = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetWindowGlassIntensity(pct) => {
+                let next = (pct / 100.0).clamp(0.0, 1.0);
+                if (self.config.window_glass_intensity - next).abs() >= 0.001 {
+                    self.config.window_glass_intensity = next;
                     self.persist_config();
                     self.apply_config_live(false);
                 }
@@ -11130,6 +11147,43 @@ impl OrbitApp {
                 .map(Message::BackgroundImage),
         ];
 
+        let glass_toggle = toggler(self.config.window_glass)
+            .size(18)
+            .on_toggle(Message::SetWindowGlass);
+        let glass_pct = self.config.window_glass_intensity * 100.0;
+        let mut glass_rows = vec![settings_ui::settings_row(
+            tr("Efeito vidro"),
+            tr("Deixa a janela translúcida, mostrando o que há atrás dela."),
+            glass_toggle.into(),
+            narrow,
+            density,
+            tokens,
+        )];
+        if self.config.window_glass {
+            glass_rows.push(settings_ui::settings_row(
+                tr("Intensidade do vidro"),
+                tr("Quanto maior, mais transparente."),
+                row![
+                    iced::widget::slider(0.0..=100.0, glass_pct, Message::SetWindowGlassIntensity)
+                        .step(1.0_f32)
+                        .width(Length::Fixed(160.0))
+                        .style(theme::settings_row_slider(tokens.accent)),
+                    ui_text(format!("{glass_pct:.0}%"), tokens).size(11),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+                narrow,
+                density,
+                tokens,
+            ));
+        }
+        let glass_block = column![
+            settings_ui::section_title(tr("Vidro"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(glass_rows),
+        ];
+
         // Default shell section
         let shell_input = text_input(tr("Automático (padrão do SO)"), &self.settings_shell_input)
             .id(text_input::Id::new("orbit-settings-shell"))
@@ -11705,6 +11759,7 @@ impl OrbitApp {
                 tabs_block,
                 density_block,
                 language_block,
+                glass_block,
                 background_block
             ]
             .spacing(26)
@@ -13673,6 +13728,7 @@ impl OrbitApp {
                 self.config.background.scope,
                 self.config.background.overlay,
             )
+            .with_window_glass(self.config.window_glass, self.config.window_glass_intensity)
     }
 
     fn sync_active_theme_live(&mut self) {

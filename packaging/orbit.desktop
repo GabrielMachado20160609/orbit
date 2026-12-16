@@ -7,3 +7,4 @@ Icon=orbit
 Terminal=false
 Categories=Development;System;TerminalEmulator;
 Keywords=terminal;shell;agent;rust;
+StartupWMClass=orbit

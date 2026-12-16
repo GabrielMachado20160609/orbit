@@ -336,6 +336,16 @@ impl ThemeTokens {
         self
     }
 
+    /// Efeito vidro: painéis e terminal translúcidos conforme `intensity` (0..=1).
+    pub fn with_window_glass(mut self, enabled: bool, intensity: f32) -> Self {
+        if enabled {
+            let alpha = (1.0 - intensity.clamp(0.0, 1.0) * 0.75).clamp(0.25, 1.0);
+            self.transparent_terminal_bg = true;
+            self.panel_surface_alpha = self.panel_surface_alpha.min(alpha);
+        }
+        self
+    }
+
     pub fn radius_xs(self) -> f32 {
         (self.radius_base * (4.0 / 6.0)).round().clamp(0.0, 12.0)
     }
