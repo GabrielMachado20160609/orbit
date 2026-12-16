@@ -29,6 +29,8 @@ pub struct ComposerState {
     /// Comandos `!` de cada sessao de agente, cuja saida vai na proxima mensagem.
     local_runs: HashMap<SessionId, Vec<LocalRun>>,
     next_run_id: u64,
+    /// Modo Vim (só usado quando a opção está ligada); volta à inserção ao abrir.
+    pub vim: crate::composer_vim::VimState,
 }
 
 /// Envio do compositor de uma sessao de agente.
@@ -64,6 +66,7 @@ impl ComposerState {
             drafts_dir: None,
             local_runs: HashMap::new(),
             next_run_id: 0,
+            vim: crate::composer_vim::VimState::default(),
         }
     }
 
@@ -221,6 +224,7 @@ impl ComposerState {
         self.suggestions.clear();
         self.active = 0;
         self.dismissed = false;
+        self.vim = crate::composer_vim::VimState::default();
     }
 
     /// Fecha mantendo o rascunho (Esc).

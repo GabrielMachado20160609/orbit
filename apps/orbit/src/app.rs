@@ -71,6 +71,7 @@ use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING
 use crate::close_guard::{self, CloseChoice};
 use crate::command_correction;
 use crate::composer::{self, ComposerState};
+use crate::composer_vim::{self, VimMode};
 use crate::density::DensityMetrics;
 use crate::docker_panel::{self, DockerPanel};
 use crate::drop_paths;
@@ -293,6 +294,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Modo Vim no compositor",
+            description: "Modos normal e de inserção do Vim no compositor de prompt.",
+            keywords: "vim vi modo normal inserir hjkl editor compositor prompt teclas",
+        },
+        E {
+            section: T,
             label: "Sugerir correção de comando",
             description: "Escreve no prompt o programa mais parecido quando o comando não existe.",
             keywords: "correcao corrigir typo erro digitacao comando nao encontrado 127 did you mean",
@@ -496,6 +503,7 @@ pub enum Message {
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
+    SetComposerVim(bool),
     SetCommandCorrections(bool),
     /// Opacidade da janela em porcentagem (50 a 100).
     SetWindowOpacity(f32),
@@ -836,6 +844,7 @@ pub enum Message {
     /// Escolha no diálogo de confirmação do colar (várias linhas ou controles).
     PasteGuard(PasteChoice),
     ComposerPaste,
+    ComposerVim(composer_vim::VimCommand),
     ComposerPasteImage(Option<PathBuf>),
     ComposerPasteText(Option<String>),
     /// Painel Git (paleta: "Git", Ctrl+Shift+G).
@@ -2726,6 +2735,13 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::SetComposerVim(on) => {
+                if self.config.composer_vim != on {
+                    self.config.composer_vim = on;
+                    self.persist_config();
+                    self.composer.vim = composer_vim::VimState::default();
+                }
+            }
             Message::SetCommandCorrections(on) => {
                 if self.config.command_corrections != on {
                     self.config.command_corrections = on;
@@ -4295,6 +4311,12 @@ impl OrbitApp {
             Message::OpenAgentOptions(session) => return self.open_agent_options(Some(session)),
             Message::ComposerAction(action) => {
                 self.composer.perform(action);
+            }
+            Message::ComposerVim(command) => {
+                self.composer.vim.apply(command);
+                if command == composer_vim::VimCommand::Paste {
+                    return self.update(Message::ComposerPaste);
+                }
             }
             Message::ComposerPaste => {
                 return Task::perform(async { composer::clipboard_image_to_temp() }, |p| {
@@ -10019,6 +10041,7 @@ impl OrbitApp {
     fn view_composer(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let list_open = self.composer.list_open();
+        let vim = self.config.composer_vim.then_some(self.composer.vim);
         let agent_session = self
             .composer
             .open_session()
@@ -10029,7 +10052,7 @@ impl OrbitApp {
             .size(Pixels(self.appearance.font_size.max(12.0)))
             .padding(12)
             .height(168.0)
-            .key_binding(move |press| composer_key_binding(press, list_open))
+            .key_binding(move |press| composer_key_binding(press, list_open, vim))
             .on_action(Message::ComposerAction)
             .style(theme::composer_editor_style);
         let hint_text = match agent_session {
@@ -10038,6 +10061,13 @@ impl OrbitApp {
             }
             Some(_) => tr("Ctrl Enter envia · !comando roda local · Esc fecha"),
             None => tr("Ctrl Enter envia · Esc fecha"),
+        };
+        let hint_text = match vim.map(|v| v.mode) {
+            Some(VimMode::Normal) => {
+                tr("NORMAL · i insere · p cola · Ctrl Enter envia · Esc fecha")
+            }
+            Some(VimMode::Insert) => tr("INSERIR · Ctrl Enter envia · Esc vai para o modo normal"),
+            None => hint_text,
         };
         let hint = ui_text(hint_text, tokens)
             .size(11.5)
@@ -12105,6 +12135,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let composer_vim_toggle = toggler(self.config.composer_vim)
+            .size(18)
+            .on_toggle(Message::SetComposerVim);
+        let composer_block = column![
+            settings_ui::section_title(tr("Compositor de prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Modo Vim no compositor"),
+                tr("No compositor (Ctrl+Shift+I), Esc vai para o modo normal, com h j k l, w b, 0 $, gg G, x, dd, dw, cw, C, D, o O e p. i ou a voltam a inserir; Esc no modo normal fecha."),
+                composer_vim_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let corrections_toggle = toggler(self.config.command_corrections)
             .size(18)
             .on_toggle(Message::SetCommandCorrections);
@@ -12555,6 +12601,7 @@ impl OrbitApp {
                 cursor_block,
                 paste_block,
                 blocks_scroll_block,
+                composer_block,
                 corrections_block,
                 prompt_chips_block,
                 secrets_block,
@@ -21688,14 +21735,19 @@ fn notes_editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor:
 fn composer_key_binding(
     press: text_editor::KeyPress,
     list_open: bool,
+    vim: Option<composer_vim::VimState>,
 ) -> Option<text_editor::Binding<Message>> {
     if press.status != text_editor::Status::Focused {
         return None;
     }
     let custom = |m| Some(text_editor::Binding::Custom(m));
+    let vim_mode = vim.map(|v| v.mode);
     match press.key.as_ref() {
         Key::Named(Named::Escape) if list_open => {
             return custom(Message::ComposerSuggestionDismiss)
+        }
+        Key::Named(Named::Escape) if vim_mode == Some(VimMode::Insert) => {
+            return custom(Message::ComposerVim(composer_vim::VimCommand::Normal));
         }
         Key::Named(Named::Escape) => return custom(Message::ComposerClose),
         Key::Named(Named::Enter) if press.modifiers.control() => {
@@ -21715,6 +21767,21 @@ fn composer_key_binding(
             return custom(Message::ComposerSuggestionAccept);
         }
         _ => {}
+    }
+    if let Some(state) = vim.filter(|v| v.mode == VimMode::Normal) {
+        if !press.modifiers.control() && !press.modifiers.alt() && !press.modifiers.logo() {
+            let key = match press.key.as_ref() {
+                Key::Named(named) => Some(composer_vim::NormalKey::Named(named)),
+                _ => press
+                    .text
+                    .as_deref()
+                    .and_then(|t| t.chars().find(|c| !c.is_control()))
+                    .map(composer_vim::NormalKey::Char),
+            };
+            return key.and_then(|key| {
+                composer_vim::normal_binding(key, state.pending, Message::ComposerVim)
+            });
+        }
     }
     if match_shortcut(&press.key, &press.key, press.modifiers)
         .is_some_and(|sc| !sc.is_text_editing_conflict())

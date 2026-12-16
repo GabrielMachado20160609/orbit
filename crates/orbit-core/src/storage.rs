@@ -96,6 +96,9 @@ pub struct AppConfig {
     /// Pin the command of the block at the top of the viewport while scrolling its output.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sticky_command_header: bool,
+    /// Vim normal/insert modes in the prompt composer (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub composer_vim: bool,
     /// After "command not found" (exit 127), write the closest program name at the
     /// prompt without running it (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -455,6 +458,7 @@ impl Default for AppConfig {
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
             prompt_chips: false,
@@ -1760,6 +1764,7 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
             sticky_command_header: true,
+            composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
             prompt_chips: false,
@@ -1852,6 +1857,7 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
             prompt_chips: false,

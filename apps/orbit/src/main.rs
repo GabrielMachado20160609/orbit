@@ -15,6 +15,7 @@ mod browser;
 mod close_guard;
 mod command_correction;
 mod composer;
+mod composer_vim;
 mod deep_link;
 mod density;
 mod diagnostics;
