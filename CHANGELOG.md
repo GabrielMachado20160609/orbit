@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-16
+
+### Added
+- **Sugerir correcao de comando**: com a opcao ligada em Configuracoes > Terminal > Comando nao encontrado, depois de "command not found" (codigo 127) o Orbit escreve no proximo prompt o programa mais parecido (`gti status` vira `git status`), sem rodar. Enter roda, `Ctrl+U` apaga. Vem desligada; abas de agente ficam de fora.
+- **Modo Vim no compositor de prompt**: com "Modo Vim no compositor" ligado em Configuracoes > Terminal, Esc no compositor (`Ctrl+Shift+I`) vai para o modo normal, com `h j k l`, `w b e`, `0 ^ $`, `gg G`, `x X`, `dd dw db d$ d0`, `cw cc c$ C D`, `i a I A o O` e `p` (cola da area de transferencia). A linha de dica mostra NORMAL ou INSERIR. Desfazer (`u`) e copiar (`y`) ficaram de fora. Vem desligado.
+
 ## [0.63.0] - 2026-12-16
 
 ### Added

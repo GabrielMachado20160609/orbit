@@ -20,7 +20,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Copy a block as Markdown with secrets masked (Azure DevOps PATs, `ghp_`/`sk-`/`AIza` tokens, `Bearer`, `password=`, URL credentials), ready to paste into Azure DevOps or Teams.
 - Keyboard Quick Select (`Ctrl+Shift+Space`): overlays short 1-2 letter labels over visible git hashes, `path:line` references, URLs, IPs, GUIDs, and work items; typing a label copies the match, `Shift+label` pastes it directly into the prompt, and `Esc` cancels.
 - Progress reported through OSC 9;4 is drawn as a thin line under the tab and block.
-- Multiline prompt composer (`Ctrl+Shift+I`) with `@` file autocomplete, image paste, per-session drafts, and local `!cmd` execution inside agent sessions (runs in the workspace shell without calling the model, displays output in a card, and attaches it as context to the next message; `\!` sends a literal `!`).
+- Multiline prompt composer (`Ctrl+Shift+I`) with `@` file autocomplete, image paste, per-session drafts, and local `!cmd` execution inside agent sessions (runs in the workspace shell without calling the model, displays output in a card, and attaches it as context to the next message; `\!` sends a literal `!`). Optional Vim mode (Settings > Terminal, off by default): Esc switches to normal mode with `h j k l`, `w b e`, `0 ^ $`, `gg G`, `x X`, `dd dw db d$ d0`, `cw cc c$ C D`, `i a I A o O`, and `p` (pastes from the clipboard); undo (`u`) and yank (`y`) are not supported.
 - Open terminal output or a selection in the editor, or save the scrollback to a file, from the palette.
 - Process panel (`Ctrl+Shift+P`) with PID, CPU, memory, and safe terminate/kill.
 - Hide secrets on screen (Settings > Terminal > Secrets, or **Hide or show secrets on screen** in the palette; off by default): the same token, password and URL-credential patterns show as dots in the terminal; copying a selection still copies the real value. A secret wrapped across two lines is not detected.
@@ -28,6 +28,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Prompt context chips (Settings > Terminal > Prompt context, off by default): the shell folder and Git branch show at the right of the prompt line and hide when the typed command gets close.
 - Bookmarked blocks: the star on the block action bar (or the palette command "Bookmark or unbookmark the selected block") marks a block with a star; "Next bookmarked block" and "Previous bookmarked block" in the palette jump between them. Bookmarks are saved with the block history.
 - Blocks in shells Orbit did not start (SSH sessions, `docker exec`, `kubectl exec`, a `bash` inside another shell): `Ctrl+K` > "Turn on blocks in this shell" types one line that installs the OSC 133 markers in the running bash or zsh, without writing any file on the other side.
+- Command corrections (Settings > Terminal > Command not found, off by default): after "command not found" (exit 127), the closest program name from `PATH` and your successful commands is written at the next prompt (`gti status` becomes `git status`) without running it; Enter runs it, `Ctrl+U` clears it. Agent tabs are left out.
 
 ### Tabs, splits, and workspaces
 
