@@ -213,7 +213,6 @@ fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> (String, usize)
     (kept, omitted)
 }
 
-/// Shell usado no pedido de geração: o configurado, senão o do sistema.
 /// What the user asked in plain language on a prompt line written as `# pedido`.
 /// `None` for anything else, a bare `#` or a shebang (`#!`).
 pub fn prompt_request(line: &str) -> Option<String> {
@@ -225,6 +224,7 @@ pub fn prompt_request(line: &str) -> Option<String> {
     (!request.is_empty()).then(|| request.to_string())
 }
 
+/// Shell usado no pedido de geração: o configurado, senão o do sistema.
 pub fn shell_label(configured: Option<&str>) -> String {
     let raw = configured
         .map(str::to_string)
