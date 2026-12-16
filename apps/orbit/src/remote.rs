@@ -69,6 +69,45 @@ pub struct RemoteSettings {
     /// awaits input or finishes (default on).
     #[serde(default = "default_push_notifications")]
     pub push_notifications: bool,
+    /// Convidados que entraram por um link de compartilhamento: veem uma aba só, sem digitar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<ShareGrant>,
+}
+
+/// Quanto tempo um convidado pode acompanhar a aba depois de abrir o link.
+pub const SHARE_DURATION_HOURS: i64 = 8;
+
+/// Acesso de um convidado (aparelho pareado por link) a uma aba, só para ler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareGrant {
+    pub device_id: String,
+    pub session_id: String,
+    pub title: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Link de compartilhamento ainda não aberto (oferta de pareamento de uso único).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareOffer {
+    pub offer: PairingOffer,
+    pub session_id: String,
+    pub title: String,
+}
+
+impl ShareOffer {
+    /// Endereço para mandar ao convidado: o de pareamento com `ro=1` no fragmento, para o
+    /// app do celular abrir só a aba, sem teclado.
+    pub fn link(&self) -> String {
+        share_link(&self.offer.pairing_url)
+    }
+}
+
+fn share_link(pairing_url: &str) -> String {
+    if pairing_url.contains('#') {
+        format!("{pairing_url}&ro=1")
+    } else {
+        format!("{pairing_url}#ro=1")
+    }
 }
 
 fn default_push_notifications() -> bool {
@@ -82,6 +121,7 @@ impl Default for RemoteSettings {
             identity: None,
             devices: Vec::new(),
             push_notifications: default_push_notifications(),
+            shares: Vec::new(),
         }
     }
 }
@@ -235,6 +275,14 @@ pub enum RemoteMsg {
     SetPushNotifications(bool),
     RevokeDone(String, Result<(), String>),
     Sent(Result<(), String>),
+    /// Pede um link de uso único para um convidado acompanhar a aba `session_id`.
+    RequestShare {
+        session_id: String,
+        title: String,
+    },
+    ShareReady(u64, String, String, Result<PairingOffer, String>),
+    /// Encerra o compartilhamento da aba: cancela o link e revoga os convidados dela.
+    StopShare(String),
 }
 
 pub struct RemoteState {
@@ -255,6 +303,10 @@ pub struct RemoteState {
     output_windows: HashMap<(String, String), CreditWindow>,
     reported_agent_status: HashMap<String, RemoteAgentStatus>,
     pushed_agent_status: HashMap<String, RemoteAgentStatus>,
+    /// Link de compartilhamento esperando o convidado abrir.
+    pub(crate) share_offer: Option<ShareOffer>,
+    /// Link recém-criado, para o app copiar e avisar (lido uma vez).
+    share_ready: Option<Result<ShareOffer, String>>,
 }
 
 impl RemoteState {
@@ -307,6 +359,8 @@ impl RemoteState {
             output_windows: HashMap::new(),
             reported_agent_status: HashMap::new(),
             pushed_agent_status: HashMap::new(),
+            share_offer: None,
+            share_ready: None,
         }
     }
 
@@ -346,6 +400,69 @@ impl RemoteState {
 
     pub fn accepts_generation(&self, generation: u64) -> bool {
         generation == self.generation
+    }
+
+    /// Acesso de convidado do aparelho, se ele entrou por link e ainda está no prazo.
+    pub fn guest_grant(&self, device_id: &str) -> Option<&ShareGrant> {
+        self.settings
+            .shares
+            .iter()
+            .find(|g| g.device_id == device_id)
+    }
+
+    /// Se o aparelho pode receber notícias da aba: aparelhos pareados por QR veem tudo,
+    /// convidados só a aba compartilhada.
+    fn may_see(&self, device_id: &str, session_id: &str) -> bool {
+        self.guest_grant(device_id)
+            .is_none_or(|g| g.session_id == session_id)
+    }
+
+    /// Abas com convidado ou link aberto.
+    pub fn is_shared(&self, session_id: &str) -> bool {
+        self.share_offer
+            .as_ref()
+            .is_some_and(|o| o.session_id == session_id)
+            || self
+                .settings
+                .shares
+                .iter()
+                .any(|g| g.session_id == session_id)
+    }
+
+    /// Link recém-criado (ou o erro), lido uma vez pelo app.
+    pub fn take_share_ready(&mut self) -> Option<Result<ShareOffer, String>> {
+        self.share_ready.take()
+    }
+
+    /// Pode pedir um link agora (Orbit Remote ligado e conectado ao relay).
+    pub fn can_share(&self) -> bool {
+        self.handle.is_some() && self.status == ConnectionStatus::Connected
+    }
+
+    /// Revoga convidados com prazo vencido ou cuja aba não existe mais.
+    pub fn expire_shares(&mut self, alive: impl Fn(&str) -> bool) -> Task<RemoteMsg> {
+        let now = Utc::now();
+        let stale: Vec<String> = self
+            .settings
+            .shares
+            .iter()
+            .filter(|g| g.expires_at <= now || !alive(&g.session_id))
+            .map(|g| g.device_id.clone())
+            .collect();
+        if self
+            .share_offer
+            .as_ref()
+            .is_some_and(|o| o.offer.expires_at <= now || !alive(&o.session_id))
+        {
+            self.cancel_share_offer();
+        }
+        Task::batch(stale.into_iter().map(|id| self.revoke(id)))
+    }
+
+    fn cancel_share_offer(&mut self) {
+        if let (Some(share), Some(handle)) = (self.share_offer.take(), &self.handle) {
+            handle.0.cancel_pairing(&share.offer.code);
+        }
     }
 
     pub fn subscribe_terminal(&mut self, device_id: &str, session_id: &str, window: u32) {
@@ -413,6 +530,7 @@ impl RemoteState {
             .insert(session_id.to_string(), status);
         self.connected
             .iter()
+            .filter(|device_id| self.may_see(device_id, session_id))
             .map(|device_id| {
                 (
                     device_id.clone(),
@@ -446,6 +564,7 @@ impl RemoteState {
             .settings
             .devices
             .iter()
+            .filter(|d| self.guest_grant(&d.device_id).is_none())
             .map(|d| d.device_id.clone())
             .collect();
         if !self.settings.push_notifications
@@ -540,6 +659,8 @@ impl RemoteState {
             }
             RemoteMsg::RequestPairing => {
                 if let (true, Some(handle)) = (self.can_pair(), self.handle.clone()) {
+                    // Um pareamento por vez: o próximo aparelho não pode virar convidado.
+                    self.cancel_share_offer();
                     self.pairing = PairingUi::Requesting;
                     let generation = self.generation;
                     return Task::perform(
@@ -562,6 +683,56 @@ impl RemoteState {
                 };
             }
             RemoteMsg::CancelPairing => self.cancel_pairing(),
+            RemoteMsg::RequestShare { session_id, title } => {
+                let Some(handle) = self.handle.clone().filter(|_| self.can_share()) else {
+                    self.share_ready = Some(Err(tr(
+                        "Ligue o Orbit Remote em Configurações > Remoto para compartilhar por link.",
+                    )
+                    .to_string()));
+                    return Task::none();
+                };
+                // Um pareamento por vez: cancela um QR aberto e um link anterior.
+                self.cancel_pairing();
+                self.cancel_share_offer();
+                let generation = self.generation;
+                return Task::perform(
+                    async move { handle.0.request_pairing().await.map_err(short_error) },
+                    move |res| {
+                        RemoteMsg::ShareReady(generation, session_id.clone(), title.clone(), res)
+                    },
+                );
+            }
+            RemoteMsg::ShareReady(generation, session_id, title, result) => {
+                if generation != self.generation {
+                    return Task::none();
+                }
+                self.share_ready = Some(result.map(|offer| {
+                    let share = ShareOffer {
+                        offer,
+                        session_id,
+                        title,
+                    };
+                    self.share_offer = Some(share.clone());
+                    share
+                }));
+            }
+            RemoteMsg::StopShare(session_id) => {
+                if self
+                    .share_offer
+                    .as_ref()
+                    .is_some_and(|o| o.session_id == session_id)
+                {
+                    self.cancel_share_offer();
+                }
+                let guests: Vec<String> = self
+                    .settings
+                    .shares
+                    .iter()
+                    .filter(|g| g.session_id == session_id)
+                    .map(|g| g.device_id.clone())
+                    .collect();
+                return Task::batch(guests.into_iter().map(|id| self.revoke(id)));
+            }
             RemoteMsg::Tick => {
                 self.now = Utc::now();
                 if self.pairing_seconds_left() == Some(0) {
@@ -631,6 +802,7 @@ impl RemoteState {
         self.connected.clear();
         self.output_windows.clear();
         self.pairing = PairingUi::Idle;
+        self.share_offer = None;
         self.status = if self.is_enabled() {
             ConnectionStatus::Connecting { attempt: 0 }
         } else {
@@ -674,6 +846,7 @@ impl RemoteState {
     fn revoke(&mut self, device_id: String) -> Task<RemoteMsg> {
         let before = self.settings.devices.len();
         self.settings.devices.retain(|d| d.device_id != device_id);
+        self.settings.shares.retain(|g| g.device_id != device_id);
         if self.settings.devices.len() == before {
             return Task::none();
         }
@@ -721,6 +894,7 @@ impl RemoteState {
             }
             WorkerEvent::Lost { message } => {
                 self.handle = None;
+                self.share_offer = None;
                 self.connected.clear();
                 self.output_windows.clear();
                 if matches!(
@@ -742,11 +916,26 @@ impl RemoteState {
         _workspaces: impl FnOnce() -> Vec<RemoteWorkspaceSummary>,
     ) -> Task<RemoteMsg> {
         match event {
-            DesktopEvent::DevicePaired(device) => {
+            DesktopEvent::DevicePaired(mut device) => {
                 self.settings
                     .devices
                     .retain(|d| d.device_id != device.device_id);
-                if matches!(self.pairing, PairingUi::Showing { .. }) {
+                self.settings
+                    .shares
+                    .retain(|g| g.device_id != device.device_id);
+                if let Some(share) = self.share_offer.take() {
+                    // So o link de compartilhamento estava aberto: quem pareou e o convidado.
+                    device.name = trf("Convidado: {title}", &[("title", &share.title)])
+                        .chars()
+                        .take(MAX_DEVICE_NAME_CHARS)
+                        .collect();
+                    self.settings.shares.push(ShareGrant {
+                        device_id: device.device_id.clone(),
+                        session_id: share.session_id,
+                        title: share.title,
+                        expires_at: Utc::now() + chrono::Duration::hours(SHARE_DURATION_HOURS),
+                    });
+                } else if matches!(self.pairing, PairingUi::Showing { .. }) {
                     self.pairing = PairingUi::Done {
                         device_name: device.name.clone(),
                     };
@@ -898,6 +1087,52 @@ pub fn workspace_summaries(
                         .unwrap_or(RemoteAgentStatus::Idle),
                 })
                 .collect(),
+        })
+        .collect()
+}
+
+/// O que fazer com um pedido de convidado (aparelho que entrou por link).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestDecision {
+    /// Responder como para qualquer aparelho (`Hello`, `Ping`, a aba compartilhada).
+    Allow,
+    /// Responder com a lista filtrada só com a aba compartilhada.
+    FilteredWorkspaces,
+    /// Recusar: o convidado só lê uma aba.
+    Deny,
+}
+
+/// Convidados leem a aba compartilhada e nada mais: não digitam, não abrem agentes, não
+/// aprovam, não veem outras abas nem o Orquestrador.
+pub fn guest_decision(message: &RemoteMessage, shared_session: &str) -> GuestDecision {
+    match message {
+        RemoteMessage::Hello { .. } | RemoteMessage::Ping { .. } => GuestDecision::Allow,
+        RemoteMessage::ListWorkspaces => GuestDecision::FilteredWorkspaces,
+        RemoteMessage::Subscribe { session_id, .. } | RemoteMessage::Ack { session_id, .. }
+            if session_id == shared_session =>
+        {
+            GuestDecision::Allow
+        }
+        _ => GuestDecision::Deny,
+    }
+}
+
+/// Lista que um convidado vê: só a aba compartilhada, sem o caminho da pasta.
+pub fn guest_workspace_summaries(
+    workspaces: &[Workspace],
+    session_id: &str,
+    status_of: impl Fn(SessionId) -> Option<AgentStatus>,
+) -> Vec<RemoteWorkspaceSummary> {
+    workspace_summaries(workspaces, status_of)
+        .into_iter()
+        .filter_map(|mut ws| {
+            ws.sessions.retain(|s| s.id == session_id);
+            if ws.sessions.is_empty() {
+                return None;
+            }
+            ws.path = String::new();
+            ws.id = String::new();
+            Some(ws)
         })
         .collect()
 }
@@ -1093,6 +1328,7 @@ mod tests {
                 device("b", "Pixel"),
             ],
             push_notifications: false,
+            shares: Vec::new(),
         };
         settings.save(&path).unwrap();
         let loaded = RemoteSettings::load(&path).unwrap();
@@ -1444,6 +1680,167 @@ mod tests {
             .publish_terminal_output("other-session", b"ignored")
             .is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn share_link_pairs_a_read_only_guest_scoped_to_one_tab() {
+        let dir = temp_dir("share");
+        let mut state = RemoteState::load(&dir);
+        let _ = state.update(
+            RemoteMsg::UrlInputChanged("http://127.0.0.1:1".into()),
+            Vec::new,
+        );
+        let _ = state.update(RemoteMsg::ApplyUrl, Vec::new);
+        let generation = state.generation;
+
+        // Sem conexão, o pedido de link vira aviso.
+        let _ = state.update(
+            RemoteMsg::RequestShare {
+                session_id: "s1".into(),
+                title: "build".into(),
+            },
+            Vec::new,
+        );
+        assert!(matches!(state.take_share_ready(), Some(Err(_))));
+
+        let offer = PairingOffer {
+            code: "ABCD-EFGH".into(),
+            pairing_url: "https://relay.example/pair#v=1&code=ABCD-EFGH&dpk=x&ps=y".into(),
+            expires_at: Utc::now() + chrono::Duration::minutes(5),
+        };
+        let _ = state.update(
+            RemoteMsg::ShareReady(generation, "s1".into(), "build".into(), Ok(offer)),
+            Vec::new,
+        );
+        let share = state.take_share_ready().unwrap().unwrap();
+        assert!(share.link().ends_with("&ps=y&ro=1"));
+        assert!(state.is_shared("s1"));
+
+        let ev = |e: DesktopEvent| RemoteMsg::Worker(generation, WorkerEvent::Event(e));
+        let _ = state.update(
+            ev(DesktopEvent::DevicePaired(device("g1", "Orbit Web"))),
+            Vec::new,
+        );
+        let _ = state.update(
+            ev(DesktopEvent::DeviceConnected {
+                device_id: "g1".into(),
+            }),
+            Vec::new,
+        );
+        state.connected.insert("phone".into());
+        let grant = state.guest_grant("g1").cloned().unwrap();
+        assert_eq!(grant.session_id, "s1");
+        assert!(grant.expires_at > Utc::now());
+        assert!(state.devices()[0].name.contains("build"));
+        assert!(state.share_offer.is_none());
+
+        // O convidado só recebe notícias da própria aba.
+        let other: Vec<String> = state
+            .status_notifications("s2", RemoteAgentStatus::Running)
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
+        assert_eq!(other, vec!["phone".to_string()]);
+        assert_eq!(
+            state
+                .status_notifications("s1", RemoteAgentStatus::Running)
+                .len(),
+            2
+        );
+
+        // Persiste e some ao parar de compartilhar.
+        assert!(RemoteState::load(&dir).guest_grant("g1").is_some());
+        let _ = state.update(RemoteMsg::StopShare("s1".into()), Vec::new);
+        assert!(state.guest_grant("g1").is_none());
+        assert!(state.devices().is_empty());
+        assert!(!state.is_shared("s1"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn expired_or_closed_tab_shares_are_revoked() {
+        let dir = temp_dir("share-expire");
+        let mut state = RemoteState::load(&dir);
+        state.settings.devices = vec![device("g1", "a"), device("g2", "b")];
+        state.settings.shares = vec![
+            ShareGrant {
+                device_id: "g1".into(),
+                session_id: "s1".into(),
+                title: "a".into(),
+                expires_at: Utc::now() - chrono::Duration::minutes(1),
+            },
+            ShareGrant {
+                device_id: "g2".into(),
+                session_id: "s2".into(),
+                title: "b".into(),
+                expires_at: Utc::now() + chrono::Duration::hours(1),
+            },
+        ];
+        let _ = state.expire_shares(|sid| sid == "s1" || sid == "s2");
+        assert!(state.guest_grant("g1").is_none());
+        assert!(state.guest_grant("g2").is_some());
+        let _ = state.expire_shares(|sid| sid == "s1");
+        assert!(state.guest_grant("g2").is_none());
+        assert!(state.devices().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn guests_can_only_read_the_shared_tab() {
+        use GuestDecision::*;
+        let d = |m: RemoteMessage| guest_decision(&m, "s1");
+        assert_eq!(d(RemoteMessage::Ping { nonce: 1 }), Allow);
+        assert_eq!(d(RemoteMessage::ListWorkspaces), FilteredWorkspaces);
+        assert_eq!(
+            d(RemoteMessage::Subscribe {
+                session_id: "s1".into(),
+                window: 8
+            }),
+            Allow
+        );
+        assert_eq!(
+            d(RemoteMessage::Subscribe {
+                session_id: "s2".into(),
+                window: 8
+            }),
+            Deny
+        );
+        assert_eq!(
+            d(RemoteMessage::Ack {
+                session_id: "s2".into(),
+                seq: 1
+            }),
+            Deny
+        );
+        assert_eq!(
+            d(RemoteMessage::Input {
+                session_id: "s1".into(),
+                data: "rm -rf ~\r".into()
+            }),
+            Deny
+        );
+        assert_eq!(
+            d(RemoteMessage::StartAgent {
+                workspace_id: "w".into(),
+                prompt: "x".into(),
+                provider: None
+            }),
+            Deny
+        );
+        assert_eq!(d(RemoteMessage::ListOrchestratorRuns { limit: None }), Deny);
+    }
+
+    #[test]
+    fn guest_sees_only_the_shared_tab_without_paths() {
+        let mut ws = Workspace::new("orbit", PathBuf::from("/home/caio/orbit"));
+        let a = ws.add_session("a", orbit_core::SessionKind::Shell);
+        let _b = ws.add_session("b", orbit_core::SessionKind::Shell);
+        let other = Workspace::new("x", PathBuf::from("/tmp/x"));
+        let list = guest_workspace_summaries(&[ws, other], &a.to_string(), |_| None);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].sessions.len(), 1);
+        assert_eq!(list[0].sessions[0].id, a.to_string());
+        assert!(list[0].path.is_empty());
     }
 
     #[test]

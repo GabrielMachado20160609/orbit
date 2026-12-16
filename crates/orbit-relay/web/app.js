@@ -205,6 +205,8 @@ function parsePairingUrl(raw) {
     code,
     desktopPublic,
     pairingSecret,
+    // Link de compartilhamento: o desktop só deixa ler uma aba.
+    readOnly: params.get("ro") === "1",
     desktopId: identityId(decodeBase64(desktopPublic)),
   };
 }
@@ -296,6 +298,7 @@ async function connectPairing(pairing) {
       publicKey: pairing.desktopPublic,
       relayUrl: pairing.relayUrl,
       name: hostName(pairing.relayUrl),
+      readOnly: Boolean(pairing.readOnly),
     };
     state.session = createSession({
       role: "device",
@@ -602,10 +605,17 @@ function activateSocket(socket) {
 
 function handleRemoteMessage(message) {
   switch (message.type) {
-    case "workspaces":
+    case "workspaces": {
       state.workspaces = message.workspaces ?? [];
-      render();
+      // Link de compartilhamento: abre direto a única aba que o desktop mostra.
+      const shared = readOnly() ? state.workspaces.flatMap((workspace) => workspace.sessions ?? []) : [];
+      if (shared.length === 1 && state.screen === "home") {
+        subscribe(shared[0].id);
+      } else {
+        render();
+      }
       break;
+    }
     case "agent_status":
       state.statuses.set(message.session_id, message.status);
       state.activity.set(message.session_id, Date.now());
@@ -783,9 +793,9 @@ function renderHome() {
     ${attention}
     <section class="section">
       <p class="label">Sessões</p>
-      ${rows.length ? rows.map(renderSessionRow).join("") : '<p class="empty-note">Nenhuma sessão ativa. Inicie um agente na aba Agentes.</p>'}
+      ${rows.length ? rows.map(renderSessionRow).join("") : (readOnly() ? '<p class="empty-note">O compartilhamento terminou ou a aba foi fechada no computador.</p>' : '<p class="empty-note">Nenhuma sessão ativa. Inicie um agente na aba Agentes.</p>')}
     </section>
-    ${renderOrchestratorSection()}
+    ${readOnly() ? "" : renderOrchestratorSection()}
   </main>
   ${renderNav("home")}`;
 }
@@ -890,8 +900,13 @@ function requestOrchestratorRuns() {
 }
 
 // Polls the run list only while Início or the graph is on screen.
+function readOnly() {
+  return Boolean(state.desktop?.readOnly);
+}
+
 function syncOrchestratorPolling() {
   const wanted = (state.screen === "home" || state.screen === "graph")
+    && !readOnly()
     && connected()
     && document.visibilityState !== "hidden";
   if (wanted && !orchestratorPoll.timer) {
@@ -985,12 +1000,12 @@ function renderTerminal() {
     ${state.menuOpen ? `<div class="approval-overlay" data-action="menu-close"><div class="approval-sheet" role="menu"><button class="text-button wide" role="menuitem" data-action="clear">Limpar tela</button><button class="text-button wide" role="menuitem" data-screen="home">Voltar ao início</button></div></div>` : ""}
     <div class="terminal-output" id="terminal-output" role="log" aria-label="Saída do terminal">${renderBlocks(state.terminalText, sessionIsRunning())}</div>
     ${state.error ? `<p class="notice" style="margin:0 20px 8px">${escapeHtml(state.error)}</p>` : ""}
-    <div class="term-dock">
+    ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0">Só leitura: esta aba foi compartilhada com você.</p></div>` : `<div class="term-dock">
       <div class="key-strip">
         ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="Enviar ${keyLabel[key] ?? key}">${glyph.startsWith("arrow") ? icon(glyph) : key}</button>`).join("")}
       </div>
       <form class="composer" id="terminal-form"><span class="prompt-mark" aria-hidden="true">$</span><input id="terminal-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="Enviar comando…" aria-label="Comando do terminal"><button class="send-button" aria-label="Enviar">${icon("send")}</button></form>
-    </div>
+    </div>`}
   </div>`;
 }
 
@@ -1013,7 +1028,7 @@ function renderNewAgent() {
 function renderNav(active) {
   const item = (screen, name, label) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""}>${icon(name)}<span>${label}</span></button>`;
   return `<nav class="tab-bar" aria-label="Navegação principal"><div>
-    ${item("home", "home", "Início")}${item("new-agent", "bot", "Agentes")}${item("settings", "sliders", "Ajustes")}
+    ${item("home", "home", "Início")}${readOnly() ? "" : item("new-agent", "bot", "Agentes")}${item("settings", "sliders", "Ajustes")}
   </div></nav>`;
 }
 

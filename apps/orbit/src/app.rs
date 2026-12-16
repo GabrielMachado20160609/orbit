@@ -2582,7 +2582,10 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
-            Message::CompactIdleScrollback => self.compact_idle_scrollback(),
+            Message::CompactIdleScrollback => {
+                self.compact_idle_scrollback();
+                return self.expire_remote_shares();
+            }
             Message::OpenFullScrollback(sid) => return self.open_full_scrollback(sid),
             Message::SetGlobalHotkey(on) => {
                 if self.config.global_hotkey != on {
@@ -2964,6 +2967,9 @@ impl OrbitApp {
                 }
                 if let Some((device_id, message)) = protocol_message {
                     tasks.push(self.handle_remote_message(device_id, message));
+                }
+                if let Some(ready) = self.remote.take_share_ready() {
+                    tasks.push(self.on_share_link_ready(ready));
                 }
                 return Task::batch(tasks);
             }
@@ -13442,6 +13448,8 @@ impl OrbitApp {
                 self.persist_state();
             }
             Command::ToggleBlocksMode => self.toggle_blocks_mode(),
+            Command::ShareTabByLink => return self.share_active_tab_by_link(),
+            Command::StopSharingTab => return self.stop_sharing_active_tab(),
             Command::EnableShellBlocksHere => self.enable_shell_blocks_here(),
             Command::SelectPrevBlock => {
                 if let Some(sid) = self.active_session_id() {
@@ -14668,7 +14676,139 @@ impl OrbitApp {
         }
     }
 
+    /// Pede um link de uso único para outra pessoa acompanhar a aba ativa, só lendo.
+    fn share_active_tab_by_link(&mut self) -> Task<Message> {
+        let Some(sid) = self.active_session_id() else {
+            return Task::none();
+        };
+        if self.is_agent_session(sid) || !self.ptys.contains_key(&sid) {
+            self.block_notice =
+                Some(tr("Só dá para compartilhar uma aba de terminal aberta.").to_string());
+            return Task::none();
+        }
+        let title = self
+            .session_titles
+            .get(&sid)
+            .cloned()
+            .or_else(|| self.session_ref(sid).map(|s| s.title.clone()))
+            .unwrap_or_default();
+        self.remote
+            .update(
+                crate::remote::RemoteMsg::RequestShare {
+                    session_id: sid.to_string(),
+                    title,
+                },
+                Vec::new,
+            )
+            .map(Message::Remote)
+            .chain(self.take_share_ready_task())
+    }
+
+    fn take_share_ready_task(&mut self) -> Task<Message> {
+        match self.remote.take_share_ready() {
+            Some(ready) => self.on_share_link_ready(ready),
+            None => Task::none(),
+        }
+    }
+
+    fn on_share_link_ready(
+        &mut self,
+        ready: Result<crate::remote::ShareOffer, String>,
+    ) -> Task<Message> {
+        match ready {
+            Ok(share) => {
+                let minutes = (share.offer.expires_at - Utc::now()).num_minutes().max(1);
+                self.block_notice = Some(trf(
+                    "Link de \"{title}\" copiado. Mande para uma pessoa: vale uma vez, precisa ser aberto em {minutes} min e mostra só esta aba, sem digitar, por até {hours} h. Ctrl+K > Parar de compartilhar encerra antes.",
+                    &[
+                        ("title", &share.title),
+                        ("minutes", &minutes),
+                        ("hours", &crate::remote::SHARE_DURATION_HOURS),
+                    ],
+                ));
+                iced::clipboard::write(share.link())
+            }
+            Err(err) => {
+                self.block_notice = Some(err);
+                Task::none()
+            }
+        }
+    }
+
+    fn stop_sharing_active_tab(&mut self) -> Task<Message> {
+        let Some(sid) = self.active_session_id() else {
+            return Task::none();
+        };
+        let key = sid.to_string();
+        if !self.remote.is_shared(&key) {
+            self.block_notice = Some(tr("Esta aba não está compartilhada.").to_string());
+            return Task::none();
+        }
+        self.block_notice = Some(
+            tr("Compartilhamento encerrado: o link não vale mais e o convidado saiu.").to_string(),
+        );
+        self.remote
+            .update(crate::remote::RemoteMsg::StopShare(key), Vec::new)
+            .map(Message::Remote)
+    }
+
+    /// Revoga convidados com prazo vencido ou cuja aba fechou.
+    fn expire_remote_shares(&mut self) -> Task<Message> {
+        let alive: HashSet<String> = self.ptys.keys().map(|id| id.to_string()).collect();
+        self.remote
+            .expire_shares(|sid| alive.contains(sid))
+            .map(Message::Remote)
+    }
+
+    /// Pedido de um convidado que entrou por link: só vê a aba compartilhada e não digita.
+    fn handle_guest_message(
+        &mut self,
+        device_id: String,
+        grant: crate::remote::ShareGrant,
+        message: RemoteMessage,
+    ) -> Task<Message> {
+        let session = grant
+            .session_id
+            .parse::<SessionId>()
+            .ok()
+            .filter(|id| self.ptys.contains_key(id));
+        if grant.expires_at <= Utc::now() || session.is_none() {
+            return self.expire_remote_shares();
+        }
+        match crate::remote::guest_decision(&message, &grant.session_id) {
+            crate::remote::GuestDecision::Allow => {
+                self.handle_remote_message_unchecked(device_id, message)
+            }
+            crate::remote::GuestDecision::FilteredWorkspaces => {
+                let workspaces = crate::remote::guest_workspace_summaries(
+                    &self.workspaces,
+                    &grant.session_id,
+                    |id| self.agent_trackers.get(&id).map(AgentStateMachine::status),
+                );
+                self.send_remote_message(device_id, RemoteMessage::Workspaces { workspaces })
+            }
+            crate::remote::GuestDecision::Deny => self.send_remote_message(
+                device_id,
+                RemoteMessage::Error {
+                    code: orbit_core::remote::error_codes::READ_ONLY.to_string(),
+                    message: "This link only shows one tab, read-only.".to_string(),
+                },
+            ),
+        }
+    }
+
     fn handle_remote_message(
+        &mut self,
+        device_id: String,
+        message: RemoteMessage,
+    ) -> Task<Message> {
+        if let Some(grant) = self.remote.guest_grant(&device_id).cloned() {
+            return self.handle_guest_message(device_id, grant, message);
+        }
+        self.handle_remote_message_unchecked(device_id, message)
+    }
+
+    fn handle_remote_message_unchecked(
         &mut self,
         device_id: String,
         message: RemoteMessage,

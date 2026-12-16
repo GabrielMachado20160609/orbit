@@ -42,6 +42,8 @@ pub mod error_codes {
     pub const APPROVAL_NOT_FOUND: &str = "approval_not_found";
     pub const INVALID_PAYLOAD: &str = "invalid_payload";
     pub const INTERNAL_ERROR: &str = "internal_error";
+    /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
+    pub const READ_ONLY: &str = "read_only";
 }
 
 /// Kind of terminal session exposed over Orbit Remote.

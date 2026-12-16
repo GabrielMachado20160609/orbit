@@ -331,6 +331,28 @@ Clique **Revogar** ao lado do dispositivo. Ele sai da lista e do `remote.json` n
 hora; se o desktop estiver conectado, o relay derruba a conexão do aparelho
 imediatamente. Offline, o relay recebe a lista atualizada na próxima conexão.
 
+### Compartilhar uma aba por link
+
+Na paleta de comandos, **Compartilhar esta aba por link (só leitura)** cria um
+pareamento de uso único para a aba ativa e copia o link para a área de
+transferência. O link é o mesmo endereço de pareamento do QR, com `&ro=1`: a
+chave continua no fragmento (`#`), que nunca vai ao relay.
+
+- Quem abre o link vira um dispositivo **convidado** ("Convidado: <título da
+  aba>") na lista de pareados e vê só essa aba. A lista de workspaces que ele
+  recebe tem apenas essa sessão, sem caminho.
+- O desktop é quem garante o "só leitura": convidado só pode `Hello`, `Ping`,
+  listar workspaces e assinar essa sessão. Teclas, colar, iniciar agente,
+  aprovações e qualquer outra ação voltam com o erro `read_only`. O app web só
+  esconde os controles.
+- O link vale uma vez e expira junto com o código de pareamento
+  (`ORBIT_RELAY_PAIR_TTL_SECS`, 5 minutos por padrão).
+- O acesso termina sozinho depois de 8 horas, quando a aba é fechada, com
+  **Parar de compartilhar esta aba** na paleta, ou com **Revogar** na lista.
+- Convidados não recebem notificações push nem a lista de outras sessões.
+- Só existe uma oferta de pareamento por vez: pedir um link cancela um QR
+  aberto, e o contrário também.
+
 ### Arquivos
 
 `remote.json` no diretório de configuração do Orbit (o mesmo de `config.toml`):
