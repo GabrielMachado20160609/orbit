@@ -466,6 +466,7 @@ pub enum Message {
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
+    SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
     SetPanels(orbit_core::PanelVisibility),
     SetUiLanguage(orbit_core::UiLanguage),
@@ -2546,6 +2547,12 @@ impl OrbitApp {
                 if self.config.language != language {
                     self.config.language = language;
                     crate::i18n::apply_preference(language);
+                    self.persist_config();
+                }
+            }
+            Message::SetPromptNaturalLanguage(on) => {
+                if self.config.prompt_natural_language != on {
+                    self.config.prompt_natural_language = on;
                     self.persist_config();
                 }
             }
@@ -11717,6 +11724,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let prompt_ai_toggle = toggler(self.config.prompt_natural_language)
+            .size(18)
+            .on_toggle(Message::SetPromptNaturalLanguage);
+        let prompt_ai_block = column![
+            settings_ui::section_title(tr("IA no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Pedir comandos em linguagem natural com #"),
+                tr("Escreva # e o que quer fazer no prompt (por exemplo, # achar arquivos maiores que 1 GB) e aperte Enter: a IA devolve o comando no prompt, para você conferir antes de rodar."),
+                prompt_ai_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title(tr("Notificações"), tokens),
             settings_ui::hairline(),
@@ -12056,6 +12079,7 @@ impl OrbitApp {
                 blocks_scroll_block,
                 focus_block,
                 keyboard_block,
+                prompt_ai_block,
                 inherit_block,
                 restore_block,
                 notify_block,
@@ -14898,6 +14922,27 @@ impl OrbitApp {
             self.block_notice = Some(tr("Abra um terminal para gerar um comando").into());
             return Task::none();
         };
+        self.open_generate_for(sid)
+    }
+
+    /// Enter on a `# pedido` prompt line: the line is erased and the request goes to the AI,
+    /// whose command comes back to the prompt for the user to check and run.
+    fn ask_ai_from_prompt(&mut self, sid: SessionId, request: String) -> Task<Message> {
+        let program = orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0;
+        let clear_line: &[u8] = match orbit_pty::detect_shell_kind(&program) {
+            // PSReadLine: Esc reverts the line.
+            orbit_pty::ShellKind::PowerShell => b"\x1b",
+            // End of line, then erase back to its start (bash, zsh, fish).
+            _ => b"\x05\x15",
+        };
+        self.write_to_pty(sid, clear_line);
+        let open = self.open_generate_for(sid);
+        let _ = self.block_ai.update(block_ai::Msg::Input(request));
+        let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
+        Task::batch([open, submit.map(Message::BlockAi)])
+    }
+
+    fn open_generate_for(&mut self, sid: SessionId) -> Task<Message> {
         let cwd = self
             .terminals
             .get(&sid)
@@ -15781,6 +15826,16 @@ impl OrbitApp {
     ) -> Task<Message> {
         match event {
             TerminalEvent::Input(bytes) => {
+                if bytes.as_slice() == b"\r" && self.config.prompt_natural_language {
+                    if let Some(request) = self
+                        .terminals
+                        .get(&session_id)
+                        .and_then(|t| t.prompt_input_text())
+                        .and_then(|line| block_ai::prompt_request(&line))
+                    {
+                        return self.ask_ai_from_prompt(session_id, request);
+                    }
+                }
                 self.block_notice = None;
                 // Digitar mantem o cursor visivel; o piscar recomeca dai.
                 self.cursor_blink_visible = true;

@@ -214,6 +214,17 @@ fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> (String, usize)
 }
 
 /// Shell usado no pedido de geração: o configurado, senão o do sistema.
+/// What the user asked in plain language on a prompt line written as `# pedido`.
+/// `None` for anything else, a bare `#` or a shebang (`#!`).
+pub fn prompt_request(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix('#')?;
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let request = rest.trim();
+    (!request.is_empty()).then(|| request.to_string())
+}
+
 pub fn shell_label(configured: Option<&str>) -> String {
     let raw = configured
         .map(str::to_string)
@@ -835,6 +846,23 @@ mod tests {
             clean_text("a\x1b[1;31mb\x1b]0;title\x07c\x08d\r\ne\tf"),
             "abcd\ne\tf"
         );
+    }
+
+    #[test]
+    fn prompt_request_needs_a_hash_and_a_space() {
+        assert_eq!(
+            prompt_request("# listar arquivos grandes").as_deref(),
+            Some("listar arquivos grandes")
+        );
+        assert_eq!(
+            prompt_request("  #   achar portas  ").as_deref(),
+            Some("achar portas")
+        );
+        assert_eq!(prompt_request("#!/bin/bash"), None);
+        assert_eq!(prompt_request("#"), None);
+        assert_eq!(prompt_request("# "), None);
+        assert_eq!(prompt_request("ls # comentário"), None);
+        assert_eq!(prompt_request("#tag"), None);
     }
 
     #[test]

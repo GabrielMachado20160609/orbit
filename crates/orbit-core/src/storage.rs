@@ -118,6 +118,10 @@ pub struct AppConfig {
     /// (Settings > Terminal). On by default; off keeps the legacy encoding.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub kitty_keyboard: bool,
+    /// Pressing Enter on a prompt line that starts with `# ` asks the AI for a shell
+    /// command instead of running the line (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_natural_language: bool,
     /// Preferred terminal cursor shape (Settings > Terminal). Programs may
     /// still request another shape temporarily (DECSCUSR).
     #[serde(default, skip_serializing_if = "TerminalCursorStyle::is_default")]
@@ -412,6 +416,7 @@ impl Default for AppConfig {
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
@@ -1650,6 +1655,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
@@ -1734,6 +1740,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,

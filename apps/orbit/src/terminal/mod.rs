@@ -941,6 +941,26 @@ impl TerminalSession {
         self.emulator.selection_text()
     }
 
+    /// Text typed at the active prompt (OSC 133 `B` seen, nothing running), or `None`
+    /// when there is no prompt waiting for input (alternate screen, command running).
+    pub fn prompt_input_text(&self) -> Option<String> {
+        if self.is_alt_screen() || self.has_running_block() {
+            return None;
+        }
+        let start = self.blocks.prompt_input_start()?;
+        let cursor_line = self.emulator.cursor_abs_line();
+        if cursor_line < start.0 {
+            return None;
+        }
+        let text = self.emulator.extract_inline_range(
+            start.0,
+            start.1,
+            cursor_line,
+            usize::from(self.size().cols),
+        );
+        Some(text.trim_end().to_string())
+    }
+
     /// Arrow-key bytes that move the shell cursor to the clicked cell of the
     /// active prompt input (OSC 133 `B` seen, command not submitted yet), or
     /// `None` when the click is not on the prompt: alternate screen (vim,
