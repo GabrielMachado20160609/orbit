@@ -11,6 +11,28 @@ pub const PWSH_INTEGRATION_SCRIPT: &str = include_str!("../scripts/orbit_pwsh.ps
 /// Embedded fish integration script (sourced through `--init-command`, after the user's config).
 pub const FISH_INTEGRATION_SCRIPT: &str = include_str!("../scripts/orbit_fish.fish");
 
+/// Integração enxuta, numa linha, para um shell que o Orbit não abriu (SSH, `docker exec`,
+/// `bash` dentro de outro shell). Só marca prompt, comando, saída e pasta (OSC 133 / 633).
+pub const REMOTE_BASH_LOADER: &str = include_str!("../scripts/orbit_remote_bash.sh");
+/// Mesma coisa para zsh.
+pub const REMOTE_ZSH_LOADER: &str = include_str!("../scripts/orbit_remote_zsh.zsh");
+
+/// Linha que, digitada num shell bash ou zsh já aberto, liga os blocos do Orbit nele sem
+/// gravar arquivo. Começa com espaço para ficar fora do histórico quando o shell ignora
+/// essas linhas. Em outro shell, só imprime `unsupported`.
+pub fn remote_integration_command(unsupported: &str) -> String {
+    format!(
+        " if [ -n \"${{ZSH_VERSION:-}}\" ]; then eval {zsh}; elif [ -n \"${{BASH_VERSION:-}}\" ]; then eval {bash}; else echo {msg}; fi",
+        zsh = sh_single_quote(REMOTE_ZSH_LOADER.trim()),
+        bash = sh_single_quote(REMOTE_BASH_LOADER.trim()),
+        msg = sh_single_quote(unsupported),
+    )
+}
+
+fn sh_single_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 /// Recognized shell families for automatic OSC 133 shell integration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellKind {
@@ -410,6 +432,42 @@ fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_loaders_are_single_lines() {
+        assert!(!REMOTE_BASH_LOADER.trim().contains('\n'));
+        assert!(!REMOTE_ZSH_LOADER.trim().contains('\n'));
+        let cmd = remote_integration_command("it's not supported");
+        assert!(cmd.starts_with(' '));
+        assert!(!cmd.contains('\n'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_command_installs_hooks_once_in_bash() {
+        if std::process::Command::new("bash")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let cmd = remote_integration_command("no");
+        let script = format!("{cmd}\n{cmd}\ndeclare -p PROMPT_COMMAND PS0");
+        let out = std::process::Command::new("bash")
+            .args(["--norc", "--noprofile", "-c", &script])
+            .output()
+            .expect("bash");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(stdout.matches("__orbit_r_a").count(), 1, "{stdout}");
+        assert_eq!(stdout.matches("__orbit_r_b").count(), 1, "{stdout}");
+        assert!(stdout.contains("__orbit_r_x"), "{stdout}");
+    }
 
     fn temp_test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

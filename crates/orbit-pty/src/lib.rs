@@ -5,9 +5,9 @@ pub mod session;
 
 pub use integration::{
     default_integration_dir, default_shell, detect_shell_kind, prepare_shell_launch,
-    prepare_shell_launch_with_zdotdir, resolve_default_shell_from, resolve_windows_default_shell,
-    ShellKind, ShellLaunchPlan, BASH_INTEGRATION_SCRIPT, FISH_INTEGRATION_SCRIPT,
-    PWSH_INTEGRATION_SCRIPT, ZSH_INTEGRATION_SCRIPT,
+    prepare_shell_launch_with_zdotdir, remote_integration_command, resolve_default_shell_from,
+    resolve_windows_default_shell, ShellKind, ShellLaunchPlan, BASH_INTEGRATION_SCRIPT,
+    FISH_INTEGRATION_SCRIPT, PWSH_INTEGRATION_SCRIPT, ZSH_INTEGRATION_SCRIPT,
 };
 pub use osc133::{
     parse_osc7_cwd, unescape_osc_value, Osc133Event, Osc133LocatedEvent, Osc133Parser,
