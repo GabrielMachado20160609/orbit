@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.62.0] - 2026-12-16
+
+### Added
+- **Enderecos orbit:// para lancadores**: com Configuracoes > Terminal > Janela > "Abrir enderecos orbit://" ligado (desligado por padrao), Raycast, Alfred, PowerToys Run e Flow Launcher abrem o Orbit com `orbit://open?path=PASTA`, `orbit://new-tab?cwd=PASTA&text=COMANDO` (o comando so fica digitado, sem rodar) e `orbit://palette`. Uma segunda execucao do `orbit` entrega o endereco a janela aberta por um socket local protegido por token.
+- **Ligaduras de fonte no terminal**: Configuracoes > Aparencia > Fontes > Ligaduras (desligado por padrao) desenha `=>`, `<=` e `===` como um so desenho, sem sair da grade de colunas. `!=`, `->` e `|>` ainda ficam separados por limite do Iced 0.13.
+
 ## [0.61.0] - 2026-12-16
 
 ### Added
