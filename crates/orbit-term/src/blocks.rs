@@ -372,6 +372,21 @@ impl BlockTracker {
                     return (false, false, None);
                 }
 
+                // A second "command started" mark at the very spot where the running block's
+                // output begins, with nothing printed in between, is the same command marked
+                // twice (fish 4 sends its own marks beside Orbit's). Keep one block.
+                if let Some(active) = self
+                    .active_block_idx
+                    .and_then(|idx| self.blocks.get_mut(idx))
+                {
+                    if active.output_start_line == Some(cur_line)
+                        && active.output_start_col == cur_col
+                    {
+                        active.command = cleaned;
+                        return (true, false, None);
+                    }
+                }
+
                 let mut finished = false;
                 if self.active_block_idx.is_some() {
                     self.finish_active_block(emulator, None, None, now);
@@ -680,6 +695,31 @@ mod tests {
         // Prompt line scrolled away but the command line is still the top row.
         assert!(sticky_header_block(&blocks, 21, 400).is_none());
         assert!(sticky_header_block(&blocks, 22, 400).is_some());
+    }
+
+    #[test]
+    fn a_command_marked_twice_by_the_shell_stays_one_block() {
+        let mut emu = TerminalEmulator::new(60, 8, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        // fish 4 marks the output start on its own, then Orbit's script sends the
+        // command line and marks it again.
+        let stream = concat!(
+            "\x1b]133;A\x07> \x1b]133;B\x07ls -la\r\n",
+            "\x1b]133;C\x07",
+            "\x1b]133;E;ls -la\x07\x1b]133;C\x07",
+            "total 0\r\n",
+            "\x1b]133;D;0\x07\x1b]133;D;0;dur_us=2000\x07",
+        );
+        tracker.feed_at(&mut emu, stream.as_bytes(), t0);
+        assert_eq!(tracker.blocks().len(), 1);
+        assert_eq!(tracker.blocks()[0].command, "ls -la");
+        assert_eq!(tracker.blocks()[0].status, BlockStatus::Succeeded);
+        assert_eq!(
+            tracker.extract_block_output(&emu, &tracker.blocks()[0]),
+            "total 0"
+        );
     }
 
     #[test]

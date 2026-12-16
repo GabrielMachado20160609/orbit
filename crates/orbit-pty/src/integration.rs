@@ -8,12 +8,15 @@ pub const BASH_INTEGRATION_SCRIPT: &str = include_str!("../scripts/orbit_bash.sh
 pub const ZSH_INTEGRATION_SCRIPT: &str = include_str!("../scripts/orbit_zsh.zsh");
 /// Embedded PowerShell (pwsh 7+ and Windows PowerShell 5.1) integration script.
 pub const PWSH_INTEGRATION_SCRIPT: &str = include_str!("../scripts/orbit_pwsh.ps1");
+/// Embedded fish integration script (sourced through `--init-command`, after the user's config).
+pub const FISH_INTEGRATION_SCRIPT: &str = include_str!("../scripts/orbit_fish.fish");
 
 /// Recognized shell families for automatic OSC 133 shell integration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellKind {
     Bash,
     Zsh,
+    Fish,
     PowerShell,
     Other,
 }
@@ -35,6 +38,7 @@ pub fn detect_shell_kind(program: &str) -> ShellKind {
     match stem.as_str() {
         "bash" => ShellKind::Bash,
         "zsh" => ShellKind::Zsh,
+        "fish" => ShellKind::Fish,
         "pwsh" | "pwsh-preview" | "powershell" => ShellKind::PowerShell,
         _ => ShellKind::Other,
     }
@@ -181,7 +185,7 @@ pub fn default_integration_dir() -> PathBuf {
 }
 
 /// Build a [`ShellLaunchPlan`] that automatically injects Orbit's OSC 133 integration
-/// for Bash, Zsh, and PowerShell without clobbering existing user rc/profile/prompt configs.
+/// for Bash, Zsh, fish, and PowerShell without clobbering existing user rc/profile/prompt configs.
 pub fn prepare_shell_launch(
     program: &str,
     base_args: &[String],
@@ -326,6 +330,30 @@ pub fn prepare_shell_launch_with_zdotdir(
                 integration_active: true,
             })
         }
+        ShellKind::Fish => {
+            if has_flag(base_args, &["-c", "--command", "-n", "--no-execute"]) {
+                return Ok(passthrough());
+            }
+
+            fs::create_dir_all(integration_dir)?;
+            let script_path = integration_dir.join("orbit_fish.fish");
+            write_if_changed(&script_path, FISH_INTEGRATION_SCRIPT)?;
+
+            // `--init-command` runs after config.fish and conf.d, so the script sees (and
+            // wraps) the prompt the user configured.
+            let escaped_script = shell_single_quote(&script_path.to_string_lossy());
+            let mut args = base_args.to_vec();
+            args.push("--init-command".to_string());
+            args.push(format!("source {escaped_script}"));
+
+            Ok(ShellLaunchPlan {
+                program: program.to_string(),
+                args,
+                env: vec![("ORBIT_SHELL_INTEGRATION".to_string(), "1".to_string())],
+                shell_kind,
+                integration_active: true,
+            })
+        }
         ShellKind::PowerShell => {
             if has_flag_case_insensitive(base_args, &["-command", "-c", "-file", "-f"]) {
                 return Ok(passthrough());
@@ -399,6 +427,8 @@ mod tests {
         assert_eq!(detect_shell_kind("bash.exe"), ShellKind::Bash);
         assert_eq!(detect_shell_kind("/usr/local/bin/zsh"), ShellKind::Zsh);
         assert_eq!(detect_shell_kind("pwsh"), ShellKind::PowerShell);
+        assert_eq!(detect_shell_kind("/usr/bin/fish"), ShellKind::Fish);
+        assert_eq!(detect_shell_kind("fish"), ShellKind::Fish);
         assert_eq!(
             detect_shell_kind(r"C:\Program Files\PowerShell\7\pwsh.exe"),
             ShellKind::PowerShell
@@ -560,6 +590,45 @@ mod tests {
     }
 
     #[test]
+    fn generates_fish_launch_plan_sourcing_after_user_config() {
+        let dir = temp_test_dir("fish");
+        let plan = prepare_shell_launch_with_zdotdir(
+            "/usr/bin/fish",
+            &["-l".to_string()],
+            &dir,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan.shell_kind, ShellKind::Fish);
+        assert!(plan.integration_active);
+        assert_eq!(plan.args[0], "-l");
+        assert_eq!(plan.args[1], "--init-command");
+        let script = dir.join("orbit_fish.fish");
+        assert_eq!(
+            plan.args[2],
+            format!("source {}", shell_single_quote(&script.to_string_lossy()))
+        );
+        assert_eq!(
+            fs::read_to_string(&script).unwrap(),
+            FISH_INTEGRATION_SCRIPT
+        );
+
+        // Running a one-off command keeps fish untouched.
+        let plan = prepare_shell_launch_with_zdotdir(
+            "fish",
+            &["-c".to_string(), "echo hi".to_string()],
+            &dir,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(!plan.integration_active);
+        assert_eq!(plan.args, vec!["-c".to_string(), "echo hi".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn generates_powershell_launch_plan_with_noexit_and_dot_source() {
         let dir = temp_test_dir("pwsh");
         let plan = prepare_shell_launch_with_zdotdir(
@@ -615,6 +684,16 @@ mod tests {
         assert!(ZSH_INTEGRATION_SCRIPT.contains("EPOCHREALTIME"));
         assert!(ZSH_INTEGRATION_SCRIPT.contains("precmd"));
         assert!(ZSH_INTEGRATION_SCRIPT.contains("preexec"));
+
+        assert!(FISH_INTEGRATION_SCRIPT.contains("133;A"));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("133;B"));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("133;C"));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("133;D;"));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("133;E;"));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("dur_us="));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("fish_preexec"));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("fish_postexec"));
+        assert!(FISH_INTEGRATION_SCRIPT.contains("__orbit_user_fish_prompt"));
 
         // PowerShell 5.1 compatibility: must use [char]0x1b rather than backtick-e
         assert!(!PWSH_INTEGRATION_SCRIPT.contains("`e"));
