@@ -13,6 +13,7 @@ pub mod credential_prompt;
 pub mod custom_agents;
 pub mod git;
 pub mod i18n;
+pub mod launch_configs;
 pub mod link_peek;
 pub mod links;
 pub mod lsp;

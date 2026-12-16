@@ -47,6 +47,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Regex inválido na regra de link '{name}': {err}", "Invalid regex in link rule '{name}': {err}"),
     ("Não foi possível ler {path}: {err}", "Could not read {path}: {err}"),
     ("snippets.toml inválido: {err}", "Invalid snippets.toml: {err}"),
+    ("layouts.toml inválido: {err}", "Invalid layouts.toml: {err}"),
+    ("Não foi possível salvar {path}: {err}", "Could not save {path}: {err}"),
     // Agentes personalizados
     ("Dê um nome ao agente.", "Give the agent a name."),
     ("Use até {max} caracteres no nome.", "Use up to {max} characters in the name."),

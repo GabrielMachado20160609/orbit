@@ -97,6 +97,13 @@ pub enum Command {
         name: String,
     },
     EditSnippets,
+    /// Guarda as abas do workspace como layout nomeado em `layouts.toml`.
+    SaveLaunchConfig,
+    /// Abre as abas de um layout salvo.
+    OpenLaunchConfig {
+        name: String,
+    },
+    EditLaunchConfigs,
     OpenWorkspaceFile {
         path: PathBuf,
         line: Option<usize>,
@@ -709,6 +716,20 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "snippet snippets workflow modelo comando salvo variaveis",
     },
     StaticCommand {
+        command: Command::SaveLaunchConfig,
+        title: "Salvar abas como layout",
+        category: "Layout",
+        shortcut: None,
+        keywords: "layout launch configuration configuracao abertura salvar abas paineis save tabs",
+    },
+    StaticCommand {
+        command: Command::EditLaunchConfigs,
+        title: "Editar layouts (layouts.toml)",
+        category: "Layout",
+        shortcut: None,
+        keywords: "layout launch configuration configuracao abertura editar edit",
+    },
+    StaticCommand {
         command: Command::AzureBoards,
         title: "Azure DevOps: itens do sprint",
         category: "Links",
@@ -870,6 +891,24 @@ fn snippet_descriptor(snippet: &orbit_core::snippets::Snippet) -> CommandDescrip
         keywords: Cow::Owned(format!(
             "snippet workflow {} {}",
             snippet.description, snippet.command
+        )),
+        task_source: None,
+    }
+}
+
+fn launch_config_descriptor(
+    config: &orbit_core::launch_configs::LaunchConfig,
+) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::OpenLaunchConfig {
+            name: config.name.clone(),
+        },
+        title: Cow::Owned(format!("Layout: {}", config.name)),
+        category: Cow::Borrowed("Layout"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "layout launch configuration configuracao abertura abrir abas open tabs {}",
+            config.name
         )),
         task_source: None,
     }
@@ -1197,6 +1236,8 @@ pub struct CommandPalette {
     project_tasks: Vec<ProjectTask>,
     /// One entry per saved snippet, listed after the built-in commands.
     snippet_commands: Vec<CommandDescriptor>,
+    /// Um `Layout: <nome>` por layout salvo.
+    launch_config_commands: Vec<CommandDescriptor>,
     workspace_root: Option<PathBuf>,
     ssh_targets: Vec<orbit_core::ssh::SshTarget>,
     commands: Vec<CommandDescriptor>,
@@ -1229,6 +1270,7 @@ impl CommandPalette {
             project_links: Vec::new(),
             project_tasks: Vec::new(),
             snippet_commands: Vec::new(),
+            launch_config_commands: Vec::new(),
             workspace_root: None,
             ssh_targets: Vec::new(),
             commands: static_commands(),
@@ -1341,6 +1383,8 @@ impl CommandPalette {
                 .insert(at + offset, custom_agent_descriptor(id, name));
         }
         self.commands.extend(self.snippet_commands.iter().cloned());
+        self.commands
+            .extend(self.launch_config_commands.iter().cloned());
         let panels = self.panels;
         self.commands
             .retain(|c| command_panel_visible(&c.command, panels));
@@ -1397,6 +1441,16 @@ impl CommandPalette {
         let commands: Vec<CommandDescriptor> = snippets.iter().map(snippet_descriptor).collect();
         if commands != self.snippet_commands {
             self.snippet_commands = commands;
+            self.rebuild_commands();
+        }
+    }
+
+    /// Lista os layouts salvos como `Layout: <nome>`.
+    pub fn set_launch_configs(&mut self, configs: &[orbit_core::launch_configs::LaunchConfig]) {
+        let commands: Vec<CommandDescriptor> =
+            configs.iter().map(launch_config_descriptor).collect();
+        if commands != self.launch_config_commands {
+            self.launch_config_commands = commands;
             self.rebuild_commands();
         }
     }

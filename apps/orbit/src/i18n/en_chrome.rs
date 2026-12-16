@@ -163,6 +163,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Renomear tag...", "Rename tag..."),
     ("Links do projeto...", "Project links..."),
     ("Editar snippets (snippets.toml)", "Edit snippets (snippets.toml)"),
+    ("Salvar abas como layout", "Save tabs as layout"),
+    ("Editar layouts (layouts.toml)", "Edit layouts (layouts.toml)"),
     ("Azure DevOps: itens do sprint", "Azure DevOps: sprint items"),
     ("Recarregar regras de links (links.toml)", "Reload link rules (links.toml)"),
     ("Arquivo", "File"),

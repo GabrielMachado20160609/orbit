@@ -11,6 +11,7 @@ mod closed_tabs;
 mod detached;
 mod first_run;
 mod floating;
+mod launch_configs;
 mod suggestions;
 mod vertical_tabs;
 
@@ -13330,6 +13331,9 @@ impl OrbitApp {
                     }
                 }
             }
+            Command::SaveLaunchConfig => task = self.save_launch_config(),
+            Command::EditLaunchConfigs => task = self.edit_launch_configs(),
+            Command::OpenLaunchConfig { name } => self.open_launch_config(&name),
             Command::RunProjectTask { name, command } => {
                 self.run_project_task(&name, &command);
             }
@@ -15164,6 +15168,7 @@ impl OrbitApp {
                 }
             }
         }
+        self.reload_launch_configs(show_errors);
     }
 
     fn start_snippet(&mut self, name: &str) -> Task<Message> {

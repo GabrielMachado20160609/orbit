@@ -73,6 +73,17 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nota criada sem o template: {err}", "Note created without the template: {err}"),
     ("Novas notas (botão +, explorador ou link para nota inexistente) nascem com o template. {{date}}, {{time}} e {{title}} são preenchidos.", "New notes (+ button, explorer or a link to a missing note) start from the template. {{date}}, {{time}} and {{title}} are filled in."),
     ("Não foi possível criar snippets.toml: {err}", "Could not create snippets.toml: {err}"),
+    ("Não foi possível criar layouts.toml: {err}", "Could not create layouts.toml: {err}"),
+    ("Nenhuma aba de terminal para salvar", "No terminal tab to save"),
+    (
+        "Layout “{name}” salvo. No arquivo dá para mudar o nome e pôr comandos em cada painel.",
+        "Layout “{name}” saved. In the file you can rename it and add commands to each pane.",
+    ),
+    ("O layout “{name}” não está mais em layouts.toml", "Layout “{name}” is no longer in layouts.toml"),
+    (
+        "A pasta {dir} não existe; o painel abriu na pasta do workspace",
+        "Folder {dir} doesn't exist; the pane opened in the workspace folder",
+    ),
     ("Não foi possível encerrar o processo {pid}", "Could not end process {pid}"),
     ("Não foi possível iniciar o agente '{name}'.", "Could not start agent '{name}'."),
     ("Não foi possível isolar o agente: {err}", "Could not isolate the agent: {err}"),
