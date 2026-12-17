@@ -3,6 +3,7 @@
 mod advisor_settings;
 mod agent_inbox;
 mod agent_options;
+mod agent_voice;
 mod agents_settings;
 mod app;
 mod azure_panel;

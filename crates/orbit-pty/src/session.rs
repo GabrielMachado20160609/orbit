@@ -228,7 +228,7 @@ pub struct LocalPtySession {
     shell_name: String,
     pid: Option<u32>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     rx: Mutex<Receiver<PtyEvent>>,
     closed: Arc<AtomicBool>,
@@ -375,7 +375,7 @@ impl LocalPtySession {
             shell_name: config.program,
             pid,
             master: Mutex::new(Some(pair.master)),
-            writer: Mutex::new(Some(writer)),
+            writer: Arc::new(Mutex::new(Some(writer))),
             killer: Mutex::new(Some(killer)),
             rx: Mutex::new(rx),
             closed,
@@ -421,20 +421,13 @@ impl LocalPtySession {
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) -> Result<(), PtyError> {
-        let mut guard = self
-            .writer
-            .lock()
-            .map_err(|_| PtyError::Write("writer lock poisoned".to_string()))?;
-        let Some(writer) = guard.as_mut() else {
-            return Err(PtyError::Write("PTY session is closed".to_string()));
-        };
-        writer
-            .write_all(bytes)
-            .map_err(|err| PtyError::Write(err.to_string()))?;
-        writer
-            .flush()
-            .map_err(|err| PtyError::Write(err.to_string()))?;
-        Ok(())
+        write_locked(&self.writer, bytes)
+    }
+
+    /// Handle que escreve no PTY a partir de outra thread. Para de funcionar quando a sessão
+    /// fecha (devolve erro).
+    pub fn writer(&self) -> PtyWriter {
+        PtyWriter(Arc::clone(&self.writer))
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
@@ -495,6 +488,35 @@ impl Drop for LocalPtySession {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// Escreve no PTY a partir de qualquer thread; clone barato.
+#[derive(Clone)]
+pub struct PtyWriter(Arc<Mutex<Option<Box<dyn Write + Send>>>>);
+
+impl PtyWriter {
+    pub fn write_bytes(&self, bytes: &[u8]) -> Result<(), PtyError> {
+        write_locked(&self.0, bytes)
+    }
+}
+
+fn write_locked(
+    writer: &Mutex<Option<Box<dyn Write + Send>>>,
+    bytes: &[u8],
+) -> Result<(), PtyError> {
+    let mut guard = writer
+        .lock()
+        .map_err(|_| PtyError::Write("writer lock poisoned".to_string()))?;
+    let Some(writer) = guard.as_mut() else {
+        return Err(PtyError::Write("PTY session is closed".to_string()));
+    };
+    writer
+        .write_all(bytes)
+        .map_err(|err| PtyError::Write(err.to_string()))?;
+    writer
+        .flush()
+        .map_err(|err| PtyError::Write(err.to_string()))?;
+    Ok(())
 }
 
 #[cfg(test)]

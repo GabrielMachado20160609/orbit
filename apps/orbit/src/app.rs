@@ -2,6 +2,7 @@ mod ssh_settings;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
@@ -61,6 +62,7 @@ use orbit_term::{encode_paste, GridSize, TermEvent};
 
 use crate::agent_inbox;
 use crate::agent_options;
+use crate::agent_voice;
 use crate::agents_settings;
 use crate::background::{
     build_theme_from_image_async, decode_background_image_async, BackgroundImageMessage,
@@ -632,6 +634,11 @@ pub enum Message {
     AgentStatusTick,
     AgentUsageTick,
     AgentUsageLoaded(Vec<(SessionId, UsageReader, Option<SessionUsage>)>),
+    /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
+    VoicePress,
+    /// Botão do microfone solto, ou o mouse saiu dele.
+    VoiceRelease,
+    /// Repete Espaço enquanto o microfone do Claude está pressionado.
     AgentRunOpen,
     AgentRunClose,
     AgentRunNoop,
@@ -1029,6 +1036,11 @@ pub struct OrbitApp {
     usage_readers: HashMap<SessionId, UsageReader>,
     /// Grafo da execucao da aba do Claude, aberto pela barra de status ou pela paleta.
     agent_run: Option<AgentRunPanel>,
+    /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
+    /// Espaço.
+    voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
+    /// Última vez que o Orbit digitou `/voice hold` (evita repetir com o atalho segurado).
+    voice_enable_sent: Option<Instant>,
     /// Quando cada agente foi iniciado; liga a aba do Codex ao rollout criado depois disso.
     agent_launched_at: HashMap<SessionId, DateTime<Utc>>,
     usage_polling: bool,
@@ -1551,6 +1563,8 @@ impl OrbitApp {
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
             agent_run: None,
+            voice_hold: None,
+            voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
             usage_polling: false,
             context_warned: HashSet::new(),
@@ -4424,6 +4438,8 @@ impl OrbitApp {
                 }
                 return task;
             }
+            Message::VoicePress => return self.voice_press(),
+            Message::VoiceRelease => self.voice_release(),
             Message::AgentRunOpen => return self.open_agent_run(),
             Message::AgentRunClose => {
                 self.agent_run = None;
@@ -6931,6 +6947,9 @@ impl OrbitApp {
                 );
             }
         }
+        if let Some(item) = self.view_voice_item(STATUS_TEXT) {
+            right_group = right_group.push(item);
+        }
         if let Some(item) = self.view_agent_usage_item(STATUS_TEXT) {
             right_group = right_group.push(item);
         }
@@ -7240,6 +7259,248 @@ impl OrbitApp {
                 rx.await.unwrap_or_default()
             },
             Message::AgentUsageLoaded,
+        )
+    }
+
+    /// Aba de agente ativa com voz, viva.
+    fn active_agent_voice(&self) -> Option<(SessionId, AgentKind)> {
+        let sid = self.active_session_id()?;
+        let kind = self.session_ref(sid)?.agent_kind?;
+        agent_voice::voice_kind(kind)?;
+        self.ptys.contains_key(&sid).then_some((sid, kind))
+    }
+
+    fn claude_voice_mode(kind: AgentKind) -> agent_voice::ClaudeVoiceMode {
+        if kind != AgentKind::Claude {
+            return agent_voice::ClaudeVoiceMode::Off;
+        }
+        agent_resume::claude_config_dir()
+            .map(|dir| agent_voice::claude_mode(&dir))
+            .unwrap_or(agent_voice::ClaudeVoiceMode::Off)
+    }
+
+    fn voice_unavailable_notice(&mut self) {
+        self.block_notice = Some(
+            tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity. O Gemini CLI não tem voz.")
+                .to_string(),
+        );
+    }
+
+    /// Liga o ditado do Claude digitando `/voice hold`, no máximo uma vez a cada 3 s.
+    fn enable_claude_voice(&mut self, sid: SessionId) {
+        if self
+            .voice_enable_sent
+            .is_some_and(|at| at.elapsed() < StdDuration::from_secs(3))
+        {
+            return;
+        }
+        self.voice_enable_sent = Some(Instant::now());
+        self.write_to_pty(sid, agent_voice::CLAUDE_ENABLE);
+        self.block_notice = Some(
+            tr("Ditado ligado no Claude. Segure o microfone, Ctrl+Shift+M ou Espaço enquanto fala.")
+                .to_string(),
+        );
+    }
+
+    /// Botão do microfone: no Claude (modo segurar) grava enquanto estiver pressionado; no
+    /// Codex e no Antigravity liga ou desliga a conversa de voz.
+    /// Solta o microfone: para a thread que repete o Espaço.
+    fn voice_release(&mut self) {
+        if let Some((_, stop)) = self.voice_hold.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn voice_press(&mut self) -> Task<Message> {
+        let Some((sid, kind)) = self.active_agent_voice() else {
+            self.voice_unavailable_notice();
+            return Task::none();
+        };
+        let mode = Self::claude_voice_mode(kind);
+        match agent_voice::action(kind, mode) {
+            Some(agent_voice::VoiceAction::HoldSpace) => {
+                self.voice_release();
+                self.write_to_pty(sid, b" ");
+                if let Some(pty) = self.ptys.get(&sid) {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    agent_voice::spawn_hold_repeat(pty.writer(), Arc::clone(&stop));
+                    self.voice_hold = Some((sid, stop));
+                }
+            }
+            Some(agent_voice::VoiceAction::Send(bytes)) => {
+                if kind == AgentKind::Claude && mode == agent_voice::ClaudeVoiceMode::Off {
+                    self.enable_claude_voice(sid);
+                } else {
+                    self.write_to_pty(sid, &bytes);
+                }
+            }
+            None => {}
+        }
+        self.sync_terminal_focus();
+        Task::none()
+    }
+
+    /// Ctrl+Shift+M: cada repetição da tecla vira um Espaço no modo segurar do Claude.
+    fn voice_shortcut(&mut self) {
+        let Some((sid, kind)) = self.active_agent_voice() else {
+            self.voice_unavailable_notice();
+            return;
+        };
+        let mode = Self::claude_voice_mode(kind);
+        if kind == AgentKind::Claude && mode == agent_voice::ClaudeVoiceMode::Off {
+            self.enable_claude_voice(sid);
+        } else if let Some(bytes) = agent_voice::shortcut_action(kind, mode) {
+            self.write_to_pty(sid, &bytes);
+        }
+    }
+
+    /// Pela paleta não dá para segurar: no modo segurar do Claude, só explica como falar.
+    fn voice_from_palette(&mut self) {
+        let Some((sid, kind)) = self.active_agent_voice() else {
+            self.voice_unavailable_notice();
+            return;
+        };
+        let mode = Self::claude_voice_mode(kind);
+        match agent_voice::action(kind, mode) {
+            Some(agent_voice::VoiceAction::HoldSpace) => {
+                self.block_notice = Some(
+                    tr("Segure o microfone na barra de status, Ctrl+Shift+M ou Espaço enquanto fala.")
+                        .to_string(),
+                );
+            }
+            Some(agent_voice::VoiceAction::Send(bytes)) => {
+                if kind == AgentKind::Claude && mode == agent_voice::ClaudeVoiceMode::Off {
+                    self.enable_claude_voice(sid);
+                } else {
+                    self.write_to_pty(sid, &bytes);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// F5 no Antigravity: ditado (a fala vira texto no prompt, sem enviar).
+    fn agy_dictate(&mut self) {
+        match self.active_agent_voice() {
+            Some((sid, AgentKind::Agy)) => self.write_to_pty(sid, agent_voice::AGY_DICTATE_KEY),
+            _ => {
+                self.block_notice =
+                    Some(tr("Abra uma aba do Antigravity para usar o ditado.").to_string())
+            }
+        }
+    }
+
+    /// Windows: abre Privacidade > Microfone. Nos outros sistemas, explica onde fica.
+    fn open_microphone_settings(&mut self) {
+        if cfg!(windows) {
+            if open::that_detached("ms-settings:privacy-microphone").is_err() {
+                self.block_notice = Some(
+                    tr("Abra Configurações do Windows > Privacidade e segurança > Microfone e ligue o acesso para aplicativos da área de trabalho.")
+                        .to_string(),
+                );
+            }
+        } else {
+            self.block_notice = Some(
+                tr("O agente usa o microfone padrão do sistema. Se ele não gravar, confira a entrada de áudio nas configurações de som.")
+                    .to_string(),
+            );
+        }
+    }
+
+    /// Últimas linhas visíveis da aba, para ver se o ditado do Claude está gravando.
+    fn claude_dictation_recording(&self, sid: SessionId) -> bool {
+        let Some(term) = self.terminals.get(&sid) else {
+            return false;
+        };
+        let emulator = term.emulator();
+        let rows = emulator.size().rows as usize;
+        let lines: Vec<String> = (rows.saturating_sub(6)..rows)
+            .map(|row| emulator.visible_line_text(row))
+            .collect();
+        agent_voice::claude_is_recording(&lines)
+    }
+
+    /// Microfone da barra de status, só em abas de agente com voz.
+    fn view_voice_item(&self, status_size: f32) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let (sid, kind) = self.active_agent_voice()?;
+        let recording = (kind == AgentKind::Claude && self.claude_dictation_recording(sid))
+            || self
+                .voice_hold
+                .as_ref()
+                .is_some_and(|(held, _)| *held == sid);
+        let (label, help) = match agent_voice::voice_kind(kind)? {
+            agent_voice::VoiceKind::Dictation => (
+                if recording { tr("Ouvindo") } else { tr("Ditar") },
+                tr("Ditado do Claude Code: segure para falar e solte para terminar. A fala vira texto no prompt e o Claude responde em texto. Precisa de login no claude.ai. Ctrl+Shift+M"),
+            ),
+            agent_voice::VoiceKind::Conversation => (
+                tr("Chamada de voz"),
+                if kind == AgentKind::Codex {
+                    tr("Conversa de voz do Codex (/voice): ele responde falando. Clique de novo para encerrar. Ctrl+Shift+M")
+                } else {
+                    tr("Modo de voz do Antigravity (F6): ele responde falando. Clique de novo para encerrar. Ditado: F5. Ctrl+Shift+M")
+                },
+            ),
+        };
+        let reserve = if kind == AgentKind::Claude {
+            [tr("Ditar"), tr("Ouvindo")]
+                .into_iter()
+                .max_by_key(|l| l.chars().count())
+                .unwrap_or(label)
+        } else {
+            label
+        };
+        let color = if recording {
+            tokens.danger
+        } else {
+            tokens.text_muted
+        };
+        let content = container(
+            row![
+                // O ícone mantém a cor; só o texto muda, para não redesenhar o canvas a cada
+                // quadro enquanto grava.
+                icons::icon(Icon::Mic, 13.0, tokens.text_muted),
+                // Reserva a largura do rótulo mais longo para o item não andar ao gravar (o
+                // cursor sairia do botão e soltaria a gravação).
+                stack![
+                    text(reserve.to_string())
+                        .size(status_size)
+                        .font(tokens.font_regular())
+                        .color(Color::TRANSPARENT)
+                        .wrapping(Wrapping::None),
+                    text(label.to_string())
+                        .size(status_size)
+                        .font(tokens.font_regular())
+                        .color(color)
+                        .wrapping(Wrapping::None),
+                ],
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 4]);
+        let area = mouse_area(content)
+            .on_press(Message::VoicePress)
+            .on_release(Message::VoiceRelease)
+            .on_exit(Message::VoiceRelease)
+            .interaction(iced::mouse::Interaction::Pointer);
+        Some(
+            tooltip(
+                area,
+                container(
+                    text(help.to_string())
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_secondary),
+                )
+                .max_width(320.0)
+                .padding([6, 10])
+                .style(theme::tooltip_box),
+                tooltip::Position::Top,
+            )
+            .gap(6)
+            .into(),
         )
     }
 
@@ -13378,6 +13639,10 @@ impl OrbitApp {
                 self.inspector_visible = !self.inspector_visible;
                 Task::none()
             }
+            AppShortcut::AgentVoice => {
+                self.voice_shortcut();
+                Task::none()
+            }
             AppShortcut::OpenAgentPicker => {
                 if self.agent_picker_open {
                     self.agent_picker_open = false;
@@ -13528,6 +13793,9 @@ impl OrbitApp {
             Command::RescanAgents => self.rescan_agents(),
             Command::CompactAgentContext => self.compact_agent_context(),
             Command::ShowAgentRun => return self.open_agent_run(),
+            Command::AgentVoice => self.voice_from_palette(),
+            Command::AgentDictateAgy => self.agy_dictate(),
+            Command::MicrophoneSettings => self.open_microphone_settings(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
             Command::AgentGrid => self.open_agent_grid(),

@@ -47,6 +47,8 @@ pub enum AppShortcut {
     HistorySearch,
     /// Ctrl+Shift+Space: rotulos sobre hashes, caminhos, URLs e IDs visiveis no terminal.
     QuickSelect,
+    /// Ctrl+Shift+M: voz do agente da aba ativa (segurar repete, como segurar Espaço no Claude).
+    AgentVoice,
 }
 
 impl AppShortcut {
@@ -168,6 +170,9 @@ fn match_default_shortcut(
         }
         if is_char_key(key, modified_key, 'g') {
             return Some(AppShortcut::ToggleGit);
+        }
+        if is_char_key(key, modified_key, 'm') {
+            return Some(AppShortcut::AgentVoice);
         }
         if is_space_key(key, modified_key) {
             return Some(AppShortcut::QuickSelect);
@@ -581,6 +586,12 @@ pub const REMAPPABLE: &[Remappable] = &[
         "git",
         "Painel Git",
         Chord::ctrl_shift('g'),
+    ),
+    entry(
+        AppShortcut::AgentVoice,
+        "agent_voice",
+        "Voz do agente",
+        Chord::ctrl_shift('m'),
     ),
 ];
 

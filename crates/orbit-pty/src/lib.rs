@@ -19,5 +19,5 @@ pub use powershell::{
 };
 pub use session::{
     resolve_agent_launch, resolve_shell_program, LocalPtySession, PtyError, PtyEvent, PtyWaker,
-    ShellConfig,
+    PtyWriter, ShellConfig,
 };

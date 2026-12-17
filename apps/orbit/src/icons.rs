@@ -58,6 +58,7 @@ pub enum Icon {
     AgentGemini,
     AgentAgy,
     Bell,
+    Mic,
 }
 
 /// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
@@ -117,6 +118,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::WindowRestore,
     Icon::Smartphone,
     Icon::Bell,
+    Icon::Mic,
     Icon::Zap,
     Icon::Container,
     Icon::AgentClaude,
@@ -528,6 +530,21 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 let bot = Path::rounded_rectangle(p(2.4, 9.2), sz(11.2, 4.4), (1.3 * scale).into());
                 frame.stroke(&top, stroke);
                 frame.stroke(&bot, stroke);
+            }
+            Icon::Mic => {
+                let capsule =
+                    Path::rounded_rectangle(p(6.0, 2.0), sz(4.0, 7.4), (2.0 * scale).into());
+                frame.stroke(&capsule, stroke);
+                let cradle = Path::new(|b| {
+                    b.move_to(p(3.8, 7.6));
+                    b.quadratic_curve_to(p(3.8, 11.8), p(8.0, 11.8));
+                    b.quadratic_curve_to(p(12.2, 11.8), p(12.2, 7.6));
+                    b.move_to(p(8.0, 11.8));
+                    b.line_to(p(8.0, 14.0));
+                    b.move_to(p(5.8, 14.0));
+                    b.line_to(p(10.2, 14.0));
+                });
+                frame.stroke(&cradle, stroke);
             }
             Icon::Bell => {
                 let body = Path::new(|b| {
@@ -1208,7 +1225,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 51);
+        assert_eq!(ALL_ICONS.len(), 52);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

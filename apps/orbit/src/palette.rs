@@ -26,6 +26,12 @@ pub enum Command {
     RescanAgents,
     CompactAgentContext,
     ShowAgentRun,
+    /// Liga a voz do agente da aba ativa (ditado do Claude, conversa do Codex e do Antigravity).
+    AgentVoice,
+    /// Antigravity: ditado (F5), além do modo de voz.
+    AgentDictateAgy,
+    /// Abre as permissões do microfone no Windows.
+    MicrophoneSettings,
     ClosePane,
     SplitVertical,
     SplitHorizontal,
@@ -337,6 +343,27 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "execucao grafo graph fluxo passos ferramentas subagentes linha do tempo trace claude agente",
+    },
+    StaticCommand {
+        command: Command::AgentVoice,
+        title: "Voz do agente",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+M"),
+        keywords: "voz voice microfone mic falar ditado dictation chamada call conversa claude codex antigravity agy",
+    },
+    StaticCommand {
+        command: Command::AgentDictateAgy,
+        title: "Ditado no Antigravity (F5)",
+        category: "Agents",
+        shortcut: None,
+        keywords: "ditado dictation voz voice microfone falar antigravity agy f5",
+    },
+    StaticCommand {
+        command: Command::MicrophoneSettings,
+        title: "Permissões do microfone",
+        category: "Agents",
+        shortcut: None,
+        keywords: "microfone microphone permissao privacy privacidade voz voice windows",
     },
     StaticCommand {
         command: Command::RescanAgents,
