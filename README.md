@@ -50,6 +50,9 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
 - Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
 - Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
+- Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
+- Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Gemini has no voice mode.
+- Live flow panel beside Claude tabs (`Ctrl+Shift+L`): state, tool and error counts, changed files, and each request, tool, and subagent with its duration, read live from the local transcript.
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
 ### Editor and explorer
@@ -99,7 +102,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Orbit Remote
 
 - Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
-- Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
+- Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, terminals grouped by project, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
 - Share one tab by link, read only: Command Palette > "Share this tab by link (read-only)" copies a one-time pairing link (same end-to-end encryption) that opens the mobile web app on just that tab. The guest can watch but not type, cannot see other tabs or agents, and loses access after 8 hours, when the tab closes, or with "Stop sharing this tab". Needs Orbit Remote connected. See [docs/REMOTE.md](docs/REMOTE.md#compartilhar-uma-aba-por-link).
 
 ## Keyboard shortcuts
@@ -111,7 +114,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `Ctrl+F` find (terminal) / find and replace (editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
 - `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
 - `Ctrl+B` explorer, `Ctrl+Shift+G` Git panel, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
-- `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
+- `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+M` agent voice, `Ctrl+Shift+L` live flow (Claude), `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
 
 ## Known limitations
 

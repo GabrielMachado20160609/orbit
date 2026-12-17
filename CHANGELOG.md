@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-17
+
+### Added
+- **Perfis de variaveis de ambiente**: Configuracoes > Agentes > "Variaveis de ambiente" cria perfis nomeados (com modelo pronto para o Microsoft Foundry no Claude Code). O perfil ativo entra em todo terminal, aba de agente, orquestrador e IA de blocos abertos depois; troca rapida por `Ctrl+K` > "Ambiente: ...". Valores marcados como segredo ficam fora do `config.toml` (Credential Manager, secret-tool ou arquivo 0600) e aparecem mascarados.
+- **Voz nas abas de agente**: microfone na barra de status e `Ctrl+Shift+M`. No Claude Code, segurar dita (liga o `/voice` na primeira vez); no Codex, um clique liga ou desliga a chamada de voz; no Antigravity usa F6/F5. Gemini fica sem voz.
+- **Fluxo ao vivo nas abas do Claude**: painel ao lado do terminal (`Ctrl+Shift+L`) com estado, ferramentas, erros, arquivos alterados e cada passo com duracao, lido do transcript local.
+- **Terminais por projeto no celular**: o Inicio do Orbit Remote agrupa os terminais por projeto, com seletor "Por projeto / Todos".
+
+### Changed
+- Escala de texto unica (10 a 28 px em passos inteiros) em todas as telas, com teste que impede tamanhos fora dela.
+- A tela inicial mostra "Orbit" no lugar da saudacao com o nome da conta do sistema.
+
 ## [0.64.0] - 2026-12-16
 
 ### Added
