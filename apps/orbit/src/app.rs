@@ -7017,12 +7017,16 @@ impl OrbitApp {
                 .style(theme::status_bar_button)
                 .on_press(Message::OpenAgentPicker),
         );
-        right_group = right_group.push(
-            button(status_text("Ctrl K".to_string()))
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press(Message::PaletteOpen),
-        );
+        // The top bar already shows "Buscar ou executar  Ctrl K"; the status bar
+        // only repeats the hint in focus mode, where that search pill is hidden.
+        if self.focus_mode.is_on() {
+            right_group = right_group.push(
+                button(status_text("Ctrl K".to_string()))
+                    .padding([2, 4])
+                    .style(theme::status_bar_button)
+                    .on_press(Message::PaletteOpen),
+            );
+        }
 
         let content = row![left_group, horizontal_space(), right_group]
             .width(Length::Fill)
