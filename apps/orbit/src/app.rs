@@ -60,6 +60,7 @@ use orbit_core::{
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::agent_flow;
 use crate::agent_inbox;
 use crate::agent_options;
 use crate::agent_voice;
@@ -643,6 +644,12 @@ pub enum Message {
     AgentRunClose,
     AgentRunNoop,
     AgentRunTick,
+    /// Liga ou desliga o painel do fluxo ao vivo (Ctrl+Shift+L).
+    AgentFlowToggle,
+    AgentFlowTick,
+    AgentFlowLoaded(SessionId, Box<ClaudeTraceReader>, bool),
+    /// Abre ou fecha o detalhe de um passo no painel do fluxo.
+    AgentFlowExpand(String),
     AgentRunLoaded(SessionId, Box<ClaudeTraceReader>, bool),
     AgentRunSelect(String),
     /// Mostra no grafo os passos de dentro de um subagente (`None` volta a sessao toda).
@@ -1036,6 +1043,8 @@ pub struct OrbitApp {
     usage_readers: HashMap<SessionId, UsageReader>,
     /// Grafo da execucao da aba do Claude, aberto pela barra de status ou pela paleta.
     agent_run: Option<AgentRunPanel>,
+    /// Fluxo ao vivo da aba do Claude ativa, no painel ao lado do terminal.
+    agent_flow: Option<AgentFlowPanel>,
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
     voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
@@ -1563,6 +1572,7 @@ impl OrbitApp {
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
             agent_run: None,
+            agent_flow: None,
             voice_hold: None,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
@@ -1915,6 +1925,9 @@ impl OrbitApp {
         }
         if self.agent_run.is_some() {
             subs.push(iced::time::every(AGENT_RUN_INTERVAL).map(|_| Message::AgentRunTick));
+        }
+        if self.agent_flow_shown() {
+            subs.push(iced::time::every(AGENT_FLOW_INTERVAL).map(|_| Message::AgentFlowTick));
         }
         if self.processes.is_open() && process_panel::SUPPORTED {
             // Apenas drena o canal da thread de coleta (a coleta em si ocorre a cada 2 s).
@@ -4447,6 +4460,18 @@ impl OrbitApp {
             }
             Message::AgentRunNoop => {}
             Message::AgentRunTick => return self.poll_agent_run(),
+            Message::AgentFlowToggle => return self.toggle_agent_flow(),
+            Message::AgentFlowTick => return self.poll_agent_flow(),
+            Message::AgentFlowLoaded(sid, reader, found) => {
+                if let Some(panel) = self.agent_flow.as_mut().filter(|p| p.sid == sid) {
+                    panel.loaded(*reader, found);
+                }
+            }
+            Message::AgentFlowExpand(id) => {
+                if let Some(panel) = self.agent_flow.as_mut() {
+                    panel.expanded = (panel.expanded.as_deref() != Some(&id)).then_some(id);
+                }
+            }
             Message::AgentRunLoaded(sid, reader, found) => {
                 if let Some(panel) = self.agent_run.as_mut().filter(|p| p.sid == sid) {
                     panel.loaded(*reader, found);
@@ -5004,11 +5029,17 @@ impl OrbitApp {
         } else {
             0.0
         };
+        let flow_width = if self.agent_flow_shown() {
+            AGENT_FLOW_WIDTH + 1.0
+        } else {
+            0.0
+        };
         let rail_width = if focus { 0.0 } else { ACTIVITY_BAR_WIDTH };
         let content_width = (self.window_size.width
             - rail_width
             - theme::dim::PANEL_MARGIN_RIGHT
-            - inspector_width)
+            - inspector_width
+            - flow_width)
             .max(0.0);
         compute_panel_widths_with_sidebar(
             content_width,
@@ -5042,6 +5073,11 @@ impl OrbitApp {
                 .push(vertical_rule(1).style(theme::hairline_rule));
         }
         panel_row = panel_row.push(main_pane);
+        if self.agent_flow_shown() {
+            panel_row = panel_row
+                .push(vertical_rule(1).style(theme::hairline_rule))
+                .push(self.view_agent_flow());
+        }
         if self.inspector_visible && !focus {
             panel_row = panel_row
                 .push(vertical_rule(1).style(theme::hairline_rule))
@@ -6953,6 +6989,25 @@ impl OrbitApp {
         if let Some(item) = self.view_agent_usage_item(STATUS_TEXT) {
             right_group = right_group.push(item);
         }
+        if self.active_claude_sid().is_some() {
+            let on = self.config.agent_flow_panel;
+            right_group = right_group.push(
+                button(
+                    text(tr("Fluxo"))
+                        .size(STATUS_TEXT)
+                        .font(tokens.font_regular())
+                        .color(if on {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_muted
+                        })
+                        .wrapping(Wrapping::None),
+                )
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::AgentFlowToggle),
+            );
+        }
         if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
             right_group = right_group.push(remote_item.map(Message::Remote));
         }
@@ -7260,6 +7315,356 @@ impl OrbitApp {
             },
             Message::AgentUsageLoaded,
         )
+    }
+
+    /// Aba do Claude em foco, se houver.
+    fn active_claude_sid(&self) -> Option<SessionId> {
+        self.active_session_id().filter(|sid| {
+            self.session_ref(*sid).and_then(|s| s.agent_kind) == Some(AgentKind::Claude)
+        })
+    }
+
+    /// O painel do fluxo aparece quando está ligado, fora do modo foco e numa aba do Claude.
+    fn agent_flow_shown(&self) -> bool {
+        self.config.agent_flow_panel
+            && !self.focus_mode.is_on()
+            && self.active_claude_sid().is_some()
+    }
+
+    fn toggle_agent_flow(&mut self) -> Task<Message> {
+        if !self.config.agent_flow_panel && self.active_claude_sid().is_none() {
+            self.block_notice =
+                Some(tr("Abra uma aba do Claude para ver o fluxo ao vivo").to_string());
+            return Task::none();
+        }
+        self.config.agent_flow_panel = !self.config.agent_flow_panel;
+        self.persist_config();
+        if self.config.agent_flow_panel {
+            self.poll_agent_flow()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Lê as linhas novas do transcript da aba do Claude ativa numa thread.
+    fn poll_agent_flow(&mut self) -> Task<Message> {
+        let Some(sid) = self.active_claude_sid() else {
+            return Task::none();
+        };
+        if self.agent_flow.as_ref().map(|p| p.sid) != Some(sid) {
+            self.agent_flow = Some(AgentFlowPanel::new(sid));
+        }
+        let Some(dir) = agent_resume::claude_config_dir() else {
+            return Task::none();
+        };
+        let Some(mut reader) = self.agent_flow.as_mut().and_then(|p| p.reader.take()) else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let found = reader.poll(&dir, sid).is_some();
+                    let _ = tx.send((reader, found));
+                });
+                rx.await.unwrap_or_default()
+            },
+            move |(reader, found)| Message::AgentFlowLoaded(sid, Box::new(reader), found),
+        )
+    }
+
+    /// Painel do fluxo ao vivo: resumo do pedido atual e os passos em ordem, cada um com o
+    /// estado, a ferramenta, o alvo e quanto levou. Um clique abre a entrada e o resultado.
+    fn view_agent_flow(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let mono = self.appearance.font_for_style(false, false);
+        let panel = self
+            .agent_flow
+            .as_ref()
+            .filter(|p| Some(p.sid) == self.active_claude_sid());
+        let steps: &[TraceStep] = panel.map_or(&[], |p| p.steps.as_slice());
+        let summary = agent_flow::summarize(agent_flow::last_turn(steps));
+        let working = summary.running > 0 || (!steps.is_empty() && !summary.answered);
+        let (state_color, state_label) = if steps.is_empty() {
+            (tokens.text_muted, tr("Parado"))
+        } else if working {
+            (tokens.accent, tr("Trabalhando"))
+        } else {
+            (tokens.success, tr("Pronto"))
+        };
+
+        let header = row![
+            ui_text(tr("Fluxo"), tokens)
+                .size(13)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            row![
+                status_dot(state_color, 6.0),
+                ui_text(state_label, tokens)
+                    .size(11)
+                    .color(tokens.text_muted)
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+            horizontal_space(),
+            button(
+                ui_text(tr("Grafo"), tokens)
+                    .size(11)
+                    .color(tokens.text_secondary)
+            )
+            .padding([3, 7])
+            .style(theme::icon_ghost_button)
+            .on_press(Message::AgentRunOpen),
+            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                .padding(4)
+                .style(theme::icon_ghost_button)
+                .on_press(Message::AgentFlowToggle),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut top = column![header].spacing(10);
+        if summary.tools > 0 {
+            let mut facts = vec![if summary.tools == 1 {
+                tr("1 ferramenta").to_string()
+            } else {
+                trf("{count} ferramentas", &[("count", &summary.tools)])
+            }];
+            match summary.files.len() {
+                0 => {}
+                1 => facts.push(tr("1 arquivo alterado").to_string()),
+                n => facts.push(trf("{count} arquivos alterados", &[("count", &n)])),
+            }
+            let mut line = row![ui_text(facts.join(" · "), tokens)
+                .size(11)
+                .color(tokens.text_secondary)]
+            .spacing(4);
+            if summary.failed > 0 {
+                line = line.push(ui_text("·", tokens).size(11).color(tokens.text_muted));
+                line = line.push(
+                    ui_text(
+                        trf("{count} com erro", &[("count", &summary.failed)]),
+                        tokens,
+                    )
+                    .size(11)
+                    .color(tokens.danger),
+                );
+            }
+            top = top.push(line);
+        }
+        if !summary.files.is_empty() {
+            let shown = 4;
+            let mut chips = row![].spacing(4);
+            for file in summary.files.iter().take(shown) {
+                chips = chips.push(
+                    container(
+                        text(truncate_single_line(file, 22))
+                            .size(11)
+                            .font(mono)
+                            .color(tokens.text_secondary)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([2, 6])
+                    .style(theme::shortcut_badge),
+                );
+            }
+            if summary.files.len() > shown {
+                chips = chips.push(
+                    ui_text(format!("+{}", summary.files.len() - shown), tokens)
+                        .size(11)
+                        .color(tokens.text_muted),
+                );
+            }
+            top = top.push(chips.wrap());
+        }
+
+        let now = Utc::now();
+        let comma = crate::i18n::language() == crate::i18n::Language::Portuguese;
+        let expanded = panel.and_then(|p| p.expanded.as_deref());
+        let mut list = column![].spacing(2);
+        for step in steps {
+            match step.kind {
+                StepKind::Prompt => {
+                    list = list.push(
+                        column![
+                            ui_text(tr("Pedido"), tokens)
+                                .size(11)
+                                .color(tokens.text_muted),
+                            ui_text(
+                                truncate_single_line(&agent_flow::step_title(step), 180),
+                                tokens
+                            )
+                            .size(12)
+                            .color(tokens.text_primary),
+                        ]
+                        .spacing(3)
+                        .padding(Padding {
+                            top: 12.0,
+                            right: 8.0,
+                            bottom: 6.0,
+                            left: 8.0,
+                        }),
+                    );
+                }
+                StepKind::Reply => {
+                    let reply = if step.output.trim().is_empty() {
+                        agent_flow::step_title(step)
+                    } else {
+                        step.output.clone()
+                    };
+                    list = list.push(
+                        column![
+                            row![
+                                status_dot(tokens.success, 6.0),
+                                ui_text(tr("Resposta"), tokens)
+                                    .size(11)
+                                    .color(tokens.text_muted),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            ui_text(truncate_single_line(&reply, 160), tokens)
+                                .size(12)
+                                .color(tokens.text_secondary),
+                        ]
+                        .spacing(3)
+                        .padding([6, 8]),
+                    );
+                }
+                StepKind::Tool | StepKind::Subagent => {
+                    let open = expanded == Some(step.id.as_str());
+                    let mut tool = step.tool.clone();
+                    if step.kind == StepKind::Subagent && !step.inner.is_empty() {
+                        tool = format!("{tool} · {}", step.inner.len());
+                    }
+                    let duration = agent_flow::duration_ms(step, now)
+                        .map(|ms| agent_flow::duration_label(ms, comma))
+                        .unwrap_or_default();
+                    let line = row![
+                        status_dot(
+                            crate::orchestrator_ui::state_color(step.state, &tokens),
+                            6.0
+                        ),
+                        container(
+                            text(truncate_single_line(&tool, 9))
+                                .size(11)
+                                .font(mono)
+                                .color(tokens.text_secondary)
+                                .wrapping(Wrapping::None),
+                        )
+                        .width(Length::Fixed(60.0))
+                        .clip(true),
+                        container(
+                            ui_text(
+                                truncate_single_line(&agent_flow::step_title(step), 24),
+                                tokens
+                            )
+                            .size(12)
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
+                        )
+                        .width(Length::Fill)
+                        .clip(true),
+                        text(duration)
+                            .size(11)
+                            .font(mono)
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    list = list.push(
+                        button(line)
+                            .width(Length::Fill)
+                            .padding([5, 8])
+                            .style(theme::explorer_row_button(open))
+                            .on_press(Message::AgentFlowExpand(step.id.clone())),
+                    );
+                    if open {
+                        let mut detail = column![].spacing(4);
+                        if !step.input.trim().is_empty() {
+                            detail = detail.push(
+                                ui_text(tr("Entrada"), tokens)
+                                    .size(11)
+                                    .color(tokens.text_muted),
+                            );
+                            detail = detail.push(
+                                text(step.input.clone())
+                                    .size(11)
+                                    .font(mono)
+                                    .color(tokens.text_secondary),
+                            );
+                        }
+                        if !step.output.trim().is_empty() {
+                            detail = detail.push(
+                                ui_text(tr("Resultado"), tokens)
+                                    .size(11)
+                                    .color(tokens.text_muted),
+                            );
+                            detail = detail.push(
+                                text(step.output.clone())
+                                    .size(11)
+                                    .font(mono)
+                                    .color(tokens.text_secondary),
+                            );
+                        }
+                        list = list.push(
+                            container(detail)
+                                .width(Length::Fill)
+                                .padding([8, 10])
+                                .style(theme::sidebar_empty_card),
+                        );
+                    }
+                }
+            }
+        }
+
+        let body: Element<'_, Message> = if steps.is_empty() {
+            let hint = if panel.is_some_and(|p| p.found) {
+                tr("Nenhum passo ainda. Mande um pedido ao Claude e cada ferramenta aparece aqui enquanto roda.")
+            } else {
+                tr("Esperando a conversa do Claude começar. Os passos aparecem aqui enquanto ele trabalha.")
+            };
+            container(ui_text(hint, tokens).size(12).color(tokens.text_muted))
+                .padding([12, 8])
+                .width(Length::Fill)
+                .into()
+        } else {
+            scrollable(list.padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 0.0,
+            }))
+            .anchor_bottom()
+            .height(Length::Fill)
+            .style(theme::subtle_scrollbar)
+            .into()
+        };
+
+        container(
+            column![
+                container(top).padding(Padding {
+                    top: 12.0,
+                    right: 12.0,
+                    bottom: 10.0,
+                    left: 12.0,
+                }),
+                horizontal_rule(1).style(theme::hairline_rule),
+                container(body)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 2.0,
+                        bottom: 0.0,
+                        left: 4.0,
+                    })
+                    .height(Length::Fill),
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(AGENT_FLOW_WIDTH))
+        .height(Length::Fill)
+        .style(theme::sidebar_container)
+        .into()
     }
 
     /// Aba de agente ativa com voz, viva.
@@ -13748,6 +14153,7 @@ impl OrbitApp {
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
             AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
+            AppShortcut::ToggleAgentFlow => self.toggle_agent_flow(),
             AppShortcut::QuickSelect => {
                 self.toggle_quick_select();
                 Task::none()
@@ -13793,6 +14199,7 @@ impl OrbitApp {
             Command::RescanAgents => self.rescan_agents(),
             Command::CompactAgentContext => self.compact_agent_context(),
             Command::ShowAgentRun => return self.open_agent_run(),
+            Command::ToggleAgentFlow => return self.toggle_agent_flow(),
             Command::AgentVoice => self.voice_from_palette(),
             Command::AgentDictateAgy => self.agy_dictate(),
             Command::MicrophoneSettings => self.open_microphone_settings(),
@@ -22798,6 +23205,10 @@ const ACTIVITY_BAR_WIDTH: f32 = theme::dim::RAIL_WIDTH;
 const AGENT_USAGE_INTERVAL: StdDuration = StdDuration::from_secs(5);
 /// Releitura do transcript enquanto o grafo da execucao esta aberto.
 const AGENT_RUN_INTERVAL: StdDuration = StdDuration::from_secs(1);
+/// Leitura do transcript para o painel do fluxo; também atualiza o tempo dos passos rodando.
+const AGENT_FLOW_INTERVAL: StdDuration = StdDuration::from_millis(750);
+/// Largura do painel do fluxo ao vivo (sem a linha divisória).
+const AGENT_FLOW_WIDTH: f32 = 300.0;
 /// Passos mostrados no grafo da execucao (os pedidos mais recentes que cabem).
 const AGENT_RUN_MAX_STEPS: usize = 40;
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
@@ -23248,6 +23659,36 @@ pub struct AgentRunPanel {
     view: GraphView,
     /// Subagente aberto no grafo, pelo id do passo que o chamou.
     focus: Option<String>,
+}
+
+/// Fluxo ao vivo de uma aba do Claude: os passos dos pedidos mais recentes.
+pub struct AgentFlowPanel {
+    sid: SessionId,
+    /// `None` enquanto uma leitura roda numa thread.
+    reader: Option<ClaudeTraceReader>,
+    /// O transcript da conversa já foi encontrado.
+    found: bool,
+    steps: Vec<TraceStep>,
+    /// Passo com o detalhe aberto.
+    expanded: Option<String>,
+}
+
+impl AgentFlowPanel {
+    fn new(sid: SessionId) -> Self {
+        Self {
+            sid,
+            reader: Some(ClaudeTraceReader::default()),
+            found: false,
+            steps: Vec::new(),
+            expanded: None,
+        }
+    }
+
+    fn loaded(&mut self, reader: ClaudeTraceReader, found: bool) {
+        self.found |= found;
+        self.steps = recent_steps(reader.turns(), agent_flow::MAX_STEPS).0;
+        self.reader = Some(reader);
+    }
 }
 
 impl AgentRunPanel {

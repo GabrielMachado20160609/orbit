@@ -277,6 +277,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Navegador", "Browser"),
     ("Processos", "Processes"),
     ("Painel Git", "Git panel"),
+    ("Fluxo do agente", "Agent flow"),
     ("Bloco", "Block"),
     ("Barra", "Bar"),
     ("Sublinhado", "Underline"),
