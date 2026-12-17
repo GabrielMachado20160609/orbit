@@ -106,7 +106,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Em revisão", "In review"),
     ("Concluído", "Done"),
     ("Outros", "Other"),
-    ("NOTAS", "NOTES"),
     ("Projeto", "Project"),
     ("Hoje", "Today"),
     ("Nenhum vault configurado", "No vault configured"),

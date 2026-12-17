@@ -25,8 +25,8 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let caption = |label: &'static str| {
             text(label)
-                .size(10)
-                .font(tokens.font_semibold())
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_muted)
         };
         let label = |value: String| {
@@ -91,7 +91,7 @@ impl OrbitApp {
         } else {
             agents_row.into()
         };
-        let detected = column![caption(tr("DETECTADO")), shell_row, agents,].spacing(8);
+        let detected = column![caption(tr("Detectado")), shell_row, agents,].spacing(8);
 
         let language_segment = |name: &'static str, value: orbit_core::UiLanguage| {
             button(ui_text(name, tokens).size(12))

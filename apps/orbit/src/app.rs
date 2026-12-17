@@ -4742,9 +4742,9 @@ impl OrbitApp {
         let content = column![
             row![
                 icons::icon(Icon::GitFork, 14.0, tokens.accent),
-                text(tr("EXECUÇÕES"))
-                    .size(11)
-                    .font(tokens.font_semibold())
+                text(tr("Execuções"))
+                    .size(12)
+                    .font(tokens.font_medium())
                     .color(tokens.text_secondary),
             ]
             .spacing(7)
@@ -4977,9 +4977,9 @@ impl OrbitApp {
 
         let header = row![
             icons::icon(Icon::Sidebar, 14.0, tokens.accent),
-            text(tr("CONTEXTO"))
-                .size(11)
-                .font(tokens.font_semibold())
+            text(tr("Contexto"))
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_secondary),
             horizontal_space(),
             button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
@@ -6369,9 +6369,9 @@ impl OrbitApp {
                 .push(Space::new(Length::Fixed(1.0), Length::Fixed(8.0)))
                 .push(
                     row![
-                        text(tr("ARQUIVOS"))
-                            .size(10)
-                            .font(tokens.font_semibold())
+                        text(tr("Arquivos"))
+                            .size(12)
+                            .font(tokens.font_medium())
                             .color(tokens.text_muted),
                         horizontal_space(),
                         ui_text(format!("{}", open_file_ids.len()), tokens)
@@ -6464,9 +6464,9 @@ impl OrbitApp {
             .push(Space::new(Length::Fixed(1.0), Length::Fixed(10.0)))
             .push(
                 row![
-                    text(tr("LINKS DO PROJETO"))
-                        .size(10)
-                        .font(tokens.font_semibold())
+                    text(tr("Links do projeto"))
+                        .size(12)
+                        .font(tokens.font_medium())
                         .color(tokens.text_muted),
                     horizontal_space(),
                     button(icons::icon(Icon::Edit, 12.0, tokens.text_muted))
@@ -6479,9 +6479,9 @@ impl OrbitApp {
             .push(links_col);
 
         let sessions_header = row![
-            text(tr("SESSÕES"))
-                .size(10)
-                .font(tokens.font_semibold())
+            text(tr("Sessões"))
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_muted),
             horizontal_space(),
             ui_text(format!("{session_count}"), tokens)
@@ -9091,9 +9091,9 @@ impl OrbitApp {
                 if orch.summary.is_some() {
                     col = col.push(
                         column![
-                            text(tr("RESUMO"))
-                                .size(10)
-                                .font(tokens.font_semibold())
+                            text(tr("Resumo"))
+                                .size(12)
+                                .font(tokens.font_medium())
                                 .color(tokens.text_muted),
                             container(
                                 text_editor(&orch.summary_content)
@@ -9148,9 +9148,9 @@ impl OrbitApp {
         let profile = self.manual_profile();
         let picks = self.manual_provider_picks();
         let mut col = column![row![
-            text(tr("PERFIL MANUAL"))
-                .size(10)
-                .font(tokens.font_semibold())
+            text(tr("Perfil manual"))
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_muted)
                 .width(Length::Fill),
             ui_text(tr("salvo automaticamente"), tokens)
@@ -12986,9 +12986,9 @@ impl OrbitApp {
 
         let shell_section = container(
             column![
-                text(tr("SHELL PADRÃO"))
-                    .size(10)
-                    .font(tokens.font_semibold())
+                text(tr("Shell padrão"))
+                    .size(12)
+                    .font(tokens.font_medium())
                     .color(tokens.text_muted),
                 shell_input,
                 shell_presets_row,
@@ -13010,9 +13010,9 @@ impl OrbitApp {
         let themes_dir_str = self.storage.themes_dir().display().to_string();
         let storage_section = container(
             column![
-                text(tr("DIRETÓRIO DE CONFIGURAÇÃO E TEMAS"))
-                    .size(10)
-                    .font(tokens.font_semibold())
+                text(tr("Pasta de configuração e temas"))
+                    .size(12)
+                    .font(tokens.font_medium())
                     .color(tokens.text_muted),
                 container(
                     text(config_dir_str)
@@ -13187,9 +13187,9 @@ impl OrbitApp {
             vaults_col = vaults_col.push(
                 container(
                     column![
-                        text(trf("REFERÊNCIA DA IA EM {name}", &[("name", &ws.name.to_uppercase())]))
-                            .size(10)
-                            .font(tokens.font_semibold())
+                        text(trf("Referência da IA em {name}", &[("name", &ws.name)]))
+                            .size(12)
+                            .font(tokens.font_medium())
                             .color(tokens.text_muted),
                         ui_text(
                             tr("Vaults mapeados ao projeto ativo servem de referência para o Orquestrador, os agentes, o Block AI e Corrigir com agente. Use o botão de cada vault acima."),
@@ -13227,9 +13227,9 @@ impl OrbitApp {
             .as_deref()
             .is_some_and(|p| orbit_core::read_note_template(p).is_none());
         let mut template_col = column![
-            text(tr("TEMPLATE DE NOVAS NOTAS"))
-                .size(10)
-                .font(tokens.font_semibold())
+            text(tr("Modelo de novas notas"))
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_muted),
             pick_list(
                 template_choices,
@@ -20469,9 +20469,9 @@ impl OrbitApp {
 
         let header = row![
             icons::icon(Icon::FileMarkdown, 14.0, tokens.accent),
-            text(tr("NOTAS"))
-                .size(11)
-                .font(tokens.font_semibold())
+            text(tr("Notas"))
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_secondary),
             horizontal_space(),
             button(ui_text(tr("Projeto"), tokens).size(10))
@@ -21329,9 +21329,9 @@ impl OrbitApp {
 
         let header = row![
             icons::icon(Icon::Globe, 14.0, tokens.accent),
-            text(tr("NAVEGADOR"))
-                .size(11)
-                .font(tokens.font_semibold())
+            text(tr("Navegador"))
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_secondary),
             mode_badge,
             horizontal_space(),
@@ -21557,9 +21557,9 @@ impl OrbitApp {
             .unwrap_or_default();
 
         if !ws_links.is_empty() {
-            let mut links_col = column![text(tr("LINKS DO PROJETO"))
-                .size(10)
-                .font(tokens.font_semibold())
+            let mut links_col = column![text(tr("Links do projeto"))
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_muted)]
             .spacing(4);
 
@@ -21593,9 +21593,9 @@ impl OrbitApp {
 
         // Session navigation history
         let recent = self.browser.recent_history();
-        let mut hist_col = column![text(tr("HISTÓRICO DA SESSÃO"))
-            .size(10)
-            .font(tokens.font_semibold())
+        let mut hist_col = column![text(tr("Histórico da sessão"))
+            .size(12)
+            .font(tokens.font_medium())
             .color(tokens.text_muted)]
         .spacing(4);
 
@@ -22081,8 +22081,8 @@ fn view_agent_run_step(
     let block = |label: &'static str, value: &str| {
         column![
             text(label)
-                .size(10)
-                .font(tokens.font_semibold())
+                .size(11)
+                .font(tokens.font_medium())
                 .color(tokens.text_muted),
             text(value.to_string())
                 .size(12)
@@ -22094,15 +22094,15 @@ fn view_agent_run_step(
     if !step.input.is_empty() {
         col = col.push(block(
             if matches!(step.kind, StepKind::Prompt | StepKind::Reply) {
-                tr("TEXTO")
+                tr("Texto")
             } else {
-                tr("ENTRADA")
+                tr("Entrada")
             },
             &step.input,
         ));
     }
     if !step.output.is_empty() {
-        col = col.push(block(tr("RESULTADO"), &step.output));
+        col = col.push(block(tr("Resultado"), &step.output));
     }
     scrollable(col)
         .height(Length::Fixed(150.0))

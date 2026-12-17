@@ -189,9 +189,9 @@ impl SnippetRunner {
 
         body = body.push(
             column![
-                text(tr("COMANDO"))
-                    .size(10)
-                    .font(tokens.font_semibold())
+                text(tr("Comando"))
+                    .size(12)
+                    .font(tokens.font_medium())
                     .color(tokens.text_muted),
                 container(
                     text(form.command())

@@ -83,9 +83,9 @@ pub fn status_indicator<'a>(
 pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
     let color = status_color(&state.status, tokens);
     let header = row![
-        text(tr("ACESSO REMOTO"))
-            .size(10)
-            .font(tokens.font_semibold())
+        text(tr("Acesso remoto"))
+            .size(12)
+            .font(tokens.font_medium())
             .color(tokens.text_muted),
         container(
             row![
@@ -376,9 +376,9 @@ fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
 }
 
 fn view_devices<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
-    let mut col = column![text(tr("DISPOSITIVOS PAREADOS"))
-        .size(10)
-        .font(tokens.font_semibold())
+    let mut col = column![text(tr("Dispositivos pareados"))
+        .size(12)
+        .font(tokens.font_medium())
         .color(tokens.text_muted)]
     .spacing(6);
     if state.devices().is_empty() {

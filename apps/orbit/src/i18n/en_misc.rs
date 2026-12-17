@@ -47,7 +47,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Cada quebra de linha pode executar um comando assim que for colada.",
         "Each line break may run a command as soon as it is pasted.",
     ),
-    ("COMANDO", "COMMAND"),
+    ("Comando", "Command"),
     ("Enter avança. Esc fecha.", "Enter moves on. Esc closes."),
     ("Inserir no terminal", "Insert into terminal"),
     (

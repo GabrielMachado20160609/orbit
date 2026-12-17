@@ -150,9 +150,9 @@ pub fn view<'a>(
         rows = rows.push(container(line).padding([5, 8]).width(Length::Fill));
     }
 
-    let mut header = row![text(tr("ATALHOS DO ORBIT"))
-        .size(10)
-        .font(tokens.font_semibold())
+    let mut header = row![text(tr("Atalhos do Orbit"))
+        .size(12)
+        .font(tokens.font_medium())
         .color(tokens.text_muted)]
     .align_y(Alignment::Center);
     if has_overrides {
