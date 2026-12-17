@@ -142,7 +142,7 @@ impl SnippetRunner {
         let header = row![
             icons::icon(Icon::Zap, 14.0, tokens.accent),
             text(&form.snippet.name)
-                .size(14)
+                .size(15)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
             horizontal_space(),
@@ -170,7 +170,7 @@ impl SnippetRunner {
             fields = fields.push(
                 column![
                     text(&var.name)
-                        .size(11.5)
+                        .size(12)
                         .font(tokens.font_medium())
                         .color(tokens.text_secondary),
                     text_input(placeholder, value)
@@ -178,7 +178,7 @@ impl SnippetRunner {
                         .on_input(move |v| Msg::Input(index, v))
                         .on_submit(Msg::Submit(index))
                         .font(mono)
-                        .size(12.5)
+                        .size(13)
                         .padding([7, 10])
                         .style(theme::command_input_style),
                 ]

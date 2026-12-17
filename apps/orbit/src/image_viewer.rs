@@ -112,7 +112,7 @@ impl ImageViewer {
         let toolbar = row![
             icons::icon(Icon::Image, 14.0, tokens.text_muted),
             text(self.file_name())
-                .size(12.5)
+                .size(13)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None),
@@ -122,13 +122,13 @@ impl ImageViewer {
                 self.height,
                 format_bytes(self.bytes)
             ))
-            .size(12.0)
+            .size(12)
             .color(tokens.text_muted)
             .wrapping(Wrapping::None),
             horizontal_space(),
             button(
                 text(tr("Ajustar"))
-                    .size(12.0)
+                    .size(12)
                     .color(if fit_active {
                         tokens.accent
                     } else {
@@ -148,7 +148,7 @@ impl ImageViewer {
                 ),
             button(
                 text(zoom_label)
-                    .size(12.0)
+                    .size(12)
                     .color(tokens.text_secondary)
                     .wrapping(Wrapping::None)
             )

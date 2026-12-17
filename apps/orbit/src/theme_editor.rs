@@ -778,7 +778,7 @@ impl ThemeEditorState {
                 .size(12)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
-            container(text(badge_label).size(9).font(tokens.font_medium()))
+            container(text(badge_label).size(10).font(tokens.font_medium()))
                 .padding([2, 6])
                 .style(theme::status_badge(badge_color)),
         ]
@@ -787,7 +787,7 @@ impl ThemeEditorState {
 
         if is_dirty {
             header_row = header_row.push(
-                container(text(tr("Não salvo")).size(9).font(tokens.font_medium()))
+                container(text(tr("Não salvo")).size(10).font(tokens.font_medium()))
                     .padding([2, 6])
                     .style(theme::status_badge(tokens.warning)),
             );
@@ -1314,7 +1314,7 @@ impl ThemeEditorState {
                     .width(Length::Fill)
                     .style(theme::theme_swatch_chip(color, swatch_border)),
                 text(tr(tok.short_label()))
-                    .size(9)
+                    .size(10)
                     .font(if is_selected {
                         tokens.font_semibold()
                     } else {

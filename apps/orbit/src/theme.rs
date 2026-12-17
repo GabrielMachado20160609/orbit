@@ -221,21 +221,44 @@ pub mod dim {
     pub const SEARCH_PILL_WIDTH: f32 = 240.0;
 }
 
-/// Type scale in logical pixels (section 2.4).
+/// Type scale in logical pixels (section 2.4): the sizes text may use.
+/// Neighbouring steps used to be half a pixel apart (11, 11.5, 12, 12.5,
+/// 13), which reads as inconsistent rather than as hierarchy, so every step
+/// is now a whole pixel and the `text_sizes_stay_on_the_scale` test keeps
+/// new code on it.
 #[allow(dead_code)]
 pub mod type_scale {
-    /// Group labels, metadata, status bar, shortcuts.
-    pub const META: f32 = 11.5;
-    /// Terminal output, descriptions, breadcrumbs.
-    pub const OUTPUT: f32 = 12.5;
+    /// Badges and tiny captions.
+    pub const CAPTION: f32 = 10.0;
+    /// Group labels, shortcut hints, small metadata.
+    pub const LABEL: f32 = 11.0;
+    /// Status bar, descriptions, breadcrumbs, secondary rows.
+    pub const META: f32 = 12.0;
     /// UI body, commands, code.
     pub const BODY: f32 = 13.0;
-    /// Palette field, inspector titles.
+    /// Search and prompt fields.
+    pub const INPUT: f32 = 14.0;
+    /// Panel, dialog and inspector titles.
     pub const FIELD: f32 = 15.0;
-    /// Screen titles (Orchestrator, Settings).
-    pub const SCREEN_TITLE: f32 = 20.0;
+    /// Screen titles (Orchestrator, Settings) and toggles.
+    pub const SCREEN_TITLE: f32 = 18.0;
+    /// Pairing codes.
+    pub const CODE: f32 = 22.0;
     /// Welcome title.
     pub const HERO: f32 = 28.0;
+
+    /// Every step, smallest first.
+    pub const ALL: [f32; 9] = [
+        CAPTION,
+        LABEL,
+        META,
+        BODY,
+        INPUT,
+        FIELD,
+        SCREEN_TITLE,
+        CODE,
+        HERO,
+    ];
 }
 
 impl ThemeTokens {
@@ -2461,5 +2484,49 @@ mod tests {
             // Standard TrueType sfnt version header (0x00010000)
             assert_eq!(&bytes[..4], &[0x00, 0x01, 0x00, 0x00], "{label} header");
         }
+    }
+
+    /// Text sizes written as literals (`.size(12)`) must be steps of
+    /// `type_scale`, so screens don't drift back to near-identical sizes.
+    #[test]
+    fn text_sizes_stay_on_the_scale() {
+        fn visit(dir: &std::path::Path, bad: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    visit(&path, bad);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).expect("read source");
+                for (line_no, line) in source.lines().enumerate() {
+                    let mut rest = line;
+                    while let Some(at) = rest.find(".size(") {
+                        rest = &rest[at + ".size(".len()..];
+                        let arg: String = rest
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit() || *c == '.')
+                            .collect();
+                        if arg.is_empty() || !rest[arg.len()..].starts_with(')') {
+                            continue;
+                        }
+                        let value: f32 = arg.parse().expect("numeric size");
+                        if !super::type_scale::ALL.contains(&value) {
+                            bad.push(format!("{}:{} .size({arg})", path.display(), line_no + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = Vec::new();
+        visit(&src, &mut bad);
+        assert!(
+            bad.is_empty(),
+            "sizes off the type scale:\n{}",
+            bad.join("\n")
+        );
     }
 }

@@ -710,7 +710,7 @@ impl DockerPanel {
                 .id(text_input::Id::new(FILTER_INPUT_ID))
                 .on_input(Msg::Filter)
                 .font(tokens.font_regular())
-                .size(12.5)
+                .size(13)
                 .padding([5, 8])
                 .width(Length::Fixed(240.0))
                 .style(theme::command_input_style)
@@ -721,7 +721,7 @@ impl DockerPanel {
         let notice: Element<'_, Msg> = match &self.notice {
             Some(n) => text(n.text.clone())
                 .font(tokens.font_regular())
-                .size(12.5)
+                .size(13)
                 .color(if n.is_error {
                     tokens.danger
                 } else {
@@ -775,7 +775,7 @@ impl DockerPanel {
                 col = col.push(
                     text(detail.clone())
                         .font(mono)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                 );
             }
@@ -810,7 +810,7 @@ impl DockerPanel {
                         .wrapping(Wrapping::None),
                     text(c.image.clone())
                         .font(mono)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted)
                         .wrapping(Wrapping::None),
                 ]
@@ -880,19 +880,19 @@ impl DockerPanel {
                 row![
                     text(c.name.clone())
                         .font(tokens.font_semibold())
-                        .size(14)
+                        .size(15)
                         .color(tokens.text_primary)
                         .wrapping(Wrapping::None),
                     text(c.state.label())
                         .font(tokens.font_regular())
-                        .size(11.5)
+                        .size(12)
                         .color(state_color(c.state, tokens)),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
                 text(format!("{}  {}", short_id(&c.id), c.image))
                     .font(mono)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None),
             ]
@@ -912,7 +912,7 @@ impl DockerPanel {
             facts = facts.push(
                 text(c.ports.clone())
                     .font(mono)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::WordOrGlyph),
             );
@@ -921,11 +921,11 @@ impl DockerPanel {
         let logs_title = row![
             text("Logs")
                 .font(tokens.font_medium())
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted),
             text(trf("últimas {count} linhas", &[("count", &LOG_TAIL)]))
                 .font(tokens.font_regular())
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted),
         ]
         .spacing(8);
@@ -969,7 +969,7 @@ fn view_log_lines<'a>(lines: &'a [LogLine], tokens: ThemeTokens, mono: Font) -> 
             r = r.push(
                 text(line.time.clone())
                     .font(mono)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             );
         }
@@ -1024,7 +1024,7 @@ fn short_id(id: &str) -> &str {
 fn muted_line<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
     text(content)
         .font(tokens.font_regular())
-        .size(12.5)
+        .size(13)
         .color(tokens.text_muted)
 }
 

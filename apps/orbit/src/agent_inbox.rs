@@ -117,7 +117,7 @@ pub fn view<'a>(
             .font(tokens.font_semibold())
             .color(tokens.text_primary),
         text(subtitle)
-            .size(11.5)
+            .size(12)
             .font(tokens.font_regular())
             .color(tokens.text_muted),
     ]
@@ -139,7 +139,7 @@ pub fn view<'a>(
     for entry in &entries {
         let color = status_color(entry.status, tokens);
         let mut title = row![text(entry.title.clone())
-            .size(12.5)
+            .size(13)
             .font(if entry.status == AgentStatus::WaitingInput {
                 tokens.font_medium()
             } else {
@@ -152,7 +152,7 @@ pub fn view<'a>(
         if let Some(ws) = &entry.workspace {
             title = title.push(
                 text(ws.clone())
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None),

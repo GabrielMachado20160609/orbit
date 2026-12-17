@@ -64,7 +64,7 @@ pub fn status_indicator<'a>(
     let content = row![
         dot(dot_color, 6.0),
         text(remote_label)
-            .size(11.5)
+            .size(12)
             .font(tokens.font_regular())
             .color(tokens.text_muted),
     ]

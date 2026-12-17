@@ -365,12 +365,12 @@ impl BackgroundImageState {
                 column![
                     row![
                         text(tr("Opacidade"))
-                            .size(11.5)
+                            .size(12)
                             .font(tokens.font_regular())
                             .color(tokens.text_muted),
                         horizontal_space(),
                         text(format!("{opacity_pct:.0}%"))
-                            .size(11.5)
+                            .size(12)
                             .font(tokens.font_regular())
                             .color(tokens.text_muted),
                     ],
@@ -413,7 +413,7 @@ impl BackgroundImageState {
                 } else {
                     tr("Mais ajustes")
                 })
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_regular()),
             ]
             .spacing(5)
@@ -449,7 +449,7 @@ impl BackgroundImageState {
 
         let mut file_row = row![
             text(file_desc)
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
             horizontal_space(),
@@ -494,7 +494,7 @@ impl BackgroundImageState {
             body = body.push(
                 row![
                     text(tr("Gera um tema novo com as cores desta imagem."))
-                        .size(11.5)
+                        .size(12)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted),
                     horizontal_space(),

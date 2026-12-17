@@ -414,7 +414,7 @@ impl OrbitApp {
         let card = column![
             icons::icon(Icon::ExternalLink, 22.0, tokens.text_muted),
             text(tr("Esta aba está em outra janela"))
-                .size(14)
+                .size(15)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary),
             ui_text(

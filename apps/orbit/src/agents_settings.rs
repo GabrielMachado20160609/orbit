@@ -136,7 +136,7 @@ pub(crate) fn view_claude_defaults<'a>(
 ) -> Element<'a, Msg> {
     let label = |t: &'a str| {
         text(t)
-            .size(12.5)
+            .size(13)
             .font(tokens.font_regular())
             .color(tokens.text_primary)
             .width(Length::Fixed(150.0))
@@ -230,7 +230,7 @@ pub fn view_section<'a>(
         builtins = builtins.push(
             row![
                 text(&agent.name)
-                    .size(12.5)
+                    .size(13)
                     .font(tokens.font_regular())
                     .color(tokens.text_primary)
                     .width(Length::Fixed(150.0)),
@@ -260,7 +260,7 @@ pub fn view_section<'a>(
             row![
                 column![
                     text(&agent.name)
-                        .size(12.5)
+                        .size(13)
                         .font(tokens.font_medium())
                         .color(tokens.text_primary),
                     text(&agent.command)

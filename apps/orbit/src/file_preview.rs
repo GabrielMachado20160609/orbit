@@ -181,7 +181,7 @@ impl FilePreview {
                         h2_size: Pixels(20.0),
                         h3_size: Pixels(17.0),
                         h4_size: Pixels(15.0),
-                        code_size: Pixels(12.5),
+                        code_size: Pixels(13.0),
                         ..markdown::Settings::with_text_size(14)
                     },
                     markdown::Style {
@@ -203,7 +203,7 @@ impl FilePreview {
             Parsed::Json(Err(err)) => container(
                 column![
                     text(tr("JSON inválido"))
-                        .size(14)
+                        .size(15)
                         .font(tokens.font_medium())
                         .color(tokens.warning),
                     text(err).size(12).font(mono).color(tokens.text_secondary),
@@ -252,7 +252,7 @@ impl FilePreview {
                 return container(
                     column![
                         text(tr("Não foi possível desenhar o SVG"))
-                            .size(14)
+                            .size(15)
                             .font(tokens.font_medium())
                             .color(tokens.warning),
                         text(err.as_str())
@@ -562,7 +562,7 @@ fn json_row<'a>(r: &JsonRow, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg
     if let Some(key) = &r.key {
         line = line.push(
             text(format!("{key}:"))
-                .size(12.5)
+                .size(13)
                 .font(mono)
                 .color(tokens.text_secondary),
         );
@@ -574,7 +574,7 @@ fn json_row<'a>(r: &JsonRow, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg
     };
     line = line.push(
         text(truncate(&r.summary, 300))
-            .size(12.5)
+            .size(13)
             .font(mono)
             .color(value_color),
     );

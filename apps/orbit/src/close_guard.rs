@@ -158,7 +158,7 @@ pub fn view<T, P, W>(
         if let Some(activity) = item.activity {
             line = line.push(horizontal_space()).push(
                 text(activity.label())
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(tokens.text_muted),
             );
@@ -169,7 +169,7 @@ pub fn view<T, P, W>(
     if hidden > 0 {
         list = list.push(
             text(trf("e mais {hidden}", &[("hidden", &hidden)]))
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted),
         );

@@ -143,7 +143,7 @@ impl LinkPeek {
         let header = row![
             icons::icon(Icon::Globe, 15.0, tokens.accent),
             text(title)
-                .size(14)
+                .size(15)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None),
@@ -267,7 +267,7 @@ fn view_preview(preview: &PagePreview, tokens: ThemeTokens) -> Element<'_, Msg> 
     for p in &preview.paragraphs {
         col = col.push(if p.heading {
             text(p.text.clone())
-                .size(14)
+                .size(15)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary)
         } else {

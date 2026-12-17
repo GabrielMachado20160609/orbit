@@ -587,7 +587,7 @@ impl BlockAi {
         let mut header = row![
             icons::icon(Icon::Zap, 15.0, tokens.accent),
             text(title)
-                .size(14)
+                .size(15)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary),
             horizontal_space(),

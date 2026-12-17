@@ -502,7 +502,7 @@ impl OrbitApp {
             column![
                 icons::icon(Icon::WindowRestore, 22.0, tokens.text_muted),
                 text(tr("Esta aba está no painel flutuante"))
-                    .size(14)
+                    .size(15)
                     .font(tokens.font_medium())
                     .color(tokens.text_primary),
                 ui_text(tr("O terminal continua rodando no painel."), tokens)

@@ -31,7 +31,7 @@ impl OrbitApp {
         };
         let label = |value: String| {
             text(value)
-                .size(12.5)
+                .size(13)
                 .font(tokens.font_regular())
                 .color(tokens.text_primary)
         };

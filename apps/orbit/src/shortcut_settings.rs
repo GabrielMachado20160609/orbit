@@ -118,7 +118,7 @@ pub fn view<'a>(
 
         let mut line = row![
             text(tr(entry.label))
-                .size(12.5)
+                .size(13)
                 .font(tokens.font_regular())
                 .color(tokens.text_primary),
             horizontal_space(),

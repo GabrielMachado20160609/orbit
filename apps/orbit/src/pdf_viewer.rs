@@ -285,17 +285,17 @@ impl PdfViewer {
         let toolbar = row![
             icons::icon(Icon::FileText, 14.0, tokens.text_muted),
             text(self.file_name())
-                .size(12.5)
+                .size(13)
                 .font(tokens.font_medium())
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None),
             text(tr("Somente leitura"))
-                .size(12.0)
+                .size(12)
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None),
             horizontal_space(),
             text(page_label)
-                .size(12.0)
+                .size(12)
                 .color(tokens.text_secondary)
                 .wrapping(Wrapping::None),
             Space::with_width(8),
@@ -305,7 +305,7 @@ impl PdfViewer {
                 .on_press_maybe((self.zoom > ZOOM_STEPS[0]).then_some(Msg::ZoomOut)),
             button(
                 text(format!("{}%", self.zoom))
-                    .size(12.0)
+                    .size(12)
                     .color(tokens.text_secondary)
                     .wrapping(Wrapping::None)
             )
@@ -350,7 +350,7 @@ impl PdfViewer {
                         Some(err) => err.clone(),
                         None => trf("Carregando página {page}…", &[("page", &(i + 1))]),
                     };
-                    container(text(label).size(12.0).color(tokens.text_muted))
+                    container(text(label).size(12).color(tokens.text_muted))
                         .width(w)
                         .height(h)
                         .center_x(w)

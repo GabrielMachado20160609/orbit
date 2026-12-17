@@ -16,7 +16,7 @@ pub const STACK_BELOW: f32 = 560.0;
 /// Small section title (11.5px, `fg-3`).
 pub fn section_title<'a, M: 'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, M> {
     text(label)
-        .size(11.5)
+        .size(12)
         .font(tokens.font_medium())
         .color(tokens.text_muted)
         .into()
@@ -34,7 +34,7 @@ pub fn row_label<'a, M: 'a>(
             .font(tokens.font_medium())
             .color(tokens.text_primary),
         text(description.into())
-            .size(11.5)
+            .size(12)
             .font(tokens.font_regular())
             .color(tokens.text_muted),
     ]

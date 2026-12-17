@@ -1166,7 +1166,7 @@ impl GitPanel {
             title = title.push(
                 text(status.branch.display_name())
                     .font(mono)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_secondary),
             );
             if status.branch.ahead > 0 {
@@ -1184,7 +1184,7 @@ impl GitPanel {
                 title = title.push(
                     text(upstream.clone())
                         .font(mono)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                 );
             }
@@ -1208,7 +1208,7 @@ impl GitPanel {
         let notice: Element<'_, Msg> = match &self.notice {
             Some(notice) => text(notice.text.clone())
                 .font(tokens.font_regular())
-                .size(12.5)
+                .size(13)
                 .color(if notice.is_error {
                     tokens.danger
                 } else {
@@ -1301,11 +1301,11 @@ impl GitPanel {
                 row![
                     text(tr("Branches locais"))
                         .font(tokens.font_medium())
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                     text(branches.len().to_string())
                         .font(mono)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                 ]
                 .spacing(6),
@@ -1331,7 +1331,7 @@ impl GitPanel {
                 icons::icon(Icon::GitBranch, 13.0, icon_color),
                 text(branch.name.clone())
                     .font(mono)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_primary)
                     .wrapping(Wrapping::None),
             ]
@@ -1343,7 +1343,7 @@ impl GitPanel {
                     container(
                         text(branch.subject.clone())
                             .font(tokens.font_regular())
-                            .size(11.5)
+                            .size(12)
                             .color(tokens.text_muted)
                             .wrapping(Wrapping::None),
                     )
@@ -1386,7 +1386,7 @@ impl GitPanel {
             .on_input(Msg::NewBranchInput)
             .on_submit(Msg::CreateBranch)
             .font(mono)
-            .size(12.5)
+            .size(13)
             .padding([6, 8])
             .style(theme::command_input_style);
         let hint: Element<'_, Msg> = match (&self.root, name.is_empty()) {
@@ -1395,25 +1395,25 @@ impl GitPanel {
                 &[("path", &git::suggested_worktree_path(root, name).display())],
             ))
             .font(mono)
-            .size(11.5)
+            .size(12)
             .color(tokens.text_muted)
             .wrapping(Wrapping::None)
             .into(),
             _ => muted_line(tr("A branch nova parte do commit atual."), tokens)
-                .size(11.5)
+                .size(12)
                 .into(),
         };
         column![
             text(tr("Nova branch"))
                 .font(tokens.font_medium())
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted),
             row![
                 container(input).width(Length::Fill),
                 button(
                     text(tr("Criar e trocar"))
                         .font(tokens.font_medium())
-                        .size(12.5)
+                        .size(13)
                 )
                 .padding([5, 12])
                 .style(theme::primary_button)
@@ -1421,7 +1421,7 @@ impl GitPanel {
                 button(
                     text(tr("Criar worktree"))
                         .font(tokens.font_regular())
-                        .size(12.5)
+                        .size(13)
                 )
                 .padding([5, 12])
                 .style(theme::secondary_button)
@@ -1447,11 +1447,11 @@ impl GitPanel {
             row![
                 text("Worktrees")
                     .font(tokens.font_medium())
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 text(worktrees.len().to_string())
                     .font(mono)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ]
             .spacing(6),
@@ -1466,7 +1466,7 @@ impl GitPanel {
             };
             let mut tags = row![text(branch_label)
                 .font(mono)
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_secondary)
                 .wrapping(Wrapping::None)]
             .spacing(8);
@@ -1487,7 +1487,7 @@ impl GitPanel {
                     icons::icon(Icon::GitFork, 13.0, tokens.text_muted),
                     text(wt.path.display().to_string())
                         .font(mono)
-                        .size(12.5)
+                        .size(13)
                         .color(tokens.text_primary)
                         .wrapping(Wrapping::None),
                 ]
@@ -1551,7 +1551,7 @@ impl GitPanel {
             col = col.push(
                 text(cwd.display().to_string())
                     .font(mono)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             );
         }
@@ -1576,7 +1576,7 @@ impl GitPanel {
                 container(
                     text(root_label(root))
                         .font(mono)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                 )
                 .padding([0, 6]),
@@ -1607,11 +1607,11 @@ impl GitPanel {
             let mut header = row![
                 text(tr(group.title()))
                     .font(tokens.font_medium())
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 text(listing.len().to_string())
                     .font(mono)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 horizontal_space(),
             ]
@@ -1665,7 +1665,7 @@ impl GitPanel {
                     label = label.push(
                         text(dir.to_string())
                             .font(tokens.font_regular())
-                            .size(11.5)
+                            .size(12)
                             .color(tokens.text_muted)
                             .wrapping(Wrapping::None),
                     );
@@ -1737,12 +1737,12 @@ impl GitPanel {
         let header = row![
             text(self.scope.title())
                 .font(tokens.font_medium())
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None),
             text(rows.len().to_string())
                 .font(mono)
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted),
         ]
         .spacing(6)
@@ -1779,7 +1779,7 @@ impl GitPanel {
                 label = label.push(
                     text(dir.to_string())
                         .font(tokens.font_regular())
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted)
                         .wrapping(Wrapping::None),
                 );
@@ -1886,7 +1886,7 @@ impl GitPanel {
         let toggle = button(
             text(tr("Recolher testes/gerados"))
                 .font(tokens.font_regular())
-                .size(11.5)
+                .size(12)
                 .wrapping(Wrapping::None),
         )
         .padding([3, 8])
@@ -1925,7 +1925,7 @@ impl GitPanel {
                     .color(tokens.text_secondary),
                 text(count.to_string())
                     .font(mono)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ]
             .spacing(8)
@@ -1961,7 +1961,7 @@ impl GitPanel {
         let editor = text_editor(&self.message)
             .placeholder(tr("Mensagem do commit"))
             .font(mono)
-            .size(12.5)
+            .size(13)
             .padding(8)
             .height(Length::Fixed(76.0))
             .key_binding(commit_key_binding)
@@ -1990,10 +1990,10 @@ impl GitPanel {
                 row![
                     text(hint)
                         .font(tokens.font_regular())
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                     horizontal_space(),
-                    button(text(label).font(tokens.font_medium()).size(12.5))
+                    button(text(label).font(tokens.font_medium()).size(13))
                         .padding([5, 14])
                         .style(theme::primary_button)
                         .on_press_maybe(enabled.then_some(Msg::Commit)),
@@ -2018,12 +2018,12 @@ impl GitPanel {
         for secret in found.iter().take(SECRET_LINES_SHOWN) {
             let place = text(secret_location(secret))
                 .font(mono)
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None);
             let preview = text(secret.preview.clone())
                 .font(mono)
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None);
             list = list.push(
@@ -2035,7 +2035,7 @@ impl GitPanel {
             );
         }
         if let Some(more) = secret_more_label(found.len()) {
-            list = list.push(muted_line(more, tokens).size(11.5));
+            list = list.push(muted_line(more, tokens).size(12));
         }
         let small = |label: &'a str| text(label).font(tokens.font_regular()).size(12);
         let actions = row![
@@ -2055,7 +2055,7 @@ impl GitPanel {
             icons::icon(Icon::Alert, 13.0, tokens.warning),
             text(secret_warning_title(found.len()))
                 .font(tokens.font_medium())
-                .size(12.5)
+                .size(13)
                 .color(tokens.text_primary),
         ]
         .spacing(6)
@@ -2157,7 +2157,7 @@ impl GitPanel {
 
         let mut head = row![text(sel.path.clone())
             .font(mono)
-            .size(12.5)
+            .size(13)
             .color(tokens.text_primary)
             .wrapping(Wrapping::None)]
         .spacing(10)
@@ -2181,7 +2181,7 @@ impl GitPanel {
         head = head.push(
             text(side_label(&sel.side))
                 .font(tokens.font_regular())
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted),
         );
 
@@ -2240,7 +2240,7 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
         let number = |n: Option<u32>| {
             text(n.map(|n| n.to_string()).unwrap_or_default())
                 .font(mono)
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted)
                 .width(Length::Fixed(40.0))
                 .align_x(alignment::Horizontal::Right)
@@ -2441,7 +2441,7 @@ fn secret_more_label(count: usize) -> Option<String> {
 fn muted_line<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
     text(content)
         .font(tokens.font_regular())
-        .size(12.5)
+        .size(13)
         .color(tokens.text_muted)
 }
 
@@ -2467,7 +2467,7 @@ fn tint(base: Color, over: Color, t: f32) -> Color {
 fn small_label<'a>(label: &'a str, color: Color, tokens: ThemeTokens) -> Element<'a, Msg> {
     text(label)
         .font(tokens.font_regular())
-        .size(11.5)
+        .size(12)
         .color(color)
         .into()
 }
