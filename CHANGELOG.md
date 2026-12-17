@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.65.1] - 2026-12-17
+
+### Changed
+- Rotulos de secao sem caixa alta em todas as telas.
+- "Ctrl K" aparece uma vez so: na busca da barra de cima; a barra de status so mostra o atalho no modo foco, quando a busca some.
+
 ## [0.65.0] - 2026-12-17
 
 ### Added
