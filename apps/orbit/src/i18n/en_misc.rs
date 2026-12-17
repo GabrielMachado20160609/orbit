@@ -5,10 +5,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Tudo salvo, sem agentes ativos",
         "All saved, no active agents",
     ),
-    ("Bom dia", "Good morning"),
-    ("Boa tarde", "Good afternoon"),
-    ("Boa noite", "Good evening"),
-    ("você", "there"),
     ("{n} dias", "{n} days"),
     (
         "Só abas de terminal podem ir para outra janela por enquanto.",

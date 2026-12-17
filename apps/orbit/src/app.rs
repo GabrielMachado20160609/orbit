@@ -18,7 +18,7 @@ mod prompt_chips;
 mod suggestions;
 mod vertical_tabs;
 
-use chrono::{DateTime, Timelike as _, Utc};
+use chrono::{DateTime, Utc};
 use iced::event::{self, Event};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -11486,7 +11486,7 @@ impl OrbitApp {
         let tokens = self.active_tokens;
 
         let logo = icons::orbit_logo(36.0, tokens.text_primary);
-        let greeting = text(format!("{}, {}.", greeting_for_now(), welcome_user_name()))
+        let greeting = text("Orbit")
             .size(28)
             .font(tokens.font_semibold())
             .color(tokens.text_primary);
@@ -23478,35 +23478,6 @@ fn truncate_single_line(raw: &str, max_chars: usize) -> String {
         let mut out: String = single.chars().take(max_chars.saturating_sub(3)).collect();
         out.push_str("...");
         out
-    }
-}
-
-/// "Bom dia" / "Boa tarde" / "Boa noite" for the local clock.
-fn greeting_for_now() -> &'static str {
-    match chrono::Local::now().hour() {
-        5..=11 => tr("Bom dia"),
-        12..=17 => tr("Boa tarde"),
-        _ => tr("Boa noite"),
-    }
-}
-
-/// First name of the OS account, falling back to a generic greeting.
-fn welcome_user_name() -> String {
-    let raw = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_default();
-    let name = raw.trim();
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_alphabetic() || c == ' ' || c == '-')
-    {
-        return tr("você").to_string();
-    }
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
-        None => tr("você").to_string(),
     }
 }
 
