@@ -7,11 +7,14 @@ import {
   extractPairingUrl,
   flattenSessions,
   folderName,
+  groupByProject,
   layoutGraph,
   parseBlocks,
   pickAutoDesktop,
+  projectSummary,
   reconnectDelay,
   safetyLine,
+  sessionViewMode,
   cleanDesktopName,
   relativeTime,
   runProgress,
@@ -55,6 +58,45 @@ test("flattenSessions puts attention first and keeps order otherwise", () => {
   assert.deepEqual(rows.map((row) => row.id), ["3", "1", "2"]);
   assert.equal(rows[0].folder, "b");
   assert.equal(rows[2].at, 5);
+});
+
+test("groupByProject skips empty projects and puts the ones that need you first", () => {
+  const workspaces = [
+    { id: "w1", name: "api", path: "/w/api", sessions: [
+      { id: "1", title: "one", kind: "shell", status: "idle" },
+      { id: "2", title: "two", kind: "agent", status: "running" },
+    ] },
+    { id: "w2", name: "", path: "/w/empty", sessions: [] },
+    { id: "w3", name: "", path: "/w/web", sessions: [
+      { id: "3", title: "three", kind: "agent", status: "idle" },
+      { id: "4", title: "four", kind: "shell", status: "idle" },
+    ] },
+  ];
+  const projects = groupByProject(workspaces, new Map([["4", "awaiting_input"]]), new Map([["1", 7], ["2", 9]]));
+  assert.deepEqual(projects.map((project) => project.id), ["w3", "w1"]);
+  assert.equal(projects[0].name, "web");
+  assert.equal(projects[0].attention, 1);
+  assert.equal(projects[0].tone, "warn");
+  assert.deepEqual(projects[0].rows.map((row) => row.id), ["4", "3"]);
+  assert.equal(projects[1].running, 1);
+  assert.equal(projects[1].tone, "accent");
+  assert.equal(projects[1].at, 9);
+  assert.equal(projects[0].at, null);
+  assert.equal("index" in projects[0], false);
+});
+
+test("projectSummary counts terminals and what needs you", () => {
+  assert.equal(projectSummary({ rows: [{}], attention: 0, running: 0 }), "1 terminal");
+  assert.equal(projectSummary({ rows: [{}, {}, {}], attention: 2, running: 1 }), "3 terminais · 2 precisam de você");
+  assert.equal(projectSummary({ rows: [{}, {}], attention: 1, running: 0 }), "2 terminais · 1 precisa de você");
+  assert.equal(projectSummary({ rows: [{}, {}], attention: 0, running: 2 }), "2 terminais · 2 rodando");
+});
+
+test("sessionViewMode defaults to projects", () => {
+  assert.equal(sessionViewMode("all"), "all");
+  assert.equal(sessionViewMode("projects"), "projects");
+  assert.equal(sessionViewMode(null), "projects");
+  assert.equal(sessionViewMode("x"), "projects");
 });
 
 test("extractPairingUrl accepts only complete pairing links", () => {

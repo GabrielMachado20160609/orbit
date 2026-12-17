@@ -24,6 +24,9 @@ import {
   connectionLabel,
   extractPairingUrl,
   flattenSessions,
+  groupByProject,
+  projectSummary,
+  sessionViewMode,
   layoutGraph,
   parseBlocks,
   pickAutoDesktop,
@@ -79,7 +82,29 @@ const state = {
   forgetPending: null,
   safetyOpen: null,
   renamePending: null,
+  sessionView: loadSessionView(),
+  projectId: null,
+  returnScreen: "home",
 };
+
+const SESSION_VIEW_KEY = "orbit-remote:session-view";
+
+function loadSessionView() {
+  try {
+    return sessionViewMode(localStorage.getItem(SESSION_VIEW_KEY));
+  } catch {
+    return "projects";
+  }
+}
+
+function saveSessionView(mode) {
+  state.sessionView = sessionViewMode(mode);
+  try {
+    localStorage.setItem(SESSION_VIEW_KEY, state.sessionView);
+  } catch {
+    // Private mode or storage off: the choice lasts until the app closes.
+  }
+}
 
 const ORCHESTRATOR_POLL_MS = 5000;
 const ORCHESTRATOR_LIMIT = 20;
@@ -419,6 +444,7 @@ async function switchDesktop(desktop) {
   if (state.desktop?.id === desktop.id && connected()) return;
   disconnect();
   state.workspaces = [];
+  state.projectId = null;
   state.statuses.clear();
   state.approvals.clear();
   state.orchestratorRuns = [];
@@ -439,6 +465,7 @@ async function forgetDesktop(id) {
     disconnect();
     state.desktop = null;
     state.workspaces = [];
+    state.projectId = null;
     state.activeSession = null;
     setScreen("pairing");
   } else {
@@ -693,6 +720,7 @@ function appendTerminal(text) {
 }
 
 function subscribe(sessionId) {
+  state.returnScreen = state.screen === "project" ? "project" : "home";
   state.activeSession = sessionId;
   state.lastAck = 0;
   state.terminalText = "";
@@ -766,14 +794,88 @@ function attentionItems(rows) {
   return items;
 }
 
-function renderSessionRow(row) {
+function renderSessionRow(row, { showFolder = true } = {}) {
   const tone = row.info.tone === "muted" ? "" : row.info.tone;
   const when = row.at ? relativeTime(row.at) : "";
+  const status = row.info.label.toLowerCase();
+  const detail = showFolder && row.folder ? `${row.folder} · ${status}` : status;
   return `<button class="session-row" data-session="${escapeHtml(row.id)}">
     <span class="dot ${tone} ${row.status === "running" ? "pulse" : ""}"></span>
-    <span class="session-copy"><strong>${escapeHtml(row.title)}</strong><small>${escapeHtml(row.folder)} · ${escapeHtml(row.info.label.toLowerCase())}</small></span>
+    <span class="session-copy"><strong>${escapeHtml(row.title)}</strong><small>${escapeHtml(detail)}</small></span>
     ${when ? `<time>${escapeHtml(when)}</time>` : ""}
   </button>`;
+}
+
+function renderProjectRow(project) {
+  const when = project.at ? relativeTime(project.at) : "";
+  const summary = projectSummary(project);
+  return `<button class="session-row project-row" data-project="${escapeHtml(project.id)}" aria-label="${escapeHtml(`${project.name} · ${summary}`)}">
+    <span class="dot ${project.tone} ${project.running && !project.attention ? "pulse" : ""}"></span>
+    <span class="session-copy"><strong>${escapeHtml(project.name)}</strong><small>${escapeHtml(summary)}</small></span>
+    ${when ? `<time>${escapeHtml(when)}</time>` : ""}
+    <span class="saved-chevron">${icon("back", "icon-sm")}</span>
+  </button>`;
+}
+
+function renderViewToggle() {
+  const option = (mode, label) => `<button class="seg-option${state.sessionView === mode ? " active" : ""}" data-view="${mode}" aria-pressed="${state.sessionView === mode}">${label}</button>`;
+  return `<div class="seg" role="group" aria-label="Mostrar terminais">${option("projects", "Por projeto")}${option("all", "Todos")}</div>`;
+}
+
+// Início: terminals grouped by project (default) or one flat list.
+function renderSessionsSection(rows) {
+  if (!rows.length) {
+    const empty = readOnly()
+      ? "O compartilhamento terminou ou a aba foi fechada no computador."
+      : "Nenhuma sessão ativa. Inicie um agente na aba Agentes.";
+    return `<section class="section"><p class="label">Sessões</p><p class="empty-note">${empty}</p></section>`;
+  }
+  if (readOnly()) {
+    return `<section class="section"><p class="label">Sessões</p>${rows.map((row) => renderSessionRow(row)).join("")}</section>`;
+  }
+  const projects = groupByProject(state.workspaces, state.statuses, state.activity);
+  const toggle = projects.length > 1 ? renderViewToggle() : "";
+  if (projects.length === 1) {
+    // Um projeto só: os terminais dele já são a escolha, sem toque extra.
+    const [project] = projects;
+    return `<section class="section" id="sessions-section">
+      <div class="section-head"><p class="label">${escapeHtml(project.name)}</p></div>
+      ${project.rows.map((row) => renderSessionRow(row, { showFolder: false })).join("")}
+    </section>`;
+  }
+  if (state.sessionView === "all") {
+    return `<section class="section" id="sessions-section">
+      <div class="section-head"><p class="label">Terminais</p>${toggle}</div>
+      ${rows.map((row) => renderSessionRow(row)).join("")}
+    </section>`;
+  }
+  return `<section class="section" id="sessions-section">
+    <div class="section-head"><p class="label">Projetos</p>${toggle}</div>
+    ${projects.map(renderProjectRow).join("")}
+  </section>`;
+}
+
+function renderProject() {
+  const project = groupByProject(state.workspaces, state.statuses, state.activity)
+    .find((item) => item.id === state.projectId);
+  const workspace = state.workspaces.find((item) => String(item.id) === state.projectId);
+  const name = project?.name ?? workspace?.name ?? "Projeto";
+  const path = project?.path ?? workspace?.path ?? "";
+  const body = project
+    ? project.rows.map((row) => renderSessionRow(row, { showFolder: false })).join("")
+    : '<p class="empty-note">Nenhum terminal aberto neste projeto.</p>';
+  return `<main class="page project-page">
+    <header class="project-head">
+      <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
+      <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
+    </header>
+    ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
+    <section class="section">
+      <p class="label">${project ? `${project.rows.length} ${project.rows.length === 1 ? "terminal" : "terminais"}` : "Terminais"}</p>
+      ${body}
+    </section>
+  </main>
+  ${renderNav("home")}`;
 }
 
 function renderHome() {
@@ -791,10 +893,7 @@ function renderHome() {
     </header>
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${attention}
-    <section class="section">
-      <p class="label">Sessões</p>
-      ${rows.length ? rows.map(renderSessionRow).join("") : (readOnly() ? '<p class="empty-note">O compartilhamento terminou ou a aba foi fechada no computador.</p>' : '<p class="empty-note">Nenhuma sessão ativa. Inicie um agente na aba Agentes.</p>')}
-    </section>
+    ${renderSessionsSection(rows)}
     ${readOnly() ? "" : renderOrchestratorSection()}
   </main>
   ${renderNav("home")}`;
@@ -993,7 +1092,7 @@ function renderTerminal() {
   const keyLabel = { "↑": "Seta para cima", "↓": "Seta para baixo" };
   return `<div class="term">
     <header class="term-head">
-      <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
+      <button class="icon-button" data-screen="${state.returnScreen}" aria-label="Voltar">${icon("back")}</button>
       <div class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small><span class="dot ${status.tone === "muted" ? "" : status.tone}"></span>${escapeHtml(connected() ? status.label : "Offline")}</small></div>
       <button class="icon-button" data-action="menu" aria-label="Mais opções" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
@@ -1055,6 +1154,8 @@ function render() {
     content = renderSettings();
   } else if (state.screen === "graph") {
     content = renderGraph();
+  } else if (state.screen === "project") {
+    content = renderProject();
   } else {
     content = renderHome();
   }
@@ -1303,6 +1404,19 @@ function bindEvents() {
   });
   app.querySelectorAll('[data-action="clear"]').forEach((button) => {
     button.addEventListener("click", () => { state.terminalText = ""; state.menuOpen = false; render(); });
+  });
+  app.querySelectorAll("[data-project]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.projectId = button.dataset.project;
+      setScreen("project");
+      window.scrollTo(0, 0);
+    });
+  });
+  app.querySelectorAll("[data-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+      saveSessionView(button.dataset.view);
+      render();
+    });
   });
   app.querySelectorAll("[data-session]").forEach((button) => {
     button.addEventListener("click", () => subscribe(button.dataset.session));

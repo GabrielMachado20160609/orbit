@@ -54,6 +54,52 @@ export function flattenSessions(workspaces = [], statuses = new Map(), activity 
     .map(({ row }) => row);
 }
 
+// Groups sessions by project (desktop workspace) for the project-first list.
+// Projects without open terminals are left out; projects that need you come
+// first, then the desktop's order. Rows inside a project keep flattenSessions' order.
+export function groupByProject(workspaces = [], statuses = new Map(), activity = new Map()) {
+  const projects = [];
+  workspaces.forEach((workspace, index) => {
+    const rows = flattenSessions([workspace], statuses, activity);
+    if (!rows.length) return;
+    const attention = rows.filter((row) => row.info.attention).length;
+    const running = rows.filter((row) => row.status === "running").length;
+    const failed = rows.filter((row) => row.status === "error").length;
+    const times = rows.map((row) => row.at).filter(Number.isFinite);
+    projects.push({
+      id: String(workspace.id ?? index),
+      name: workspace.name || folderName(workspace.path) || "Projeto",
+      path: workspace.path ?? "",
+      rows,
+      attention,
+      running,
+      tone: attention ? "warn" : running ? "accent" : failed ? "err" : "",
+      at: times.length ? Math.max(...times) : null,
+      index,
+    });
+  });
+  return projects
+    .sort((a, b) => Number(b.attention > 0) - Number(a.attention > 0) || a.index - b.index)
+    .map(({ index, ...project }) => project);
+}
+
+// One-line summary under a project's name: "3 terminais · 1 precisa de você".
+export function projectSummary(project = {}) {
+  const total = project.rows?.length ?? 0;
+  const parts = [`${total} ${total === 1 ? "terminal" : "terminais"}`];
+  if (project.attention) {
+    parts.push(`${project.attention} ${project.attention === 1 ? "precisa" : "precisam"} de você`);
+  } else if (project.running) {
+    parts.push(`${project.running} rodando`);
+  }
+  return parts.join(" · ");
+}
+
+// "projects" (default) or "all", as saved by the toggle on Início.
+export function sessionViewMode(value) {
+  return value === "all" ? "all" : "projects";
+}
+
 // Pulls a pairing URL out of whatever a QR code or the clipboard produced.
 export function extractPairingUrl(text = "") {
   const match = String(text).match(/https?:\/\/[^\s"'<>]+/);
