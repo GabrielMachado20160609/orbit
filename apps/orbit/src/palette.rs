@@ -114,6 +114,12 @@ pub enum Command {
         name: String,
     },
     EditLaunchConfigs,
+    /// Troca o perfil de variáveis de ambiente (`None` volta ao padrão).
+    ActivateEnvProfile {
+        name: Option<String>,
+    },
+    /// Configurações > Agentes, no cartão de variáveis de ambiente.
+    OpenEnvSettings,
     OpenWorkspaceFile {
         path: PathBuf,
         line: Option<usize>,
@@ -796,6 +802,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "layout launch configuration configuracao abertura editar edit",
     },
     StaticCommand {
+        command: Command::OpenEnvSettings,
+        title: "Editar variáveis de ambiente",
+        category: "Ambiente",
+        shortcut: None,
+        keywords: "ambiente variaveis env environment variables perfil profile foundry azure chave api key",
+    },
+    StaticCommand {
         command: Command::AzureBoards,
         title: "Azure DevOps: itens do sprint",
         category: "Links",
@@ -975,6 +988,28 @@ fn launch_config_descriptor(
         keywords: Cow::Owned(format!(
             "layout launch configuration configuracao abertura abrir abas open tabs {}",
             config.name
+        )),
+        task_source: None,
+    }
+}
+
+/// `Ambiente: <nome>` para trocar de perfil; o ativo aparece marcado.
+fn env_profile_descriptor(name: Option<&str>, active: bool) -> CommandDescriptor {
+    let label = name.unwrap_or_else(|| crate::i18n::tr("padrão"));
+    let title = if active {
+        crate::i18n::trf("Ambiente: {name} (ativo)", &[("name", &label)])
+    } else {
+        crate::i18n::trf("Ambiente: {name}", &[("name", &label)])
+    };
+    CommandDescriptor {
+        command: Command::ActivateEnvProfile {
+            name: name.map(str::to_string),
+        },
+        title: Cow::Owned(title),
+        category: Cow::Borrowed("Ambiente"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "ambiente variaveis env environment profile perfil trocar switch {label}"
         )),
         task_source: None,
     }
@@ -1304,6 +1339,8 @@ pub struct CommandPalette {
     snippet_commands: Vec<CommandDescriptor>,
     /// Um `Layout: <nome>` por layout salvo.
     launch_config_commands: Vec<CommandDescriptor>,
+    /// `Ambiente: <nome>` por perfil de variáveis, mais o padrão.
+    env_profile_commands: Vec<CommandDescriptor>,
     workspace_root: Option<PathBuf>,
     ssh_targets: Vec<orbit_core::ssh::SshTarget>,
     commands: Vec<CommandDescriptor>,
@@ -1337,6 +1374,7 @@ impl CommandPalette {
             project_tasks: Vec::new(),
             snippet_commands: Vec::new(),
             launch_config_commands: Vec::new(),
+            env_profile_commands: Vec::new(),
             workspace_root: None,
             ssh_targets: Vec::new(),
             commands: static_commands(),
@@ -1451,6 +1489,8 @@ impl CommandPalette {
         self.commands.extend(self.snippet_commands.iter().cloned());
         self.commands
             .extend(self.launch_config_commands.iter().cloned());
+        self.commands
+            .extend(self.env_profile_commands.iter().cloned());
         let panels = self.panels;
         self.commands
             .retain(|c| command_panel_visible(&c.command, panels));
@@ -1517,6 +1557,27 @@ impl CommandPalette {
             configs.iter().map(launch_config_descriptor).collect();
         if commands != self.launch_config_commands {
             self.launch_config_commands = commands;
+            self.rebuild_commands();
+        }
+    }
+
+    /// Lista os perfis de ambiente como `Ambiente: <nome>` (sem perfis, nada aparece).
+    pub fn set_env_profiles(&mut self, names: &[String], active: Option<&str>) {
+        let is_active = |name: Option<&str>| match (name, active) {
+            (None, None) => true,
+            (Some(n), Some(a)) => n.eq_ignore_ascii_case(a),
+            _ => false,
+        };
+        let commands: Vec<CommandDescriptor> = if names.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(None)
+                .chain(names.iter().map(|n| Some(n.as_str())))
+                .map(|n| env_profile_descriptor(n, is_active(n)))
+                .collect()
+        };
+        if commands != self.env_profile_commands {
+            self.env_profile_commands = commands;
             self.rebuild_commands();
         }
     }

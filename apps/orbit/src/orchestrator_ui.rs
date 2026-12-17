@@ -163,6 +163,8 @@ impl RunnerConfig {
 
     /// Export `ORBIT_PROJECT_VAULTS` (OS path list) to a spawned process.
     fn apply_vault_env(&self, cmd: &mut Command) {
+        // Perfil de ambiente ativo (Configurações > Agentes), ex.: Microsoft Foundry.
+        orbit_core::env_profiles::apply_session_env(cmd);
         if self.linked_vaults.is_empty() {
             return;
         }

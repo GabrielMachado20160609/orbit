@@ -11,6 +11,7 @@ pub mod command_history;
 pub mod config_reload;
 pub mod credential_prompt;
 pub mod custom_agents;
+pub mod env_profiles;
 pub mod git;
 pub mod i18n;
 pub mod launch_configs;

@@ -253,6 +253,8 @@ fn run_cli(
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<String, String> {
     let mut cmd = Process::new(program);
+    // Perfil de ambiente ativo (Configurações > Agentes), ex.: Microsoft Foundry.
+    orbit_core::env_profiles::apply_session_env(&mut cmd);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

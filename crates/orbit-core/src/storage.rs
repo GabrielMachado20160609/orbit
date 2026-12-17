@@ -205,6 +205,13 @@ pub struct AppConfig {
         skip_serializing_if = "crate::agent_options::ClaudeDefaults::is_default"
     )]
     pub claude_defaults: crate::agent_options::ClaudeDefaults,
+    /// Perfis de variáveis de ambiente postos nos terminais e agentes (Configurações >
+    /// Agentes). Segredos ficam no cofre do sistema, nunca aqui.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::env_profiles::EnvSettings::is_default"
+    )]
+    pub environment: crate::env_profiles::EnvSettings,
     /// Painéis menos usados mostrados na barra de atividades e na paleta. Config antiga sem
     /// a chave mostra todos; instalações novas começam no modo essencial.
     #[serde(default, skip_serializing_if = "PanelVisibility::is_default")]
@@ -491,6 +498,7 @@ impl Default for AppConfig {
             vertical_tabs: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            environment: Default::default(),
             panels: PanelVisibility::default(),
         }
     }
@@ -552,6 +560,7 @@ impl AppConfig {
         if let Some(a) = self.orchestrator_advisor.as_mut() {
             a.max_calls = a.call_limit();
         }
+        self.environment = std::mem::take(&mut self.environment).sanitized();
 
         self.default_shell = self
             .default_shell
@@ -1662,6 +1671,27 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn environment_profiles_round_trip_without_secret_values() {
+        assert!(AppConfig::default().environment.is_default());
+        let mut profile = crate::env_profiles::foundry_template("Foundry");
+        profile.vars[2].value = "should-not-persist".into();
+        let cfg = AppConfig {
+            environment: crate::env_profiles::EnvSettings {
+                profiles: vec![profile],
+                active: Some("foundry".into()),
+            },
+            ..AppConfig::default()
+        }
+        .sanitized();
+        let text = toml::to_string(&cfg).expect("serialize environment");
+        assert!(text.contains("[[environment.profiles]]"), "{text}");
+        assert!(!text.contains("should-not-persist"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse environment");
+        assert_eq!(back.environment.active.as_deref(), Some("Foundry"));
+        assert_eq!(back.environment, cfg.environment);
+    }
+
+    #[test]
     fn hide_secrets_on_screen_defaults_off_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n").expect("old config");
         assert!(!old.hide_secrets_on_screen);
@@ -1804,6 +1834,7 @@ host = "-oProxyCommand=x"
                 model: Some("sonnet".into()),
                 advisor: Some("opus".into()),
             },
+            environment: Default::default(),
             panels: PanelVisibility {
                 docker: true,
                 ..PanelVisibility::ESSENTIAL
@@ -1893,6 +1924,7 @@ host = "-oProxyCommand=x"
             vertical_tabs: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            environment: Default::default(),
             panels: PanelVisibility::default(),
         }
         .sanitized();

@@ -9,6 +9,7 @@ use std::time::Instant;
 mod bell;
 mod closed_tabs;
 mod detached;
+mod env_settings;
 mod first_run;
 mod floating;
 mod launch_configs;
@@ -182,6 +183,9 @@ impl SettingsSection {
 }
 
 /// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
+/// Rolagem do corpo das Configurações (o atalho para as variáveis de ambiente desce até elas).
+const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
+
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
@@ -393,6 +397,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Agentes detectados no PATH",
             description: "Claude Code, Codex, Gemini e agy encontrados neste computador.",
             keywords: "agentes cli path detectar reescanear claude codex gemini agy",
+        },
+        E {
+            section: G,
+            label: "Variáveis de ambiente",
+            description: "Perfis de variáveis para terminais e agentes, como o Microsoft Foundry.",
+            keywords: "ambiente variaveis env environment perfil profile foundry azure anthropic chave api key segredo",
         },
         E {
             section: G,
@@ -761,6 +771,7 @@ pub enum Message {
     SettingsVaultInputChanged(String),
     SettingsNotesTemplate(crate::notes_panel::TemplateChoice),
     SshSettings(ssh_settings::SshSettingsMsg),
+    EnvSettings(env_settings::EnvSettingsMsg),
     SettingsAddVault,
     SettingsPickVaultFolder,
     AgentsSettings(agents_settings::Msg),
@@ -981,6 +992,7 @@ pub struct OrbitApp {
     browser: BrowserState,
     native_browser: NativeBrowser,
     ssh_form: ssh_settings::SshForm,
+    env_form: env_settings::EnvForm,
     active_activity: ActivityItem,
     sidebar_visible: bool,
     inspector_visible: bool,
@@ -1514,6 +1526,7 @@ impl OrbitApp {
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             ssh_form: ssh_settings::SshForm::default(),
+            env_form: env_settings::EnvForm::default(),
             active_activity: ActivityItem::Sessions,
             sidebar_visible: false,
             inspector_visible: false,
@@ -1631,6 +1644,10 @@ impl OrbitApp {
             orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
         app.refresh_custom_agents();
         app.reload_snippets(false);
+        // Antes de reabrir as sessões: elas já nascem com o perfil de ambiente ativo.
+        if let Some(warning) = app.apply_env_profile() {
+            app.block_notice = Some(warning);
+        }
 
         for item in pending_restores {
             match item.kind {
@@ -3865,6 +3882,7 @@ impl OrbitApp {
                 self.reload_link_rules_from_disk();
             }
             Message::SshSettings(msg) => return self.handle_ssh_settings(msg),
+            Message::EnvSettings(msg) => return self.handle_env_settings(msg),
             Message::SettingsVaultInputChanged(val) => {
                 self.settings_vault_input = val;
                 self.settings_vault_error = None;
@@ -12620,15 +12638,20 @@ impl OrbitApp {
             .spacing(16)
             .into(),
             SettingsSection::Notes => column![vaults_section, template_section].spacing(10).into(),
-            SettingsSection::Agents => agents_settings::view_section(
-                &self.agents_form,
-                &self.custom_agent_paths,
-                &self.detected_agents,
-                &self.config.claude_defaults,
-                tokens,
-                self.appearance.font_for_style(false, false),
-            )
-            .map(Message::AgentsSettings),
+            SettingsSection::Agents => column![
+                agents_settings::view_section(
+                    &self.agents_form,
+                    &self.custom_agent_paths,
+                    &self.detected_agents,
+                    &self.config.claude_defaults,
+                    tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::AgentsSettings),
+                self.view_env_settings(),
+            ]
+            .spacing(16)
+            .into(),
             SettingsSection::Orchestrator => crate::advisor_settings::view(
                 &self.advisor_settings(),
                 self.manual_provider_picks(),
@@ -12733,6 +12756,7 @@ impl OrbitApp {
             })
             .width(Length::Fill),
         )
+        .id(scrollable::Id::new(SETTINGS_BODY_SCROLL))
         .height(Length::Fill)
         .width(Length::Fill)
         .style(theme::subtle_scrollbar);
@@ -13803,6 +13827,20 @@ impl OrbitApp {
             }
             Command::SaveLaunchConfig => task = self.save_launch_config(),
             Command::EditLaunchConfigs => task = self.edit_launch_configs(),
+            Command::ActivateEnvProfile { name } => {
+                self.block_notice = Some(self.activate_env_profile(name));
+            }
+            Command::OpenEnvSettings => {
+                // O cartão de variáveis é o último de Agentes.
+                task = Task::batch([
+                    self.open_settings(),
+                    scrollable::snap_to(
+                        scrollable::Id::new(SETTINGS_BODY_SCROLL),
+                        scrollable::RelativeOffset::END,
+                    ),
+                ]);
+                self.settings_section = SettingsSection::Agents;
+            }
             Command::OpenLaunchConfig { name } => self.open_launch_config(&name),
             Command::RunProjectTask { name, command } => {
                 self.run_project_task(&name, &command);
@@ -16954,7 +16992,8 @@ impl OrbitApp {
         self.terminals.insert(session_id, term);
 
         let config = ShellConfig::for_cwd_with_shell(cwd, self.config.normalized_default_shell())
-            .with_size(size.cols, size.rows);
+            .with_size(size.cols, size.rows)
+            .with_extra_env(orbit_core::env_profiles::session_env());
         let waker = self.make_pty_waker();
 
         match LocalPtySession::spawn_with_waker(config, Some(waker)) {
@@ -17368,7 +17407,8 @@ impl OrbitApp {
                     args,
                     cwd,
                 )
-                .with_size(size.cols, size.rows);
+                .with_size(size.cols, size.rows)
+                .with_extra_env(orbit_core::env_profiles::session_env());
                 match LocalPtySession::spawn_with_waker(config, Some(self.make_pty_waker())) {
                     Ok(pty) => {
                         self.session_shells.insert(session_id, agent.name.clone());
@@ -17649,6 +17689,7 @@ impl OrbitApp {
             });
         let config = ShellConfig::for_agent_with_args(program_str, args, cwd)
             .with_size(size.cols, size.rows)
+            .with_extra_env(orbit_core::env_profiles::session_env())
             .with_extra_env(agent_resume::vault_env(&vaults))
             .with_extra_env(agent_path.map(|path| ("PATH".to_string(), path)));
         let waker = self.make_pty_waker();

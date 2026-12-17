@@ -19,6 +19,7 @@ use orbit_core::UiLanguage;
 mod en_agents;
 mod en_chrome;
 mod en_editor;
+mod en_env;
 mod en_git;
 mod en_messages;
 mod en_misc;
@@ -37,6 +38,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_git::ENTRIES,
     en_messages::ENTRIES,
     en_misc::ENTRIES,
+    en_env::ENTRIES,
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);

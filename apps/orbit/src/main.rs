@@ -16,12 +16,15 @@ mod close_guard;
 mod command_correction;
 mod composer;
 mod composer_vim;
+#[cfg(windows)]
+mod credential_store;
 mod deep_link;
 mod density;
 mod diagnostics;
 mod docker_panel;
 mod drop_paths;
 mod editor;
+mod env_secrets;
 mod explorer;
 mod external_editor;
 mod file_preview;

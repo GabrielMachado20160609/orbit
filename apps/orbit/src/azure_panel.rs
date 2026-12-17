@@ -99,80 +99,29 @@ pub mod credential {
 
     #[cfg(windows)]
     mod win {
-        use windows_sys::Win32::Foundation::GetLastError;
-        use windows_sys::Win32::Security::Credentials::{
-            CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
-            CRED_TYPE_GENERIC,
-        };
-
-        fn wide(s: &str) -> Vec<u16> {
-            s.encode_utf16().chain(std::iter::once(0)).collect()
-        }
+        use crate::credential_store as store;
 
         pub fn read(target: &str) -> Option<String> {
-            let name = wide(target);
-            let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
-            // SAFETY: `name` é UTF-16 terminado em zero e vive durante a chamada; `cred` recebe
-            // um bloco alocado pelo sistema que liberamos com CredFree logo abaixo.
-            let ok = unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) };
-            if ok == 0 || cred.is_null() {
-                return None;
-            }
-            // SAFETY: CredReadW teve sucesso, então `cred` aponta para um CREDENTIALW válido cujo
-            // blob tem `CredentialBlobSize` bytes.
-            let value = unsafe {
-                let c = &*cred;
-                if c.CredentialBlob.is_null() {
-                    None
-                } else {
-                    let bytes =
-                        std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-                    String::from_utf8(bytes.to_vec()).ok()
-                }
-            };
-            // SAFETY: libera o bloco devolvido por CredReadW, uma única vez.
-            unsafe { CredFree(cred as *const core::ffi::c_void) };
-            value.filter(|v| !v.trim().is_empty())
+            store::read(target)
         }
 
         pub fn write(target: &str, secret: &str) -> Result<(), String> {
-            let name = wide(target);
-            let user = wide("Orbit");
-            let mut blob = secret.as_bytes().to_vec();
-            // SAFETY: CREDENTIALW é uma struct C simples; zero é um valor inicial válido.
-            let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
-            cred.Type = CRED_TYPE_GENERIC;
-            cred.TargetName = name.as_ptr() as *mut u16;
-            cred.UserName = user.as_ptr() as *mut u16;
-            cred.CredentialBlobSize = blob.len() as u32;
-            cred.CredentialBlob = blob.as_mut_ptr();
-            cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
-            // SAFETY: todos os ponteiros apontam para buffers vivos até o fim da chamada.
-            let ok = unsafe { CredWriteW(&cred, 0) };
-            blob.fill(0);
-            if ok == 0 {
-                // SAFETY: lê o erro da chamada anterior nesta thread.
-                let code = unsafe { GetLastError() };
-                Err(crate::i18n::trf(
+            store::write(target, secret).map_err(|code| {
+                crate::i18n::trf(
                     "Não foi possível salvar no Gerenciador de Credenciais (erro {code}).",
                     &[("code", &code)],
-                ))
-            } else {
-                Ok(())
-            }
+                )
+            })
         }
 
         pub fn delete(target: &str) -> Result<(), String> {
-            let name = wide(target);
-            // SAFETY: `name` é UTF-16 terminado em zero e vive durante a chamada.
-            let ok = unsafe { CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0) };
-            if ok == 0 {
+            if store::delete(target) {
+                Ok(())
+            } else {
                 Err(crate::i18n::tr(
                     "Não foi possível remover o token do Gerenciador de Credenciais.",
                 )
                 .to_string())
-            } else {
-                Ok(())
             }
         }
     }
