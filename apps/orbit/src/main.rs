@@ -80,6 +80,22 @@ pub(crate) fn load_window_icon() -> Option<window::Icon> {
     window::icon::from_rgba(APP_ICON_RGBA.to_vec(), APP_ICON_DIM, APP_ICON_DIM).ok()
 }
 
+/// App id do Wayland / classe do X11: igual ao nome de `orbit.desktop`, para o
+/// ambiente achar o ícone (no Wayland o ícone da janela vem do `.desktop`).
+pub(crate) fn linux_platform_specific() -> window::settings::PlatformSpecific {
+    #[cfg(target_os = "linux")]
+    {
+        window::settings::PlatformSpecific {
+            application_id: "orbit".to_string(),
+            ..Default::default()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Default::default()
+    }
+}
+
 /// Janela principal. Com `iced::daemon` ela e aberta pelo proprio app em `OrbitApp::new`,
 /// o que permite abrir janelas extras (abas destacadas) no mesmo processo.
 /// `transparent` cria a janela com canal alfa (opacidade da janela abaixo de 100%).
@@ -92,6 +108,7 @@ pub(crate) fn main_window_settings(transparent: bool) -> window::Settings {
         exit_on_close_request: false,
         // Minimal layout v2: Orbit draws its own 40px title bar and window controls.
         decorations: false,
+        platform_specific: linux_platform_specific(),
         ..Default::default()
     }
 }

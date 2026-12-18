@@ -8,3 +8,4 @@ Terminal=false
 Categories=Development;System;TerminalEmulator;
 MimeType=x-scheme-handler/orbit;
 Keywords=terminal;shell;agent;rust;
+StartupWMClass=orbit

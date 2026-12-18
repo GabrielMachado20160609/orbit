@@ -181,6 +181,7 @@ impl OrbitApp {
             exit_on_close_request: false,
             // Mesma transparencia da janela principal: os tokens de cor sao compartilhados.
             transparent: self.window_transparent,
+            platform_specific: crate::linux_platform_specific(),
             ..Default::default()
         });
         self.detached
