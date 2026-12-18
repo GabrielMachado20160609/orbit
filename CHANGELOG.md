@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-18
+
+### Added
+- **Fluxo da execucao no modelo do Agent Control**: o painel de fluxo das abas do Claude vira uma arvore da esquerda para a direita (pedido, ferramentas, subagentes e resposta) em cartoes com a cor do tipo, com a mesma arvore numa linha do tempo, detalhe do passo, filtros (Ao vivo, Erros), agrupamento de ferramentas, zoom, ajustar a tela e tela cheia.
+
+### Changed
+- Configuracoes em cartoes: cada grupo fica num cartao com titulo em frase normal; a lista lateral ganha icones e a secao aberta fica na cor de destaque; seletores e botoes de tamanho com fundo e borda.
+- Paleta (`Ctrl+K`) sem busca organizada por secao (Agentes, Abas e paineis, Arquivos e editor, Terminal, Notas e links, Configuracoes e temas, Sistema); icone proprio por comando, atalhos como teclas e linha escolhida no tom da cor de destaque. Com busca, o ranking nao muda.
+
 ## [0.66.0] - 2026-12-17
 
 ### Added

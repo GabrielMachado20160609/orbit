@@ -52,7 +52,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
 - Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
 - Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Gemini has no voice mode.
-- Live flow panel beside Claude tabs (`Ctrl+Shift+L`): state, tool and error counts, changed files, and each request, tool, and subagent with its duration, read live from the local transcript.
+- Live flow panel beside Claude tabs (`Ctrl+Shift+L`): a left-to-right tree of each request, its tools, subagents, and answer in typed cards, plus the same tree as a timeline, with step details, Live/Errors filters, tool grouping, zoom, fit to screen, and full screen, read live from the local transcript.
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
 ### Editor and explorer
@@ -65,7 +65,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ### Command palette and search
 
-- Command palette (`Ctrl+K`): actions (searchable in both English and Portuguese when using English UI), fuzzy workspace files (`@` filters files only; `Tab` opens a filterable file-actions submenu to open, copy relative/absolute path, reveal in explorer, insert `@path` into the agent composer, or open the diff in the Git panel), themes, agents, project links, and project tasks discovered from `package.json`, `Cargo.toml`, `Makefile`, and `justfile`.
+- Command palette (`Ctrl+K`): opened empty, it lists every command by section (Agents first, System last) with per-command icons and key caps for shortcuts; actions (searchable in both English and Portuguese when using English UI), fuzzy workspace files (`@` filters files only; `Tab` opens a filterable file-actions submenu to open, copy relative/absolute path, reveal in explorer, insert `@path` into the agent composer, or open the diff in the Git panel), themes, agents, project links, and project tasks discovered from `package.json`, `Cargo.toml`, `Makefile`, and `justfile`.
 - Scrollback search (`Ctrl+F` in the terminal) with highlighted matches, counter, and navigation across collapsed blocks.
 - Global search (`Ctrl+Shift+F`): files (name and content, respecting `.gitignore`), vault notes, and command blocks of the workspace, grouped; Enter opens the file at the line, the note, or jumps to the block.
 - Searchable command history (`Ctrl+R`).
