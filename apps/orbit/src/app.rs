@@ -35,7 +35,7 @@ use iced::{
     Task, Theme,
 };
 use orbit_core::agent_resume::{self, LaunchMode};
-use orbit_core::agent_trace::{recent_steps, ClaudeTraceReader, StepKind, TraceStep};
+use orbit_core::agent_trace::{ClaudeTraceReader, StepKind, TraceStep, TraceTurn};
 use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::codex_usage::{self, CodexUsageReader};
@@ -100,7 +100,7 @@ use crate::links::{
 use crate::note_cells;
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
-    state_color, GraphCanvas, GraphView, OrchestratorState, Phase, ProviderPick, RunnerConfig,
+    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
 };
 use crate::palette::{
     mention_for_path, Command, CommandPalette, FileAction, FileActionTarget, PaletteGroup,
@@ -119,11 +119,13 @@ use crate::terminal::{
     QuickSelectStep, TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget,
     FONT_PRESETS, FONT_REGULAR,
 };
+use crate::theme::type_scale;
 use crate::theme::{self, ThemeTokens};
 use crate::theme_compare::ThemeCompare;
 use crate::theme_editor::{
     ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState, ThemeIoPanel,
 };
+use crate::trace_flow;
 use crate::window_chrome::{self, ClickTracker, DragArm, PanelFrame, ResizeEdge, ResizeSession};
 use orbit_core::SubtaskState;
 use orbit_remote_client::DesktopEvent;
@@ -649,12 +651,16 @@ pub enum Message {
     AgentFlowTick,
     AgentFlowLoaded(SessionId, Box<ClaudeTraceReader>, bool),
     /// Abre ou fecha o detalhe de um passo no painel do fluxo.
-    AgentFlowExpand(String),
+    AgentFlowSelect(String),
+    /// Abre ou junta de novo um grupo de ferramentas no painel do fluxo.
+    AgentFlowToggleGroup(String),
     AgentRunLoaded(SessionId, Box<ClaudeTraceReader>, bool),
     AgentRunSelect(String),
-    /// Mostra no grafo os passos de dentro de um subagente (`None` volta a sessao toda).
-    AgentRunFocus(Option<String>),
-    AgentRunGraphView(GraphView),
+    /// Escolhe um pedido na lista da tela do fluxo (índice em `turns`).
+    AgentRunTurn(usize),
+    AgentRunFilter(trace_flow::RunFilter),
+    AgentRunMode(trace_flow::FlowMode),
+    AgentRunToggleGroup(String),
     FocusAgentNotification(SessionId),
     DismissAgentNotification(SessionId),
 
@@ -4467,9 +4473,14 @@ impl OrbitApp {
                     panel.loaded(*reader, found);
                 }
             }
-            Message::AgentFlowExpand(id) => {
+            Message::AgentFlowSelect(id) => {
                 if let Some(panel) = self.agent_flow.as_mut() {
-                    panel.expanded = (panel.expanded.as_deref() != Some(&id)).then_some(id);
+                    panel.selected = (panel.selected.as_deref() != Some(&id)).then_some(id);
+                }
+            }
+            Message::AgentFlowToggleGroup(id) => {
+                if let Some(panel) = self.agent_flow.as_mut() {
+                    toggle_group(&mut panel.expanded, id);
                 }
             }
             Message::AgentRunLoaded(sid, reader, found) => {
@@ -4482,16 +4493,27 @@ impl OrbitApp {
                     panel.selected = (panel.selected.as_deref() != Some(&id)).then_some(id);
                 }
             }
-            Message::AgentRunGraphView(view) => {
+            Message::AgentRunTurn(index) => {
                 if let Some(panel) = self.agent_run.as_mut() {
-                    panel.view = view;
+                    let last = panel.turns.len().saturating_sub(1);
+                    // O último pedido segue o que chega; um anterior fica parado nele.
+                    panel.turn = (index < last).then_some(index);
+                    panel.selected = None;
                 }
             }
-            Message::AgentRunFocus(id) => {
+            Message::AgentRunFilter(filter) => {
                 if let Some(panel) = self.agent_run.as_mut() {
-                    panel.focus = id;
-                    panel.selected = None;
-                    panel.view = GraphView::FIT;
+                    panel.filter = filter;
+                }
+            }
+            Message::AgentRunMode(mode) => {
+                if let Some(panel) = self.agent_run.as_mut() {
+                    panel.mode = mode;
+                }
+            }
+            Message::AgentRunToggleGroup(id) => {
+                if let Some(panel) = self.agent_run.as_mut() {
+                    toggle_group(&mut panel.expanded, id);
                 }
             }
             Message::ProcessesClose => {
@@ -7405,298 +7427,133 @@ impl OrbitApp {
         )
     }
 
-    /// Painel do fluxo ao vivo: resumo do pedido atual e os passos em ordem, cada um com o
-    /// estado, a ferramenta, o alvo e quanto levou. Um clique abre a entrada e o resultado.
+    /// Painel do fluxo ao vivo: o pedido mais recente em grafo, no modelo do Agent Control.
+    /// Um clique num cartão abre a entrada e o resultado embaixo; num grupo, abre o grupo.
     fn view_agent_flow(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let mono = self.appearance.font_for_style(false, false);
         let panel = self
             .agent_flow
             .as_ref()
             .filter(|p| Some(p.sid) == self.active_claude_sid());
-        let steps: &[TraceStep] = panel.map_or(&[], |p| p.steps.as_slice());
-        let summary = agent_flow::summarize(agent_flow::last_turn(steps));
-        let working = summary.running > 0 || (!steps.is_empty() && !summary.answered);
-        let (state_color, state_label) = if steps.is_empty() {
-            (tokens.text_muted, tr("Parado"))
-        } else if working {
-            (tokens.accent, tr("Trabalhando"))
-        } else {
-            (tokens.success, tr("Pronto"))
-        };
+        let turn: &[TraceStep] = panel.map_or(&[], |p| p.turn.as_slice());
+        let expanded: &[String] = panel.map_or(&[], |p| p.expanded.as_slice());
+        let now = Utc::now();
+        let comma = decimal_comma();
+        let tree = trace_flow::FlowTree::build(turn, expanded, true, true, now);
 
-        let header = row![
+        let mut header = row![
+            icons::icon(Icon::GitFork, 14.0, tokens.text_muted),
             ui_text(tr("Fluxo"), tokens)
-                .size(13)
+                .size(type_scale::BODY)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
-            row![
-                status_dot(state_color, 6.0),
-                ui_text(state_label, tokens)
-                    .size(11)
-                    .color(tokens.text_muted)
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-            horizontal_space(),
-            button(
-                ui_text(tr("Grafo"), tokens)
-                    .size(11)
-                    .color(tokens.text_secondary)
-            )
-            .padding([3, 7])
-            .style(theme::icon_ghost_button)
-            .on_press(Message::AgentRunOpen),
-            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
-                .padding(4)
-                .style(theme::icon_ghost_button)
-                .on_press(Message::AgentFlowToggle),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-
-        let mut top = column![header].spacing(10);
-        if summary.tools > 0 {
-            let mut facts = vec![if summary.tools == 1 {
-                tr("1 ferramenta").to_string()
-            } else {
-                trf("{count} ferramentas", &[("count", &summary.tools)])
-            }];
-            match summary.files.len() {
-                0 => {}
-                1 => facts.push(tr("1 arquivo alterado").to_string()),
-                n => facts.push(trf("{count} arquivos alterados", &[("count", &n)])),
-            }
-            let mut line = row![ui_text(facts.join(" · "), tokens)
-                .size(11)
-                .color(tokens.text_secondary)]
-            .spacing(4);
-            if summary.failed > 0 {
-                line = line.push(ui_text("·", tokens).size(11).color(tokens.text_muted));
-                line = line.push(
-                    ui_text(
-                        trf("{count} com erro", &[("count", &summary.failed)]),
-                        tokens,
-                    )
-                    .size(11)
-                    .color(tokens.danger),
+        if !turn.is_empty() {
+            header = header.push(run_badge(trace_flow::run_state(turn, true), tokens));
+        }
+        header = header
+            .push(horizontal_space())
+            .push(flow_icon_button(
+                Icon::WindowMaximize,
+                tr("Abrir em tela cheia"),
+                Message::AgentRunOpen,
+                tokens,
+            ))
+            .push(flow_icon_button(
+                Icon::Close,
+                tr("Fechar"),
+                Message::AgentFlowToggle,
+                tokens,
+            ));
+        let mut top = column![header].spacing(6);
+        if !turn.is_empty() {
+            let root = &tree.nodes[0];
+            if !root.title.is_empty() {
+                top = top.push(
+                    ui_text(truncate_single_line(&root.title, 120), tokens)
+                        .size(type_scale::META)
+                        .color(tokens.text_secondary),
                 );
             }
-            top = top.push(line);
-        }
-        if !summary.files.is_empty() {
-            let shown = 4;
-            let mut chips = row![].spacing(4);
-            for file in summary.files.iter().take(shown) {
-                chips = chips.push(
-                    container(
-                        text(truncate_single_line(file, 22))
-                            .size(11)
-                            .font(mono)
-                            .color(tokens.text_secondary)
-                            .wrapping(Wrapping::None),
-                    )
-                    .padding([2, 6])
-                    .style(theme::shortcut_badge),
-                );
-            }
-            if summary.files.len() > shown {
-                chips = chips.push(
-                    ui_text(format!("+{}", summary.files.len() - shown), tokens)
-                        .size(11)
-                        .color(tokens.text_muted),
-                );
-            }
-            top = top.push(chips.wrap());
+            top = top.push(
+                ui_text(run_meta(&tree, now, comma), tokens)
+                    .size(type_scale::LABEL)
+                    .color(tokens.text_muted),
+            );
         }
 
-        let now = Utc::now();
-        let comma = crate::i18n::language() == crate::i18n::Language::Portuguese;
-        let expanded = panel.and_then(|p| p.expanded.as_deref());
-        let mut list = column![].spacing(2);
-        for step in steps {
-            match step.kind {
-                StepKind::Prompt => {
-                    list = list.push(
-                        column![
-                            ui_text(tr("Pedido"), tokens)
-                                .size(11)
-                                .color(tokens.text_muted),
-                            ui_text(
-                                truncate_single_line(&agent_flow::step_title(step), 180),
-                                tokens
-                            )
-                            .size(12)
-                            .color(tokens.text_primary),
-                        ]
-                        .spacing(3)
-                        .padding(Padding {
-                            top: 12.0,
-                            right: 8.0,
-                            bottom: 6.0,
-                            left: 8.0,
-                        }),
-                    );
-                }
-                StepKind::Reply => {
-                    let reply = if step.output.trim().is_empty() {
-                        agent_flow::step_title(step)
-                    } else {
-                        step.output.clone()
-                    };
-                    list = list.push(
-                        column![
-                            row![
-                                status_dot(tokens.success, 6.0),
-                                ui_text(tr("Resposta"), tokens)
-                                    .size(11)
-                                    .color(tokens.text_muted),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                            ui_text(truncate_single_line(&reply, 160), tokens)
-                                .size(12)
-                                .color(tokens.text_secondary),
-                        ]
-                        .spacing(3)
-                        .padding([6, 8]),
-                    );
-                }
-                StepKind::Tool | StepKind::Subagent => {
-                    let open = expanded == Some(step.id.as_str());
-                    let mut tool = step.tool.clone();
-                    if step.kind == StepKind::Subagent && !step.inner.is_empty() {
-                        tool = format!("{tool} · {}", step.inner.len());
-                    }
-                    let duration = agent_flow::duration_ms(step, now)
-                        .map(|ms| agent_flow::duration_label(ms, comma))
-                        .unwrap_or_default();
-                    let line = row![
-                        status_dot(
-                            crate::orchestrator_ui::state_color(step.state, &tokens),
-                            6.0
-                        ),
-                        container(
-                            text(truncate_single_line(&tool, 9))
-                                .size(11)
-                                .font(mono)
-                                .color(tokens.text_secondary)
-                                .wrapping(Wrapping::None),
-                        )
-                        .width(Length::Fixed(60.0))
-                        .clip(true),
-                        container(
-                            ui_text(
-                                truncate_single_line(&agent_flow::step_title(step), 24),
-                                tokens
-                            )
-                            .size(12)
-                            .color(tokens.text_primary)
-                            .wrapping(Wrapping::None),
-                        )
-                        .width(Length::Fill)
-                        .clip(true),
-                        text(duration)
-                            .size(11)
-                            .font(mono)
-                            .color(tokens.text_muted)
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
-                    list = list.push(
-                        button(line)
-                            .width(Length::Fill)
-                            .padding([5, 8])
-                            .style(theme::explorer_row_button(open))
-                            .on_press(Message::AgentFlowExpand(step.id.clone())),
-                    );
-                    if open {
-                        let mut detail = column![].spacing(4);
-                        if !step.input.trim().is_empty() {
-                            detail = detail.push(
-                                ui_text(tr("Entrada"), tokens)
-                                    .size(11)
-                                    .color(tokens.text_muted),
-                            );
-                            detail = detail.push(
-                                text(step.input.clone())
-                                    .size(11)
-                                    .font(mono)
-                                    .color(tokens.text_secondary),
-                            );
-                        }
-                        if !step.output.trim().is_empty() {
-                            detail = detail.push(
-                                ui_text(tr("Resultado"), tokens)
-                                    .size(11)
-                                    .color(tokens.text_muted),
-                            );
-                            detail = detail.push(
-                                text(step.output.clone())
-                                    .size(11)
-                                    .font(mono)
-                                    .color(tokens.text_secondary),
-                            );
-                        }
-                        list = list.push(
-                            container(detail)
-                                .width(Length::Fill)
-                                .padding([8, 10])
-                                .style(theme::sidebar_empty_card),
-                        );
-                    }
-                }
-            }
-        }
-
-        let body: Element<'_, Message> = if steps.is_empty() {
+        let body: Element<'_, Message> = if turn.is_empty() {
             let hint = if panel.is_some_and(|p| p.found) {
                 tr("Nenhum passo ainda. Mande um pedido ao Claude e cada ferramenta aparece aqui enquanto roda.")
             } else {
                 tr("Esperando a conversa do Claude começar. Os passos aparecem aqui enquanto ele trabalha.")
             };
-            container(ui_text(hint, tokens).size(12).color(tokens.text_muted))
-                .padding([12, 8])
-                .width(Length::Fill)
-                .into()
+            container(
+                ui_text(hint, tokens)
+                    .size(type_scale::META)
+                    .color(tokens.text_muted),
+            )
+            .padding([12, 12])
+            .width(Length::Fill)
+            .into()
         } else {
-            scrollable(list.padding(Padding {
-                top: 0.0,
-                right: 10.0,
-                bottom: 8.0,
-                left: 0.0,
-            }))
-            .anchor_bottom()
+            let selected = panel.and_then(|p| p.selected.clone());
+            iced::widget::Canvas::new(trace_flow::GraphCanvas {
+                tree: tree.clone(),
+                selected,
+                tokens,
+                ui_font: tokens.font_regular(),
+                strong_font: tokens.font_semibold(),
+                mono_font: crate::terminal::FONT_REGULAR,
+                now,
+                decimal_comma: comma,
+                compact: true,
+                fit_width: true,
+                on_select: Message::AgentFlowSelect,
+                on_toggle_group: Message::AgentFlowToggleGroup,
+            })
+            .width(Length::Fill)
             .height(Length::Fill)
-            .style(theme::subtle_scrollbar)
             .into()
         };
 
-        container(
-            column![
-                container(top).padding(Padding {
-                    top: 12.0,
-                    right: 12.0,
-                    bottom: 10.0,
-                    left: 12.0,
-                }),
-                horizontal_rule(1).style(theme::hairline_rule),
-                container(body)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 2.0,
-                        bottom: 0.0,
-                        left: 4.0,
-                    })
-                    .height(Length::Fill),
-            ]
-            .height(Length::Fill),
-        )
-        .width(Length::Fixed(AGENT_FLOW_WIDTH))
-        .height(Length::Fill)
-        .style(theme::sidebar_container)
-        .into()
+        let mut col = column![
+            container(top).padding(Padding {
+                top: 12.0,
+                right: 10.0,
+                bottom: 10.0,
+                left: 12.0,
+            }),
+            horizontal_rule(1).style(theme::hairline_rule),
+            container(body).height(Length::Fill),
+        ]
+        .height(Length::Fill);
+        let detail = panel
+            .and_then(|p| p.selected.as_deref())
+            .and_then(|id| trace_flow::find_step(turn, id).map(|s| (id, s)));
+        if let Some((id, step)) = detail {
+            col = col
+                .push(horizontal_rule(1).style(theme::hairline_rule))
+                .push(
+                    container(view_flow_details(
+                        step,
+                        &tree,
+                        id,
+                        tokens,
+                        now,
+                        Message::AgentFlowSelect,
+                        Message::AgentFlowToggleGroup,
+                    ))
+                    .height(Length::Fixed(240.0)),
+                );
+        }
+        container(col)
+            .width(Length::Fixed(AGENT_FLOW_WIDTH))
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
     }
 
     /// Aba de agente ativa com voz, viva.
@@ -7981,131 +7838,349 @@ impl OrbitApp {
         )
     }
 
-    /// Grafo da execucao: pedido, lotes de ferramentas (em paralelo na mesma coluna),
-    /// subagentes e resposta, com a linha do tempo embaixo e o detalhe do passo escolhido.
+    /// Tela do fluxo, no modelo do Agent Control: a lista de pedidos à esquerda, o grafo ou
+    /// a linha do tempo do pedido no centro e o detalhe do passo escolhido à direita.
     fn view_agent_run(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let mono = self.appearance.font_for_style(false, false);
         let Some(panel) = &self.agent_run else {
             return Space::new(Length::Shrink, Length::Shrink).into();
         };
-        let (steps, focused) = panel.shown();
-        let tab = match focused {
-            Some(sub) => trf(
-                "Subagente · {kind} · {title}",
-                &[("kind", &sub.tool), ("title", &sub.title)],
-            ),
-            None => self
-                .session_ref(panel.sid)
-                .map(|s| s.title.clone())
-                .unwrap_or_default(),
-        };
-        let back: Element<'_, Message> = if focused.is_some() {
-            button(
-                row![
-                    icons::icon(Icon::ChevronLeft, 13.0, tokens.text_secondary),
-                    ui_text(tr("Sessão"), tokens)
-                        .size(12)
-                        .color(tokens.text_secondary),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 8])
-            .style(theme::secondary_button)
-            .on_press(Message::AgentRunFocus(None))
-            .into()
-        } else {
-            Space::new(Length::Shrink, Length::Shrink).into()
-        };
+        let now = Utc::now();
+        let comma = decimal_comma();
+        let session = self
+            .session_ref(panel.sid)
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
         let header = row![
-            icons::icon(Icon::AgentClaude, 15.0, tokens.text_muted),
-            text(tr("Execução"))
-                .size(15)
+            icons::icon(Icon::GitFork, 15.0, tokens.text_muted),
+            text(tr("Fluxo da execução"))
+                .size(type_scale::FIELD)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
-            back,
-            ui_text(tab, tokens).size(12).color(tokens.text_muted),
+            ui_text(truncate_single_line(&session, 60), tokens)
+                .size(type_scale::META)
+                .color(tokens.text_muted),
             horizontal_space(),
-            button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
-                .padding([6, 6])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::AgentRunClose),
+            flow_icon_button(Icon::Close, tr("Fechar"), Message::AgentRunClose, tokens),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        let mut body = column![header].spacing(12).height(Length::Fill);
+
         let empty = if !panel.found {
             Some(tr("A conversa desta aba ainda não tem registro. Ele aparece depois da primeira mensagem ao Claude."))
-        } else if focused.is_some() && steps.is_empty() {
-            Some(tr("Este subagente ainda não tem passos no registro."))
-        } else if steps.is_empty() {
+        } else if panel.turns.is_empty() {
             Some(tr("Nenhum passo ainda. Mande uma mensagem ao Claude."))
         } else {
             None
         };
-        if let Some(msg) = empty {
-            body = body.push(ui_text(msg, tokens).size(13).color(tokens.text_muted));
-        } else {
-            let graph = GraphCanvas::from_trace(
-                steps,
-                panel.selected.as_deref(),
-                panel.view,
-                tokens,
-                tokens.font_medium(),
-                crate::terminal::FONT_REGULAR,
-                Utc::now(),
-                Message::AgentRunSelect,
-                Message::AgentRunGraphView,
-            );
-            let waterfall = graph.waterfall();
-            body = body.push(
-                iced::widget::Canvas::new(graph)
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            );
-            if let Some(w) = waterfall {
-                let (h, ch) = (w.visible_height(), w.content_height());
-                body = body.push(horizontal_rule(1).style(theme::hairline_rule));
-                body = body.push(
-                    scrollable(
-                        iced::widget::Canvas::new(w)
-                            .width(Length::Fill)
-                            .height(Length::Fixed(ch)),
-                    )
-                    .height(Length::Fixed(h))
-                    .style(theme::subtle_scrollbar),
-                );
-            }
-            if panel.hidden_turns > 0 && focused.is_none() {
-                body = body.push(
-                    ui_text(
-                        trf(
-                            "Mostrando os pedidos mais recentes; {count} anteriores ficaram de fora.",
-                            &[("count", &panel.hidden_turns)],
-                        ),
-                        tokens,
-                    )
-                    .size(12)
+        let body: Element<'_, Message> = if let Some(msg) = empty {
+            container(
+                ui_text(msg, tokens)
+                    .size(type_scale::BODY)
                     .color(tokens.text_muted),
-                );
-            }
-            let selected = panel
+            )
+            .padding(24)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            let current = panel.current().unwrap_or(0);
+            let last = panel.turns.len() - 1;
+            let steps = panel.turns[current].steps.as_slice();
+            let tree = trace_flow::FlowTree::build(
+                steps,
+                &panel.expanded,
+                panel.mode == trace_flow::FlowMode::Graph,
+                current == last,
+                now,
+            );
+            let mut columns = row![
+                self.view_flow_runs(panel, current, now),
+                vertical_rule(1).style(theme::hairline_rule),
+                self.view_flow_center(panel, steps, &tree, current == last, now, comma),
+            ]
+            .height(Length::Fill);
+            let detail = panel
                 .selected
                 .as_deref()
-                .and_then(|id| steps.iter().find(|s| s.id == id));
-            if let Some(step) = selected {
-                body = body.push(horizontal_rule(1).style(theme::hairline_rule));
-                body = body.push(view_agent_run_step(step, tokens, mono));
+                .and_then(|id| trace_flow::find_step(steps, id).map(|s| (id, s)));
+            if let Some((id, step)) = detail {
+                columns = columns
+                    .push(vertical_rule(1).style(theme::hairline_rule))
+                    .push(
+                        container(view_flow_details(
+                            step,
+                            &tree,
+                            id,
+                            tokens,
+                            now,
+                            Message::AgentRunSelect,
+                            Message::AgentRunToggleGroup,
+                        ))
+                        .width(Length::Fixed(320.0))
+                        .height(Length::Fill),
+                    );
             }
+            columns.into()
+        };
+        container(
+            column![
+                container(header).padding([12, 16]),
+                horizontal_rule(1).style(theme::hairline_rule),
+                body,
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .max_width(1480)
+        .height(Length::Fill)
+        .style(theme::palette_card)
+        .into()
+    }
+
+    /// Lista de pedidos da tela do fluxo, do mais novo ao mais antigo, com o filtro em cima.
+    fn view_flow_runs(
+        &self,
+        panel: &AgentRunPanel,
+        current: usize,
+        now: DateTime<Utc>,
+    ) -> Element<'_, Message> {
+        use trace_flow::{RunFilter, RunState, RunSummary};
+        let tokens = self.active_tokens;
+        let comma = decimal_comma();
+        let last = panel.turns.len().saturating_sub(1);
+        let runs: Vec<RunSummary> = panel
+            .turns
+            .iter()
+            .enumerate()
+            .map(|(i, t)| RunSummary::of(&t.steps, i == last, now))
+            .collect();
+        let live = runs.iter().filter(|r| r.state == RunState::Running).count();
+        let errors = runs.iter().filter(|r| r.state == RunState::Error).count();
+        let chip = |label: String, filter: RunFilter| {
+            button(
+                ui_text(label, tokens)
+                    .size(type_scale::LABEL)
+                    .font(tokens.font_medium()),
+            )
+            .padding([3, 8])
+            .style(theme::settings_segment_button(panel.filter == filter))
+            .on_press(Message::AgentRunFilter(filter))
+        };
+        let filters = container(
+            row![
+                chip(tr("Todos").to_string(), RunFilter::All),
+                chip(
+                    trf("Ao vivo ({count})", &[("count", &live)]),
+                    RunFilter::Live
+                ),
+                chip(
+                    trf("Erros ({count})", &[("count", &errors)]),
+                    RunFilter::Errors
+                ),
+            ]
+            .spacing(2),
+        )
+        .padding(2)
+        .style(theme::settings_segment_track);
+
+        let mut list = column![].spacing(2);
+        let mut shown = 0;
+        for (i, run) in runs.iter().enumerate().rev() {
+            if !panel.filter.keeps(run.state) {
+                continue;
+            }
+            shown += 1;
+            let mut meta = Vec::new();
+            if let Some(at) = run.started {
+                meta.push(trace_flow::relative_time(at, now));
+            }
+            meta.push(match run.tools {
+                1 => tr("1 ferramenta").to_string(),
+                n => trf("{count} ferramentas", &[("count", &n)]),
+            });
+            if let Some(ms) = run.duration_ms {
+                meta.push(agent_flow::duration_label(ms, comma));
+            }
+            let item = row![
+                container(status_dot(run.state.color(&tokens), 7.0)).padding(Padding {
+                    top: 5.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+                column![
+                    ui_text(truncate_single_line(&run.title, 70), tokens)
+                        .size(type_scale::META)
+                        .font(if i == current {
+                            tokens.font_medium()
+                        } else {
+                            tokens.font_regular()
+                        })
+                        .color(tokens.text_primary),
+                    ui_text(meta.join(" · "), tokens)
+                        .size(type_scale::LABEL)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+            ]
+            .spacing(9);
+            list = list.push(
+                button(item)
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .style(theme::explorer_row_button(i == current))
+                    .on_press(Message::AgentRunTurn(i)),
+            );
         }
-        container(body)
-            .padding(16)
-            .width(Length::Fill)
-            .max_width(1100)
+        if shown == 0 {
+            list = list.push(
+                container(
+                    ui_text(tr("Nenhum pedido com este filtro."), tokens)
+                        .size(type_scale::META)
+                        .color(tokens.text_muted),
+                )
+                .padding([8, 10]),
+            );
+        }
+        let mut col = column![
+            ui_text(tr("Pedidos"), tokens)
+                .size(type_scale::LABEL)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            filters,
+            scrollable(list)
+                .height(Length::Fill)
+                .style(theme::subtle_scrollbar),
+        ]
+        .spacing(10)
+        .height(Length::Fill);
+        if panel.hidden_turns > 0 {
+            col = col.push(
+                ui_text(
+                    trf(
+                        "{count} pedidos anteriores ficaram de fora.",
+                        &[("count", &panel.hidden_turns)],
+                    ),
+                    tokens,
+                )
+                .size(type_scale::LABEL)
+                .color(tokens.text_muted),
+            );
+        }
+        container(col)
+            .padding(12)
+            .width(Length::Fixed(260.0))
             .height(Length::Fill)
-            .style(theme::palette_card)
             .into()
+    }
+
+    /// Centro da tela do fluxo: título, estado e números do pedido, a escolha entre grafo e
+    /// linha do tempo, e a vista escolhida.
+    fn view_flow_center(
+        &self,
+        panel: &AgentRunPanel,
+        steps: &[TraceStep],
+        tree: &trace_flow::FlowTree,
+        live: bool,
+        now: DateTime<Utc>,
+        comma: bool,
+    ) -> Element<'_, Message> {
+        use trace_flow::FlowMode;
+        let tokens = self.active_tokens;
+        let root = &tree.nodes[0];
+        let title = if root.title.is_empty() {
+            tr("Pedido sem texto").to_string()
+        } else {
+            truncate_single_line(&root.title, 140)
+        };
+        let mode_button = |label: &'static str, mode: FlowMode| {
+            button(
+                ui_text(label, tokens)
+                    .size(type_scale::META)
+                    .font(tokens.font_medium()),
+            )
+            .padding([4, 12])
+            .style(theme::settings_segment_button(panel.mode == mode))
+            .on_press(Message::AgentRunMode(mode))
+        };
+        let head = row![
+            column![
+                ui_text(title, tokens)
+                    .size(type_scale::INPUT)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None),
+                row![
+                    run_badge(trace_flow::run_state(steps, live), tokens),
+                    ui_text(run_meta(tree, now, comma), tokens)
+                        .size(type_scale::META)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(6)
+            .width(Length::Fill)
+            .clip(true),
+            container(
+                row![
+                    mode_button(tr("Grafo"), FlowMode::Graph),
+                    mode_button(tr("Linha do tempo"), FlowMode::Timeline),
+                ]
+                .spacing(2),
+            )
+            .padding(2)
+            .style(theme::settings_segment_track),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center);
+
+        let view: Element<'_, Message> = match panel.mode {
+            FlowMode::Graph => iced::widget::Canvas::new(trace_flow::GraphCanvas {
+                tree: tree.clone(),
+                selected: panel.selected.clone(),
+                tokens,
+                ui_font: tokens.font_regular(),
+                strong_font: tokens.font_semibold(),
+                mono_font: crate::terminal::FONT_REGULAR,
+                now,
+                decimal_comma: comma,
+                compact: false,
+                fit_width: false,
+                on_select: Message::AgentRunSelect,
+                on_toggle_group: Message::AgentRunToggleGroup,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+            FlowMode::Timeline => scrollable(
+                iced::widget::Canvas::new(trace_flow::TimelineCanvas {
+                    tree: tree.clone(),
+                    selected: panel.selected.clone(),
+                    tokens,
+                    ui_font: tokens.font_regular(),
+                    mono_font: crate::terminal::FONT_REGULAR,
+                    now,
+                    decimal_comma: comma,
+                    on_select: Message::AgentRunSelect,
+                })
+                .width(Length::Fill)
+                .height(Length::Fixed(trace_flow::timeline_height(tree))),
+            )
+            .height(Length::Fill)
+            .style(theme::subtle_scrollbar)
+            .into(),
+        };
+        column![
+            container(head).padding([14, 18]),
+            horizontal_rule(1).style(theme::hairline_rule),
+            container(view).height(Length::Fill),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     fn toggle_agent_inbox(&mut self) {
@@ -22267,94 +22342,244 @@ fn listen_tab_rename_events(
 }
 
 /// Detalhe de um passo do grafo da execucao: o que rodou e o inicio do resultado.
-fn view_agent_run_step(
-    step: &TraceStep,
+/// Vírgula decimal nas durações quando a interface está em português.
+fn decimal_comma() -> bool {
+    crate::i18n::language() == crate::i18n::Language::Portuguese
+}
+
+/// Selo do estado de um pedido: Rodando, Concluído, Erro, Interrompido.
+fn run_badge<'a>(state: trace_flow::RunState, tokens: ThemeTokens) -> Element<'a, Message> {
+    let color = state.color(&tokens);
+    container(
+        row![
+            status_dot(color, 6.0),
+            ui_text(state.label(), tokens)
+                .size(type_scale::LABEL)
+                .font(tokens.font_medium())
+                .color(color),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 7])
+    .style(theme::status_badge(color))
+    .into()
+}
+
+/// `12 s · 8 passos · 6 ferramentas`.
+fn run_meta(tree: &trace_flow::FlowTree, now: DateTime<Utc>, comma: bool) -> String {
+    let root = &tree.nodes[0];
+    let mut parts = Vec::new();
+    let total = tree
+        .nodes
+        .iter()
+        .filter_map(|n| n.started)
+        .min()
+        .map(|start| {
+            let end = root.ended.unwrap_or(now);
+            (end - start).num_milliseconds().max(0)
+        });
+    if let Some(ms) = total {
+        parts.push(agent_flow::duration_label(ms, comma));
+    }
+    parts.push(match root.steps {
+        1 => tr("1 passo").to_string(),
+        n => trf("{count} passos", &[("count", &n)]),
+    });
+    parts.push(match tree.tool_count() {
+        1 => tr("1 ferramenta").to_string(),
+        n => trf("{count} ferramentas", &[("count", &n)]),
+    });
+    parts.join(" · ")
+}
+
+/// Botão só de ícone, com a dica ao passar o mouse.
+fn flow_icon_button<'a>(
+    icon: Icon,
+    tip: &'static str,
+    msg: Message,
     tokens: ThemeTokens,
-    mono: iced::Font,
-) -> Element<'_, Message> {
-    let kind = match step.kind {
+) -> Element<'a, Message> {
+    tooltip(
+        button(icons::icon(icon, 13.0, tokens.text_muted))
+            .padding(5)
+            .style(theme::icon_ghost_button)
+            .on_press(msg),
+        container(
+            ui_text(tip, tokens)
+                .size(type_scale::LABEL)
+                .color(tokens.text_secondary),
+        )
+        .padding([4, 8])
+        .style(theme::tooltip_box),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+/// Detalhe de um passo: tipo, título, estado, horários e as seções de entrada e resultado.
+fn view_flow_details<'a>(
+    step: &'a TraceStep,
+    tree: &trace_flow::FlowTree,
+    id: &str,
+    tokens: ThemeTokens,
+    now: DateTime<Utc>,
+    on_select: fn(String) -> Message,
+    on_toggle_group: fn(String) -> Message,
+) -> Element<'a, Message> {
+    let mono = crate::terminal::FONT_REGULAR;
+    let node = tree.find(id).map(|i| &tree.nodes[i]);
+    let kind = node.map_or(trace_flow::NodeKind::Tool, |n| n.kind);
+    let color = node.map_or(tokens.text_muted, |n| trace_flow::node_color(n, &tokens));
+    let label = match step.kind {
         StepKind::Prompt => tr("Pedido").to_string(),
         StepKind::Reply => tr("Resposta").to_string(),
-        StepKind::Tool => step.tool.clone(),
         StepKind::Subagent => trf("Subagente · {kind}", &[("kind", &step.tool)]),
+        StepKind::Tool => step.tool.clone(),
     };
     let state = match step.state {
-        SubtaskState::Running => tr("Em execução"),
-        SubtaskState::Failed => tr("Falhou"),
-        SubtaskState::Skipped => tr("Interrompido"),
-        _ => tr("Concluído"),
+        SubtaskState::Running | SubtaskState::Pending => trace_flow::RunState::Running,
+        SubtaskState::Failed => trace_flow::RunState::Error,
+        SubtaskState::Skipped => trace_flow::RunState::Stopped,
+        SubtaskState::Done => trace_flow::RunState::Done,
     };
     let head = row![
-        text(kind)
-            .size(13)
+        container(Space::new(Length::Fixed(4.0), Length::Fixed(14.0)))
+            .style(theme::flow_kind_bar(color)),
+        ui_text(label.to_uppercase(), tokens)
+            .size(type_scale::CAPTION)
             .font(tokens.font_semibold())
-            .color(tokens.text_primary),
-        text(state).size(12).color(state_color(step.state, &tokens)),
+            .color(color),
+        horizontal_space(),
+        flow_icon_button(Icon::Close, tr("Fechar"), on_select(id.to_string()), tokens),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center);
-    let head: Element<'_, Message> = if step.kind != StepKind::Subagent {
-        head.into()
-    } else if step.inner.is_empty() {
+    let title = agent_flow::step_title(step);
+    let mut col = column![head].spacing(12);
+    if !title.is_empty() {
+        col = col.push(
+            ui_text(truncate_single_line(&title, 240), tokens)
+                .size(type_scale::BODY)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+        );
+    }
+    let comma = decimal_comma();
+    let duration = agent_flow::duration_ms(step, now)
+        .map(|ms| agent_flow::duration_label(ms, comma))
+        .unwrap_or_else(|| "–".to_string());
+    let started = step
+        .started
+        .map(trace_flow::clock_time)
+        .unwrap_or_else(|| "–".to_string());
+    let fact = |label: &'static str, value: String| {
         column![
-            head,
-            ui_text(
-                tr("Os passos deste subagente não aparecem no registro local do Claude Code."),
-                tokens,
-            )
-            .size(12)
-            .color(tokens.text_muted),
+            ui_text(label, tokens)
+                .size(type_scale::LABEL)
+                .color(tokens.text_muted),
+            text(value)
+                .size(type_scale::META)
+                .font(mono)
+                .color(tokens.text_primary),
         ]
-        .spacing(4)
-        .into()
-    } else {
+        .spacing(2)
+        .width(Length::Fill)
+    };
+    col = col.push(
+        row![
+            column![
+                ui_text(tr("Estado"), tokens)
+                    .size(type_scale::LABEL)
+                    .color(tokens.text_muted),
+                run_badge(state, tokens),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            fact(tr("Início"), started),
+            fact(tr("Duração"), duration),
+        ]
+        .spacing(10),
+    );
+    if kind == trace_flow::NodeKind::Subagent {
         let inner = step
             .inner
             .iter()
             .filter(|s| s.kind != StepKind::Prompt)
             .count();
-        row![
-            head,
-            horizontal_space(),
-            button(ui_text(trf("Ver os {count} passos", &[("count", &inner)]), tokens).size(12))
-                .padding([4, 10])
-                .style(theme::secondary_button)
-                .on_press(Message::AgentRunFocus(Some(step.id.clone()))),
-        ]
-        .align_y(Alignment::Center)
-        .into()
-    };
-    let mut col = column![head].spacing(6);
-    let block = |label: &'static str, value: &str| {
-        column![
-            text(label)
-                .size(11)
-                .font(tokens.font_medium())
+        let note = if inner == 0 {
+            tr("Os passos deste subagente não aparecem no registro local do Claude Code.")
+                .to_string()
+        } else {
+            trf(
+                "{count} passos dentro deste subagente, à direita dele no grafo.",
+                &[("count", &inner)],
+            )
+        };
+        col = col.push(
+            ui_text(note, tokens)
+                .size(type_scale::META)
                 .color(tokens.text_muted),
-            text(value.to_string())
-                .size(12)
-                .font(mono)
-                .color(tokens.text_primary),
+        );
+    }
+    let section = |label: &'static str, value: &'a str| {
+        column![
+            ui_text(label, tokens)
+                .size(type_scale::LABEL)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            container(
+                text(value)
+                    .size(type_scale::META)
+                    .font(mono)
+                    .color(tokens.text_secondary),
+            )
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(theme::sidebar_empty_card),
         ]
-        .spacing(2)
+        .spacing(6)
     };
-    if !step.input.is_empty() {
-        col = col.push(block(
-            if matches!(step.kind, StepKind::Prompt | StepKind::Reply) {
-                tr("Texto")
-            } else {
-                tr("Entrada")
-            },
-            &step.input,
-        ));
+    if !step.input.trim().is_empty() {
+        let label = if matches!(step.kind, StepKind::Prompt | StepKind::Reply) {
+            tr("Texto")
+        } else {
+            tr("Entrada")
+        };
+        col = col.push(section(label, step.input.as_str()));
     }
-    if !step.output.is_empty() {
-        col = col.push(block(tr("Resultado"), &step.output));
+    if !step.output.trim().is_empty() {
+        col = col.push(section(tr("Resultado"), step.output.as_str()));
     }
-    scrollable(col)
-        .height(Length::Fixed(150.0))
-        .style(theme::subtle_scrollbar)
-        .into()
+    // Ferramenta de um grupo aberto: oferece juntar de novo.
+    let parent_group = node
+        .and_then(|n| n.parent)
+        .map(|p| format!("{}{}", trace_flow::GROUP_PREFIX, tree.nodes[p].id))
+        .filter(|_| step.kind == StepKind::Tool);
+    if let Some(group) = parent_group {
+        let siblings = tree.nodes[node.and_then(|n| n.parent).unwrap_or(0)]
+            .children
+            .iter()
+            .filter(|&&c| tree.nodes[c].kind == trace_flow::NodeKind::Tool)
+            .count();
+        if siblings >= 2 {
+            col = col.push(
+                button(ui_text(tr("Agrupar as ferramentas"), tokens).size(type_scale::META))
+                    .padding([4, 10])
+                    .style(theme::secondary_button)
+                    .on_press(on_toggle_group(group)),
+            );
+        }
+    }
+    scrollable(container(col).padding(Padding {
+        top: 14.0,
+        right: 16.0,
+        bottom: 16.0,
+        left: 14.0,
+    }))
+    .height(Length::Fill)
+    .style(theme::subtle_scrollbar)
+    .into()
 }
 
 fn listen_agent_run_events(
@@ -23450,12 +23675,12 @@ const AGENT_USAGE_INTERVAL: StdDuration = StdDuration::from_secs(5);
 const AGENT_RUN_INTERVAL: StdDuration = StdDuration::from_secs(1);
 /// Leitura do transcript para o painel do fluxo; também atualiza o tempo dos passos rodando.
 const AGENT_FLOW_INTERVAL: StdDuration = StdDuration::from_millis(750);
-/// Largura do painel do fluxo ao vivo (sem a linha divisória).
 /// Largura dos cartoes de aviso de agente no canto do painel.
 const NOTICE_CARD_WIDTH: f32 = 380.0;
-const AGENT_FLOW_WIDTH: f32 = 300.0;
+/// Largura do painel do fluxo ao vivo (sem a linha divisória).
+const AGENT_FLOW_WIDTH: f32 = 420.0;
 /// Passos mostrados no grafo da execucao (os pedidos mais recentes que cabem).
-const AGENT_RUN_MAX_STEPS: usize = 40;
+const AGENT_RUN_MAX_TURNS: usize = 40;
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
 const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
 const SIDEBAR_MIN_WIDTH: f32 = 196.0;
@@ -23860,33 +24085,38 @@ fn palette_icon(category: &str) -> Icon {
     }
 }
 
-/// Grafo da execucao de uma aba do Claude.
+/// Tela do fluxo de uma aba do Claude: a lista de pedidos, o grafo ou a linha do tempo do
+/// pedido escolhido e o detalhe do passo.
 #[derive(Debug)]
 pub struct AgentRunPanel {
     sid: SessionId,
     /// `None` enquanto uma leitura roda numa thread.
     reader: Option<ClaudeTraceReader>,
-    /// O transcript da conversa ja foi encontrado.
+    /// O transcript da conversa já foi encontrado.
     found: bool,
-    /// Passos mostrados e quantos pedidos anteriores ficaram de fora.
-    steps: Vec<TraceStep>,
+    /// Pedidos mais recentes, do mais antigo ao mais novo, e quantos ficaram de fora.
+    turns: Vec<TraceTurn>,
     hidden_turns: usize,
+    /// Pedido escolhido; `None` segue o mais recente.
+    turn: Option<usize>,
+    filter: trace_flow::RunFilter,
+    mode: trace_flow::FlowMode,
     selected: Option<String>,
-    view: GraphView,
-    /// Subagente aberto no grafo, pelo id do passo que o chamou.
-    focus: Option<String>,
+    /// Grupos de ferramentas abertos.
+    expanded: Vec<String>,
 }
 
-/// Fluxo ao vivo de uma aba do Claude: os passos dos pedidos mais recentes.
+/// Fluxo ao vivo de uma aba do Claude: o pedido mais recente, em grafo.
 pub struct AgentFlowPanel {
     sid: SessionId,
     /// `None` enquanto uma leitura roda numa thread.
     reader: Option<ClaudeTraceReader>,
     /// O transcript da conversa já foi encontrado.
     found: bool,
-    steps: Vec<TraceStep>,
+    turn: Vec<TraceStep>,
     /// Passo com o detalhe aberto.
-    expanded: Option<String>,
+    selected: Option<String>,
+    expanded: Vec<String>,
 }
 
 impl AgentFlowPanel {
@@ -23895,54 +24125,79 @@ impl AgentFlowPanel {
             sid,
             reader: Some(ClaudeTraceReader::default()),
             found: false,
-            steps: Vec::new(),
-            expanded: None,
+            turn: Vec::new(),
+            selected: None,
+            expanded: Vec::new(),
         }
     }
 
     fn loaded(&mut self, reader: ClaudeTraceReader, found: bool) {
         self.found |= found;
-        self.steps = recent_steps(reader.turns(), agent_flow::MAX_STEPS).0;
+        let turn = reader
+            .turns()
+            .last()
+            .map(|t| t.steps.clone())
+            .unwrap_or_default();
+        if self.turn.first().map(|s| &s.id) != turn.first().map(|s| &s.id) {
+            // Pedido novo: começa com tudo agrupado e nada aberto.
+            self.selected = None;
+            self.expanded.clear();
+        }
+        self.turn = turn;
         self.reader = Some(reader);
     }
 }
 
 impl AgentRunPanel {
-    /// Passos no grafo: os da sessao, ou os de dentro do subagente aberto (com o passo dele).
-    fn shown(&self) -> (&[TraceStep], Option<&TraceStep>) {
-        match self
-            .focus
-            .as_deref()
-            .and_then(|id| self.steps.iter().find(|s| s.id == id))
-        {
-            Some(sub) => (&sub.inner, Some(sub)),
-            None => (&self.steps, None),
-        }
-    }
-
     fn new(sid: SessionId) -> Self {
         Self {
             sid,
             reader: Some(ClaudeTraceReader::default()),
             found: false,
-            steps: Vec::new(),
+            turns: Vec::new(),
             hidden_turns: 0,
+            turn: None,
+            filter: trace_flow::RunFilter::All,
+            mode: trace_flow::FlowMode::Graph,
             selected: None,
-            view: GraphView::FIT,
-            focus: None,
+            expanded: Vec::new(),
         }
     }
 
     fn loaded(&mut self, reader: ClaudeTraceReader, found: bool) {
         self.found |= found;
-        let (steps, hidden) = recent_steps(reader.turns(), AGENT_RUN_MAX_STEPS);
-        self.steps = steps;
-        self.hidden_turns = hidden;
-        if self.shown().1.is_none() {
-            // O subagente saiu dos pedidos mostrados.
-            self.focus = None;
-        }
+        let all = reader.turns();
+        let keep = all.len().min(AGENT_RUN_MAX_TURNS);
+        let first_kept = all.len() - keep;
+        // Mantém o pedido escolhido pelo id do primeiro passo, se a lista andou.
+        let chosen = self
+            .turn
+            .and_then(|i| self.turns.get(i))
+            .and_then(|t| t.steps.first())
+            .map(|s| s.id.clone());
+        self.turns = all[first_kept..].to_vec();
+        self.hidden_turns = first_kept;
+        self.turn = chosen.and_then(|id| {
+            self.turns
+                .iter()
+                .position(|t| t.steps.first().is_some_and(|s| s.id == id))
+        });
         self.reader = Some(reader);
+    }
+
+    /// Índice do pedido mostrado.
+    fn current(&self) -> Option<usize> {
+        self.turn.or_else(|| self.turns.len().checked_sub(1))
+    }
+}
+
+/// Abre um grupo de ferramentas, ou junta de novo se já estava aberto.
+fn toggle_group(expanded: &mut Vec<String>, id: String) {
+    match expanded.iter().position(|g| *g == id) {
+        Some(i) => {
+            expanded.remove(i);
+        }
+        None => expanded.push(id),
     }
 }
 

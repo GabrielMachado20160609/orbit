@@ -36,8 +36,6 @@ use orbit_core::{
     PlanSubtask, SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 
-use orbit_core::agent_trace::{step_edges, StepKind, TraceStep};
-
 use crate::i18n::{tr, trf};
 use crate::theme::ThemeTokens;
 
@@ -2251,81 +2249,6 @@ impl<Message> GraphCanvas<Message> {
             on_select,
             on_view,
         })
-    }
-
-    /// Graph of an agent session's execution: each step of `steps` is a node in
-    /// its column (`level`); subagents get the accent outline.
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_trace(
-        steps: &[TraceStep],
-        selected: Option<&str>,
-        view: GraphView,
-        tokens: ThemeTokens,
-        ui_font: Font,
-        mono_font: Font,
-        now: chrono::DateTime<chrono::Utc>,
-        on_select: fn(String) -> Message,
-        on_view: fn(GraphView) -> Message,
-    ) -> Self {
-        let span = |s: &TraceStep| {
-            let start = s.started?;
-            let end = s
-                .ended
-                .or((s.state == SubtaskState::Running).then_some(now))?;
-            Some((start, (end - start).to_std().unwrap_or_default()))
-        };
-        let nodes = steps
-            .iter()
-            .map(|s| GraphNode {
-                id: s.id.clone(),
-                title: s.title.clone(),
-                model: match s.kind {
-                    StepKind::Prompt => tr("Pedido").to_string(),
-                    StepKind::Reply => tr("Resposta").to_string(),
-                    StepKind::Tool => truncate_chars(&s.tool, 22),
-                    StepKind::Subagent => trf(
-                        "Subagente · {kind}",
-                        &[("kind", &truncate_chars(&s.tool, 14))],
-                    ),
-                },
-                duration: matches!(s.kind, StepKind::Tool | StepKind::Subagent)
-                    .then(|| span(s).map(|(_, d)| format_duration(d)))
-                    .flatten(),
-                state: s.state,
-                advisor: s.kind == StepKind::Subagent,
-            })
-            .collect();
-        let base = steps.iter().filter_map(|s| s.started).min();
-        let bars: Vec<WfBar> = steps
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| matches!(s.kind, StepKind::Tool | StepKind::Subagent))
-            .filter_map(|(i, s)| {
-                let (start, d) = span(s)?;
-                let offset = (start - base?).to_std().unwrap_or_default();
-                Some(WfBar {
-                    node: i,
-                    start: offset,
-                    end: offset + d,
-                })
-            })
-            .collect();
-        let total = bars.iter().map(|b| b.end).max().unwrap_or_default();
-        Self {
-            nodes,
-            levels: steps.iter().map(|s| s.level).collect(),
-            edges: step_edges(steps),
-            selected: selected.and_then(|id| steps.iter().position(|s| s.id == id)),
-            tokens,
-            ui_font,
-            mono_font,
-            dash_offset: (now_millis() / 80) % 8,
-            view,
-            bars,
-            total,
-            on_select,
-            on_view,
-        }
     }
 
     /// Area occupied by the graph (the whole canvas).

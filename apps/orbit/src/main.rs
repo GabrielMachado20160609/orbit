@@ -64,6 +64,7 @@ mod theme;
 mod theme_compare;
 mod theme_editor;
 mod title_settle;
+mod trace_flow;
 mod update_check;
 mod update_install;
 mod webview_slot;

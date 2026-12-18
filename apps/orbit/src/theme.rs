@@ -2292,6 +2292,18 @@ pub fn settings_row_slider(accent: Color) -> impl Fn(&Theme, slider::Status) -> 
     }
 }
 
+/// Barrinha da cor do tipo no detalhe de um passo do fluxo.
+pub fn flow_kind_bar(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            radius: 2.0.into(),
+            ..Border::default()
+        },
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
