@@ -3367,7 +3367,7 @@ impl OrbitApp {
                     async move {
                         std::fs::write(&path, text)
                             .map(|()| path.clone())
-                            .map_err(|e| trf("Nao foi possivel salvar a saida: {e}", &[("e", &e)]))
+                            .map_err(|e| trf("Não foi possível salvar a saída: {e}", &[("e", &e)]))
                     },
                     Message::ScrollbackSaved,
                 );
@@ -5842,9 +5842,17 @@ impl OrbitApp {
                     btn.into()
                 };
 
-                let slot_row = container(btn_el)
-                    .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-                    .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH));
+                // Barra de acento na borda esquerda marca a secao aberta, alem do fundo.
+                let marker = container(Space::new(Length::Fixed(3.0), Length::Fixed(18.0)))
+                    .style(theme::rail_marker(active));
+                let slot_row = stack![
+                    container(btn_el)
+                        .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+                        .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH)),
+                    container(marker)
+                        .height(Length::Fixed(36.0))
+                        .center_y(Length::Fixed(36.0)),
+                ];
 
                 tooltip(
                     slot_row,
@@ -6870,7 +6878,6 @@ impl OrbitApp {
         // Right: running agents, remote, model/mode, palette hint. No fills or pills.
         let ai_label = self.status_bar_ai_label();
         let (running_agents, waiting_agents) = self.status_bar_agent_counts();
-        let active_agents = running_agents + waiting_agents;
 
         let mut right_group = row![].spacing(14).align_y(Alignment::Center);
         if let Some(notice) = self.update_notice.as_deref() {
@@ -6904,15 +6911,19 @@ impl OrbitApp {
                 .on_press_maybe(on_press),
             );
         }
-        if active_agents > 0 {
+        // Agentes rodando, por extenso: um numero solto ao lado de um ponto nao dizia o que
+        // contava. Os que aguardam entrada vem no item seguinte.
+        if running_agents > 0 {
+            let label = if running_agents == 1 {
+                tr("1 rodando").to_string()
+            } else {
+                trf("{count} rodando", &[("count", &running_agents)])
+            };
             right_group = right_group.push(
                 button(
-                    row![
-                        status_dot(tokens.accent, 6.0),
-                        status_text(active_agents.to_string()),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
+                    row![status_dot(tokens.accent, 6.0), status_text(label),]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
                 )
                 .padding([2, 4])
                 .style(theme::status_bar_button)
@@ -6991,17 +7002,23 @@ impl OrbitApp {
         }
         if self.active_claude_sid().is_some() {
             let on = self.config.agent_flow_panel;
+            let color = if on {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            };
             right_group = right_group.push(
                 button(
-                    text(tr("Fluxo"))
-                        .size(STATUS_TEXT)
-                        .font(tokens.font_regular())
-                        .color(if on {
-                            tokens.text_primary
-                        } else {
-                            tokens.text_muted
-                        })
-                        .wrapping(Wrapping::None),
+                    row![
+                        icons::icon(Icon::GitFork, 12.0, color),
+                        text(tr("Fluxo"))
+                            .size(STATUS_TEXT)
+                            .font(tokens.font_regular())
+                            .color(color)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
                 )
                 .padding([2, 4])
                 .style(theme::status_bar_button)
@@ -7011,11 +7028,22 @@ impl OrbitApp {
         if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
             right_group = right_group.push(remote_item.map(Message::Remote));
         }
+        let ai_icon = self
+            .active_tab()
+            .and_then(|tab| self.tab_active_agent(tab))
+            .map_or(Icon::Agent, icons::agent_icon);
         right_group = right_group.push(
-            button(status_text(ai_label))
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press(Message::OpenAgentPicker),
+            button(
+                row![
+                    icons::icon(ai_icon, 12.0, tokens.text_muted),
+                    status_text(ai_label)
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 4])
+            .style(theme::status_bar_button)
+            .on_press(Message::OpenAgentPicker),
         );
         // The top bar already shows "Buscar ou executar  Ctrl K"; the status bar
         // only repeats the hint in focus mode, where that search pill is hidden.
@@ -8517,7 +8545,7 @@ impl OrbitApp {
         fill_title: bool,
     ) -> iced::widget::Row<'a, Message> {
         let tokens = self.active_tokens;
-        let title = self.tab_display_title(tab);
+        let (title, shell) = self.tab_display_parts(tab);
         let agent_status = self.tab_agent_status(tab);
         let is_dirty = tab
             .file_id()
@@ -8542,12 +8570,22 @@ impl OrbitApp {
             };
             label = label.push(status_dot(color, 5.0));
         }
-        if let Some(agent) = self.tab_active_agent(tab) {
+        // Todo tipo de aba tem seu ícone, para a fileira ler como abas e não como texto solto.
+        let kind_icon = if let Some(agent) = self.tab_active_agent(tab) {
+            Some(icons::agent_icon(agent))
+        } else if tab.file_id().is_some() {
+            Some(Icon::FileCode)
+        } else if tab.is_terminal() {
+            Some(Icon::Terminal)
+        } else {
+            None
+        };
+        if let Some(kind_icon) = kind_icon {
             label = label.push(icons::icon(
-                icons::agent_icon(agent),
-                12.0,
+                kind_icon,
+                13.0,
                 if is_active {
-                    tokens.text_secondary
+                    tokens.accent
                 } else {
                     tokens.text_muted
                 },
@@ -8569,24 +8607,50 @@ impl OrbitApp {
                     .style(theme::command_input_style),
             );
         } else {
-            label = label.push(
-                text(truncate_single_line(&title, max_chars))
-                    .size(theme::type_scale::BODY)
-                    .font(tokens.font_regular())
-                    .color(if is_active {
-                        tokens.text_primary
-                    } else if hovered {
-                        tokens.text_secondary
-                    } else {
-                        tokens.text_muted
-                    })
-                    .wrapping(Wrapping::None)
-                    .width(if fill_title {
+            let title_text = text(truncate_single_line(&title, max_chars))
+                .size(theme::type_scale::BODY)
+                .font(if is_active {
+                    tokens.font_medium()
+                } else {
+                    tokens.font_regular()
+                })
+                .color(if is_active {
+                    tokens.text_primary
+                } else if hovered {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_muted
+                })
+                .wrapping(Wrapping::None);
+            match shell {
+                // O shell fica ao lado, apagado: a pasta é o que distingue as abas.
+                Some(shell) => {
+                    label = label.push(
+                        row![
+                            title_text,
+                            text(shell)
+                                .size(theme::type_scale::META)
+                                .font(tokens.font_regular())
+                                .color(tokens.text_muted)
+                                .wrapping(Wrapping::None),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .width(if fill_title {
+                            Length::Fill
+                        } else {
+                            Length::Shrink
+                        }),
+                    );
+                }
+                None => {
+                    label = label.push(title_text.width(if fill_title {
                         Length::Fill
                     } else {
                         Length::Shrink
-                    }),
-            );
+                    }));
+                }
+            }
         }
         if let Some(chip) = self.view_agent_options_chip(tab, is_active || hovered) {
             label = label.push(chip);
@@ -8671,6 +8735,21 @@ impl OrbitApp {
                 ]
                 .into()
             }
+            None if is_active => stack![
+                tab_body,
+                column![
+                    Space::new(Length::Fill, Length::Fill),
+                    row![
+                        Space::new(Length::Fixed(10.0), Length::Fixed(2.0)),
+                        container(Space::new(Length::Fill, Length::Fixed(2.0)))
+                            .width(Length::Fill)
+                            .style(theme::topbar_tab_marker),
+                        Space::new(Length::Fixed(10.0), Length::Fixed(2.0)),
+                    ],
+                ]
+                .height(Length::Fixed(theme::dim::TAB_HEIGHT)),
+            ]
+            .into(),
             None => tab_body.into(),
         };
         mouse_area(tab_body)
@@ -9049,7 +9128,7 @@ impl OrbitApp {
         if let Phase::Error(e) = &orch.phase {
             body = body.push(
                 ui_text(
-                    trf("Nao foi possivel planejar: {err}", &[("err", e)]),
+                    trf("Não foi possível planejar: {err}", &[("err", e)]),
                     tokens,
                 )
                 .size(12)
@@ -10334,7 +10413,15 @@ impl OrbitApp {
             // O mouse_area so observa a entrada e repassa os eventos ao
             // terminal; com um painel so nao ha o que seguir.
             let body: Element<'a, Message> = if multi_pane {
-                mouse_area(body).on_enter(Message::HoverPane(pane)).into()
+                // O terminal pinta o painel inteiro e cobriria a borda do container, entao
+                // o anel de foco vai numa camada por cima, sem fundo e sem capturar o mouse.
+                let ring = container(Space::new(Length::Fill, Length::Fill))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::pane_focus_ring(is_focused));
+                mouse_area(stack![body, ring])
+                    .on_enter(Message::HoverPane(pane))
+                    .into()
             } else {
                 body
             };
@@ -10345,7 +10432,7 @@ impl OrbitApp {
             if multi_pane {
                 let session_ref = self.session_ref(session_id);
                 let fallback = session_ref.map(|s| s.title.as_str()).unwrap_or("Terminal");
-                let title = self.session_display_title(session_id, fallback);
+                let (title, shell) = self.session_display_parts(session_id, fallback);
                 let kind_icon = match (
                     self.session_active_agent(session_id),
                     session_ref.map(|s| s.kind),
@@ -10383,6 +10470,14 @@ impl OrbitApp {
                                 tokens.text_muted
                             }),
                     );
+                if let Some(shell) = shell {
+                    title_row = title_row.push(
+                        text(shell)
+                            .size(11)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_muted),
+                    );
+                }
 
                 let mut controls_row = row![].spacing(6).align_y(Alignment::Center);
                 if let Some(term) = self.terminals.get(&session_id) {
@@ -10441,7 +10536,7 @@ impl OrbitApp {
                 self.processes
                     .snapshot
                     .as_ref()
-                    .map(|s| trf("{count} em execucao", &[("count", &s.process_count())]))
+                    .map(|s| trf("{count} em execução", &[("count", &s.process_count())]))
                     .unwrap_or_default(),
                 tokens
             )
@@ -10460,7 +10555,7 @@ impl OrbitApp {
 
         if !process_panel::SUPPORTED {
             body = body.push(
-                ui_text(tr("Processos nao disponiveis nesta plataforma"), tokens)
+                ui_text(tr("Processos não disponíveis nesta plataforma"), tokens)
                     .size(13)
                     .color(tokens.text_muted),
             );
@@ -10487,9 +10582,9 @@ impl OrbitApp {
         body = body.push(
             row![
                 search,
-                sort_button(tr("Arvore"), ProcessSort::Tree),
+                sort_button(tr("Árvore"), ProcessSort::Tree),
                 sort_button("CPU", ProcessSort::Cpu),
-                sort_button(tr("Memoria"), ProcessSort::Memory),
+                sort_button(tr("Memória"), ProcessSort::Memory),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -10518,7 +10613,7 @@ impl OrbitApp {
                     .width(Length::Fill),
                 head("PID", 64.0),
                 head("CPU", 58.0),
-                head(tr("Memoria"), 78.0),
+                head(tr("Memória"), 78.0),
                 head(tr("Tempo"), 64.0),
                 container(horizontal_space()).width(Length::Fixed(112.0)),
             ]
@@ -13930,7 +14025,9 @@ impl OrbitApp {
             return None;
         }
 
-        let mut stack_col = column![].spacing(6);
+        // Cartoes flutuantes no canto, como avisos de sistema: fundo elevado, sombra e
+        // um ponto de estado, em vez de uma faixa amarela ocupando a largura toda.
+        let mut stack_col = column![].spacing(8).width(Length::Fixed(NOTICE_CARD_WIDTH));
         let visible_limit = 3;
         let extra = pending.len().saturating_sub(visible_limit);
 
@@ -13940,66 +14037,99 @@ impl OrbitApp {
             } else {
                 Color::from_rgba(tokens.warning.r, tokens.warning.g, tokens.warning.b, 0.45)
             };
-
-            let summary = match ws_label {
+            let detail = match ws_label {
                 Some(ws_name) => trf(
-                    "Agente {title} ({workspace}) aguardando entrada",
-                    &[("title", &title), ("workspace", &ws_name)],
+                    "Aguardando sua resposta em {workspace}",
+                    &[("workspace", &ws_name)],
                 ),
-                None => trf("Agente {title} aguardando entrada", &[("title", &title)]),
+                None => tr("Aguardando sua resposta").to_string(),
             };
+            let agent_icon = self
+                .session_active_agent(session_id)
+                .map_or(Icon::Agent, icons::agent_icon);
 
-            let banner_row = row![
-                status_dot(dot_color, 8.0),
-                icons::icon(Icon::Alert, 14.0, tokens.warning),
-                text(summary)
-                    .size(12)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_primary),
-                horizontal_space(),
+            let badge = container(icons::icon(agent_icon, 16.0, tokens.warning))
+                .center_x(Length::Fixed(32.0))
+                .center_y(Length::Fixed(32.0))
+                .style(theme::notice_card_badge);
+            let card_row = row![
+                stack![
+                    badge,
+                    column![
+                        Space::new(Length::Shrink, Length::Fixed(1.0)),
+                        row![
+                            Space::new(Length::Fixed(24.0), Length::Shrink),
+                            status_dot(dot_color, 8.0)
+                        ],
+                    ],
+                ],
+                column![
+                    text(truncate_single_line(&title, 32))
+                        .size(theme::type_scale::BODY)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary)
+                        .wrapping(Wrapping::None),
+                    text(detail)
+                        .size(theme::type_scale::META)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
                 button(
-                    text(tr("Ir para sessão"))
-                        .size(11)
+                    text(tr("Abrir"))
+                        .size(theme::type_scale::META)
                         .font(tokens.font_medium())
                 )
-                .padding([4, 10])
-                .style(theme::warning_action_button)
+                .padding([5, 12])
+                .style(theme::secondary_button)
                 .on_press(Message::FocusAgentNotification(session_id)),
                 button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
-                    .padding([4, 5])
+                    .padding([5, 5])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::DismissAgentNotification(session_id)),
             ]
-            .spacing(8)
+            .spacing(10)
             .align_y(Alignment::Center);
 
             stack_col = stack_col.push(
-                container(banner_row)
-                    .padding([6, 10])
+                container(card_row)
+                    .padding([10, 12])
                     .width(Length::Fill)
-                    .style(theme::notification_banner_container(self.pulse_phase)),
+                    .style(theme::notice_card),
             );
         }
 
         if extra > 0 {
             stack_col = stack_col.push(
-                ui_text(
-                    trf(
-                        "+{extra} outro(s) agente(s) aguardando entrada",
-                        &[("extra", &extra)],
-                    ),
-                    tokens,
+                container(
+                    ui_text(
+                        trf(
+                            "+{extra} outro(s) agente(s) aguardando entrada",
+                            &[("extra", &extra)],
+                        ),
+                        tokens,
+                    )
+                    .size(theme::type_scale::META)
+                    .color(tokens.text_secondary),
                 )
-                .size(11)
-                .color(tokens.warning),
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(theme::notice_card),
             );
         }
 
         Some(
-            container(stack_col)
-                .padding([6, 12])
+            // Abaixo da faixa de titulo dos paineis, para nao cobrir o nome do painel.
+            row![horizontal_space(), stack_col]
+                .padding(Padding {
+                    top: 40.0,
+                    right: 16.0,
+                    bottom: 0.0,
+                    left: 16.0,
+                })
                 .width(Length::Fill)
-                .style(theme::tab_bar_container)
                 .into(),
         )
     }
@@ -18071,6 +18201,35 @@ impl OrbitApp {
                 None => tr(tab.fallback_title()).to_string(),
             }
         })
+    }
+
+    /// Título da aba em duas partes (nome e, apagado ao lado, o shell), para abas de
+    /// terminal sem título próprio. Arquivos, agentes e abas renomeadas ficam numa parte só.
+    fn tab_display_parts(&self, tab: &TerminalTab) -> (String, Option<String>) {
+        if tab.custom_title.is_some() || tab.file_id().is_some() || !tab.is_terminal() {
+            return (self.tab_display_title(tab), None);
+        }
+        match tab.focused_session() {
+            Some(sid) => self.session_display_parts(sid, tr(tab.fallback_title())),
+            None => (self.tab_display_title(tab), None),
+        }
+    }
+
+    /// [`Self::session_display_title`] em duas partes: nome e shell (apagado ao lado).
+    fn session_display_parts(
+        &self,
+        session_id: SessionId,
+        fallback: &str,
+    ) -> (String, Option<String>) {
+        if let Some(session) = self.session_ref(session_id) {
+            if session.kind == SessionKind::Agent {
+                return (session.title.clone(), None);
+            }
+        }
+        let osc = self.session_titles.get(&session_id).map(String::as_str);
+        let shell = self.session_shells.get(&session_id).map(String::as_str);
+        let cwd = self.session_ref(session_id).map(|s| s.cwd.as_path());
+        crate::tabs::tab_title_parts(osc, shell, cwd, fallback)
     }
 
     fn session_display_title(&self, session_id: SessionId, fallback: &str) -> String {
@@ -23292,6 +23451,8 @@ const AGENT_RUN_INTERVAL: StdDuration = StdDuration::from_secs(1);
 /// Leitura do transcript para o painel do fluxo; também atualiza o tempo dos passos rodando.
 const AGENT_FLOW_INTERVAL: StdDuration = StdDuration::from_millis(750);
 /// Largura do painel do fluxo ao vivo (sem a linha divisória).
+/// Largura dos cartoes de aviso de agente no canto do painel.
+const NOTICE_CARD_WIDTH: f32 = 380.0;
 const AGENT_FLOW_WIDTH: f32 = 300.0;
 /// Passos mostrados no grafo da execucao (os pedidos mais recentes que cabem).
 const AGENT_RUN_MAX_STEPS: usize = 40;

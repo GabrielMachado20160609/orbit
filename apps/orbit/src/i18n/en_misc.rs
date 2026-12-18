@@ -59,7 +59,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Downloaded file size differs from the published one",
     ),
     (
-        "Arquivo baixado nao e um executavel valido",
+        "Arquivo baixado não é um executável válido",
         "Downloaded file is not a valid executable",
     ),
     (
@@ -67,7 +67,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Failed to prepare the download",
     ),
     (
-        "Falha de rede ao baixar a atualizacao",
+        "Falha de rede ao baixar a atualização",
         "Network error while downloading the update",
     ),
     (
@@ -75,35 +75,35 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Server answered {status} while downloading the update",
     ),
     (
-        "Nao foi possivel criar o arquivo temporario",
+        "Não foi possível criar o arquivo temporário",
         "Could not create the temporary file",
     ),
     (
-        "Conexao interrompida durante o download",
+        "Conexão interrompida durante o download",
         "Connection interrupted during the download",
     ),
     (
-        "Nao foi possivel gravar o arquivo temporario",
+        "Não foi possível gravar o arquivo temporário",
         "Could not write the temporary file",
     ),
     (
-        "Atualizacao automatica disponivel apenas no Windows",
+        "Atualização automática disponível apenas no Windows",
         "Automatic update is only available on Windows",
     ),
     (
-        "Nao foi possivel localizar o executavel atual",
+        "Não foi possível localizar o executável atual",
         "Could not find the current executable",
     ),
     (
-        "Arquivo da atualizacao nao encontrado",
+        "Arquivo da atualização não encontrado",
         "Update file not found",
     ),
     (
-        "Nao foi possivel preparar o script de atualizacao",
+        "Não foi possível preparar o script de atualização",
         "Could not prepare the update script",
     ),
     (
-        "Nao foi possivel iniciar o script de atualizacao",
+        "Não foi possível iniciar o script de atualização",
         "Could not start the update script",
     ),
     (

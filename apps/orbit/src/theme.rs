@@ -869,23 +869,58 @@ pub fn floating_ring(t: &ThemeTokens) -> Color {
 pub fn topbar_tab(active: bool, hovered: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let t = tokens_from_theme(theme);
-        let (bg, fg) = if active {
-            (t.sel, t.text_primary)
+        // A aba ativa usa o fundo do painel de conteúdo com um anel fino, como se fosse a
+        // ponta do painel na barra; a linha de acento embaixo vem de `topbar_tab_marker`.
+        let (bg, fg, ring) = if active {
+            (t.bg_root, t.text_primary, t.line)
         } else if hovered {
-            (t.hover, t.text_secondary)
+            (t.hover, t.text_secondary, Color::TRANSPARENT)
         } else {
-            (Color::TRANSPARENT, t.text_muted)
+            (Color::TRANSPARENT, t.text_muted, Color::TRANSPARENT)
         };
         container::Style {
             background: Some(Background::Color(bg)),
             text_color: Some(fg),
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
+                color: ring,
+                width: if active { 1.0 } else { 0.0 },
                 radius: radius::TAB.into(),
             },
             ..Default::default()
         }
+    }
+}
+
+/// Marca da secao ativa na barra lateral: 3px de acento colados na borda esquerda.
+pub fn rail_marker(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        container::Style {
+            background: active.then_some(Background::Color(t.accent)),
+            border: Border {
+                radius: iced::border::Radius {
+                    top_left: 0.0,
+                    top_right: 2.0,
+                    bottom_right: 2.0,
+                    bottom_left: 0.0,
+                },
+                ..Border::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Linha de acento de 2px na base da aba ativa.
+pub fn topbar_tab_marker(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.accent)),
+        border: Border {
+            radius: 1.0.into(),
+            ..Border::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -1304,10 +1339,6 @@ pub fn terminal_search_input_style(
     }
 }
 
-pub fn tab_bar_container(theme: &Theme) -> container::Style {
-    chrome_container(theme)
-}
-
 pub fn settings_preview_box(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
@@ -1362,6 +1393,26 @@ pub fn pane_grid_style(theme: &Theme) -> pane_grid::Style {
             color: with_alpha(t.accent, 0.72),
             width: 2.0,
         },
+    }
+}
+
+/// Borda do painel numa divisao: acento no painel em foco, linha fina nos outros.
+pub fn pane_focus_ring(focused: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        container::Style {
+            background: None,
+            border: Border {
+                color: if focused {
+                    with_alpha(t.accent, 0.7)
+                } else {
+                    t.line
+                },
+                width: 1.0,
+                radius: t.radius_sm().into(),
+            },
+            ..Default::default()
+        }
     }
 }
 
@@ -1822,21 +1873,39 @@ pub fn agent_picker_item_button(
     }
 }
 
-pub fn notification_banner_container(pulse: bool) -> impl Fn(&Theme) -> container::Style {
-    move |theme| {
-        let t = tokens_from_theme(theme);
-        let bg_alpha = if pulse { 0.18 } else { 0.11 };
-        let border_alpha = if pulse { 0.85 } else { 0.48 };
-        container::Style {
-            background: Some(Background::Color(with_alpha(t.warning, bg_alpha))),
-            border: Border {
-                color: with_alpha(t.warning, border_alpha),
-                width: 1.0,
-                radius: t.radius_sm().into(),
+/// Cartao de aviso no canto do painel: `raised`, anel discreto e sombra curta.
+pub fn notice_card(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.raised)),
+        border: Border {
+            color: floating_ring(&t),
+            width: 1.0,
+            radius: radius::PALETTE.into(),
+        },
+        shadow: Shadow {
+            color: if t.is_light {
+                Color::from_rgba(20.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 0.12)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.45)
             },
-            text_color: Some(t.text_primary),
-            ..Default::default()
-        }
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 24.0,
+        },
+        text_color: Some(t.text_primary),
+    }
+}
+
+/// Quadrado com o icone do agente no cartao de aviso, tingido de aviso.
+pub fn notice_card_badge(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(with_alpha(t.warning, 0.14))),
+        border: Border {
+            radius: radius::CONTROL.into(),
+            ..Border::default()
+        },
+        ..Default::default()
     }
 }
 
@@ -1981,26 +2050,6 @@ pub fn channel_slider_style(fill_color: Color) -> impl Fn(&Theme, slider::Status
                 border_color: handle_border,
             },
         }
-    }
-}
-
-pub fn warning_action_button(theme: &Theme, status: button::Status) -> button::Style {
-    let t = tokens_from_theme(theme);
-    let bg = match status {
-        button::Status::Hovered => t.warning_hover,
-        button::Status::Pressed => t.warning_pressed,
-        _ => t.warning,
-    };
-
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: t.on_warning,
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: t.radius_xs().into(),
-        },
-        ..Default::default()
     }
 }
 

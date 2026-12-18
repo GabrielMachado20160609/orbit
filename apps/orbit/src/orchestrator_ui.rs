@@ -546,7 +546,7 @@ fn prepare_cwd(
     let root = top.clone().unwrap_or_else(|| cfg.cwd.clone());
     let plan = worktree_plan(run_id, &t.id, t.changes_code, &root, top.is_some());
     if !plan.use_worktree {
-        notice(tr("aviso: fora de um repositorio git; executando no diretorio atual").into());
+        notice(tr("aviso: fora de um repositório git; executando no diretório atual").into());
         return cfg.cwd.clone();
     }
     if plan.path.join(".git").exists() {
@@ -1379,7 +1379,7 @@ impl OrchestratorState {
             match r.state {
                 SubtaskState::Running => {
                     r.finish(None, now);
-                    r.push_output(tr("interrompido pelo usuario"), OUTPUT_TAIL_LINES);
+                    r.push_output(tr("interrompido pelo usuário"), OUTPUT_TAIL_LINES);
                 }
                 SubtaskState::Pending => r.state = SubtaskState::Skipped,
                 _ => {}
@@ -1711,7 +1711,7 @@ impl OrchestratorState {
         let now = Instant::now();
         if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
             r.finish(None, now);
-            r.push_output(tr("etapa interrompida pelo usuario"), OUTPUT_TAIL_LINES);
+            r.push_output(tr("etapa interrompida pelo usuário"), OUTPUT_TAIL_LINES);
         }
         self.dispatch(now);
     }

@@ -401,7 +401,7 @@ pub fn consolidate_results(task: &str, runs: &[SubtaskRun], max_tail_lines: usiz
         done,
         runs.len()
     );
-    md.push_str("| Subtarefa | Estado | Exit | Duracao |\n|---|---|---|---|\n");
+    md.push_str("| Subtarefa | Estado | Exit | Duração |\n|---|---|---|---|\n");
     for r in runs {
         let exit = r.exit_code.map_or("-".to_string(), |c| c.to_string());
         let dur = r.duration.map_or("-".to_string(), format_duration);

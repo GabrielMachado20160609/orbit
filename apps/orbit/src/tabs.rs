@@ -959,24 +959,70 @@ pub fn resolve_tab_title(
     cwd: Option<&Path>,
     fallback: &str,
 ) -> String {
+    let (primary, secondary) = tab_title_parts(osc_title, shell_name, cwd, fallback);
+    match secondary {
+        Some(shell) => truncate_title(&format!("{shell}: {primary}"), 32),
+        None => primary,
+    }
+}
+
+/// Título da aba em duas partes: o nome que a identifica (a pasta, ou o título que o
+/// programa definiu) e, à parte, o shell, que a aba mostra mais apagado.
+///
+/// O título de prompt que o bash de muitas distros define (`caio@fedora:~/dev/orbit`)
+/// vira só a pasta, como quando nada define título.
+pub fn tab_title_parts(
+    osc_title: Option<&str>,
+    shell_name: Option<&str>,
+    cwd: Option<&Path>,
+    fallback: &str,
+) -> (String, Option<String>) {
+    let shell = shell_name.and_then(short_shell_name);
     if let Some(title) = osc_title
         .map(str::trim)
         .filter(|t| !t.is_empty() && !is_executable_path(t))
     {
-        return truncate_title(title, 32);
+        return match prompt_title_folder(title) {
+            Some(folder) => (truncate_title(&folder, 32), shell),
+            None => (truncate_title(title, 32), None),
+        };
     }
 
-    let shell = shell_name.and_then(short_shell_name);
-    let folder = cwd.and_then(folder_basename);
+    match (shell, cwd.and_then(folder_basename)) {
+        (Some(s), Some(dir)) => (truncate_title(&dir, 32), Some(s)),
+        (Some(s), None) => (truncate_title(&s, 32), None),
+        (None, Some(dir)) => (truncate_title(&dir, 32), None),
+        (None, None) => (fallback.to_string(), None),
+    }
+}
 
-    let resolved = match (shell, folder) {
-        (Some(s), Some(dir)) => format!("{s}: {dir}"),
-        (Some(s), None) => s,
-        (None, Some(dir)) => dir,
-        (None, None) => fallback.to_string(),
+/// Pasta de um título no formato do prompt, `usuario@maquina:caminho`. Devolve `None`
+/// para qualquer outro título (`vim Cargo.toml`, `npm run dev`...).
+fn prompt_title_folder(title: &str) -> Option<String> {
+    let (who, path) = title.split_once(':')?;
+    let (user, host) = who.split_once('@')?;
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
-
-    truncate_title(&resolved, 32)
+    if !plain(user) || !plain(host) {
+        return None;
+    }
+    let path = path.trim();
+    if !(path.starts_with('/') || path.starts_with('~')) {
+        return None;
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Some("/".to_string());
+    }
+    trimmed
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
 }
 
 /// Título que é só o caminho de um executável (`C:\Program Files\PowerShell\7\pwsh.exe`):
@@ -1417,6 +1463,46 @@ mod tests {
             "pwsh: orbit"
         );
         assert_eq!(resolve_tab_title(None, None, None, "Shell 1"), "Shell 1");
+    }
+
+    #[test]
+    fn prompt_titles_from_bash_show_only_the_folder() {
+        let shell = Some("/bin/bash");
+        let cwd = PathBuf::from("/home/caio/dev/orbit");
+        assert_eq!(
+            tab_title_parts(
+                Some("caio@fedora:~/dev/orbit"),
+                shell,
+                Some(&cwd),
+                "Shell 1"
+            ),
+            ("orbit".to_string(), Some("bash".to_string()))
+        );
+        assert_eq!(
+            tab_title_parts(Some("caio@fedora:~"), shell, None, "Shell 1"),
+            ("~".to_string(), Some("bash".to_string()))
+        );
+        assert_eq!(
+            tab_title_parts(Some("root@vm: /"), shell, None, "Shell 1"),
+            ("/".to_string(), Some("bash".to_string()))
+        );
+        assert_eq!(
+            resolve_tab_title(Some("caio@fedora:~/dev/orbit/"), shell, None, "Shell 1"),
+            "bash: orbit"
+        );
+        // Outros títulos ficam como o programa definiu, sem o shell ao lado.
+        assert_eq!(
+            tab_title_parts(Some("vim Cargo.toml"), shell, Some(&cwd), "Shell 1"),
+            ("vim Cargo.toml".to_string(), None)
+        );
+        assert_eq!(
+            tab_title_parts(Some("ssh user@host: ok"), shell, None, "Shell 1"),
+            ("ssh user@host: ok".to_string(), None)
+        );
+        assert_eq!(
+            tab_title_parts(None, shell, Some(&cwd), "Shell 1"),
+            ("orbit".to_string(), Some("bash".to_string()))
+        );
     }
 
     #[test]
