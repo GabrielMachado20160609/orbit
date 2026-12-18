@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-17
+
+### Added
+- **Novo terminal e novo agente pelo celular**: o Inicio do Orbit Remote sempre mostra a lista de projetos, e a tela do projeto ganha "Novo terminal" e "Novo agente", abertos na pasta do projeto; o celular abre a aba nova. Convidados de link continuam sem acesso.
+
+### Changed
+- Abas com icone do tipo e a pasta, com o shell apagado ao lado; titulos de prompt do bash (`usuario@maquina:~/dir`) viram so a pasta. A aba ativa ganha anel fino e linha de acento.
+- O painel dividido em foco ganha borda de acento visivel.
+- O aviso de agente aguardando vira um cartao no canto com "Abrir", no lugar da faixa amarela.
+- Barra de status diz "1 rodando" e mostra icones em Fluxo e IA; a barra lateral marca a secao aberta.
+- Acentos corrigidos em textos em portugues (Arvore, Memoria, "em execucao", mensagens de atualizacao).
+
 ## [0.65.1] - 2026-12-17
 
 ### Changed

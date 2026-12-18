@@ -35,7 +35,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Native tabs and resizable splits (`Ctrl+Shift+Arrows` in 5% steps, `Home`/`End` for min/max, persisted); new tabs and splits inherit the current directory.
 - MRU tab switcher with `Ctrl+Tab` (quick tap toggles the previous tab; holding opens a recent-tab list with agent status) and inline tab rename with `F2` (persisted in `state.json`).
 - Workspaces, tabs, splits, open files, and block history persist across restarts. The Welcome screen lists recent workspaces.
-- Frameless window with a custom title bar and integrated tabs; optional vertical tab bar (Settings > Appearance).
+- Frameless window with a custom title bar and integrated tabs; each tab shows a kind icon and the folder, with the shell dimmed beside it (bash prompt titles such as `user@host:~/dir` become the folder); the focused split pane gets an accent ring; optional vertical tab bar (Settings > Appearance).
 - Floating panel: the palette command makes the active terminal tab float over the layout.
 - Reopen a closed tab or pane with `Ctrl+Shift+T` (or the palette, "Reopen closed tab"): up to 20 per workspace; shells come back in the same folder with the previous screen and blocks, agent tabs resume the same conversation, panes return as a split of their tab.
 - Close terminals and agents from the Sessions sidebar: hover shows a close button, middle-click closes, right-click opens a menu; running commands or agents ask for confirmation first.
@@ -44,7 +44,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ### AI agents and orchestrator
 
-- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, and `agy` on `PATH` and in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm, Bun, Volta, `%APPDATA%\npm`), so agents are found even when Orbit is opened from the desktop menu, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input banners.
+- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, and `agy` on `PATH` and in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm, Bun, Volta, `%APPDATA%\npm`), so agents are found even when Orbit is opened from the desktop menu, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input cards in the corner with an "Open" button.
 - Model orchestrator: pick a provider, let AUTO mode plan a task into dependent subtasks with Light/Standard/Heavy tiers, or assign tiers manually. Subtasks run headless, up to three in parallel, in isolated git worktrees when they change code.
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
@@ -102,7 +102,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Orbit Remote
 
 - Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
-- Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, terminals grouped by project, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
+- Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, terminals grouped by project (each project screen has New terminal and New agent, opened in the project folder), and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
 - Share one tab by link, read only: Command Palette > "Share this tab by link (read-only)" copies a one-time pairing link (same end-to-end encryption) that opens the mobile web app on just that tab. The guest can watch but not type, cannot see other tabs or agents, and loses access after 8 hours, when the tab closes, or with "Stop sharing this tab". Needs Orbit Remote connected. See [docs/REMOTE.md](docs/REMOTE.md#compartilhar-uma-aba-por-link).
 
 ## Keyboard shortcuts
