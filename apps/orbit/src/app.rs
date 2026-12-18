@@ -103,7 +103,8 @@ use crate::orchestrator_ui::{
     state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
 };
 use crate::palette::{
-    mention_for_path, Command, CommandPalette, FileAction, FileActionTarget, PaletteGroup,
+    mention_for_path, BrowseSection, Command, CommandPalette, FileAction, FileActionTarget,
+    PaletteGroup,
 };
 use crate::paste_guard::{self, PasteChoice, PendingPaste};
 use crate::pdf_viewer::{self, PdfViewer};
@@ -150,6 +151,19 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
+    /// Ícone da seção na lista lateral das configurações.
+    fn icon(self) -> Icon {
+        match self {
+            Self::Appearance => Icon::Image,
+            Self::Terminal => Icon::Terminal,
+            Self::Agents => Icon::Agent,
+            Self::Notes => Icon::FileText,
+            Self::Orchestrator => Icon::GitFork,
+            Self::Shortcuts => Icon::Zap,
+            Self::Remote => Icon::Smartphone,
+        }
+    }
+
     const ALL: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
@@ -11879,23 +11893,24 @@ impl OrbitApp {
                 .center_x(Length::Fill),
             );
         } else {
+            let browsing = self.palette.browsing();
             let mut current_group = None;
             for (idx, desc) in items.iter().enumerate() {
-                let group = PaletteGroup::of(&desc.category);
+                let group = if browsing {
+                    BrowseSection::of(&desc.category).label()
+                } else {
+                    PaletteGroup::of(&desc.category).label()
+                };
                 if current_group != Some(group) {
                     let top = if current_group.is_none() { 4.0 } else { 12.0 };
                     list = list.push(
-                        container(
-                            ui_text(tr(group.label()), tokens)
-                                .size(12)
-                                .color(tokens.text_muted),
-                        )
-                        .padding(Padding {
-                            top,
-                            right: 10.0,
-                            bottom: 4.0,
-                            left: 10.0,
-                        }),
+                        container(ui_text(tr(group), tokens).size(12).color(tokens.text_muted))
+                            .padding(Padding {
+                                top,
+                                right: 10.0,
+                                bottom: 4.0,
+                                left: 10.0,
+                            }),
                     );
                     current_group = Some(group);
                 }
@@ -11928,7 +11943,15 @@ impl OrbitApp {
                 }
 
                 let mut item_row = row![
-                    icons::icon(palette_icon(&desc.category), 15.0, tokens.text_muted),
+                    icons::icon(
+                        command_icon(&desc.command).unwrap_or_else(|| palette_icon(&desc.category)),
+                        15.0,
+                        if is_selected {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        },
+                    ),
                     title_row,
                 ]
                 .spacing(12)
@@ -11963,11 +11986,7 @@ impl OrbitApp {
                     );
                 }
                 if let Some(ref shortcut) = desc.shortcut {
-                    item_row = item_row.push(
-                        ui_text(shortcut.to_string(), tokens)
-                            .size(12)
-                            .color(tokens.text_muted),
-                    );
+                    item_row = item_row.push(shortcut_keys(shortcut, tokens));
                 }
 
                 let btn = button(
@@ -12377,20 +12396,22 @@ impl OrbitApp {
                 .push(self.theme_editor.view(tokens).map(Message::ThemeEditor));
         }
 
-        let theme_block = column![
-            theme_title_row,
-            settings_ui::hairline(),
-            settings_ui::settings_row(
-                tr("Tema"),
-                theme_status_label,
-                thumbs.into(),
-                narrow,
-                density,
-                tokens,
-            ),
-            container(theme_extra).padding([0, 0]),
-        ]
-        .spacing(0);
+        let theme_block = settings_ui::card(
+            column![
+                theme_title_row,
+                settings_ui::hairline(),
+                settings_ui::settings_row(
+                    tr("Tema"),
+                    theme_status_label,
+                    thumbs.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                container(theme_extra).padding([0, 0]),
+            ]
+            .spacing(0),
+        );
 
         // Accent color (DESIGN-MINIMAL 2.3): six presets, selected with a double ring.
         let active_accent = self
@@ -12430,7 +12451,7 @@ impl OrbitApp {
             .style(theme::settings_text_action(self.config.accent.is_none()))
             .on_press(Message::SetAccent(None)),
         );
-        let accent_block = column![
+        let accent_block = settings_ui::card(column![
             settings_ui::section_title(tr("Cor de destaque"), tokens),
             settings_ui::hairline(),
             settings_ui::settings_row(
@@ -12441,7 +12462,7 @@ impl OrbitApp {
                 density,
                 tokens,
             ),
-        ];
+        ]);
 
         // Fonts: pick list without border + size stepper, free-text family, live preview.
         let mut font_options: Vec<String> = FONT_PRESETS.iter().map(|f| f.to_string()).collect();
@@ -12533,7 +12554,7 @@ impl OrbitApp {
         .width(Length::Fill)
         .style(theme::settings_preview_box);
 
-        let font_block = column![
+        let font_block = settings_ui::card(column![
             settings_ui::section_title(tr("Fontes"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
@@ -12572,7 +12593,7 @@ impl OrbitApp {
                 ),
                 container(font_preview).padding([14, 0]).into(),
             ]),
-        ];
+        ]);
 
         let segment = |label: &'static str, value: BlockDensity| {
             button(
@@ -12609,7 +12630,7 @@ impl OrbitApp {
                 Message::SetPanels(next)
             })
         };
-        let panels_block = column![
+        let panels_block = settings_ui::card(column![
             settings_ui::section_title(tr("Painéis"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
@@ -12638,8 +12659,8 @@ impl OrbitApp {
                     tokens,
                 ),
             ]),
-        ];
-        let tabs_block = column![
+        ]);
+        let tabs_block = settings_ui::card(column![
             settings_ui::section_title(tr("Abas"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -12650,7 +12671,7 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
         let language_segment = |label: &'static str, value: orbit_core::UiLanguage| {
             button(
                 container(ui_text(label, tokens).size(12))
@@ -12679,7 +12700,7 @@ impl OrbitApp {
         )
         .padding(2)
         .style(theme::settings_segment_track);
-        let language_block = column![
+        let language_block = settings_ui::card(column![
             settings_ui::section_title(tr("Idioma"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -12690,8 +12711,8 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
-        let density_block = column![
+        ]);
+        let density_block = settings_ui::card(column![
             settings_ui::section_title(tr("Densidade"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
@@ -12712,21 +12733,21 @@ impl OrbitApp {
                     tokens,
                 ),
             ]),
-        ];
+        ]);
 
-        let transparency_block = column![
+        let transparency_block = settings_ui::card(column![
             settings_ui::section_title(tr("Transparência"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![self.view_window_opacity_row(narrow, density)]),
-        ];
+        ]);
 
-        let background_block = column![
+        let background_block = settings_ui::card(column![
             settings_ui::section_title(tr("Imagem de fundo"), tokens),
             settings_ui::hairline(),
             self.background_image
                 .view_settings_subsection(&self.config.background, tokens, narrow, density)
                 .map(Message::BackgroundImage),
-        ];
+        ]);
 
         // Default shell section
         let shell_input = text_input(tr("Automático (padrão do SO)"), &self.settings_shell_input)
@@ -12763,7 +12784,7 @@ impl OrbitApp {
         let restore_toggle = toggler(self.config.restore_scrollback)
             .size(18)
             .on_toggle(Message::SetRestoreScrollback);
-        let restore_block = column![
+        let restore_block = settings_ui::card(column![
             settings_ui::section_title(tr("Sessões"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -12774,8 +12795,8 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
-        let inherit_block = column![
+        ]);
+        let inherit_block = settings_ui::card(column![
             settings_ui::section_title(tr("Pasta inicial"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
@@ -12796,7 +12817,7 @@ impl OrbitApp {
                     tokens,
                 ),
             ]),
-        ];
+        ]);
 
         let notify_cmd_toggle = toggler(self.config.notify_long_commands)
             .size(18)
@@ -12869,7 +12890,7 @@ impl OrbitApp {
         } else {
             tr("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://. Disponível no Windows e no Linux.")
         };
-        let window_block = column![
+        let window_block = settings_ui::card(column![
             settings_ui::section_title(tr("Janela"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
@@ -12899,8 +12920,8 @@ impl OrbitApp {
                     tokens,
                 ),
             ]),
-        ];
-        let awake_block = column![
+        ]);
+        let awake_block = settings_ui::card(column![
             settings_ui::section_title(tr("Energia"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -12911,7 +12932,7 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let cursor_segment = |style: TerminalCursorStyle| {
             button(
@@ -12938,7 +12959,7 @@ impl OrbitApp {
         let cursor_blink_toggle = toggler(self.config.cursor_blink)
             .size(18)
             .on_toggle(Message::SetCursorBlink);
-        let cursor_block = column![
+        let cursor_block = settings_ui::card(column![
             settings_ui::section_title("Cursor", tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
@@ -12959,9 +12980,9 @@ impl OrbitApp {
                     tokens,
                 ),
             ]),
-        ];
+        ]);
 
-        let paste_block = column![
+        let paste_block = settings_ui::card(column![
             settings_ui::section_title(tr("Colar"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -12973,12 +12994,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let sticky_header_toggle = toggler(self.config.sticky_command_header)
             .size(18)
             .on_toggle(Message::SetStickyCommandHeader);
-        let blocks_scroll_block = column![
+        let blocks_scroll_block = settings_ui::card(column![
             settings_ui::section_title(tr("Rolagem"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -12989,12 +13010,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let composer_vim_toggle = toggler(self.config.composer_vim)
             .size(18)
             .on_toggle(Message::SetComposerVim);
-        let composer_block = column![
+        let composer_block = settings_ui::card(column![
             settings_ui::section_title(tr("Compositor de prompt"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13005,12 +13026,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let corrections_toggle = toggler(self.config.command_corrections)
             .size(18)
             .on_toggle(Message::SetCommandCorrections);
-        let corrections_block = column![
+        let corrections_block = settings_ui::card(column![
             settings_ui::section_title(tr("Comando não encontrado"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13021,12 +13042,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let prompt_chips_toggle = toggler(self.config.prompt_chips)
             .size(18)
             .on_toggle(Message::SetPromptChips);
-        let prompt_chips_block = column![
+        let prompt_chips_block = settings_ui::card(column![
             settings_ui::section_title(tr("Contexto do prompt"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13037,12 +13058,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let hide_secrets_toggle = toggler(self.config.hide_secrets_on_screen)
             .size(18)
             .on_toggle(Message::SetHideSecretsOnScreen);
-        let secrets_block = column![
+        let secrets_block = settings_ui::card(column![
             settings_ui::section_title(tr("Segredos"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13053,12 +13074,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
-        let focus_block = column![
+        let focus_block = settings_ui::card(column![
             settings_ui::section_title(tr("Foco"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13069,12 +13090,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let kitty_keyboard_toggle = toggler(self.config.kitty_keyboard)
             .size(18)
             .on_toggle(Message::SetKittyKeyboard);
-        let keyboard_block = column![
+        let keyboard_block = settings_ui::card(column![
             settings_ui::section_title(tr("Teclado"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13085,12 +13106,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let prompt_suggestions_toggle = toggler(self.config.prompt_suggestions)
             .size(18)
             .on_toggle(Message::SetPromptSuggestions);
-        let suggestions_block = column![
+        let suggestions_block = settings_ui::card(column![
             settings_ui::section_title(tr("Sugestões no prompt"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13101,12 +13122,12 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
         let prompt_ai_toggle = toggler(self.config.prompt_natural_language)
             .size(18)
             .on_toggle(Message::SetPromptNaturalLanguage);
-        let prompt_ai_block = column![
+        let prompt_ai_block = settings_ui::card(column![
             settings_ui::section_title(tr("IA no prompt"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
@@ -13117,9 +13138,9 @@ impl OrbitApp {
                 density,
                 tokens,
             )]),
-        ];
+        ]);
 
-        let notify_block = column![
+        let notify_block = settings_ui::card(column![
             settings_ui::section_title(tr("Notificações"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
@@ -13156,7 +13177,7 @@ impl OrbitApp {
                     tokens,
                 ),
             ]),
-        ];
+        ]);
 
         let shell_section = container(
             column![
@@ -13532,14 +13553,27 @@ impl OrbitApp {
             let selected = self.settings_section == section;
             section_nav = section_nav.push(
                 button(
-                    ui_text(section.label(), tokens)
-                        .size(13)
-                        .font(if selected {
-                            tokens.font_medium()
-                        } else {
-                            tokens.font_regular()
-                        })
-                        .wrapping(Wrapping::None),
+                    row![
+                        icons::icon(
+                            section.icon(),
+                            14.0,
+                            if selected {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            },
+                        ),
+                        ui_text(section.label(), tokens)
+                            .size(13)
+                            .font(if selected {
+                                tokens.font_medium()
+                            } else {
+                                tokens.font_regular()
+                            })
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([7, 12])
@@ -24061,6 +24095,65 @@ fn split_match(title: &str, query: &str) -> (String, String, String) {
         }
     }
     (title.to_string(), String::new(), String::new())
+}
+
+/// Ícone próprio de um comando da paleta, quando o da categoria diria pouco.
+fn command_icon(command: &Command) -> Option<Icon> {
+    Some(match command {
+        Command::NewTab => Icon::Plus,
+        Command::ReopenClosed => Icon::Refresh,
+        Command::ClosePane => Icon::Close,
+        Command::NextTab | Command::FocusNextPane => Icon::ChevronRight,
+        Command::PrevTab => Icon::ChevronLeft,
+        Command::MoveTabToWindow | Command::ShareTabByLink => Icon::ExternalLink,
+        Command::StopSharingTab => Icon::Close,
+        Command::LaunchAgent(kind) => icons::agent_icon(*kind),
+        Command::AgentVoice | Command::AgentDictateAgy | Command::MicrophoneSettings => Icon::Mic,
+        Command::ShowAgentRun | Command::ToggleAgentFlow => Icon::GitFork,
+        Command::ToggleAgentInbox => Icon::Bell,
+        Command::RescanAgents => Icon::Refresh,
+        Command::ClearTerminal => Icon::Clear,
+        Command::SendInterrupt => Icon::Interrupt,
+        Command::CopyBlockCmd
+        | Command::CopyBlockOutput
+        | Command::CopyBlockMarkdown
+        | Command::CopyBlockMarkdownRaw => Icon::Copy,
+        Command::RerunBlock => Icon::Refresh,
+        Command::ExplainBlockError | Command::AiGenerateShell => Icon::Zap,
+        Command::FilterBlockOutput
+        | Command::FindInFile
+        | Command::HistorySearch
+        | Command::GlobalSearch => Icon::Search,
+        Command::SaveFile | Command::SaveScrollback => Icon::Save,
+        Command::OpenFileDialog => Icon::FolderOpen,
+        Command::NewWorkspace => Icon::FolderPlus,
+        Command::CreateNote => Icon::FilePlus,
+        Command::ThemeFromImage => Icon::Image,
+        Command::SelectTheme(_) => Icon::Image,
+        Command::CheckForUpdates => Icon::Export,
+        Command::ToggleBrowser => Icon::Globe,
+        Command::ToggleGit | Command::ToggleGitBlame => Icon::GitBranch,
+        Command::ToggleExplorer => Icon::FolderTree,
+        _ => return None,
+    })
+}
+
+/// Atalho como teclas: "Ctrl+Shift+T" vira três tampinhas.
+fn shortcut_keys<'a>(shortcut: &str, tokens: ThemeTokens) -> Element<'a, Message> {
+    let mut keys = row![].spacing(3).align_y(Alignment::Center);
+    for key in shortcut.split('+').map(str::trim).filter(|k| !k.is_empty()) {
+        keys = keys.push(
+            container(
+                text(key.to_string())
+                    .size(theme::type_scale::LABEL)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_secondary),
+            )
+            .padding([1, 6])
+            .style(theme::shortcut_badge),
+        );
+    }
+    keys.into()
 }
 
 fn palette_icon(category: &str) -> Icon {

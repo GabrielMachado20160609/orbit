@@ -177,4 +177,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Passe o cursor sobre um tema para pré-visualizar; segure Alt para comparar sem salvar. Edite arquivos .toml em themes/ para hot-reload.", "Hover a theme to preview it; hold Alt to compare without saving. Edit .toml files in themes/ to hot-reload."),
     ("NORMAL · i insere · p cola · Ctrl Enter envia · Esc fecha", "NORMAL · i inserts · p pastes · Ctrl Enter sends · Esc closes"),
     ("INSERIR · Ctrl Enter envia · Esc vai para o modo normal", "INSERT · Ctrl Enter sends · Esc switches to normal mode"),
+    ("Abas e painéis", "Tabs and panes"),
+    ("Arquivos e editor", "Files and editor"),
+    ("Notas e links", "Notes and links"),
+    ("Configurações e temas", "Settings and themes"),
 ];

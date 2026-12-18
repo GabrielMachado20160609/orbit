@@ -1691,6 +1691,13 @@ impl CommandPalette {
                 .collect();
         }
 
+        // Paleta vazia: tudo, por seção, com o que se usa mais primeiro.
+        if self.query.trim().is_empty() {
+            let mut all = self.commands.clone();
+            all.sort_by_key(|d| BrowseSection::of(&d.category));
+            return all;
+        }
+
         let file_query = self.query.trim_start().strip_prefix('@');
         let mut results: Vec<CommandDescriptor> = if file_query.is_some() {
             Vec::new()
@@ -1792,6 +1799,11 @@ impl CommandPalette {
             .collect()
     }
 
+    /// Paleta aberta sem busca: a lista aparece por [`BrowseSection`].
+    pub fn browsing(&self) -> bool {
+        self.file_actions.is_none() && self.query.trim().is_empty()
+    }
+
     pub fn move_selection(&mut self, delta: isize) {
         let len = self.filtered_commands().len();
         if len == 0 {
@@ -1841,6 +1853,45 @@ impl PaletteGroup {
     }
 }
 
+/// Seção da paleta aberta sem busca, na ordem em que aparece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BrowseSection {
+    Agents,
+    Panes,
+    Files,
+    Terminal,
+    Notes,
+    Settings,
+    System,
+}
+
+impl BrowseSection {
+    pub fn of(category: &str) -> Self {
+        match category {
+            "Agents" => Self::Agents,
+            "Tabs" | "Splits" | "Layout" | "Workspace" => Self::Panes,
+            "Files" | "Editor" | "Git" => Self::Files,
+            "Terminal" | "Blocks" | "Sessions" | "SSH" | "Ambiente" | "Snippets" | "Docker"
+            | "Tasks" => Self::Terminal,
+            "Notes" | "Links" | "Browser" => Self::Notes,
+            "Settings" | "Themes" => Self::Settings,
+            _ => Self::System,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Agents => "Agentes",
+            Self::Panes => "Abas e painéis",
+            Self::Files => "Arquivos e editor",
+            Self::Terminal => "Terminal",
+            Self::Notes => "Notas e links",
+            Self::Settings => "Configurações e temas",
+            Self::System => "Sistema",
+        }
+    }
+}
+
 /// Make each group contiguous so keyboard navigation follows the visual order.
 /// Relevance order is kept inside each group; groups are ordered by their best
 /// (first) item, so the top result stays at index 0.
@@ -1867,6 +1918,23 @@ fn group_results(results: Vec<CommandDescriptor>) -> Vec<CommandDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_palette_lists_agents_first_and_updates_last() {
+        let titles = |p: &CommandPalette| -> Vec<String> {
+            p.filtered_commands()
+                .iter()
+                .map(|d| d.category.to_string())
+                .collect()
+        };
+        let palette = CommandPalette::default();
+        let cats = titles(&palette);
+        assert_eq!(cats.first().map(String::as_str), Some("Agents"));
+        assert_eq!(cats.last().map(String::as_str), Some("Actions"));
+        let sections: Vec<BrowseSection> = cats.iter().map(|c| BrowseSection::of(c)).collect();
+        assert!(sections.windows(2).all(|w| w[0] <= w[1]));
+        assert!(palette.browsing());
+    }
 
     #[test]
     fn grouping_keeps_groups_contiguous_and_top_first() {

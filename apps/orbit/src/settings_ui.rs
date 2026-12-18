@@ -13,12 +13,26 @@ pub const BODY_MAX_WIDTH: f32 = 660.0;
 /// Below this body width, wide controls stack under their label instead of sitting to the right.
 pub const STACK_BELOW: f32 = 560.0;
 
-/// Small section title (11.5px, `fg-3`).
+/// Section title at the top of a [`card`]: sentence case, 12px, medium, `fg-3`.
 pub fn section_title<'a, M: 'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, M> {
     text(label)
         .size(12)
         .font(tokens.font_medium())
         .color(tokens.text_muted)
+        .into()
+}
+
+/// Group of options in a card: the title on top, then rows split by hairlines.
+pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content)
+        .padding(iced::Padding {
+            top: 12.0,
+            right: 16.0,
+            bottom: 2.0,
+            left: 16.0,
+        })
+        .width(Length::Fill)
+        .style(theme::settings_section_card)
         .into()
 }
 

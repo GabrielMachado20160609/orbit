@@ -121,7 +121,7 @@ pub fn view<'a, M: Clone + 'a>(
     .align_y(Alignment::Center)
     .into();
 
-    column![
+    settings_ui::card(column![
         settings_ui::section_title(tr("Modo Advisor"), tokens),
         settings_ui::hairline(),
         settings_ui::rows(vec![
@@ -158,8 +158,7 @@ pub fn view<'a, M: Clone + 'a>(
                 tokens,
             ),
         ]),
-    ]
-    .into()
+    ])
 }
 
 #[cfg(test)]

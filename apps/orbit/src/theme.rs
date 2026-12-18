@@ -1596,7 +1596,7 @@ pub fn palette_row_button(selected: bool) -> impl Fn(&Theme, button::Status) -> 
     move |theme, status| {
         let t = tokens_from_theme(theme);
         let bg = if selected {
-            t.sel
+            with_alpha(t.accent, 0.14)
         } else {
             match status {
                 button::Status::Hovered | button::Status::Pressed => t.hover,
@@ -1607,8 +1607,12 @@ pub fn palette_row_button(selected: bool) -> impl Fn(&Theme, button::Status) -> 
             background: Some(Background::Color(bg)),
             text_color: t.text_primary,
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
+                color: if selected {
+                    with_alpha(t.accent, 0.32)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if selected { 1.0 } else { 0.0 },
                 radius: 8.0.into(),
             },
             ..Default::default()
@@ -2087,7 +2091,7 @@ pub fn settings_nav_button(active: bool) -> impl Fn(&Theme, button::Status) -> b
         let t = tokens_from_theme(theme);
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let bg = if active {
-            Some(Background::Color(t.sel))
+            Some(Background::Color(with_alpha(t.accent, 0.14)))
         } else if hovered {
             Some(Background::Color(t.hover))
         } else {
@@ -2152,10 +2156,14 @@ pub fn settings_pick_list(
         text_color: t.text_primary,
         placeholder_color: t.text_muted,
         handle_color: t.text_muted,
-        background: Background::Color(if hovered { t.line2 } else { t.sel }),
+        background: Background::Color(t.bg_surface),
         border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
+            color: if hovered {
+                with_alpha(t.accent, 0.6)
+            } else {
+                t.line2
+            },
+            width: 1.0,
             radius: 8.0.into(),
         },
     }
@@ -2179,19 +2187,24 @@ pub fn settings_pick_menu(theme: &Theme) -> iced::overlay::menu::Style {
 /// Small borderless stepper button (`sel` background, radius 8).
 pub fn settings_stepper_button(theme: &Theme, status: button::Status) -> button::Style {
     let t = tokens_from_theme(theme);
-    let bg = match status {
-        button::Status::Hovered | button::Status::Pressed => t.line2,
-        _ => t.sel,
-    };
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: Some(Background::Color(bg)),
+        background: Some(Background::Color(if hovered {
+            t.hover
+        } else {
+            t.bg_surface
+        })),
         text_color: match status {
             button::Status::Disabled => t.fg4,
             _ => t.text_primary,
         },
         border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
+            color: if hovered {
+                with_alpha(t.accent, 0.6)
+            } else {
+                t.line2
+            },
+            width: 1.0,
             radius: 8.0.into(),
         },
         ..Default::default()
