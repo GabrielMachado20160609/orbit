@@ -52,6 +52,7 @@ mod paste_guard;
 mod pdf_viewer;
 mod process_panel;
 mod remote;
+mod remote_input;
 mod remote_settings;
 mod settings_ui;
 mod shortcut_settings;

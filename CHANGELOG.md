@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Enter do celular**: no Orbit Remote, o Enter de uma mensagem mandada pelo celular agora envia no Claude Code e nos outros agentes, em vez de so quebrar a linha. O computador espera um instante entre o texto e o Enter, mesmo quando os dois chegam juntos pela rede.
+
 ## [0.67.0] - 2026-12-18
 
 ### Added

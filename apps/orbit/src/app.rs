@@ -709,6 +709,8 @@ pub enum Message {
     UpdateDownloadDone(PathBuf),
     UpdateDownloadFailed(String),
     UpdateNoticeClear(u64),
+    /// The Enter sent from the phone for this session waited long enough to be written.
+    RemoteEnterDue(SessionId),
     EditorToggleFind,
     /// Periodic check that keeps the Git Blame cache in step with the active file.
     GitBlameTick,
@@ -1058,6 +1060,8 @@ pub struct OrbitApp {
     session_status: HashMap<SessionId, String>,
     /// Input queued for freshly started agents until their TUI is ready to read it.
     pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
+    /// Keeps the phone's Enter apart from the text before it (see remote_input).
+    remote_input: crate::remote_input::RemoteInputPacer<SessionId>,
     /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
     agent_usage: HashMap<SessionId, SessionUsage>,
     usage_readers: HashMap<SessionId, UsageReader>,
@@ -1589,6 +1593,7 @@ impl OrbitApp {
             terminals: HashMap::new(),
             session_status: HashMap::new(),
             pending_agent_input: HashMap::new(),
+            remote_input: Default::default(),
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
             agent_run: None,
@@ -3497,6 +3502,14 @@ impl OrbitApp {
                 if generation == self.update_notice_gen {
                     self.update_notice = None;
                 }
+            }
+            Message::RemoteEnterDue(session_id) => {
+                if !self.ptys.contains_key(&session_id) {
+                    self.remote_input.forget(session_id);
+                    return Task::none();
+                }
+                let plan = self.remote_input.enter_due(session_id, Instant::now());
+                return self.run_remote_input_plan(session_id, plan);
             }
             Message::ScrollbackSaved(Ok(path)) => {
                 let name = path
@@ -15924,8 +15937,8 @@ impl OrbitApp {
                 if let Some(id) = parsed
                     .filter(|id| self.session_ref(*id).is_some() && self.ptys.contains_key(id))
                 {
-                    self.write_to_pty(id, data.as_bytes());
-                    Task::none()
+                    let plan = self.remote_input.input(id, &data, Instant::now());
+                    self.run_remote_input_plan(id, plan)
                 } else {
                     self.send_remote_message(
                         device_id,
@@ -18027,6 +18040,23 @@ impl OrbitApp {
                 }
             }
         })
+    }
+
+    /// Writes what the pacer allows now and schedules the Enter it held back.
+    fn run_remote_input_plan(
+        &mut self,
+        session_id: SessionId,
+        plan: crate::remote_input::Plan,
+    ) -> Task<Message> {
+        self.write_to_pty(session_id, &plan.write);
+        match plan.enter_after {
+            Some(delay) => {
+                Task::perform(async move { tokio::time::sleep(delay).await }, move |()| {
+                    Message::RemoteEnterDue(session_id)
+                })
+            }
+            None => Task::none(),
+        }
     }
 
     fn write_to_pty(&mut self, session_id: SessionId, bytes: &[u8]) {
