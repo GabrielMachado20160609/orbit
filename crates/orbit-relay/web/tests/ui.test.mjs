@@ -60,7 +60,7 @@ test("flattenSessions puts attention first and keeps order otherwise", () => {
   assert.equal(rows[2].at, 5);
 });
 
-test("groupByProject skips empty projects and puts the ones that need you first", () => {
+test("groupByProject puts the ones that need you first and empty projects last", () => {
   const workspaces = [
     { id: "w1", name: "api", path: "/w/api", sessions: [
       { id: "1", title: "one", kind: "shell", status: "idle" },
@@ -73,7 +73,9 @@ test("groupByProject skips empty projects and puts the ones that need you first"
     ] },
   ];
   const projects = groupByProject(workspaces, new Map([["4", "awaiting_input"]]), new Map([["1", 7], ["2", 9]]));
-  assert.deepEqual(projects.map((project) => project.id), ["w3", "w1"]);
+  assert.deepEqual(projects.map((project) => project.id), ["w3", "w1", "w2"]);
+  assert.equal(projects[2].name, "empty");
+  assert.deepEqual(projects[2].rows, []);
   assert.equal(projects[0].name, "web");
   assert.equal(projects[0].attention, 1);
   assert.equal(projects[0].tone, "warn");
@@ -86,6 +88,7 @@ test("groupByProject skips empty projects and puts the ones that need you first"
 });
 
 test("projectSummary counts terminals and what needs you", () => {
+  assert.equal(projectSummary({ rows: [], attention: 0, running: 0 }), "Nenhum terminal aberto");
   assert.equal(projectSummary({ rows: [{}], attention: 0, running: 0 }), "1 terminal");
   assert.equal(projectSummary({ rows: [{}, {}, {}], attention: 2, running: 1 }), "3 terminais · 2 precisam de você");
   assert.equal(projectSummary({ rows: [{}, {}], attention: 1, running: 0 }), "2 terminais · 1 precisa de você");

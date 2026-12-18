@@ -85,7 +85,11 @@ const state = {
   sessionView: loadSessionView(),
   projectId: null,
   returnScreen: "home",
+  agentWorkspace: null,
+  starting: null,
 };
+
+const START_TIMEOUT_MS = 15000;
 
 const SESSION_VIEW_KEY = "orbit-remote:session-view";
 
@@ -445,6 +449,7 @@ async function switchDesktop(desktop) {
   disconnect();
   state.workspaces = [];
   state.projectId = null;
+  clearStarting();
   state.statuses.clear();
   state.approvals.clear();
   state.orchestratorRuns = [];
@@ -655,8 +660,12 @@ function handleRemoteMessage(message) {
       state.approvals.set(message.id, message);
       render();
       break;
+    case "session_started":
+      if (state.starting) openStartedSession(message.session_id);
+      break;
     case "error":
       state.error = `${message.code}: ${message.message}`;
+      clearStarting();
       render();
       break;
     case "orchestrator_runs": {
@@ -824,35 +833,70 @@ function renderViewToggle() {
 
 // Início: terminals grouped by project (default) or one flat list.
 function renderSessionsSection(rows) {
-  if (!rows.length) {
-    const empty = readOnly()
-      ? "O compartilhamento terminou ou a aba foi fechada no computador."
-      : "Nenhuma sessão ativa. Inicie um agente na aba Agentes.";
-    return `<section class="section"><p class="label">Sessões</p><p class="empty-note">${empty}</p></section>`;
-  }
   if (readOnly()) {
-    return `<section class="section"><p class="label">Sessões</p>${rows.map((row) => renderSessionRow(row)).join("")}</section>`;
+    const body = rows.length
+      ? rows.map((row) => renderSessionRow(row)).join("")
+      : '<p class="empty-note">O compartilhamento terminou ou a aba foi fechada no computador.</p>';
+    return `<section class="section"><p class="label">Sessões</p>${body}</section>`;
   }
   const projects = groupByProject(state.workspaces, state.statuses, state.activity);
-  const toggle = projects.length > 1 ? renderViewToggle() : "";
-  if (projects.length === 1) {
-    // Um projeto só: os terminais dele já são a escolha, sem toque extra.
-    const [project] = projects;
-    return `<section class="section" id="sessions-section">
-      <div class="section-head"><p class="label">${escapeHtml(project.name)}</p></div>
-      ${project.rows.map((row) => renderSessionRow(row, { showFolder: false })).join("")}
-    </section>`;
+  if (!projects.length) {
+    return '<section class="section"><p class="label">Projetos</p><p class="empty-note">Nenhum projeto aberto no computador.</p></section>';
   }
   if (state.sessionView === "all") {
+    const body = rows.length
+      ? rows.map((row) => renderSessionRow(row)).join("")
+      : '<p class="empty-note">Nenhum terminal aberto. Abra um projeto para iniciar um.</p>';
     return `<section class="section" id="sessions-section">
-      <div class="section-head"><p class="label">Terminais</p>${toggle}</div>
-      ${rows.map((row) => renderSessionRow(row)).join("")}
+      <div class="section-head"><p class="label">Terminais</p>${renderViewToggle()}</div>
+      ${body}
     </section>`;
   }
   return `<section class="section" id="sessions-section">
-    <div class="section-head"><p class="label">Projetos</p>${toggle}</div>
+    <div class="section-head"><p class="label">Projetos</p>${renderViewToggle()}</div>
     ${projects.map(renderProjectRow).join("")}
   </section>`;
+}
+
+function renderStartActions(workspaceId) {
+  const busy = Boolean(state.starting) || !connected();
+  const label = state.starting?.kind === "terminal" ? "Abrindo…" : "Novo terminal";
+  return `<div class="start-actions">
+    <button class="button" data-start-terminal="${escapeHtml(workspaceId)}" ${busy ? "disabled" : ""}>${icon("terminal")} ${label}</button>
+    <button class="button" data-start-agent="${escapeHtml(workspaceId)}" ${busy ? "disabled" : ""}>${icon("bot")} Novo agente</button>
+  </div>`;
+}
+
+// Pede ao computador uma aba nova e abre ela quando chegar o session_started.
+function startSession(kind, payload) {
+  clearStarting();
+  state.error = "";
+  const timer = setTimeout(() => {
+    // Computador sem session_started (versão antiga): só atualiza a lista.
+    clearStarting();
+    sendApp({ type: "list_workspaces" });
+    render();
+  }, START_TIMEOUT_MS);
+  state.starting = { kind, workspaceId: payload.workspace_id, timer };
+  sendApp(payload);
+  render();
+}
+
+function clearStarting() {
+  if (state.starting?.timer) clearTimeout(state.starting.timer);
+  state.starting = null;
+}
+
+function openStartedSession(sessionId) {
+  const workspaceId = state.starting?.workspaceId ?? null;
+  clearStarting();
+  const known = state.workspaces.some((workspace) => (workspace.sessions ?? []).some((item) => item.id === sessionId));
+  if (!known) sendApp({ type: "list_workspaces" });
+  if (workspaceId) {
+    state.projectId = workspaceId;
+    state.screen = "project";
+  }
+  subscribe(sessionId);
 }
 
 function renderProject() {
@@ -861,17 +905,18 @@ function renderProject() {
   const workspace = state.workspaces.find((item) => String(item.id) === state.projectId);
   const name = project?.name ?? workspace?.name ?? "Projeto";
   const path = project?.path ?? workspace?.path ?? "";
-  const body = project
+  const body = project?.rows.length
     ? project.rows.map((row) => renderSessionRow(row, { showFolder: false })).join("")
-    : '<p class="empty-note">Nenhum terminal aberto neste projeto.</p>';
+    : `<p class="empty-note">${workspace ? "Nenhum terminal aberto neste projeto." : "Este projeto foi fechado no computador."}</p>`;
   return `<main class="page project-page">
     <header class="project-head">
       <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
     </header>
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
+    ${workspace ? renderStartActions(state.projectId) : ""}
     <section class="section">
-      <p class="label">${project ? `${project.rows.length} ${project.rows.length === 1 ? "terminal" : "terminais"}` : "Terminais"}</p>
+      <p class="label">${project?.rows.length ? `${project.rows.length} ${project.rows.length === 1 ? "terminal" : "terminais"}` : "Terminais"}</p>
       ${body}
     </section>
   </main>
@@ -1109,16 +1154,18 @@ function renderTerminal() {
 }
 
 function renderNewAgent() {
+  const selected = state.agentWorkspace ?? state.projectId;
   const workspaceOptions = state.workspaces.map((workspace) =>
-    `<option value="${escapeHtml(workspace.id)}">${escapeHtml(workspace.name)}</option>`).join("");
+    `<option value="${escapeHtml(workspace.id)}" ${String(workspace.id) === selected ? "selected" : ""}>${escapeHtml(workspace.name)}</option>`).join("");
+  const starting = state.starting?.kind === "agent";
   return `<main class="page">
     <header class="page-head"><div><h1>Agentes</h1><p class="device-line"><span class="dot ${connected() ? "ok" : ""}"></span>${escapeHtml(state.desktop?.name ?? "Desconectado")}</p></div></header>
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
-      <label>Workspace<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-      <label>O que você quer fazer?<textarea class="field prompt-field" id="agent-prompt" placeholder="Descreva a tarefa em linguagem natural…" required></textarea></label>
+      <label>Projeto<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
+      <label>O que você quer fazer? (opcional)<textarea class="field prompt-field" id="agent-prompt" placeholder="Descreva a tarefa, ou deixe em branco para só abrir o agente…"></textarea></label>
       <label>Provedor<select class="field" id="agent-provider"><option value="">Automático</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="agy">Antigravity</option></select></label>
-      <button class="button primary large wide" type="submit">${icon("plus")} Iniciar agente</button>
+      <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus")} ${starting ? "Iniciando…" : "Iniciar agente"}</button>
     </form>
   </main>
   ${renderNav("new-agent")}`;
@@ -1412,6 +1459,16 @@ function bindEvents() {
       window.scrollTo(0, 0);
     });
   });
+  app.querySelectorAll("[data-start-terminal]").forEach((button) => {
+    button.addEventListener("click", () => startSession("terminal", { type: "start_terminal", workspace_id: button.dataset.startTerminal }));
+  });
+  app.querySelectorAll("[data-start-agent]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.agentWorkspace = button.dataset.startAgent;
+      setScreen("new-agent");
+      window.scrollTo(0, 0);
+    });
+  });
   app.querySelectorAll("[data-view]").forEach((button) => {
     button.addEventListener("click", () => {
       saveSessionView(button.dataset.view);
@@ -1484,10 +1541,10 @@ function bindEvents() {
     event.preventDefault();
     const workspaceId = $("#agent-workspace").value;
     const prompt = $("#agent-prompt").value.trim();
-    if (!workspaceId || !prompt) return;
+    if (!workspaceId) return;
     const provider = $("#agent-provider").value || null;
-    sendApp({ type: "start_agent", workspace_id: workspaceId, prompt, ...(provider ? { provider } : {}) });
-    setScreen("home");
+    state.agentWorkspace = workspaceId;
+    startSession("agent", { type: "start_agent", workspace_id: workspaceId, prompt, ...(provider ? { provider } : {}) });
   });
 }
 

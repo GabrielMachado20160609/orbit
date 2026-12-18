@@ -15702,12 +15702,12 @@ impl OrbitApp {
                 prompt,
                 provider,
             } => {
-                if prompt.trim().is_empty() || prompt.len() > 8192 {
+                if prompt.len() > 8192 {
                     return self.send_remote_message(
                         device_id,
                         RemoteMessage::Error {
                             code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
-                            message: "Agent prompt must contain 1 to 8192 bytes.".to_string(),
+                            message: "Agent prompt must be at most 8192 bytes.".to_string(),
                         },
                     );
                 }
@@ -15759,14 +15759,38 @@ impl OrbitApp {
                     }
                 };
                 match self.start_remote_agent(workspace_id, kind, &prompt) {
-                    Ok(session_id) => self.send_remote_message(
+                    Ok(session_id) => Task::batch([
+                        self.send_remote_message(
+                            device_id.clone(),
+                            RemoteMessage::AgentStatus {
+                                session_id: session_id.to_string(),
+                                status: RemoteAgentStatus::Running,
+                                detail: Some("Sessão do agente iniciada".to_string()),
+                            },
+                        ),
+                        self.send_remote_session_started(device_id, session_id),
+                    ]),
+                    Err(message) => self.send_remote_message(
                         device_id,
-                        RemoteMessage::AgentStatus {
-                            session_id: session_id.to_string(),
-                            status: RemoteAgentStatus::Running,
-                            detail: Some("Sessão do agente iniciada".to_string()),
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INTERNAL_ERROR.to_string(),
+                            message,
                         },
                     ),
+                }
+            }
+            RemoteMessage::StartTerminal { workspace_id } => {
+                let Some(workspace_id) = workspace_id.parse::<WorkspaceId>().ok() else {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND.to_string(),
+                            message: "The requested workspace does not exist.".to_string(),
+                        },
+                    );
+                };
+                match self.start_remote_shell(workspace_id) {
+                    Ok(session_id) => self.send_remote_session_started(device_id, session_id),
                     Err(message) => self.send_remote_message(
                         device_id,
                         RemoteMessage::Error {
@@ -15799,11 +15823,71 @@ impl OrbitApp {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String> {
-        self.start_agent_with_input(
-            workspace_id,
-            kind,
-            format!("{}\n", prompt.trim()).as_bytes(),
-        )
+        let prompt = prompt.trim();
+        let input = if prompt.is_empty() {
+            String::new()
+        } else {
+            format!("{prompt}\n")
+        };
+        self.start_agent_with_input(workspace_id, kind, input.as_bytes())
+    }
+
+    /// Abre uma aba de shell na pasta de `workspace_id`, a pedido de um aparelho pareado.
+    /// Não muda o workspace nem a aba em foco no computador.
+    fn start_remote_shell(&mut self, workspace_id: WorkspaceId) -> Result<SessionId, String> {
+        self.session_counter += 1;
+        let title = format!("Shell {}", self.session_counter);
+        let (session_id, cwd) = {
+            let workspace = self
+                .workspaces
+                .iter_mut()
+                .find(|workspace| workspace.id == workspace_id)
+                .ok_or_else(|| "The requested workspace does not exist.".to_string())?;
+            let id = workspace.add_session(title.clone(), SessionKind::Shell);
+            (id, workspace.cwd.clone())
+        };
+        self.session_display_modes
+            .insert(session_id, self.default_display_mode);
+        self.init_session_runtime(session_id, cwd);
+        if !self.ptys.contains_key(&session_id) {
+            self.session_display_modes.remove(&session_id);
+            self.session_status.remove(&session_id);
+            self.terminals.remove(&session_id);
+            if let Some(workspace) = self
+                .workspaces
+                .iter_mut()
+                .find(|workspace| workspace.id == workspace_id)
+            {
+                workspace.remove_session(session_id);
+            }
+            return Err("Could not start a shell in this workspace.".to_string());
+        }
+        self.workspace_tabs
+            .entry(workspace_id)
+            .or_default()
+            .open_tab(session_id, title);
+        self.persist_state();
+        Ok(session_id)
+    }
+
+    /// Manda a lista atualizada e depois o id da aba nova, para o celular abrir a aba.
+    fn send_remote_session_started(
+        &self,
+        device_id: String,
+        session_id: SessionId,
+    ) -> Task<Message> {
+        let workspaces = crate::remote::workspace_summaries(&self.workspaces, |id| {
+            self.agent_trackers.get(&id).map(AgentStateMachine::status)
+        });
+        Task::batch([
+            self.send_remote_message(device_id.clone(), RemoteMessage::Workspaces { workspaces }),
+            self.send_remote_message(
+                device_id,
+                RemoteMessage::SessionStarted {
+                    session_id: session_id.to_string(),
+                },
+            ),
+        ])
     }
 
     /// Starts `kind` in a new tab of `workspace_id` and writes `input` to its PTY.

@@ -251,6 +251,21 @@ class MockRelay {
           }],
         });
       }
+      if (remote.type === "start_terminal") {
+        this.sendRemote({
+          type: "workspaces",
+          workspaces: [{
+            id: remote.workspace_id,
+            name: "orbit",
+            path: "/workspace/orbit",
+            sessions: [
+              { id: "session-1", title: "Terminal · bash", kind: "shell", status: "idle" },
+              { id: "session-2", title: "Shell 2", kind: "shell", status: "idle" },
+            ],
+          }],
+        });
+        this.sendRemote({ type: "session_started", session_id: "session-2" });
+      }
       if (remote.type === "list_orchestrator_runs" && this.orchestratorRuns) {
         this.sendRemote({ type: "orchestrator_runs", runs: this.orchestratorRuns });
       }
@@ -345,11 +360,13 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     await page.goto(pairingUrl);
     await page.getByRole("button", { name: "Conectar", exact: true }).click();
     await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
-    await page.locator('[data-session="session-1"]').waitFor();
+    await page.locator('[data-project="workspace-1"]').waitFor();
+    assert.match(await page.locator('[data-project="workspace-1"]').textContent(), /1 terminal/);
     assert.equal(await page.locator("#pairing-url").count(), 0);
     // A desktop without Orchestrator history keeps the empty state.
     await page.getByText("Nenhuma execução do Orquestrador ainda.").waitFor();
 
+    await page.locator('[data-project="workspace-1"]').click();
     await page.locator('[data-session="session-1"]').click();
     await page.locator("#terminal-output").waitFor();
     relay.sendRemote({
@@ -386,7 +403,16 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     assert.ok(relay.received.some((message) => message.type === "list_workspaces"));
     assert.ok(relay.received.some((message) => message.type === "subscribe"));
 
-    await page.locator('.icon-button[data-screen="home"]').click();
+    // Voltar leva ao projeto, que abre um terminal novo no computador.
+    await page.locator('.term-head .icon-button[aria-label="Voltar"]').click();
+    await page.locator('[data-start-terminal="workspace-1"]').click();
+    const start = await relay.waitForMessage("start_terminal");
+    assert.equal(start.workspace_id, "workspace-1");
+    await relay.waitForMessage("subscribe", (message) => message.session_id === "session-2");
+    await page.locator("#terminal-output").waitFor();
+    assert.match(await page.locator(".term-title strong").textContent(), /Shell 2/);
+    await page.locator('.term-head .icon-button[aria-label="Voltar"]').click();
+    await page.locator('[data-session="session-2"]').waitFor();
     await page.locator('.tab-item[data-screen="settings"]').click();
     await page.locator('[data-action="pair"]').click();
     await page.locator(`[data-reconnect="${desktopId}"]`).waitFor();
@@ -627,7 +653,7 @@ test("phone lists Orchestrator runs and draws the subtask graph", { timeout: 600
     assert.ok(await page.locator('[data-run="run-2"] .dot.ok').count());
     const box = await row.boundingBox();
     assert.ok(box.height >= 44);
-    await page.locator('[data-session="session-1"]').waitFor();
+    await page.locator('[data-project="workspace-1"]').waitFor();
     await page.screenshot({ path: join(shots, "f24-mobile-inicio.png") });
 
     await row.click();

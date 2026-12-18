@@ -55,18 +55,17 @@ export function flattenSessions(workspaces = [], statuses = new Map(), activity 
 }
 
 // Groups sessions by project (desktop workspace) for the project-first list.
-// Projects without open terminals are left out; projects that need you come
-// first, then the desktop's order. Rows inside a project keep flattenSessions' order.
+// Projects that need you come first, then the desktop's order; projects with no
+// open terminal go last (they still show, to start one there). Rows inside a
+// project keep flattenSessions' order.
 export function groupByProject(workspaces = [], statuses = new Map(), activity = new Map()) {
-  const projects = [];
-  workspaces.forEach((workspace, index) => {
+  const projects = workspaces.map((workspace, index) => {
     const rows = flattenSessions([workspace], statuses, activity);
-    if (!rows.length) return;
     const attention = rows.filter((row) => row.info.attention).length;
     const running = rows.filter((row) => row.status === "running").length;
     const failed = rows.filter((row) => row.status === "error").length;
     const times = rows.map((row) => row.at).filter(Number.isFinite);
-    projects.push({
+    return {
       id: String(workspace.id ?? index),
       name: workspace.name || folderName(workspace.path) || "Projeto",
       path: workspace.path ?? "",
@@ -76,16 +75,18 @@ export function groupByProject(workspaces = [], statuses = new Map(), activity =
       tone: attention ? "warn" : running ? "accent" : failed ? "err" : "",
       at: times.length ? Math.max(...times) : null,
       index,
-    });
+    };
   });
+  const rank = (project) => (project.attention ? 0 : project.rows.length ? 1 : 2);
   return projects
-    .sort((a, b) => Number(b.attention > 0) - Number(a.attention > 0) || a.index - b.index)
+    .sort((a, b) => rank(a) - rank(b) || a.index - b.index)
     .map(({ index, ...project }) => project);
 }
 
 // One-line summary under a project's name: "3 terminais · 1 precisa de você".
 export function projectSummary(project = {}) {
   const total = project.rows?.length ?? 0;
+  if (!total) return "Nenhum terminal aberto";
   const parts = [`${total} ${total === 1 ? "terminal" : "terminais"}`];
   if (project.attention) {
     parts.push(`${project.attention} ${project.attention === 1 ? "precisa" : "precisam"} de você`);

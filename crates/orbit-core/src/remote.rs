@@ -253,12 +253,19 @@ pub enum RemoteMessage {
         reason: Option<String>,
     },
     /// Request the desktop to launch a new agent session in a workspace.
+    /// An empty `prompt` opens the agent without typing anything into it.
     StartAgent {
         workspace_id: String,
+        #[serde(default)]
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
     },
+    /// Request the desktop to open a new shell tab in a workspace's folder.
+    StartTerminal { workspace_id: String },
+    /// Reply to [`RemoteMessage::StartAgent`] or [`RemoteMessage::StartTerminal`]:
+    /// the new tab's session id, sent after an updated [`RemoteMessage::Workspaces`].
+    SessionStarted { session_id: String },
     /// Request recent Orchestrator runs (newest first). `limit` defaults to
     /// 20 on the desktop and is capped at 50.
     ListOrchestratorRuns {
@@ -536,6 +543,17 @@ mod tests {
                 workspace_id: "ws-1".to_string(),
                 prompt: "Run tests".to_string(),
                 provider: None,
+            },
+            RemoteMessage::StartAgent {
+                workspace_id: "ws-1".to_string(),
+                prompt: String::new(),
+                provider: None,
+            },
+            RemoteMessage::StartTerminal {
+                workspace_id: "ws-1".to_string(),
+            },
+            RemoteMessage::SessionStarted {
+                session_id: "sess-9".to_string(),
             },
             RemoteMessage::ListOrchestratorRuns { limit: Some(20) },
             RemoteMessage::ListOrchestratorRuns { limit: None },

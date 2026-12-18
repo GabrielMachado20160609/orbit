@@ -1828,6 +1828,12 @@ mod tests {
             Deny
         );
         assert_eq!(d(RemoteMessage::ListOrchestratorRuns { limit: None }), Deny);
+        assert_eq!(
+            d(RemoteMessage::StartTerminal {
+                workspace_id: "w".into()
+            }),
+            Deny
+        );
     }
 
     #[test]
