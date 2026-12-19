@@ -677,7 +677,39 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, M
         body = body.push(view.view_stashes(tokens));
     }
 
-    container(
+    let dragging = view
+        .drag
+        .as_ref()
+        .is_some_and(|d| view.drag_over.as_ref().is_some_and(|o| o != d));
+    let drag_hint = dragging.then(|| {
+        container(
+            row![
+                icons::icon(Icon::GitMerge, 12.0, tokens.accent),
+                text(tr("Solte numa branch local para mesclar ou fazer rebase"))
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_secondary),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 8])
+        .width(Length::Fill)
+        .style(|theme: &Theme| {
+            let t = theme::tokens_from_theme(theme);
+            container::Style {
+                background: Some(Background::Color(with_alpha(t.accent, 0.10))),
+                border: Border {
+                    color: with_alpha(t.accent, 0.4),
+                    width: 1.0,
+                    radius: theme::radius::CONTROL.into(),
+                },
+                ..Default::default()
+            }
+        })
+    });
+
+    let panel = container(
         column![
             header,
             column![
@@ -698,10 +730,11 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, M
             .style(theme::subtle_scrollbar)
             .height(Length::Fill),
         ]
+        .push_maybe(drag_hint)
         .push_maybe(
             view.side_item
                 .as_ref()
-                .filter(|_| view.root.is_some())
+                .filter(|_| view.root.is_some() && !dragging)
                 .map(|item| view.side_actions(item, tokens)),
         )
         .spacing(10),
@@ -714,8 +747,9 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, M
         bottom: 8.0,
         left: 12.0,
     })
-    .style(theme::sidebar_container)
-    .into()
+    .style(theme::sidebar_container);
+    // Soltar fora de uma branch cancela o arraste.
+    mouse_area(panel).on_release(Msg::DragEnd).into()
 }
 
 impl GitView {
@@ -982,14 +1016,48 @@ impl GitView {
         if favorite && !full_name {
             r = r.push(icons::icon(Icon::Star, 11.0, tokens.warning));
         }
-        let col = Column::new().push(
-            button(r)
+        let dragging = self.drag.is_some();
+        let target = dragging
+            && self.drag_over.as_ref() == Some(&item)
+            && self.drag.as_ref() != Some(&item)
+            && !remote;
+        let hovered = self.hover_side.as_ref() == Some(&item);
+        mouse_area(
+            container(r)
                 .width(Length::Fill)
                 .padding([4, 6])
-                .style(side_row_style(selected))
-                .on_press(Msg::SelectSide(item.clone())),
-        );
-        col.into()
+                .style(move |theme: &Theme| {
+                    let t = theme::tokens_from_theme(theme);
+                    let bg = if target {
+                        with_alpha(t.accent, 0.18)
+                    } else if selected {
+                        t.sel
+                    } else if hovered {
+                        t.hover
+                    } else {
+                        Color::TRANSPARENT
+                    };
+                    container::Style {
+                        background: Some(Background::Color(bg)),
+                        border: Border {
+                            color: if target { t.accent } else { Color::TRANSPARENT },
+                            width: if target { 1.0 } else { 0.0 },
+                            radius: theme::radius::TREE.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
+        )
+        .interaction(if dragging {
+            iced::mouse::Interaction::Grabbing
+        } else {
+            iced::mouse::Interaction::Pointer
+        })
+        .on_press(Msg::SidePress(item.clone()))
+        .on_release(Msg::SideRelease(item.clone()))
+        .on_enter(Msg::SideHover(item.clone(), true))
+        .on_exit(Msg::SideHover(item, false))
+        .into()
     }
 
     fn view_tags(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
@@ -1447,7 +1515,8 @@ impl GitView {
                     }),
             );
         }
-        layers.into()
+        // Soltar o botao fora de um alvo cancela qualquer arraste.
+        mouse_area(layers).on_release(Msg::DragEnd).into()
     }
 
     fn view_toolbar(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
@@ -3898,6 +3967,72 @@ impl GitView {
                 muted(body.clone(), tokens).size(13),
                 actions(action.clone(), *danger, true),
             ],
+            Dialog::Drop { source, target } => {
+                let head = self.refs.head_branch.as_deref();
+                let busy = self.busy.is_some();
+                let choice = |name: String, hint: String, op: Op| {
+                    button(
+                        column![
+                            text(name)
+                                .size(13)
+                                .font(tokens.font_semibold())
+                                .color(tokens.text_primary),
+                            muted(hint, tokens),
+                        ]
+                        .spacing(2),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .style(theme::secondary_button)
+                    .on_press_maybe((!busy).then_some(Msg::Run(op)))
+                };
+                let checkout_note = if head == Some(target.as_str()) {
+                    None
+                } else {
+                    Some(trf(
+                        "Antes, o Orbit faz checkout de {target}.",
+                        &[("target", target)],
+                    ))
+                };
+                let mut col = column![
+                    title(trf(
+                        "Soltar {source} em {target}",
+                        &[("source", source), ("target", target)]
+                    )),
+                    choice(
+                        trf(
+                            "Mesclar {source} em {target}",
+                            &[("source", source), ("target", target)]
+                        ),
+                        tr("Cria um commit de merge, ou só avança a branch se der.").into(),
+                        Op::MergeInto {
+                            source: source.clone(),
+                            target: target.clone(),
+                        },
+                    ),
+                    choice(
+                        trf(
+                            "Rebase de {target} sobre {source}",
+                            &[("source", source), ("target", target)]
+                        ),
+                        tr("Reescreve os commits de cima. Evite em branches que outras pessoas já usam.").into(),
+                        Op::RebaseOnto {
+                            branch: target.clone(),
+                            onto: source.clone(),
+                        },
+                    ),
+                ];
+                if let Some(note) = checkout_note {
+                    col = col.push(muted(note, tokens));
+                }
+                col.push(row![
+                    horizontal_space(),
+                    button(text(tr("Cancelar")).size(13).font(tokens.font_medium()))
+                        .padding([7, 14])
+                        .style(theme::secondary_button)
+                        .on_press(Msg::CloseDialog),
+                ])
+            }
             Dialog::Reset(oid) => {
                 let branch = self.refs.head_branch.clone().unwrap_or_default();
                 let choice = |mode: ResetMode, name: &'static str, hint: &'static str| {
@@ -3984,7 +4119,20 @@ impl GitView {
                     .width(Length::Fixed(196.0))
                     .style(theme::settings_pick_list)
                     .menu_style(theme::settings_pick_menu);
+                    let grip = tooltip(
+                        mouse_area(
+                            container(icons::icon(Icon::Rows, 13.0, tokens.text_muted))
+                                .padding([6, 3]),
+                        )
+                        .interaction(iced::mouse::Interaction::Grab)
+                        .on_press(Msg::RebaseDragStart(i)),
+                        container(text(tr("Arraste para mudar a ordem")).size(11))
+                            .padding([4, 8])
+                            .style(theme::tooltip_box),
+                        tooltip::Position::Left,
+                    );
                     let mut row_el = row![
+                        grip,
                         column![
                             arrow(Icon::ChevronUp, i > 0, true),
                             arrow(Icon::ChevronDown, i < last, false)
@@ -4045,24 +4193,32 @@ impl GitView {
                             }),
                         );
                     }
-                    list = list.push(container(item).padding([4, 6]).width(Length::Fill).style(
+                    let moving = self.rebase_drag == Some(i);
+                    let card = container(item).padding([4, 6]).width(Length::Fill).style(
                         move |theme: &Theme| {
                             let t = theme::tokens_from_theme(theme);
                             container::Style {
-                                background: Some(Background::Color(if dropped {
+                                background: Some(Background::Color(if moving {
+                                    with_alpha(t.accent, 0.14)
+                                } else if dropped {
                                     with_alpha(t.danger, 0.06)
                                 } else {
                                     t.bg_surface
                                 })),
                                 border: Border {
-                                    color: t.line,
+                                    color: if moving { t.accent } else { t.line },
                                     width: 1.0,
                                     radius: theme::radius::CONTROL.into(),
                                 },
                                 ..Default::default()
                             }
                         },
-                    ));
+                    );
+                    list = list.push(
+                        mouse_area(card)
+                            .on_enter(Msg::RebaseDragOver(i))
+                            .on_release(Msg::DragEnd),
+                    );
                 }
                 let problem = git_rebase::validate_steps(steps);
                 let mut col = column![
@@ -4071,7 +4227,7 @@ impl GitView {
                         &[("branch", &branch), ("oid", &git_history::short_oid(base))]
                     )),
                     muted(
-                        tr("O primeiro da lista é aplicado primeiro. Use as setas para mudar a ordem. Os commits são reescritos; se a branch já foi enviada, o próximo envio precisa ser forçado."),
+                        tr("O primeiro da lista é aplicado primeiro. Arraste pela alça ou use as setas para mudar a ordem. Os commits são reescritos; se a branch já foi enviada, o próximo envio precisa ser forçado."),
                         tokens
                     ),
                     scrollable(list)

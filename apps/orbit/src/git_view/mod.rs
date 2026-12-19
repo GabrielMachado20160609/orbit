@@ -230,6 +230,16 @@ pub enum Op {
         refname: String,
         on: bool,
     },
+    /// Mescla `source` em `target`, fazendo checkout de `target` antes se precisar.
+    MergeInto {
+        source: String,
+        target: String,
+    },
+    /// Rebase de `branch` sobre `onto`, fazendo checkout de `branch` antes se precisar.
+    RebaseOnto {
+        branch: String,
+        onto: String,
+    },
 }
 
 impl Op {
@@ -370,6 +380,28 @@ impl Op {
             }
             Op::Resolve { path, ours } => h::resolve_with_side(root, path, *ours)
                 .map(|_| trf("{path} resolvido", &[("path", path)])),
+            Op::MergeInto { source, target } => {
+                if refs.head_branch.as_deref() != Some(target.as_str()) {
+                    git::switch_branch(root, target)?;
+                }
+                h::merge(root, source).map(|_| {
+                    trf(
+                        "{source} mesclada em {target}",
+                        &[("source", source), ("target", target)],
+                    )
+                })
+            }
+            Op::RebaseOnto { branch, onto } => {
+                if refs.head_branch.as_deref() != Some(branch.as_str()) {
+                    git::switch_branch(root, branch)?;
+                }
+                h::rebase_onto(root, onto).map(|_| {
+                    trf(
+                        "Rebase de {branch} sobre {onto} feito",
+                        &[("branch", branch), ("onto", onto)],
+                    )
+                })
+            }
             Op::Favorite { refname, on } => {
                 git_files::set_favorite(root, refname, *on).map(|_| String::new())
             }
@@ -415,6 +447,11 @@ pub enum Dialog {
     },
     /// Segredos nas linhas preparadas: revisar ou commitar mesmo assim.
     Secrets(Vec<StagedSecret>),
+    /// Uma branch solta sobre outra: mesclar ou fazer rebase.
+    Drop {
+        source: String,
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +606,18 @@ pub enum Msg {
     GotoCommit(String),
     /// Mostra no grafo so estas branches (refs completas); vazio mostra todas.
     GraphOnly(Vec<String>),
+    /// Botao apertado numa branch da barra lateral: escolhe e comeca a arrastar.
+    SidePress(SideItem),
+    /// Botao solto numa branch da barra lateral: solta o que estava sendo arrastado.
+    SideRelease(SideItem),
+    /// O mouse entrou (`true`) ou saiu de um item da barra lateral.
+    SideHover(SideItem, bool),
+    /// Botao solto fora de um alvo: cancela o arraste.
+    DragEnd,
+    /// Comeca a arrastar o passo `n` do rebase interativo.
+    RebaseDragStart(usize),
+    /// O passo arrastado passou por cima da posicao `n`.
+    RebaseDragOver(usize),
     CommitFilter(String),
     CopyText(String),
     // Barra lateral
@@ -647,6 +696,12 @@ pub struct GitView {
     graph_only: Vec<String>,
     file: Option<FileState>,
     file_gen: u64,
+    /// Branch sendo arrastada e a branch embaixo do mouse.
+    drag: Option<SideItem>,
+    drag_over: Option<SideItem>,
+    hover_side: Option<SideItem>,
+    /// Passo do rebase interativo sendo arrastado.
+    rebase_drag: Option<usize>,
 
     commits: Vec<CommitInfo>,
     graph: Vec<GraphRow>,
@@ -716,6 +771,10 @@ impl Default for GitView {
             graph_only: Vec::new(),
             file: None,
             file_gen: 0,
+            drag: None,
+            drag_over: None,
+            hover_side: None,
+            rebase_drag: None,
             commits: Vec::new(),
             graph: Vec::new(),
             log_loading: false,
@@ -1635,6 +1694,67 @@ impl GitView {
                     None => self.show_commit(oid),
                 }
             }
+            Msg::SidePress(item) => {
+                self.drag =
+                    matches!(item, SideItem::Local(_) | SideItem::Remote(_)).then(|| item.clone());
+                self.drag_over = None;
+                self.update(Msg::SelectSide(item))
+            }
+            Msg::SideRelease(target) => {
+                let source = self.drag.take();
+                self.drag_over = None;
+                if let (Some(source), SideItem::Local(target)) = (source, &target) {
+                    let source = match source {
+                        SideItem::Local(name) | SideItem::Remote(name) => name,
+                        _ => return Task::none(),
+                    };
+                    if &source != target && self.busy.is_none() {
+                        self.dialog = Some(Dialog::Drop {
+                            source,
+                            target: target.clone(),
+                        });
+                    }
+                }
+                Task::none()
+            }
+            Msg::SideHover(item, entered) => {
+                if entered {
+                    if self.drag.is_some() {
+                        self.drag_over = Some(item.clone());
+                    }
+                    self.hover_side = Some(item);
+                } else {
+                    if self.hover_side.as_ref() == Some(&item) {
+                        self.hover_side = None;
+                    }
+                    if self.drag_over.as_ref() == Some(&item) {
+                        self.drag_over = None;
+                    }
+                }
+                Task::none()
+            }
+            Msg::DragEnd => {
+                self.drag = None;
+                self.drag_over = None;
+                self.rebase_drag = None;
+                Task::none()
+            }
+            Msg::RebaseDragStart(index) => {
+                self.rebase_drag = Some(index);
+                Task::none()
+            }
+            Msg::RebaseDragOver(target) => {
+                if let (Some(from), Some(Dialog::Rebase { steps, .. })) =
+                    (self.rebase_drag, &mut self.dialog)
+                {
+                    if from != target && from < steps.len() && target < steps.len() {
+                        let step = steps.remove(from);
+                        steps.insert(target, step);
+                        self.rebase_drag = Some(target);
+                    }
+                }
+                Task::none()
+            }
             Msg::GraphOnly(refs) => {
                 self.graph_only = refs;
                 self.mode = Mode::History;
@@ -2167,7 +2287,7 @@ impl GitView {
                         return self.update(Msg::Run(confirm.op));
                     }
                     Dialog::Secrets(_) => return self.update(Msg::CommitAnyway),
-                    Dialog::Reset(_) => return Task::none(),
+                    Dialog::Reset(_) | Dialog::Drop { .. } => return Task::none(),
                     Dialog::Rebase { base, steps } => {
                         if git_rebase::validate_steps(&steps).is_some() {
                             self.dialog = Some(Dialog::Rebase { base, steps });
@@ -2187,6 +2307,7 @@ impl GitView {
             },
             Msg::CloseDialog => {
                 self.dialog = None;
+                self.rebase_drag = None;
                 Task::none()
             }
             Msg::DismissNotice => {
@@ -2402,6 +2523,57 @@ mod tests {
         let _ = view.update(Msg::CloseFile);
         assert_eq!(view.mode, Mode::History);
         assert!(view.file.is_none());
+    }
+
+    #[test]
+    fn dropping_a_branch_on_another_asks_what_to_do() {
+        let mut view = GitView::default();
+        let _ = view.update(Msg::SidePress(SideItem::Remote("origin/x".into())));
+        let _ = view.update(Msg::SideHover(SideItem::Local("main".into()), true));
+        assert_eq!(view.drag_over, Some(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SideRelease(SideItem::Local("main".into())));
+        assert_eq!(
+            view.dialog,
+            Some(Dialog::Drop {
+                source: "origin/x".into(),
+                target: "main".into(),
+            })
+        );
+        assert!(view.drag.is_none());
+        // Soltar na mesma branch ou numa remota nao abre nada.
+        view.dialog = None;
+        let _ = view.update(Msg::SidePress(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SideRelease(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SidePress(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SideRelease(SideItem::Remote("origin/x".into())));
+        assert!(view.dialog.is_none());
+    }
+
+    #[test]
+    fn dragging_a_rebase_step_moves_it() {
+        let step = |oid: &str| RebaseStep {
+            oid: oid.into(),
+            subject: oid.into(),
+            message: oid.into(),
+            action: RebaseAction::Pick,
+        };
+        let mut view = GitView {
+            dialog: Some(Dialog::Rebase {
+                base: "aaaa".into(),
+                steps: vec![step("a"), step("b"), step("c")],
+            }),
+            ..GitView::default()
+        };
+        let _ = view.update(Msg::RebaseDragStart(2));
+        let _ = view.update(Msg::RebaseDragOver(1));
+        let _ = view.update(Msg::RebaseDragOver(0));
+        let _ = view.update(Msg::DragEnd);
+        let _ = view.update(Msg::RebaseDragOver(2));
+        let Some(Dialog::Rebase { steps, .. }) = &view.dialog else {
+            panic!("rebase fechou");
+        };
+        let order: Vec<&str> = steps.iter().map(|s| s.oid.as_str()).collect();
+        assert_eq!(order, vec!["c", "a", "b"]);
     }
 
     #[test]
