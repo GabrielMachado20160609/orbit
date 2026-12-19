@@ -261,10 +261,6 @@ pub const WEBVIEW2_MISSING_NOTICE: &str =
 /// Arguments for the WebView2 runtime. The first part repeats wry's defaults (setting our own
 /// replaces them); the second turns on single sign-on with the Windows account, the same
 /// sign-in Edge uses, so a work device signed in to Microsoft passes company sign-in pages.
-#[cfg_attr(
-    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
-    allow(dead_code)
-)]
 #[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
 pub const WEBVIEW2_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
