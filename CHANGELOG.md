@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-19
+
+### Added
+- **Historico e blame de arquivo na area de Git**: no cabecalho do arquivo (alteracoes locais, commit e arvore de arquivos), um botao abre os commits que mexeram naquele arquivo e outro mostra quem escreveu cada linha; um clique leva ao commit no historico.
+- **Branches favoritas**: marcar pelo menu da branch; ficam numa secao com estrela no topo da barra lateral e sao guardadas no `.git/config` do repositorio.
+- **Grafo de uma branch so**: "Mostrar so esta no grafo" ou so as favoritas, com um botao no cabecalho do historico para voltar a mostrar todas.
+- **Arrastar branch para mesclar ou fazer rebase**: solte uma branch (local ou remota) numa branch local e escolha entre mesclar ou fazer rebase; se o destino nao e a branch atual, o Orbit faz checkout antes.
+- **Reordenar o rebase interativo arrastando**: cada commit ganha uma alca para mudar de lugar; as setas continuam funcionando.
+
+### Fixed
+- Diff lado a lado: quando uma linha longa quebra so de um lado, o outro lado acompanha a altura.
+
 ## [0.73.0] - 2026-12-19
 
 ### Added
