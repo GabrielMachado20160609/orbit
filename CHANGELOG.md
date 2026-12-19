@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-19
+
+### Security
+- **Servidor de linguagem so liga em pasta confiavel**: abrir um arquivo numa pasta nova nao liga mais na hora o rust-analyzer, typescript-language-server, pyright e afins, que rodam codigo do proprio projeto. A barra do editor pergunta "Ligar a analise de codigo nesta pasta?" com Confiar e Agora nao; a confianca fica em `lsp_trusted_folders` no `config.toml` e vale para as subpastas. Na primeira vez depois de atualizar, cada pasta pergunta uma vez.
+
+### Changed
+- **Editor mais rapido em arquivos grandes**: saber se a aba tem alteracoes nao monta mais o texto inteiro a cada tecla, e a busca (`Ctrl+F`) usa as linhas direto do editor, com caminho rapido sem alocacao para texto sem acento.
+
 ## [0.75.0] - 2026-12-19
 
 ### Added
