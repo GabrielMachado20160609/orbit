@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Enter do celular**: no Orbit Remote, o Enter de uma mensagem mandada pelo celular agora envia no Claude Code e nos outros agentes, em vez de so quebrar a linha. O computador espera um instante entre o texto e o Enter, mesmo quando os dois chegam juntos pela rede.
+- **Terminal no celular**: a saida agora passa por um emulador de terminal na largura do desktop, entao o Claude Code e outros agentes aparecem como no PC (sem "(B" soltos, sem um quadro do spinner por linha e sem palavras grudadas). Ao abrir a sessao, o desktop manda a tela atual e o historico recente.
 
 ## [0.67.0] - 2026-12-18
 

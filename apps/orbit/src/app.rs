@@ -136,6 +136,8 @@ const EDITOR_PADDING_TOP: f32 = 10.0;
 
 /// How often changed shell screens are saved for the next launch.
 const SCROLLBACK_SAVE_INTERVAL: StdDuration = StdDuration::from_secs(60);
+/// Scrollback lines sent ahead of the screen when the phone opens a terminal.
+const REMOTE_SNAPSHOT_HISTORY: usize = 500;
 
 /// Sections of the settings modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -15901,9 +15903,33 @@ impl OrbitApp {
                 if parsed
                     .is_some_and(|id| self.session_ref(id).is_some() && self.ptys.contains_key(&id))
                 {
-                    self.remote
-                        .subscribe_terminal(&device_id, &session_id, window);
-                    Task::none()
+                    let (snapshot, size) = parsed
+                        .and_then(|id| self.terminals.get(&id))
+                        .map(|term| {
+                            let size = term.size();
+                            (
+                                term.emulator().screen_snapshot(REMOTE_SNAPSHOT_HISTORY),
+                                (size.cols, size.rows),
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            (
+                                String::new(),
+                                (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
+                            )
+                        });
+                    let messages = self.remote.subscribe_terminal(
+                        &device_id,
+                        &session_id,
+                        window,
+                        snapshot.as_bytes(),
+                        size,
+                    );
+                    Task::batch(
+                        messages
+                            .into_iter()
+                            .map(|message| self.send_remote_message(device_id.clone(), message)),
+                    )
                 } else {
                     self.send_remote_message(
                         device_id,
@@ -18165,10 +18191,16 @@ impl OrbitApp {
 
             if !raw_bytes.is_empty() {
                 let session_key = session_id.to_string();
-                for (device_id, message) in self
-                    .remote
-                    .publish_terminal_output(&session_key, &raw_bytes)
-                {
+                let size = self
+                    .terminals
+                    .get(&session_id)
+                    .map(|term| term.size())
+                    .unwrap_or(GridSize::DEFAULT);
+                for (device_id, message) in self.remote.publish_terminal_output(
+                    &session_key,
+                    &raw_bytes,
+                    (size.cols, size.rows),
+                ) {
                     tasks.push(
                         self.remote
                             .send_task(device_id, message)

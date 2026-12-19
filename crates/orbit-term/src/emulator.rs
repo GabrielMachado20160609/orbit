@@ -593,6 +593,80 @@ impl TerminalEmulator {
         has_text.then_some(out)
     }
 
+    /// Bytes that rebuild what this terminal shows on a fresh terminal of the same size:
+    /// a size report (`CSI 8 ; rows ; cols t`), the newest `max_history` lines of scrollback
+    /// and every screen row as plain text, then the cursor back where it is. Programs that
+    /// redraw with relative cursor moves (agent TUIs) keep drawing correctly on top of it.
+    /// On the alternate screen only that screen is sent.
+    pub fn screen_snapshot(&self, max_history: usize) -> String {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let rows = grid.screen_lines();
+        let alt = self.is_alt_screen();
+        let history = if alt {
+            0
+        } else {
+            grid.history_size().min(max_history)
+        };
+        let mut out = format!("\x1b[8;{rows};{cols}t");
+        if alt {
+            out.push_str("\x1b[?1049h");
+        }
+        let first = -(history as i32);
+        for line in first..rows as i32 {
+            if line > first {
+                out.push_str("\r\n");
+            }
+            let mut text = String::new();
+            for col in 0..cols {
+                let cell = &grid[Point::new(Line(line), Column(col))];
+                if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                text.push(match cell.c {
+                    '\0' | '\t' => ' ',
+                    c => c,
+                });
+                if let Some(extra) = cell.zerowidth() {
+                    text.extend(extra.iter());
+                }
+            }
+            out.push_str(text.trim_end_matches(' '));
+        }
+        let goto =
+            |point: Point| format!("\x1b[{};{}H", point.line.0.max(0) + 1, point.column.0 + 1);
+        // The saved cursor (`ESC 7`), so a later `ESC 8` lands where it does here.
+        out.push_str(&goto(grid.saved_cursor.point));
+        out.push_str("\x1b7");
+        let cursor = grid.cursor.point;
+        if grid.cursor.input_needs_wrap {
+            // The cursor waits past the last column: reprint the last character so the
+            // next one wraps to a new line here too.
+            let mut col = cursor.column;
+            if grid[Point::new(cursor.line, col)]
+                .flags
+                .contains(CellFlags::WIDE_CHAR_SPACER)
+                && col.0 > 0
+            {
+                col = Column(col.0 - 1);
+            }
+            let cell = &grid[Point::new(cursor.line, col)];
+            out.push_str(&goto(Point::new(cursor.line, col)));
+            out.push(match cell.c {
+                '\0' | '\t' => ' ',
+                c => c,
+            });
+            if let Some(extra) = cell.zerowidth() {
+                out.extend(extra.iter());
+            }
+        } else {
+            out.push_str(&goto(cursor));
+        }
+        out
+    }
+
     /// Check whether `abs_line` has any non-space characters at or after `start_col`.
     pub fn line_has_content_from(&self, abs_line: i64, start_col: usize) -> bool {
         let Some(grid_line) = self.abs_line_to_grid_line(abs_line) else {
@@ -1164,6 +1238,50 @@ mod tests {
         let mut small = TerminalEmulator::new(40, 4, 100);
         small.feed(limited.as_bytes());
         assert_eq!(small.scrollback_text(), "abcdefghijklmnopqrstuvwxyz0123\n");
+    }
+
+    #[test]
+    fn screen_snapshot_rebuilds_history_screen_and_cursor() {
+        let mut emu = TerminalEmulator::new(20, 4, 100);
+        for i in 1..=6 {
+            emu.feed(format!("\x1b[32mlinha {i}\x1b[0m\r\n").as_bytes());
+        }
+        emu.feed("> oi 日本".as_bytes());
+        emu.feed(b"\x1b[3D");
+
+        let snap = emu.screen_snapshot(100);
+        assert!(snap.starts_with("\x1b[8;4;20t"));
+        assert!(!snap.contains("\x1b[32m"));
+
+        let mut copy = TerminalEmulator::new(20, 4, 100);
+        copy.feed(snap.as_bytes());
+        assert_eq!(copy.scrollback_text(), emu.scrollback_text());
+        assert_eq!(copy.cursor_column(), emu.cursor_column());
+        assert_eq!(copy.cursor_abs_line(), emu.cursor_abs_line());
+
+        // A relative redraw after the snapshot lands on the same cells.
+        for target in [&mut emu, &mut copy] {
+            target.feed(b"\x1b[2K\r> enviado\x1b[1A\x1b[2K\rmudou");
+        }
+        assert_eq!(copy.scrollback_text(), emu.scrollback_text());
+
+        let limited = emu.screen_snapshot(1);
+        let mut small = TerminalEmulator::new(20, 4, 100);
+        small.feed(limited.as_bytes());
+        assert_eq!(small.history_size(), 1);
+    }
+
+    #[test]
+    fn screen_snapshot_on_alt_screen_sends_only_that_screen() {
+        let mut emu = TerminalEmulator::new(20, 4, 100);
+        emu.feed(b"antes\r\n\x1b[?1049h\x1b[Htela cheia");
+        let snap = emu.screen_snapshot(100);
+        assert!(snap.contains("\x1b[?1049h"));
+        assert!(!snap.contains("antes"));
+        let mut copy = TerminalEmulator::new(20, 4, 100);
+        copy.feed(snap.as_bytes());
+        assert!(copy.is_alt_screen());
+        assert_eq!(copy.visible_line_text(0), "tela cheia");
     }
 
     #[test]

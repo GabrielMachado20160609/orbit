@@ -301,6 +301,9 @@ pub struct RemoteState {
     pub(crate) renaming: Option<(String, String)>,
     pub(crate) now: DateTime<Utc>,
     output_windows: HashMap<(String, String), CreditWindow>,
+    /// Terminal size (cols, rows) each subscriber last heard about, so the phone can lay the
+    /// stream out on a grid of the same width as the desktop.
+    output_sizes: HashMap<(String, String), (u16, u16)>,
     reported_agent_status: HashMap<String, RemoteAgentStatus>,
     pushed_agent_status: HashMap<String, RemoteAgentStatus>,
     /// Link de compartilhamento esperando o convidado abrir.
@@ -357,6 +360,7 @@ impl RemoteState {
             renaming: None,
             now: Utc::now(),
             output_windows: HashMap::new(),
+            output_sizes: HashMap::new(),
             reported_agent_status: HashMap::new(),
             pushed_agent_status: HashMap::new(),
             share_offer: None,
@@ -465,12 +469,27 @@ impl RemoteState {
         }
     }
 
-    pub fn subscribe_terminal(&mut self, device_id: &str, session_id: &str, window: u32) {
+    /// Starts streaming a session to a device. `snapshot` is what the screen shows now
+    /// (see `TerminalEmulator::screen_snapshot`), sent first so later output that redraws in
+    /// place lands on the right lines; it starts with the terminal size, `size` (cols, rows).
+    pub fn subscribe_terminal(
+        &mut self,
+        device_id: &str,
+        session_id: &str,
+        window: u32,
+        snapshot: &[u8],
+        size: (u16, u16),
+    ) -> Vec<RemoteMessage> {
         let window = window.clamp(1, 128);
-        self.output_windows.insert(
-            (device_id.to_string(), session_id.to_string()),
-            CreditWindow::new(window),
-        );
+        let key = (device_id.to_string(), session_id.to_string());
+        let mut credit = CreditWindow::new(window);
+        let ready = push_bytes(&mut credit, snapshot)
+            .into_iter()
+            .map(|chunk| terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64))
+            .collect();
+        self.output_windows.insert(key.clone(), credit);
+        self.output_sizes.insert(key, size);
+        ready
     }
 
     pub fn acknowledge_terminal(
@@ -494,25 +513,30 @@ impl RemoteState {
             .unwrap_or_default()
     }
 
+    /// Queues raw PTY output for every device subscribed to the session. When the terminal
+    /// size changed since a device last heard it, a size report (`CSI 8 ; rows ; cols t`)
+    /// goes first, in order with the output.
     pub fn publish_terminal_output(
         &mut self,
         session_id: &str,
         data: &[u8],
+        size: (u16, u16),
     ) -> Vec<(String, RemoteMessage)> {
         let mut ready = Vec::new();
-        for ((device_id, subscribed_session), window) in &mut self.output_windows {
-            if subscribed_session != session_id {
+        for (key, window) in &mut self.output_windows {
+            if key.1 != session_id {
                 continue;
             }
-            for bytes in data.chunks(MAX_TERMINAL_CHUNK) {
-                let part = base64::engine::general_purpose::STANDARD.encode(bytes);
-                let (chunk, _) = window.push_chunk_bounded(part, true, MAX_TERMINAL_QUEUE);
-                if let Some(chunk) = chunk {
-                    ready.push((
-                        device_id.clone(),
-                        terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64),
-                    ));
-                }
+            let mut bytes = Vec::new();
+            if self.output_sizes.insert(key.clone(), size) != Some(size) {
+                bytes.extend_from_slice(size_report(size).as_bytes());
+            }
+            bytes.extend_from_slice(data);
+            for chunk in push_bytes(window, &bytes) {
+                ready.push((
+                    key.0.clone(),
+                    terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64),
+                ));
             }
         }
         ready
@@ -801,6 +825,7 @@ impl RemoteState {
         self.handle = None;
         self.connected.clear();
         self.output_windows.clear();
+        self.output_sizes.clear();
         self.pairing = PairingUi::Idle;
         self.share_offer = None;
         self.status = if self.is_enabled() {
@@ -994,6 +1019,21 @@ fn push_reason_for_transition(
         RemoteAgentStatus::Done | RemoteAgentStatus::Error => Some(PushReason::Done),
         RemoteAgentStatus::Idle | RemoteAgentStatus::Running => None,
     }
+}
+
+/// xterm's "report size in characters" form, which the phone's screen reads as a resize.
+fn size_report((cols, rows): (u16, u16)) -> String {
+    format!("\x1b[8;{rows};{cols}t")
+}
+
+/// Splits bytes into base64 chunks on the credit window; returns the ones it lets out now.
+fn push_bytes(window: &mut CreditWindow, data: &[u8]) -> Vec<orbit_core::remote::SequencedChunk> {
+    data.chunks(MAX_TERMINAL_CHUNK)
+        .filter_map(|bytes| {
+            let part = base64::engine::general_purpose::STANDARD.encode(bytes);
+            window.push_chunk_bounded(part, true, MAX_TERMINAL_QUEUE).0
+        })
+        .collect()
 }
 
 fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool) -> RemoteMessage {
@@ -1644,9 +1684,11 @@ mod tests {
     fn terminal_credit_window_encodes_bytes_and_drains_only_after_ack() {
         let dir = temp_dir("terminal-window");
         let mut state = RemoteState::load(&dir);
-        state.subscribe_terminal("device-a", "session-a", 1);
+        assert!(state
+            .subscribe_terminal("device-a", "session-a", 1, b"", (80, 24))
+            .is_empty());
         let data = vec![b'x'; MAX_TERMINAL_CHUNK + 1];
-        let first = state.publish_terminal_output("session-a", &data);
+        let first = state.publish_terminal_output("session-a", &data, (80, 24));
         assert_eq!(first.len(), 1);
         match &first[0].1 {
             RemoteMessage::TerminalOutput {
@@ -1677,8 +1719,47 @@ mod tests {
             }
         ));
         assert!(state
-            .publish_terminal_output("other-session", b"ignored")
+            .publish_terminal_output("other-session", b"ignored", (80, 24))
             .is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn decoded(message: &RemoteMessage) -> (u64, Vec<u8>) {
+        match message {
+            RemoteMessage::TerminalOutput {
+                seq,
+                data,
+                is_base64: true,
+                ..
+            } => (
+                *seq,
+                base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .unwrap(),
+            ),
+            other => panic!("unexpected message {other:?}"),
+        }
+    }
+
+    #[test]
+    fn terminal_subscription_sends_the_screen_first_and_size_changes_in_order() {
+        let dir = temp_dir("terminal-snapshot");
+        let mut state = RemoteState::load(&dir);
+        let first = state.subscribe_terminal(
+            "device-a",
+            "session-a",
+            8,
+            b"\x1b[8;24;100tscreen",
+            (100, 24),
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(decoded(&first[0]), (1, b"\x1b[8;24;100tscreen".to_vec()));
+
+        let same = state.publish_terminal_output("session-a", b"out", (100, 24));
+        assert_eq!(decoded(&same[0].1), (2, b"out".to_vec()));
+
+        let resized = state.publish_terminal_output("session-a", b"redraw", (90, 30));
+        assert_eq!(decoded(&resized[0].1), (3, b"\x1b[8;30;90tredraw".to_vec()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

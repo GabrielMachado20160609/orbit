@@ -18,6 +18,7 @@ import {
   relayHttpBase,
   sameKey,
 } from "./push.js";
+import { TerminalScreen } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
@@ -55,7 +56,9 @@ const state = {
   outputBuffer: new Map(),
   lastAck: 0,
   receiveWindow: 32,
-  terminalText: "",
+  term: new TerminalScreen(),
+  decoder: new TextDecoder("utf-8", { fatal: true }),
+  renderQueued: false,
   approvals: new Map(),
   statuses: new Map(),
   screen: "pairing",
@@ -683,11 +686,6 @@ function handleRemoteMessage(message) {
   }
 }
 
-function cleanTerminal(text) {
-  return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "");
-}
-
 function consumeOutput(message) {
   if (message.session_id !== state.activeSession) return;
   if (!Number.isSafeInteger(message.seq) || message.seq <= state.lastAck) return;
@@ -698,20 +696,18 @@ function consumeOutput(message) {
   }
   let data;
   try {
-    data = message.is_base64
-      ? new TextDecoder().decode(decodeBase64(message.data))
-      : message.data;
+    data = message.is_base64 ? decodeBase64(message.data) : message.data;
   } catch {
-    state.error = "A saída do terminal não está em UTF-8 válido.";
+    state.error = "A saída do terminal chegou corrompida.";
     render();
     return;
   }
   state.activity.set(message.session_id, Date.now());
-  state.outputBuffer.set(message.seq, cleanTerminal(data));
+  state.outputBuffer.set(message.seq, data);
   let consumed = false;
   while (state.outputBuffer.has(state.lastAck + 1)) {
     const next = state.lastAck + 1;
-    appendTerminal(state.outputBuffer.get(next));
+    if (!appendTerminal(state.outputBuffer.get(next))) return;
     state.outputBuffer.delete(next);
     state.lastAck = next;
     consumed = true;
@@ -719,20 +715,48 @@ function consumeOutput(message) {
   if (consumed) sendApp({ type: "ack", session_id: state.activeSession, seq: state.lastAck });
 }
 
-function appendTerminal(text) {
-  state.terminalText = (state.terminalText + text).slice(-300000);
-  const output = $("#terminal-output");
-  if (!output) return;
-  const stick = output.scrollHeight - output.scrollTop - output.clientHeight < 80;
-  output.innerHTML = renderBlocks(state.terminalText, sessionIsRunning());
-  if (stick) output.scrollTop = output.scrollHeight;
+// Output goes through a terminal emulator at the desktop's size, so redraws, cursor
+// moves and spacing come out as the desktop shows them. Chunks are decoded in order
+// with a streaming decoder, because a character can be split between two chunks.
+function appendTerminal(data) {
+  let text = data;
+  if (typeof data !== "string") {
+    try {
+      text = state.decoder.decode(data, { stream: true });
+    } catch {
+      state.error = "A saída do terminal não está em UTF-8 válido.";
+      render();
+      return false;
+    }
+  }
+  state.term.feed(text);
+  queueTerminalRender();
+  return true;
+}
+
+function queueTerminalRender() {
+  if (state.renderQueued) return;
+  state.renderQueued = true;
+  requestAnimationFrame(() => {
+    state.renderQueued = false;
+    const output = $("#terminal-output");
+    if (!output) return;
+    const stick = output.scrollHeight - output.scrollTop - output.clientHeight < 80;
+    output.innerHTML = renderBlocks(state.term.text(), sessionIsRunning());
+    if (stick) output.scrollTop = output.scrollHeight;
+  });
+}
+
+function resetTerminal() {
+  state.term = new TerminalScreen();
+  state.decoder = new TextDecoder("utf-8", { fatal: true });
 }
 
 function subscribe(sessionId) {
   state.returnScreen = state.screen === "project" ? "project" : "home";
   state.activeSession = sessionId;
   state.lastAck = 0;
-  state.terminalText = "";
+  resetTerminal();
   state.outputBuffer.clear();
   state.activity.set(sessionId, Date.now());
   setScreen("terminal");
@@ -1142,7 +1166,7 @@ function renderTerminal() {
       <button class="icon-button" data-action="menu" aria-label="Mais opções" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
     ${state.menuOpen ? `<div class="approval-overlay" data-action="menu-close"><div class="approval-sheet" role="menu"><button class="text-button wide" role="menuitem" data-action="clear">Limpar tela</button><button class="text-button wide" role="menuitem" data-screen="home">Voltar ao início</button></div></div>` : ""}
-    <div class="terminal-output" id="terminal-output" role="log" aria-label="Saída do terminal">${renderBlocks(state.terminalText, sessionIsRunning())}</div>
+    <div class="terminal-output" id="terminal-output" role="log" aria-label="Saída do terminal">${renderBlocks(state.term.text(), sessionIsRunning())}</div>
     ${state.error ? `<p class="notice" style="margin:0 20px 8px">${escapeHtml(state.error)}</p>` : ""}
     ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0">Só leitura: esta aba foi compartilhada com você.</p></div>` : `<div class="term-dock">
       <div class="key-strip">
@@ -1450,7 +1474,7 @@ function bindEvents() {
     });
   });
   app.querySelectorAll('[data-action="clear"]').forEach((button) => {
-    button.addEventListener("click", () => { state.terminalText = ""; state.menuOpen = false; render(); });
+    button.addEventListener("click", () => { state.term.clearHistory(); state.menuOpen = false; render(); });
   });
   app.querySelectorAll("[data-project]").forEach((button) => {
     button.addEventListener("click", () => {

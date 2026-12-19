@@ -57,7 +57,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Check browser crypto parity
-        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/ui.test.mjs
+        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs
 
   build-windows:
     name: Build Windows (orbit.exe)
