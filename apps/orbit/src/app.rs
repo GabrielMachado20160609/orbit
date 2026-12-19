@@ -3442,7 +3442,7 @@ impl OrbitApp {
                 };
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
-                    (UpdatePhase::Ready(_), _) if cfg!(windows) => {
+                    (UpdatePhase::Ready(_), _) => {
                         let UpdatePhase::Ready(path) = &self.update_phase else {
                             return Task::none();
                         };
@@ -3481,7 +3481,7 @@ impl OrbitApp {
                 }
             }
             Message::UpdateDownloadDone(path) => {
-                if cfg!(windows) {
+                if crate::update_check::platform_asset_name().is_some() {
                     self.update_phase = UpdatePhase::Ready(path);
                 } else {
                     self.update_phase = UpdatePhase::Idle;

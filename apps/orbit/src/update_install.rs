@@ -1,4 +1,4 @@
-//! Download e instalacao da nova versao (Windows).
+//! Download e instalacao da nova versao (Windows e Linux x86_64).
 //!
 //! O download e validado (tamanho, cabecalho PE) antes de qualquer troca. A troca
 //! do executavel e feita por um script `.cmd` desanexado que espera o app sair.
@@ -18,12 +18,18 @@ pub fn download_path(version: &str) -> PathBuf {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
         .collect();
-    std::env::temp_dir().join(format!("orbit-update-{safe}.exe"))
+    let ext = if cfg!(windows) { "exe" } else { "bin" };
+    std::env::temp_dir().join(format!("orbit-update-{safe}.{ext}"))
 }
 
 /// Cabecalho PE: os dois primeiros bytes sao "MZ".
 pub fn looks_like_pe(bytes: &[u8]) -> bool {
     bytes.starts_with(b"MZ")
+}
+
+/// Cabecalho ELF: `\x7fELF`.
+pub fn looks_like_elf(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x7fELF")
 }
 
 /// Valida o arquivo baixado.
@@ -36,7 +42,12 @@ pub fn validate_download(len: u64, head: &[u8], expected_size: Option<u64>) -> R
             return Err(tr("Tamanho do arquivo baixado difere do publicado").into());
         }
     }
-    if !looks_like_pe(head) {
+    let ok = if cfg!(windows) {
+        looks_like_pe(head)
+    } else {
+        looks_like_elf(head)
+    };
+    if !ok {
         return Err(tr("Arquivo baixado não é um executável válido").into());
     }
     Ok(())
@@ -84,7 +95,7 @@ fn write_stream(
         .map_err(|_| tr("Não foi possível criar o arquivo temporário").to_string())?;
     let mut buf = [0u8; 64 * 1024];
     let mut done = 0u64;
-    let mut head = Vec::with_capacity(2);
+    let mut head = Vec::with_capacity(4);
     loop {
         let n = reader
             .read(&mut buf)
@@ -92,8 +103,8 @@ fn write_stream(
         if n == 0 {
             break;
         }
-        if head.len() < 2 {
-            head.extend_from_slice(&buf[..n.min(2 - head.len())]);
+        if head.len() < 4 {
+            head.extend_from_slice(&buf[..n.min(4 - head.len())]);
         }
         file.write_all(&buf[..n])
             .map_err(|_| tr("Não foi possível gravar o arquivo temporário").to_string())?;
@@ -142,7 +153,7 @@ start \"\" \"{cur}\"\r\n\
 /// Dispara a troca do executavel. O chamador deve fechar o app em seguida.
 pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
     if !cfg!(windows) {
-        return Err(tr("Atualização automática disponível apenas no Windows").into());
+        return install_on_linux(new_exe);
     }
     let current = std::env::current_exe()
         .map_err(|_| tr("Não foi possível localizar o executável atual").to_string())?;
@@ -153,6 +164,57 @@ pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
     std::fs::write(&script, build_update_script(&current, new_exe))
         .map_err(|_| tr("Não foi possível preparar o script de atualização").to_string())?;
     spawn_detached(&script)
+}
+
+/// Executavel a substituir no Linux: o AppImage, se houver, senao o binario atual.
+#[cfg(unix)]
+fn linux_target() -> Result<PathBuf, String> {
+    if let Some(p) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(p));
+    }
+    std::env::current_exe()
+        .map_err(|_| tr("Não foi possível localizar o executável atual").to_string())
+}
+
+/// Troca o binario no lugar (rename atomico na mesma pasta) e relanca o app.
+#[cfg(unix)]
+fn install_on_linux(new_exe: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !new_exe.is_file() {
+        return Err(tr("Arquivo da atualização não encontrado").into());
+    }
+    let target = linux_target()?;
+    let staged = target.with_extension("update-new");
+    let result = (|| -> std::io::Result<()> {
+        std::fs::copy(new_exe, &staged)?;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+        // Linux permite renomear sobre um executavel em uso.
+        std::fs::rename(&staged, &target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(trf(
+            "Sem permissão para gravar em {path}; baixe a nova versão manualmente",
+            &[("path", &target.display())],
+        ));
+    }
+    let _ = std::fs::remove_file(new_exe);
+    // Espera o processo atual sair antes de abrir a nova versao.
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("sleep 1; exec \"$0\"")
+        .arg(&target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| tr("Não foi possível reiniciar o Orbit").to_string())
+}
+
+#[cfg(not(unix))]
+fn install_on_linux(_new_exe: &Path) -> Result<(), String> {
+    Err(tr("Atualização automática indisponível nesta plataforma").into())
 }
 
 #[cfg(windows)]
@@ -228,10 +290,11 @@ mod tests {
     #[test]
     fn validation_rules() {
         let big = 2 * 1024 * 1024;
-        assert!(validate_download(big, b"MZ", None).is_ok());
-        assert!(validate_download(big, b"MZ", Some(big)).is_ok());
-        assert!(validate_download(100, b"MZ", None).is_err());
-        assert!(validate_download(big, b"MZ", Some(big + 1)).is_err());
+        let magic: &[u8] = if cfg!(windows) { b"MZ" } else { b"\x7fELF" };
+        assert!(validate_download(big, magic, None).is_ok());
+        assert!(validate_download(big, magic, Some(big)).is_ok());
+        assert!(validate_download(100, magic, None).is_err());
+        assert!(validate_download(big, magic, Some(big + 1)).is_err());
         assert!(validate_download(big, b"<h", None).is_err());
     }
 
@@ -242,8 +305,8 @@ mod tests {
         let dest = dir.join("a.exe");
 
         let mut data = vec![0u8; 2 * 1024 * 1024];
-        data[0] = b'M';
-        data[1] = b'Z';
+        let magic: &[u8] = if cfg!(windows) { b"MZ" } else { b"\x7fELF" };
+        data[..magic.len()].copy_from_slice(magic);
         let seen = std::cell::Cell::new(0u64);
         let r = write_stream(
             &mut &data[..],
@@ -293,16 +356,10 @@ mod tests {
         assert!(s[fail..].contains("start \"\" \"C:\\Orbit\\orbit.exe\""));
     }
 
-    #[cfg(not(windows))]
     #[test]
-    fn install_outside_windows_fails_without_touching_files() {
-        let script = std::env::temp_dir().join("orbit-update.cmd");
-        let existed = script.exists();
-        let new_exe = std::env::temp_dir().join("orbit-update-nonexistent-test.exe");
-        let err = install_on_windows(&new_exe).unwrap_err();
-        assert!(err.contains("apenas no Windows"));
-        assert_eq!(script.exists(), existed);
-        assert!(!new_exe.exists());
+    fn elf_header_detection() {
+        assert!(looks_like_elf(b"\x7fELF\x02"));
+        assert!(!looks_like_elf(b"MZ"));
     }
 
     #[test]

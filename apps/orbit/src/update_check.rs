@@ -38,6 +38,24 @@ pub struct DownloadInfo {
 
 /// Nome do asset que o auto-update procura na release.
 pub const WINDOWS_ASSET_NAME: &str = "orbit-windows-x86_64.exe";
+/// Binario Linux solto e AppImage publicados na release.
+pub const LINUX_ASSET_NAME: &str = "orbit-linux-x86_64";
+pub const LINUX_APPIMAGE_ASSET_NAME: &str = "orbit-linux-x86_64.AppImage";
+
+/// Asset que serve a esta plataforma (None = sem auto-update).
+pub fn platform_asset_name() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some(WINDOWS_ASSET_NAME)
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        if std::env::var_os("APPIMAGE").is_some() {
+            Some(LINUX_APPIMAGE_ASSET_NAME)
+        } else {
+            Some(LINUX_ASSET_NAME)
+        }
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct ReleaseInfo {
@@ -59,9 +77,10 @@ struct AssetInfo {
 }
 
 fn find_download(assets: &[AssetInfo]) -> Option<DownloadInfo> {
+    let wanted = platform_asset_name()?;
     assets
         .iter()
-        .find(|a| a.name == WINDOWS_ASSET_NAME && a.browser_download_url.starts_with("https://"))
+        .find(|a| a.name == wanted && a.browser_download_url.starts_with("https://"))
         .map(|a| DownloadInfo {
             url: a.browser_download_url.clone(),
             size: a.size.filter(|s| *s > 0),
@@ -226,16 +245,17 @@ mod tests {
     }
 
     #[test]
-    fn extracts_windows_asset() {
-        let body = release_with_assets(
-            r#"[{"name":"orbit-windows-x86_64.exe","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/orbit-windows-x86_64.exe","size":5242880}]"#,
-        );
+    fn extracts_platform_asset() {
+        let name = platform_asset_name().expect("plataforma suportada");
+        let body = release_with_assets(&format!(
+            r#"[{{"name":"{name}","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/{name}","size":5242880}}]"#
+        ));
         let UpdateStatus::Available { download, .. } = evaluate_release_json(&body, "0.25.0")
         else {
             panic!("esperava Available");
         };
         let d = download.expect("asset");
-        assert!(d.url.ends_with("orbit-windows-x86_64.exe"));
+        assert!(d.url.ends_with(name));
         assert_eq!(d.size, Some(5_242_880));
     }
 
@@ -258,9 +278,14 @@ mod tests {
 
     #[test]
     fn asset_with_other_name_is_ignored() {
-        let body = release_with_assets(
-            r#"[{"name":"orbit-linux-x86_64","browser_download_url":"https://x/y","size":10},{"name":"orbit-windows-x86_64.exe.sha256","browser_download_url":"https://x/z","size":10}]"#,
-        );
+        let other = if cfg!(windows) {
+            "orbit-linux-x86_64"
+        } else {
+            "orbit-windows-x86_64.exe"
+        };
+        let body = release_with_assets(&format!(
+            r#"[{{"name":"{other}","browser_download_url":"https://x/y","size":10}},{{"name":"orbit-linux-x86_64.sha256","browser_download_url":"https://x/z","size":10}}]"#
+        ));
         assert!(matches!(
             evaluate_release_json(&body, "0.25.0"),
             UpdateStatus::Available { download: None, .. }
@@ -269,9 +294,10 @@ mod tests {
 
     #[test]
     fn asset_with_insecure_url_is_ignored() {
-        let body = release_with_assets(
-            r#"[{"name":"orbit-windows-x86_64.exe","browser_download_url":"http://x/y.exe","size":10}]"#,
-        );
+        let name = platform_asset_name().unwrap();
+        let body = release_with_assets(&format!(
+            r#"[{{"name":"{name}","browser_download_url":"http://x/y","size":10}}]"#
+        ));
         assert!(matches!(
             evaluate_release_json(&body, "0.25.0"),
             UpdateStatus::Available { download: None, .. }

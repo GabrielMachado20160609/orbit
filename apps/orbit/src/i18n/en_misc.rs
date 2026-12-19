@@ -87,6 +87,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Could not write the temporary file",
     ),
     (
+        "Sem permissão para gravar em {path}; baixe a nova versão manualmente",
+        "No permission to write to {path}; download the new version manually",
+    ),
+    (
+        "Não foi possível reiniciar o Orbit",
+        "Could not restart Orbit",
+    ),
+    (
+        "Atualização automática indisponível nesta plataforma",
+        "Automatic update is unavailable on this platform",
+    ),
+    (
         "Atualização automática disponível apenas no Windows",
         "Automatic update is only available on Windows",
     ),
