@@ -1,15 +1,144 @@
+<div align="center">
+
+<img src="assets/icons/orbit.svg" width="112" alt="Orbit logo">
+
 # Orbit
 
+**The native terminal for working with AI agents.**
+
+Command blocks, splits, an editor, Git, and a live view of what your agents are doing, all in one fast Rust app.<br>
+No Electron, no web server, no telemetry.
+
 [![CI](https://github.com/cpracideli/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/cpracideli/orbit/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcpracideli%2Forbit%2Fmain%2FCargo.toml&query=%24.workspace.package.version&label=version&color=5b8def)
+[![Latest release](https://img.shields.io/github/v/release/cpracideli/orbit?label=release&color=5b8def)](https://github.com/cpracideli/orbit/releases/latest)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-8b7cf6)
 ![License](https://img.shields.io/badge/license-MIT-34d399)
 ![Stack](https://img.shields.io/badge/Rust-Iced%200.13-orange)
 
-Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent manager inspired by Warp and Zed. It is built on **Iced 0.13**, **`alacritty_terminal`**, and **`portable-pty`**, with no Electron, no Tauri, and no local HTTP server. Everything runs on your machine; the optional Orbit Remote relay is the only network component, and it never sees plaintext.
+[**Download**](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#building-and-running) · [Docs](#documentation-and-releases)
 
-## Highlights
+<br>
 
-### Terminal and command blocks
+<img src="docs/images/readme/workspace.png" alt="Orbit with a file explorer, a Claude Code agent and a shell split side by side, each command shown as a block with its duration and exit code" width="100%">
+
+</div>
+
+<br>
+
+## Why Orbit
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### Native and fast
+100% Rust on **Iced 0.13**, **`alacritty_terminal`** and **`portable-pty`**. No Electron, no Tauri, no local HTTP server.
+
+</td>
+<td width="33%" valign="top">
+
+### Made for agents
+Launch Claude Code, Codex, Gemini or Antigravity in a tab, see which one is waiting for you, and watch each step of a Claude run as a live graph.
+
+</td>
+<td width="33%" valign="top">
+
+### Blocks, not a wall of text
+Every command becomes a block with its folder, duration and exit code. Copy, rerun, filter or bookmark it, or hand a failed one to an agent.
+
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+
+### One window for the whole project
+File explorer, editor with previews and LSP, Git panel, Obsidian notes, global search and a browser sit next to your terminals.
+
+</td>
+<td width="33%" valign="top">
+
+### Your phone as a remote
+Orbit Remote lets you follow sessions, answer agents and approve steps from your phone, end-to-end encrypted.
+
+</td>
+<td width="33%" valign="top">
+
+### Private by default
+Everything runs on your machine. No telemetry, no analytics, no crash reports. The optional relay never sees plaintext.
+
+</td>
+</tr>
+</table>
+
+## Download
+
+| Platform | Get it | Notes |
+| --- | --- | --- |
+| **Windows** (x64) | [`orbit-windows-x86_64.exe`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe) | Single portable executable, updates itself from inside the app |
+| **Linux** (x86_64) | [`.AppImage`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.AppImage) · [`.deb`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.deb) · [`.rpm`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.rpm) · [binary](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64) | Pick the format your distribution uses |
+| **macOS** | Not available yet | No prebuilt macOS build |
+
+```bash
+# Debian / Ubuntu
+sudo apt install ./orbit-linux-x86_64.deb
+
+# Fedora
+sudo dnf install ./orbit-linux-x86_64.rpm
+
+# Any distribution
+chmod +x orbit-linux-x86_64.AppImage && ./orbit-linux-x86_64.AppImage
+```
+
+All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) page, together with the `orbit-relay` server for Orbit Remote.
+
+### First steps
+
+1. Open a project folder from the welcome screen, or start straight in a terminal with `Ctrl+T`.
+2. Press `Ctrl+Shift+A` to start an agent. Orbit finds `claude`, `codex`, `gemini` and `agy` on your machine.
+3. Press `Ctrl+K` for everything else: commands, files, themes, agents and project tasks.
+
+## Features
+
+### AI agents, in plain view
+
+<img src="docs/images/readme/agent-flow.png" alt="Run flow of a Claude Code request: the request, a group of nine tools, a subagent with its own steps and the reply, laid out left to right" width="100%">
+
+- **Agent launcher** (`Ctrl+Shift+A`) for Claude Code, Codex, Gemini and Antigravity, with an optional git worktree per agent.
+- **Waiting cards**: when an agent needs you, a card in the corner says so and opens the tab in one click.
+- **Live run flow** (`Ctrl+Shift+L`) for Claude tabs: the request, its tools, subagents and reply as a tree you can zoom, filter and open step by step, read live from the local transcript.
+- **Timeline view** of the same run, so the slow step stands out.
+- **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
+- **Voice** (`Ctrl+Shift+M`) for the agents that support it, named environment profiles, and Claude defaults for model, advisor and permissions.
+
+<img src="docs/images/readme/agent-timeline.png" alt="Timeline of the same run, with one bar per tool and the subagent's steps nested under it" width="100%">
+
+<details>
+<summary><b>AI agents and orchestrator: every detail</b></summary>
+
+- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, and `agy` on `PATH` and in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm, Bun, Volta, `%APPDATA%\npm`), so agents are found even when Orbit is opened from the desktop menu, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input cards in the corner with an "Open" button.
+- Model orchestrator: pick a provider, let AUTO mode plan a task into dependent subtasks with Light/Standard/Heavy tiers, or assign tiers manually. Subtasks run headless, up to three in parallel, in isolated git worktrees when they change code.
+- Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
+- Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
+- Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
+- Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
+- Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
+- Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Gemini has no voice mode.
+- Live flow panel beside Claude tabs (`Ctrl+Shift+L`): a left-to-right tree of each request, its tools, subagents, and answer in typed cards, plus the same tree as a timeline, with step details, Live/Errors filters, tool grouping, zoom, fit to screen, and full screen, read live from the local transcript.
+- Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
+
+</details>
+
+### A terminal that understands commands
+
+- Full VT/ANSI emulation, truecolor, Kitty keyboard protocol and interactive TUIs such as `vim`, `htop` and agent CLIs.
+- Shell integration for **Bash, Zsh, fish and PowerShell** turns each command into a block with folder, duration and exit code.
+- Block actions: copy command or output, rerun, filter the output live, bookmark, and "fix with agent" on failures.
+- Quick Select (`Ctrl+Shift+Space`) to copy hashes, paths, URLs and IDs from the screen with two keystrokes.
+- Safety guards: paste confirmation, close confirmation for running commands, and secrets hidden on screen and in copies.
+- Optional prompt helpers: gray suggestions from your history, typo corrections (`gti status` becomes `git status`), `# describe it` to have an agent write the command, and a Vim mode in the prompt composer.
+
+<details>
+<summary><b>Terminal and command blocks: every detail</b></summary>
 
 - Full VT/ANSI emulation through `alacritty_terminal`: 16/256/truecolor, scrollback, selection, bracketed paste, Kitty keyboard protocol (`CSI u`, configurable in Settings > Terminal > Keyboard), explicit OSC 8 hyperlinks (hover destination tooltip, `Ctrl+click` open, `Shift+click` Peek, misleading-text/suspicious-link guard, workspace-scoped `file://`), dynamic PTY resizing, and interactive TUIs (`vim`, `htop`, `less`, agent CLIs; the mouse wheel is forwarded to TUIs that request mouse reporting).
 - Shell integration for Bash, Zsh, fish, and PowerShell (OSC 133 / 633 / 7) turns each command into a borderless block with working directory, duration, and exit code. fish is loaded after `config.fish`, so prompts such as starship or tide keep working. On Windows, PowerShell 7 is discovered automatically across `PATH`, Microsoft Store/MSIX (`WindowsApps` and `Microsoft.PowerShell*` packages), `Program Files`, and `App Paths`, preferring PowerShell 7 over Windows PowerShell 5.1. A floating action bar offers Copy command, Copy output, Rerun, and More; failed blocks offer "fix with agent" and running blocks offer Stop. Scrolling a long block keeps a sticky command header pinned at the top (click to jump back to the block start; configurable in Settings > Terminal > Scroll), and clicking inside an active prompt repositions the shell cursor.
@@ -30,7 +159,10 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Blocks in shells Orbit did not start (SSH sessions, `docker exec`, `kubectl exec`, a `bash` inside another shell): `Ctrl+K` > "Turn on blocks in this shell" types one line that installs the OSC 133 markers in the running bash or zsh, without writing any file on the other side.
 - Command corrections (Settings > Terminal > Command not found, off by default): after "command not found" (exit 127), the closest program name from `PATH` and your successful commands is written at the next prompt (`gti status` becomes `git status`) without running it; Enter runs it, `Ctrl+U` clears it. Agent tabs are left out.
 
-### Tabs, splits, and workspaces
+</details>
+
+<details>
+<summary><b>Tabs, splits, and workspaces: every detail</b></summary>
 
 - Native tabs and resizable splits (`Ctrl+Shift+Arrows` in 5% steps, `Home`/`End` for min/max, persisted); new tabs and splits inherit the current directory.
 - MRU tab switcher with `Ctrl+Tab` (quick tap toggles the previous tab; holding opens a recent-tab list with agent status) and inline tab rename with `F2` (persisted in `state.json`).
@@ -42,20 +174,20 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - First-run guide: on a fresh install (no `config.toml` and no `state.json`) a welcome card shows the detected shell and agents, language, theme, and Claude defaults; reopen it from the palette ("First run: setup guide").
 - Essential mode: fresh installs start with Notes, Docker, and Azure DevOps hidden from the activity bar and palette; turn each on in Settings > Appearance > Panels (`[panels]` in `config.toml`). Older configs without `[panels]` keep every panel visible.
 
-### AI agents and orchestrator
+</details>
 
-- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, and `agy` on `PATH` and in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm, Bun, Volta, `%APPDATA%\npm`), so agents are found even when Orbit is opened from the desktop menu, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input cards in the corner with an "Open" button.
-- Model orchestrator: pick a provider, let AUTO mode plan a task into dependent subtasks with Light/Standard/Heavy tiers, or assign tiers manually. Subtasks run headless, up to three in parallel, in isolated git worktrees when they change code.
-- Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
-- Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
-- Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
-- Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
-- Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
-- Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Gemini has no voice mode.
-- Live flow panel beside Claude tabs (`Ctrl+Shift+L`): a left-to-right tree of each request, its tools, subagents, and answer in typed cards, plus the same tree as a timeline, with step details, Live/Errors filters, tool grouping, zoom, fit to screen, and full screen, read live from the local transcript.
-- Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
+### Everything you need beside the terminal
 
-### Editor and explorer
+<img src="docs/images/readme/git-panel.png" alt="Git panel showing staged and changed files on a feature branch, with the diff of a new file" width="100%">
+
+- **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
+- **Editor** with syntax highlighting, find and replace, Git Blame, LSP diagnostics and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
+- **Notes** from your Obsidian vault, with wikilinks, backlinks and shell blocks you can run from the note.
+- **Global search** (`Ctrl+Shift+F`) across files, notes and past command blocks.
+- **Integrated browser** (`Ctrl+Shift+O`), an Azure DevOps sprint panel and smart links for work items, issues and PRs.
+
+<details>
+<summary><b>Editor and explorer: every detail</b></summary>
 
 - Lazy-loaded file explorer (`Ctrl+B`) with CRUD, OS trash, per-file Git status, and inline create/rename.
 - Integrated Git panel (`Ctrl+Shift+G`) with status, path filter, collapsible test and generated files (`*_test.*`, `*.test.*`, `*.spec.*`, `tests/`, lockfiles, `*.snap`, persisted via `git_collapse_generated`), diff scope selector (Changes, Staged, Uncommitted, and Against `<branch>` with automatic base branch resolution), staging, commits, branches, worktrees, agent diff review, and a pre-commit secret guard that scans staged added lines for PATs, tokens, passwords, and URL credentials with inline masked warnings ("Review" / "Commit anyway").
@@ -63,7 +195,27 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Open in VS Code or Cursor: the palette has "Abrir pasta no VS Code" / "Abrir pasta no Cursor" for the current folder, the file submenu (`Tab` on a file in `Ctrl+K`) opens the file at its line, and the Files panel footer opens the selected item in the first one installed. Orbit uses the editor's `code` / `cursor` command when it finds it, and the `vscode://` / `cursor://` address otherwise.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
 
-### Command palette and search
+</details>
+
+<details>
+<summary><b>Notes, links, and browser: every detail</b></summary>
+
+- Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing (including `Ctrl+V` URL-over-selection link creation), `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), an "Obsidian" button in the note header that opens the note in Obsidian (`obsidian://open`), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
+- Runnable notes: in the note reader, fenced shell blocks (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd`, ...) become command cells with **Run** and **Insert at prompt** buttons; `{{variables}}` open the same form as snippets, and `console` blocks keep only the `$ `/`> ` lines.
+- Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
+- Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
+- Integrated browser (`Ctrl+Shift+O`), on by default: WebView2 on Windows and WebKitGTK on Linux, with sign-in pop-ups (for example Microsoft work accounts) kept in the same session and single sign-on with the primary Windows account; macOS uses the system browser.
+
+</details>
+
+### One palette for everything
+
+<img src="docs/images/readme/command-palette.png" alt="Command palette grouped by section, with icons and keyboard shortcuts for each command" width="100%">
+
+`Ctrl+K` lists every command by section with its shortcut, finds files with `@`, runs project tasks from `package.json`, `Cargo.toml`, `Makefile` and `justfile`, reopens named layouts and fills in snippets.
+
+<details>
+<summary><b>Command palette and search: every detail</b></summary>
 
 - Command palette (`Ctrl+K`): opened empty, it lists every command by section (Agents first, System last) with per-command icons and key caps for shortcuts; actions (searchable in both English and Portuguese when using English UI), fuzzy workspace files (`@` filters files only; `Tab` opens a filterable file-actions submenu to open, copy relative/absolute path, reveal in explorer, insert `@path` into the agent composer, or open the diff in the Git panel), themes, agents, project links, and project tasks discovered from `package.json`, `Cargo.toml`, `Makefile`, and `justfile`.
 - Scrollback search (`Ctrl+F` in the terminal) with highlighted matches, counter, and navigation across collapsed blocks.
@@ -73,22 +225,27 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Snippets with `{{name}}` / `{{name:default}}` variables from `snippets.toml`, run from the palette with a preview form.
 - Visual shortcut editor in Settings > Shortcuts, with conflict warnings.
 
-### Notes, links, and browser
+</details>
 
-- Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing (including `Ctrl+V` URL-over-selection link creation), `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), an "Obsidian" button in the note header that opens the note in Obsidian (`obsidian://open`), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
-- Runnable notes: in the note reader, fenced shell blocks (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd`, ...) become command cells with **Run** and **Insert at prompt** buttons; `{{variables}}` open the same form as snippets, and `console` blocks keep only the `$ `/`> ` lines.
-- Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
-- Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: itens do sprint"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
-- Integrated browser (`Ctrl+Shift+O`), on by default: WebView2 on Windows and WebKitGTK on Linux, with sign-in pop-ups (for example Microsoft work accounts) kept in the same session and single sign-on with the primary Windows account; macOS uses the system browser.
+### Make it yours
 
-### Notifications
+<table>
+<tr>
+<td width="50%"><img src="docs/images/readme/theme-preview.png" alt="Hovering a theme in the palette previews it on the whole window" width="100%"></td>
+<td width="50%"><img src="docs/images/readme/settings.png" alt="Settings with cards for theme, accent color and fonts" width="100%"></td>
+</tr>
+<tr>
+<td valign="top">Hover a theme to preview it on the whole window, or build one from any image.</td>
+<td valign="top">Settings apply live and are saved to a plain <code>config.toml</code>.</td>
+</tr>
+</table>
 
-- Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
-- Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
-- Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
-- `orbit://` addresses for Raycast, Alfred, PowerToys Run, Flow Launcher, and other launchers (off by default; Settings > Terminal > Window > "Open orbit:// addresses" registers Orbit as the handler on Windows and Linux): `orbit://open?path=<folder>` opens or creates the workspace for that folder, `orbit://new-tab?cwd=<folder>&text=<command>` opens a tab there and types the command at the prompt without running it, and `orbit://palette` opens the command palette. A second `orbit` launch hands the address to the running window over a local, token-protected socket; `orbit <folder>` also opens that folder.
+- Six built-in themes with WCAG AA text contrast, a theme editor, TOML themes with hot reload, and a System mode that follows your OS.
+- Accent colors, comfortable or compact density, font ligatures, window opacity on Linux and a background image.
+- Interface in **English** or **Portuguese**, switched live.
 
-### Themes and appearance
+<details>
+<summary><b>Themes and appearance: every detail</b></summary>
 
 - TOML themes with live hover preview, temporary comparison by holding `Alt` or the Compare button, hot reload, WCAG AA (>= 4.5:1) text contrast across built-in themes, a theme editor, import, and a "System" mode that follows the OS light/dark setting. See [docs/THEMES.md](docs/THEMES.md) and [docs/CONTRAST-AA.md](docs/CONTRAST-AA.md).
 - Interface language selector in Settings > Appearance (`Automatic`, `Português`, `English`; `language = "system" | "pt" | "en"` in `config.toml`), with full English translation of the UI (Settings, main window chrome, welcome screen, Command Palette with bilingual search and context status, panels including explorer/Git/processes/Docker/Azure DevOps/notes/browser, Project Links, agents, Orchestrator, terminal blocks and Block AI, "fix with agent" prompt, paste/close guards, detached and floating windows, snippet runner, editor and Git Blame, previews, quick open, global search, command history, notifications, Orbit Remote notices, and in-app updater), switching live without restart; core error messages (Git, Azure DevOps, `config.toml`, notes, themes, language servers, Orchestrator) follow the interface language. See [docs/I18N.md](docs/I18N.md).
@@ -99,24 +256,50 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `config.toml` is reloaded automatically; an invalid file keeps the previous configuration.
 - Comfortable or compact density, embedded Inter and JetBrains Mono fonts, vector icons, and no emojis.
 
+</details>
+
+<details>
+<summary><b>Notifications: every detail</b></summary>
+
+- Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
+- Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
+- Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
+- `orbit://` addresses for Raycast, Alfred, PowerToys Run, Flow Launcher, and other launchers (off by default; Settings > Terminal > Window > "Open orbit:// addresses" registers Orbit as the handler on Windows and Linux): `orbit://open?path=<folder>` opens or creates the workspace for that folder, `orbit://new-tab?cwd=<folder>&text=<command>` opens a tab there and types the command at the prompt without running it, and `orbit://palette` opens the command palette. A second `orbit` launch hands the address to the running window over a local, token-protected socket; `orbit <folder>` also opens that folder.
+
+</details>
+
 ### Orbit Remote
+
+Pair your phone with a QR code and keep working away from the desk: follow terminals, answer and approve agents, start a new terminal or agent in any project, and get push notifications. Traffic is end-to-end encrypted (X25519, ChaCha20-Poly1305) and you host the relay yourself. You can also share one tab by link, read-only, for up to 8 hours. See [docs/REMOTE.md](docs/REMOTE.md).
+
+<details>
+<summary><b>Orbit Remote: every detail</b></summary>
 
 - Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
 - Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, terminals grouped by project (each project screen has New terminal and New agent, opened in the project folder), and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
 - Share one tab by link, read only: Command Palette > "Share this tab by link (read-only)" copies a one-time pairing link (same end-to-end encryption) that opens the mobile web app on just that tab. The guest can watch but not type, cannot see other tabs or agents, and loses access after 8 hours, when the tab closes, or with "Stop sharing this tab". Needs Orbit Remote connected. See [docs/REMOTE.md](docs/REMOTE.md#compartilhar-uma-aba-por-link).
 
+</details>
+
 ## Keyboard shortcuts
 
-- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Shift+T` reopen closed tab or pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
-- `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally, `Ctrl+Shift+Arrows` (`Home`/`End`) resize split
-- `Ctrl+K` command palette, `Ctrl+,` settings
-- `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy, `Ctrl+Shift+Space` quick select
-- `Ctrl+F` find (terminal) / find and replace (editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
-- `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
-- `Ctrl+B` explorer, `Ctrl+Shift+G` Git panel, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
-- `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+M` agent voice, `Ctrl+Shift+L` live flow (Claude), `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
+| Area | Shortcuts |
+| --- | --- |
+| Tabs | `Ctrl+T` new tab · `Ctrl+W` close pane · `Ctrl+Shift+T` reopen closed tab or pane · `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs · `F2` rename tab · `Ctrl+1..9` select tab |
+| Splits | `Ctrl+Shift+D` split vertically · `Ctrl+Shift+E` split horizontally · `Ctrl+Shift+Arrows` (`Home`/`End`) resize split |
+| Everywhere | `Ctrl+K` command palette · `Ctrl+,` settings |
+| Blocks | `Ctrl+Shift+B` toggle blocks/raw · `Ctrl+Up` / `Ctrl+Down` navigate blocks · `Ctrl+Shift+C` copy · `Ctrl+Shift+Space` quick select |
+| Search | `Ctrl+F` find (terminal) / find and replace (editor) · `Ctrl+Shift+F` global search · `Ctrl+R` command history |
+| Files | `Ctrl+P` quick open · `Ctrl+O` open file · `Ctrl+S` save |
+| Panels | `Ctrl+B` explorer · `Ctrl+Shift+G` Git panel · `Ctrl+I` inspector · `Ctrl+Shift+N` notes · `Ctrl+Shift+O` browser · `Ctrl+Shift+P` processes |
+| Agents | `Ctrl+Shift+A` agent launcher · `Ctrl+Shift+M` agent voice · `Ctrl+Shift+L` live flow (Claude) · `Ctrl+Shift+I` prompt composer |
+
+Shortcuts can be changed in Settings > Shortcuts, which warns about conflicts.
 
 ## Known limitations
+
+<details>
+<summary>What Orbit can't do yet, and why</summary>
 
 - **Editor cursor placement**: Iced 0.13 cannot position the cursor by absolute offset, so find and path navigation scroll to any line but only place the cursor within the first 4,000 lines; beyond that the target line is highlighted in the gutter.
 - **Links in the editor**: Iced's `text_editor` cannot underline inline alongside syntax highlighting; `Ctrl+click` at the cursor still opens links. Underlines appear in the terminal.
@@ -128,7 +311,12 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
 - **Orbit Remote**: relay state (pairings, push subscriptions) is held in memory only. See [docs/REMOTE.md](docs/REMOTE.md).
 
+</details>
+
 ## Workspace layout
+
+<details>
+<summary>How the repository is organized</summary>
 
 ```text
 orbit/
@@ -151,11 +339,14 @@ orbit/
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
 │   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
 │   ├── I18N.md                 # Interface language configuration and coverage
+│   ├── images/                 # Screenshots used in this README and the docs
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   └── THEMES.md               # TOML theme format and hot-reload guide
 ├── packaging/                  # Linux AppImage packaging script
 └── .github/workflows/ci.yml    # Format, Clippy, tests, Windows/Linux builds, releases
 ```
+
+</details>
 
 ## Building and running
 
@@ -207,6 +398,10 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md): code signing analysis and checklist
 - [PRIVACY.md](PRIVACY.md): full privacy policy (local storage, optional E2EE relay/Web Push, retention, and controls)
 - [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (`.exe`) and Linux (binary, `.deb`, `.rpm`, `.AppImage`)
+
+## License
+
+Orbit is released under the [MIT License](LICENSE).
 
 ## Code signing policy
 
