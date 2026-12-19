@@ -3308,12 +3308,13 @@ impl OrbitApp {
                     if self.session_ref(sid).is_none() {
                         continue;
                     }
-                    let is_claude = matches!(reader, UsageReader::Claude(_));
+                    let tracks_cost =
+                        matches!(reader, UsageReader::Claude(_) | UsageReader::Status);
                     self.usage_readers.insert(sid, reader);
                     if let Some(usage) = &usage {
                         self.warn_agent_context(sid, usage);
                     }
-                    if is_claude {
+                    if tracks_cost {
                         let update = self.cost_update(sid, usage.as_ref(), status);
                         history_changed |= self.usage_history.apply(&update, now);
                     }
@@ -7419,17 +7420,25 @@ impl OrbitApp {
         let mut detail = column![
             line(tr("Entrada"), usage.totals.input),
             line(tr("Saída"), usage.totals.output),
-            line(tr("Cache lido"), usage.totals.cache_read),
         ]
         .spacing(3);
-        // O Codex não informa cache gravado; a linha só aparece quando há valor.
+        // O Antigravity não separa o cache nos totais, e o Codex não informa cache gravado; as
+        // linhas de cache só aparecem quando há valor.
+        if usage.totals.cache_read > 0 {
+            detail = detail.push(line(tr("Cache lido"), usage.totals.cache_read));
+        }
         if usage.totals.cache_creation > 0 {
             detail = detail.push(line(tr("Cache gravado"), usage.totals.cache_creation));
         }
         if let Some(context) = context {
             detail = detail.push(
                 text(trf(
-                    "Contexto: {used} de {window} (estimado)",
+                    // O Antigravity informa a janela; nos outros ela é estimada pelo modelo.
+                    if usage.context_window.is_some() && usage.responses == 0 {
+                        "Contexto: {used} de {window}"
+                    } else {
+                        "Contexto: {used} de {window} (estimado)"
+                    },
                     &[
                         ("used", &agent_usage::compact_count(context.used)),
                         ("window", &agent_usage::compact_count(context.window)),
@@ -7440,19 +7449,23 @@ impl OrbitApp {
                 .color(tokens.text_secondary),
             );
         }
-        let mut footer = format!(
-            "{} {}",
-            usage.responses,
-            if usage.responses == 1 {
-                tr("resposta")
-            } else {
-                tr("respostas")
-            }
-        );
-        if let Some(model) = &usage.model {
-            footer.push_str(" · ");
-            footer.push_str(model);
+        // O Antigravity não conta respostas; o rodapé fica só com o modelo.
+        let mut parts = Vec::new();
+        if usage.responses > 0 {
+            parts.push(format!(
+                "{} {}",
+                usage.responses,
+                if usage.responses == 1 {
+                    tr("resposta")
+                } else {
+                    tr("respostas")
+                }
+            ));
         }
+        if let Some(model) = &usage.model {
+            parts.push(model.clone());
+        }
+        let footer = parts.join(" · ");
         detail = detail.push(
             text(footer)
                 .size(11)
@@ -7574,6 +7587,36 @@ impl OrbitApp {
         ]
     }
 
+    /// `--settings` com a linha de status do Orbit numa aba do Antigravity, que grava custo,
+    /// tokens, contexto e cota da aba. A linha de status do usuário, se houver, segue recebendo o
+    /// JSON. Vazio com a leitura desligada ou se não der para gravar o script.
+    fn agy_status_line_args(&self, session_id: SessionId) -> Vec<String> {
+        if !self.config.usage.read_status_line {
+            return Vec::new();
+        }
+        let config_dir = self.storage.config_dir();
+        let windows = cfg!(windows);
+        let Ok(script) = agent_costs::ensure_hook_script(config_dir, windows) else {
+            return Vec::new();
+        };
+        let user = agent_costs::agy_config_dir()
+            .as_deref()
+            .and_then(agent_costs::read_agy_status_line);
+        let Some(command) = agent_costs::agy_status_line_command(
+            &script,
+            &agent_costs::status_dir(config_dir),
+            session_id,
+            user.as_ref(),
+            windows,
+        ) else {
+            return Vec::new();
+        };
+        vec![
+            "--settings".to_string(),
+            agent_costs::agy_settings_arg(&command, user.as_ref()),
+        ]
+    }
+
     /// Abre a tela "Custos e uso".
     fn open_costs(&mut self) -> Task<Message> {
         if self.palette.is_open() {
@@ -7620,10 +7663,14 @@ impl OrbitApp {
             .save(&agent_costs::history_path(self.storage.config_dir()));
     }
 
-    /// Custo ou limites da aba do Claude em foco, na barra de status.
+    /// Custo ou limites da aba do Claude (ou do Antigravity) em foco, na barra de status.
     fn view_agent_cost_item(&self, size: f32) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
-        let sid = self.active_claude_sid()?;
+        let sid = self.active_session_id()?;
+        let agent = self.session_ref(sid).and_then(|s| s.agent_kind)?;
+        if !matches!(agent, AgentKind::Claude | AgentKind::Agy) {
+            return None;
+        }
         let billing = self
             .session_billing
             .get(&sid)
@@ -7632,6 +7679,7 @@ impl OrbitApp {
         let item = costs_panel::status_item(
             &self.usage_history,
             &self.config.usage,
+            agent,
             billing,
             sid,
             Utc::now(),
@@ -7667,7 +7715,7 @@ impl OrbitApp {
         )
     }
 
-    /// Dados de uma aba do Claude para o histórico de custos.
+    /// Dados de uma aba do Claude (ou do Antigravity) para o histórico de custos.
     fn cost_update(
         &mut self,
         sid: SessionId,
@@ -7689,17 +7737,24 @@ impl OrbitApp {
             billing = agent_costs::refine_billing(billing, &status.limits);
             self.session_billing.insert(sid, billing);
         }
-        let estimated_usd = usage.and_then(|u| {
+        let agent = self
+            .session_ref(sid)
+            .and_then(|s| s.agent_kind)
+            .unwrap_or(AgentKind::Claude);
+        // No Antigravity os tokens vêm da própria linha de status, que já está em `status`.
+        let transcript = usage.filter(|_| agent == AgentKind::Claude);
+        let estimated_usd = transcript.and_then(|u| {
             let (cost, _missing) = agent_costs::estimate_by_model(&u.by_model);
             (cost > 0.0).then_some(cost)
         });
         agent_costs::SessionUpdate {
             tab: sid,
+            agent: Some(agent),
             project,
             billing,
             status,
-            tokens: usage.map(|u| u.totals),
-            model: usage.and_then(|u| u.model.clone()),
+            tokens: transcript.map(|u| u.totals),
+            model: transcript.and_then(|u| u.model.clone()),
             estimated_usd,
         }
     }
@@ -7708,11 +7763,16 @@ impl OrbitApp {
         self.workspaces
             .iter()
             .flat_map(|w| w.sessions.iter())
-            .any(|s| matches!(s.agent_kind, Some(AgentKind::Claude | AgentKind::Codex)))
+            .any(|s| {
+                matches!(
+                    s.agent_kind,
+                    Some(AgentKind::Claude | AgentKind::Codex | AgentKind::Agy)
+                )
+            })
     }
 
     /// Le, numa thread, as linhas novas dos logs locais do Claude Code e do Codex das abas
-    /// abertas.
+    /// abertas, e a linha de status do Orbit nas abas do Claude e do Antigravity.
     fn poll_agent_usage(&mut self) -> Task<Message> {
         if self.usage_polling {
             return Task::none();
@@ -7729,7 +7789,8 @@ impl OrbitApp {
                 let ready = match kind {
                     AgentKind::Claude => claude_dir.is_some(),
                     AgentKind::Codex => codex_home.is_some(),
-                    _ => false,
+                    AgentKind::Agy => true,
+                    AgentKind::Gemini => false,
                 };
                 let launched = self
                     .agent_launched_at
@@ -7758,6 +7819,7 @@ impl OrbitApp {
                     None if kind == AgentKind::Codex => {
                         UsageReader::Codex(CodexUsageReader::default())
                     }
+                    None if kind == AgentKind::Agy => UsageReader::Status,
                     None => UsageReader::Claude(ClaudeUsageReader::default()),
                 };
                 if let UsageReader::Codex(codex) = &reader {
@@ -7765,8 +7827,8 @@ impl OrbitApp {
                         claimed.insert(path.to_path_buf());
                     }
                 }
-                let status_path =
-                    (kind == AgentKind::Claude).then(|| agent_costs::status_file(&config_dir, sid));
+                let status_path = matches!(kind, AgentKind::Claude | AgentKind::Agy)
+                    .then(|| agent_costs::status_file(&config_dir, sid));
                 UsageJob {
                     sid,
                     reader,
@@ -7793,12 +7855,19 @@ impl OrbitApp {
                                         reader.poll(home, &job.cwd, job.launched_at, &mut claimed)
                                     })
                                 }
+                                UsageReader::Status => None,
                             };
                             let status = job
                                 .status_path
                                 .as_deref()
                                 .and_then(|p| std::fs::read_to_string(p).ok())
                                 .and_then(|t| agent_costs::parse_status(&t));
+                            let usage = match job.reader {
+                                UsageReader::Status => {
+                                    status.as_ref().and_then(|s| s.session_usage())
+                                }
+                                _ => usage,
+                            };
                             UsageResult {
                                 sid: job.sid,
                                 reader: job.reader,
@@ -19237,6 +19306,10 @@ impl OrbitApp {
             let billing = agent_costs::detect_billing(claude_env_lookup);
             self.session_billing.insert(session_id, billing);
         }
+        if kind == AgentKind::Agy {
+            args.extend(self.agy_status_line_args(session_id));
+            self.session_billing.insert(session_id, Billing::Unknown);
+        }
         let vaults = self.active_linked_vaults();
         if !vaults.is_empty() {
             let context = self.active_vault_context(None, 2000);
@@ -24929,6 +25002,8 @@ fn toggle_group(expanded: &mut Vec<String>, id: String) {
 pub enum UsageReader {
     Claude(ClaudeUsageReader),
     Codex(CodexUsageReader),
+    /// Antigravity: sem log lido pelo Orbit; tokens e contexto vêm da linha de status.
+    Status,
 }
 
 struct UsageJob {
@@ -24936,7 +25011,7 @@ struct UsageJob {
     reader: UsageReader,
     cwd: PathBuf,
     launched_at: DateTime<Utc>,
-    /// JSON da linha de status do Orbit (só abas do Claude).
+    /// JSON da linha de status do Orbit (abas do Claude e do Antigravity).
     status_path: Option<PathBuf>,
 }
 

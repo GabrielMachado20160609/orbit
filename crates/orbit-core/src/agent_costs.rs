@@ -10,6 +10,11 @@
 //! o JSON adiante para ela. Sem esse dado (leitura desligada ou bloqueada por política), o custo é
 //! estimado pelos tokens do transcript com a [`price_for`] tabela de preços.
 //!
+//! O Antigravity (`agy`) tem uma linha de status parecida, que também aceita `--settings`: o JSON
+//! traz o custo (`cost.total_usd`), os tokens e a janela de contexto (`context_window`) e a cota
+//! por grupo de modelos (`quota`, com janelas de 5 horas e da semana). O Orbit usa a mesma
+//! captura e lê os dois formatos em [`parse_status`].
+//!
 //! O histórico ([`UsageHistory`]) fica em `<config>/usage-history.json`.
 
 use std::collections::BTreeMap;
@@ -21,7 +26,8 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::agent_usage::TokenUsage;
+use crate::agent::AgentKind;
+use crate::agent_usage::{ContextUse, SessionUsage, TokenUsage};
 
 // ---------------------------------------------------------------------------------------------
 // Preços
@@ -201,15 +207,37 @@ impl RateLimits {
     }
 }
 
-/// O que interessa do JSON que o Claude Code passa à linha de status.
+/// O que interessa do JSON que o Claude Code (ou o Antigravity) passa à linha de status.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatusSnapshot {
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub model_name: Option<String>,
-    /// Custo da sessão estimado pelo Claude Code (zera no `/clear`, que abre outra sessão).
+    /// Custo da sessão estimado pelo agente (no Claude Code zera no `/clear`, que abre outra
+    /// sessão).
     pub cost_usd: Option<f64>,
     pub limits: RateLimits,
+    /// Tokens somados da conversa (`context_window.total_*`). O Orbit só usa no Antigravity,
+    /// que não tem um transcript que o Orbit leia.
+    pub tokens: Option<TokenUsage>,
+    /// Contexto da resposta mais recente e o tamanho da janela, quando a CLI informa.
+    pub context: Option<ContextUse>,
+}
+
+impl StatusSnapshot {
+    /// Consumo da aba montado com a linha de status (Antigravity): tokens somados, modelo e
+    /// contexto. `None` antes da primeira resposta.
+    pub fn session_usage(&self) -> Option<SessionUsage> {
+        let totals = self.tokens?;
+        Some(SessionUsage {
+            totals,
+            responses: 0,
+            model: self.model_name.clone().or_else(|| self.model.clone()),
+            last_prompt: self.context.map_or(0, |c| c.used),
+            context_window: self.context.map(|c| c.window),
+            by_model: BTreeMap::new(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -222,6 +250,47 @@ struct RawStatus {
     cost: Option<RawCost>,
     #[serde(default)]
     rate_limits: Option<RawLimits>,
+    /// Antigravity: cota por id de grupo (`gemini-5h`, `gemini-weekly`...).
+    #[serde(default)]
+    quota: Option<BTreeMap<String, RawBucket>>,
+    #[serde(default)]
+    context_window: Option<RawContext>,
+}
+
+#[derive(Deserialize)]
+struct RawBucket {
+    #[serde(default)]
+    remaining_fraction: Option<f64>,
+    #[serde(default)]
+    reset_time: Option<String>,
+    #[serde(default)]
+    reset_in_seconds: Option<f64>,
+    #[serde(default)]
+    disabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct RawContext {
+    #[serde(default)]
+    total_input_tokens: Option<u64>,
+    #[serde(default)]
+    total_output_tokens: Option<u64>,
+    #[serde(default)]
+    context_window_size: Option<u64>,
+    #[serde(default)]
+    used_percentage: Option<f64>,
+    #[serde(default)]
+    current_usage: Option<RawCurrent>,
+}
+
+#[derive(Deserialize)]
+struct RawCurrent {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +305,9 @@ struct RawModel {
 struct RawCost {
     #[serde(default)]
     total_cost_usd: Option<f64>,
+    /// Antigravity.
+    #[serde(default)]
+    total_usd: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -282,12 +354,119 @@ fn window(raw: Option<RawWindow>) -> Option<LimitWindow> {
     })
 }
 
+/// Janela de uma cota do Antigravity pelo id: `gemini-5h` é a de 5 horas, `gemini-weekly` a da
+/// semana. Ids sem um desses marcadores (cotas de um modelo só) ficam de fora.
+fn bucket_window(id: &str) -> Option<bool> {
+    let id = id.to_ascii_lowercase();
+    if id.contains("5h") || id.contains("five") || id.contains("session") {
+        Some(false)
+    } else if id.contains("week") || id.contains("7d") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Grupo de modelos: o Gemini tem uma cota; Claude e GPT dividem outra.
+fn is_partner_model(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    ["claude", "gpt", "anthropic", "openai"]
+        .iter()
+        .any(|k| text.contains(k))
+}
+
+/// Janelas de 5 horas e da semana do grupo do modelo em uso. Com mais de uma cota na mesma
+/// janela, vale a mais apertada.
+fn quota_limits(
+    quota: &BTreeMap<String, RawBucket>,
+    model: &[Option<&str>],
+    now: DateTime<Utc>,
+) -> RateLimits {
+    let partner = model.iter().flatten().any(|m| is_partner_model(m));
+    let mut limits = RateLimits::default();
+    for (id, bucket) in quota {
+        if bucket.disabled == Some(true) {
+            continue;
+        }
+        let Some(weekly) = bucket_window(id) else {
+            continue;
+        };
+        let lower = id.to_ascii_lowercase();
+        let gemini = lower.contains("gemini");
+        // Cota de grupo desconhecido (sem "gemini" nem parceiro no id) vale para os dois.
+        let other = !gemini && is_partner_model(&lower);
+        if (partner && gemini) || (!partner && other) {
+            continue;
+        }
+        let Some(left) = bucket.remaining_fraction.filter(|f| f.is_finite()) else {
+            continue;
+        };
+        let resets_at = bucket
+            .reset_time
+            .as_deref()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&Utc))
+            .or_else(|| {
+                let secs = bucket
+                    .reset_in_seconds
+                    .filter(|s| s.is_finite() && *s >= 0.0)?;
+                Some(now + Duration::seconds(secs as i64))
+            });
+        let window = LimitWindow {
+            used_percent: ((1.0 - left) * 100.0).clamp(0.0, 100.0),
+            resets_at,
+        };
+        let slot = if weekly {
+            &mut limits.seven_day
+        } else {
+            &mut limits.five_hour
+        };
+        if slot.is_none_or(|w| w.used_percent < window.used_percent) {
+            *slot = Some(window);
+        }
+    }
+    limits
+}
+
+fn context_info(raw: RawContext) -> (Option<TokenUsage>, Option<ContextUse>) {
+    let tokens = TokenUsage {
+        input: raw.total_input_tokens.unwrap_or(0),
+        output: raw.total_output_tokens.unwrap_or(0),
+        ..TokenUsage::default()
+    };
+    let window = raw.context_window_size.filter(|w| *w > 0);
+    let used = raw
+        .current_usage
+        .map(|c| c.input_tokens + c.cache_read_input_tokens + c.cache_creation_input_tokens)
+        .filter(|u| *u > 0)
+        .or_else(|| {
+            let percent = raw.used_percentage.filter(|p| p.is_finite() && *p > 0.0)?;
+            Some((percent / 100.0 * window? as f64).round() as u64)
+        });
+    let context = match (used, window) {
+        (Some(used), Some(window)) => Some(ContextUse { used, window }),
+        _ => None,
+    };
+    ((tokens.total() > 0).then_some(tokens), context)
+}
+
 /// Lê o JSON da linha de status; `None` se não for JSON.
 pub fn parse_status(json: &str) -> Option<StatusSnapshot> {
+    parse_status_at(json, Utc::now())
+}
+
+/// [`parse_status`] com o horário atual informado (base do `reset_in_seconds` do Antigravity).
+pub fn parse_status_at(json: &str, now: DateTime<Utc>) -> Option<StatusSnapshot> {
     let raw: RawStatus = serde_json::from_str(json.trim()).ok()?;
-    let limits = raw
-        .rate_limits
-        .map_or_else(RateLimits::default, |l| RateLimits {
+    let (model, model_name) = raw.model.map_or((None, None), |m| (m.id, m.display_name));
+    let quota = raw
+        .quota
+        .as_ref()
+        .map(|q| quota_limits(q, &[model.as_deref(), model_name.as_deref()], now));
+    let (tokens, context) = raw.context_window.map_or((None, None), context_info);
+    let limits = raw.rate_limits.map_or_else(
+        || quota.unwrap_or_default(),
+        |l| RateLimits {
             five_hour: window(l.five_hour),
             seven_day: window(l.seven_day),
             spend: l.spend_limit.and_then(|s| {
@@ -298,17 +477,19 @@ pub fn parse_status(json: &str) -> Option<StatusSnapshot> {
                     limit_usd: s.limit_usd.filter(|v| v.is_finite()),
                 })
             }),
-        });
-    let (model, model_name) = raw.model.map_or((None, None), |m| (m.id, m.display_name));
+        },
+    );
     Some(StatusSnapshot {
         session_id: raw.session_id.filter(|s| !s.is_empty()),
         model: model.filter(|s| !s.is_empty()),
         model_name: model_name.filter(|s| !s.is_empty()),
         cost_usd: raw
             .cost
-            .and_then(|c| c.total_cost_usd)
+            .and_then(|c| c.total_cost_usd.or(c.total_usd))
             .filter(|c| c.is_finite() && *c >= 0.0),
         limits,
+        tokens,
+        context,
     })
 }
 
@@ -543,6 +724,13 @@ fn quote_path(path: &Path) -> Option<String> {
     (!text.contains('\'')).then(|| format!("'{text}'"))
 }
 
+/// Caminho entre aspas duplas, para o `cmd /c` que o Antigravity usa no Windows. `None` com `"`
+/// ou `%` no caminho, que o `cmd` interpretaria.
+fn quote_path_cmd(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    (!text.contains(['"', '%'])).then(|| format!("\"{text}\""))
+}
+
 /// Comando da linha de status do Orbit para a aba `tab`. Com `tee`, repete o JSON na saída
 /// para a linha de status do usuário. No Windows o Claude Code roda o comando pelo Git Bash ou
 /// pelo PowerShell; chamar o `powershell` explicitamente funciona nos dois.
@@ -555,14 +743,18 @@ pub fn hook_command(
 ) -> Option<String> {
     let script = quote_path(script)?;
     let dir = quote_path(status_dir)?;
+    Some(hook_line(&script, &dir, tab, tee, windows))
+}
+
+fn hook_line(script: &str, dir: &str, tab: Uuid, tee: bool, windows: bool) -> String {
     let mode = if tee { " tee" } else { "" };
-    Some(if windows {
+    if windows {
         format!(
             "powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {script} {dir} {tab}{mode}"
         )
     } else {
         format!("sh {script} {dir} {tab}{mode}")
-    })
+    }
 }
 
 /// Linha de status que o usuário já configurou no Claude Code.
@@ -713,6 +905,89 @@ pub fn settings_arg(command: &str, user: Option<&UserStatusLine>) -> String {
     serde_json::json!({ "statusLine": line }).to_string()
 }
 
+/// Pasta de configuração do Antigravity CLI: `$GEMINI_CLI_HOME/antigravity-cli` ou
+/// `~/.gemini/antigravity-cli`.
+pub fn agy_config_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("GEMINI_CLI_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".gemini")))?;
+    Some(base.join("antigravity-cli"))
+}
+
+/// Linha de status que o usuário já configurou no Antigravity (`settings.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgyStatusLine {
+    pub command: String,
+    pub padding: Option<serde_json::Value>,
+    /// Mostra a linha do usuário abaixo da linha padrão, em vez de no lugar dela.
+    pub stack_with_default: bool,
+}
+
+/// Lê a linha de status de `<agy>/settings.json`. Desligada (`enabled: false`) ou sem comando
+/// conta como nenhuma.
+pub fn read_agy_status_line(agy_dir: &Path) -> Option<AgyStatusLine> {
+    let text = fs::read_to_string(agy_dir.join("settings.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let line = value.get("statusLine")?;
+    if line.get("enabled").and_then(|e| e.as_bool()) == Some(false) {
+        return None;
+    }
+    let command = line
+        .get("command")
+        .and_then(|c| c.as_str())
+        .map(str::trim)
+        .filter(|c| !c.is_empty())?;
+    Some(AgyStatusLine {
+        command: command.to_string(),
+        padding: line.get("padding").cloned(),
+        stack_with_default: line
+            .get("stack_with_default")
+            .and_then(|s| s.as_bool())
+            .unwrap_or(false),
+    })
+}
+
+/// Comando da linha de status do Orbit numa aba do Antigravity. No Windows ele roda o comando
+/// pelo `cmd /c`, que não entende aspas simples.
+pub fn agy_status_line_command(
+    script: &Path,
+    status_dir: &Path,
+    tab: Uuid,
+    user: Option<&AgyStatusLine>,
+    windows: bool,
+) -> Option<String> {
+    let quote = if windows { quote_path_cmd } else { quote_path };
+    let hook = hook_line(
+        &quote(script)?,
+        &quote(status_dir)?,
+        tab,
+        user.is_some(),
+        windows,
+    );
+    Some(match user {
+        Some(u) if !windows => format!("{hook} | ( {} )", u.command),
+        Some(u) => format!("{hook} | {}", u.command),
+        None => hook,
+    })
+}
+
+/// Valor do `--settings` do Antigravity. Sem linha do usuário, a do Orbit não imprime nada e fica
+/// abaixo da linha padrão (`stack_with_default`), que segue mostrando contexto e cota.
+pub fn agy_settings_arg(command: &str, user: Option<&AgyStatusLine>) -> String {
+    let mut line = serde_json::Map::new();
+    line.insert("type".into(), "command".into());
+    line.insert("command".into(), command.into());
+    line.insert(
+        "stack_with_default".into(),
+        user.is_none_or(|u| u.stack_with_default).into(),
+    );
+    if let Some(p) = user.and_then(|u| u.padding.clone()) {
+        line.insert("padding".into(), p);
+    }
+    serde_json::json!({ "statusLine": line }).to_string()
+}
+
 /// Apaga os JSON de abas que não foram atualizados há `max_age`.
 pub fn prune_status_files(config_dir: &Path, max_age: std::time::Duration) {
     let Ok(entries) = fs::read_dir(status_dir(config_dir)) else {
@@ -766,11 +1041,22 @@ impl LimitsSnapshot {
     }
 }
 
-/// Uma sessão do Claude registrada.
+fn claude() -> AgentKind {
+    AgentKind::Claude
+}
+
+fn is_claude(kind: &AgentKind) -> bool {
+    *kind == AgentKind::Claude
+}
+
+/// Uma sessão do Claude (ou do Antigravity) registrada.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageRecord {
-    /// Id da sessão no Claude Code (muda no `/clear`).
+    /// Id da sessão no Claude Code (muda no `/clear`) ou da conversa no Antigravity.
     pub id: String,
+    /// Agente da sessão; os registros antigos são todos do Claude.
+    #[serde(default = "claude", skip_serializing_if = "is_claude")]
+    pub agent: AgentKind,
     /// Aba do Orbit.
     pub tab: Uuid,
     #[serde(default)]
@@ -803,7 +1089,7 @@ fn is_zero(v: &f64) -> bool {
 /// De onde veio o custo mostrado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CostSource {
-    /// Estimado pelo próprio Claude Code (o mesmo do `/usage`).
+    /// Estimado pelo próprio agente (no Claude Code, o mesmo do `/usage`).
     ClaudeCode,
     /// Estimado pelo Orbit com a tabela de preços.
     Orbit,
@@ -813,6 +1099,7 @@ impl UsageRecord {
     fn new(id: String, tab: Uuid, now: DateTime<Utc>) -> Self {
         Self {
             id,
+            agent: AgentKind::Claude,
             tab,
             project: String::new(),
             model: None,
@@ -848,6 +1135,8 @@ impl UsageRecord {
 #[derive(Debug, Clone, Default)]
 pub struct SessionUpdate {
     pub tab: Uuid,
+    /// Agente da aba (Claude ou Antigravity).
+    pub agent: Option<AgentKind>,
     pub project: String,
     pub billing: Billing,
     /// Linha de status mais recente da aba.
@@ -876,6 +1165,9 @@ pub struct UsageHistory {
     pub records: Vec<UsageRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<LimitsSnapshot>,
+    /// Últimos limites da cota do Antigravity (separados dos do Claude).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_limits: Option<LimitsSnapshot>,
 }
 
 impl UsageHistory {
@@ -912,16 +1204,30 @@ impl UsageHistory {
         &mut self.records[index]
     }
 
+    /// Últimos limites vistos do agente (`limits` é do Claude).
+    pub fn limits_for(&self, agent: AgentKind) -> Option<&LimitsSnapshot> {
+        match agent {
+            AgentKind::Agy => self.agy_limits.as_ref(),
+            _ => self.limits.as_ref(),
+        }
+    }
+
     /// Registra o que uma aba informou. Devolve `true` quando algo mudou.
     pub fn apply(&mut self, update: &SessionUpdate, now: DateTime<Utc>) -> bool {
         let before = self.clone();
+        let agent = update.agent.unwrap_or(AgentKind::Claude);
         let mut billing = update.billing;
         if let Some(status) = &update.status {
             billing = refine_billing(billing, &status.limits);
             if !status.limits.is_empty() {
-                let changed = self.limits.as_ref().map(|l| &l.limits) != Some(&status.limits);
+                let slot = if agent == AgentKind::Agy {
+                    &mut self.agy_limits
+                } else {
+                    &mut self.limits
+                };
+                let changed = slot.as_ref().map(|l| &l.limits) != Some(&status.limits);
                 if changed {
-                    self.limits = Some(LimitsSnapshot {
+                    *slot = Some(LimitsSnapshot {
                         limits: status.limits.clone(),
                         observed_at: now,
                     });
@@ -933,6 +1239,7 @@ impl UsageHistory {
         let has_transcript = update.tokens.is_some_and(|t| t.total() > 0);
         if has_transcript {
             let record = self.record_mut(&tab_id, update.tab, now);
+            record.agent = agent;
             let tokens = update.tokens.unwrap_or_default();
             if record.tokens != tokens || record.estimated_usd != update.estimated_usd {
                 record.tokens = tokens;
@@ -955,11 +1262,24 @@ impl UsageHistory {
                 .records
                 .iter()
                 .any(|r| r.id == id && r.reported_usd.is_some());
-            if let Some(cost) = status.cost_usd.filter(|c| *c > 0.0 || known) {
+            let cost = status.cost_usd.filter(|c| *c > 0.0 || known);
+            // O Antigravity não tem transcript lido pelo Orbit: os tokens vêm da linha de status
+            // e ficam no registro da conversa.
+            let status_tokens = status
+                .tokens
+                .filter(|t| agent != AgentKind::Claude && t.total() > 0);
+            if cost.is_some() || status_tokens.is_some() {
                 let record = self.record_mut(&id, update.tab, now);
+                record.agent = agent;
                 let before_cost = record.reported_usd;
-                record.observe_reported(cost);
+                if let Some(cost) = cost {
+                    record.observe_reported(cost);
+                }
                 if record.reported_usd != before_cost {
+                    record.updated_at = now;
+                }
+                if let Some(tokens) = status_tokens.filter(|t| *t != record.tokens) {
+                    record.tokens = tokens;
                     record.updated_at = now;
                 }
                 if record.model.is_none() || status.model.is_some() {
@@ -1043,9 +1363,10 @@ impl UsageHistory {
             let (cost, source) = r.cost().map_or((String::new(), ""), |(c, s)| {
                 (
                     format!("{c:.4}"),
-                    match s {
-                        CostSource::ClaudeCode => "claude_code",
-                        CostSource::Orbit => "orbit",
+                    match (s, r.agent) {
+                        (CostSource::ClaudeCode, AgentKind::Agy) => "antigravity",
+                        (CostSource::ClaudeCode, _) => "claude_code",
+                        (CostSource::Orbit, _) => "orbit",
                     },
                 )
             });
@@ -1409,6 +1730,7 @@ mod tests {
             model_name: None,
             cost_usd: Some(cost),
             limits,
+            ..StatusSnapshot::default()
         }
     }
 
@@ -1462,6 +1784,7 @@ mod tests {
             tokens: Some(tokens(100, 10, 0, 0)),
             model: Some("claude-opus-5-5".into()),
             estimated_usd: Some(0.25),
+            ..SessionUpdate::default()
         };
         history.apply(&update, now);
         assert_eq!(history.tab_cost(tab), Some((0.25, CostSource::Orbit)));
@@ -1504,5 +1827,168 @@ mod tests {
         assert_eq!(format_usd(1.234, true), "US$ 1,23");
         assert_eq!(format_usd(0.0042, false), "US$ 0.0042");
         assert_eq!(format_usd(0.0, true), "US$ 0,00");
+    }
+
+    /// Formato da linha de status do Antigravity (docs de 12/2026, valores de exemplo).
+    const AGY: &str = r#"{"session_id":"c0ffee","conversation_id":"c0ffee",
+        "model":{"id":"Gemini 4 Argon (Medium)","display_name":"Gemini 4 Argon (Medium)","effort":"medium"},
+        "context_window":{"total_input_tokens":88244,"total_output_tokens":61074,
+          "context_window_size":1048576,"used_percentage":14.24,"remaining_percentage":85.76,
+          "current_usage":{"input_tokens":63382,"output_tokens":346,
+            "cache_creation_input_tokens":0,"cache_read_input_tokens":20857}},
+        "quota":{
+          "gemini-5h":{"remaining_fraction":0.75,"reset_time":"2026-12-19T15:00:00Z","reset_in_seconds":5400},
+          "gemini-weekly":{"remaining_fraction":0.9378,"reset_time":"2026-12-24T07:50:32Z"},
+          "claude-gpt-5h":{"remaining_fraction":0.1,"reset_in_seconds":600},
+          "claude-gpt-weekly":{"remaining_fraction":0.5},
+          "gemini-pro-daily":{"remaining_fraction":0.0}},
+        "agent_state":"idle",
+        "cost":{"total_usd":0.4213,"subagent_usd":0,"estimated":false}}"#;
+
+    #[test]
+    fn parses_antigravity_status_line() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 19, 13, 30, 0).unwrap();
+        let s = parse_status_at(AGY, now).unwrap();
+        assert_eq!(s.session_id.as_deref(), Some("c0ffee"));
+        assert_eq!(s.cost_usd, Some(0.4213));
+        let five = s.limits.five_hour.unwrap();
+        assert!((five.used_percent - 25.0).abs() < 1e-9);
+        assert_eq!(
+            five.resets_at.unwrap().to_rfc3339(),
+            "2026-12-19T15:00:00+00:00"
+        );
+        let week = s.limits.seven_day.unwrap();
+        assert!(
+            (week.used_percent - 6.22).abs() < 1e-9,
+            "{}",
+            week.used_percent
+        );
+        assert!(s.limits.is_subscription());
+        let tokens = s.tokens.unwrap();
+        assert_eq!((tokens.input, tokens.output), (88_244, 61_074));
+        let context = s.context.unwrap();
+        assert_eq!(context.window, 1_048_576);
+        assert_eq!(context.used, 63_382 + 20_857);
+
+        let usage = s.session_usage().unwrap();
+        assert_eq!(usage.totals.total(), 88_244 + 61_074);
+        assert_eq!(usage.model.as_deref(), Some("Gemini 4 Argon (Medium)"));
+        assert_eq!(usage.context().unwrap().percent(), 8);
+
+        // Com um modelo do grupo Claude + GPT, vale a cota desse grupo.
+        let claude = AGY.replace("Gemini 4 Argon (Medium)", "Claude Sonnet 5.5");
+        let s = parse_status_at(&claude, now).unwrap();
+        let five = s.limits.five_hour.unwrap();
+        assert!((five.used_percent - 90.0).abs() < 1e-9);
+        assert_eq!(five.resets_at.unwrap(), now + Duration::seconds(600));
+        assert!((s.limits.seven_day.unwrap().used_percent - 50.0).abs() < 1e-9);
+
+        // Login com chave de API: sem cota, só o custo.
+        let api = parse_status(r#"{"cost":{"total_usd":1.5,"estimated":true}}"#).unwrap();
+        assert!(api.limits.is_empty());
+        assert_eq!(api.cost_usd, Some(1.5));
+        assert!(api.session_usage().is_none());
+    }
+
+    #[test]
+    fn antigravity_status_line_command_and_settings() {
+        let script = Path::new("/home/a/.config/orbit/agent-status/orbit-statusline.sh");
+        let dir = Path::new("/home/a/.config/orbit/agent-status");
+        let tab = Uuid::nil();
+        let plain = agy_status_line_command(script, dir, tab, None, false).unwrap();
+        assert_eq!(
+            plain,
+            format!("sh '{}' '{}' {tab}", script.display(), dir.display())
+        );
+        let settings: serde_json::Value =
+            serde_json::from_str(&agy_settings_arg(&plain, None)).unwrap();
+        assert_eq!(settings["statusLine"]["command"], plain.as_str());
+        // Sem linha do usuário, a padrão (contexto e cota) continua aparecendo.
+        assert_eq!(settings["statusLine"]["stack_with_default"], true);
+
+        let user = AgyStatusLine {
+            command: "~/bin/linha.sh".into(),
+            padding: Some(1.into()),
+            stack_with_default: false,
+        };
+        let chained = agy_status_line_command(script, dir, tab, Some(&user), false).unwrap();
+        assert!(chained.ends_with(" tee | ( ~/bin/linha.sh )"), "{chained}");
+        let settings: serde_json::Value =
+            serde_json::from_str(&agy_settings_arg(&chained, Some(&user))).unwrap();
+        assert_eq!(settings["statusLine"]["stack_with_default"], false);
+        assert_eq!(settings["statusLine"]["padding"], 1);
+
+        // Windows: o Antigravity roda pelo cmd, então aspas duplas.
+        let win_script = Path::new(r"C:\Users\a\AppData\Roaming\orbit\agent-status\s.ps1");
+        let win_dir = Path::new(r"C:\Users\a\AppData\Roaming\orbit\agent-status");
+        let win = agy_status_line_command(win_script, win_dir, tab, None, true).unwrap();
+        assert!(
+            win.contains(r#"-File "C:/Users/a/AppData/Roaming/orbit/agent-status/s.ps1" "C:/Users/a/AppData/Roaming/orbit/agent-status" "#),
+            "{win}"
+        );
+        assert!(
+            agy_status_line_command(Path::new("C:/%x%/s.ps1"), win_dir, tab, None, true).is_none()
+        );
+    }
+
+    #[test]
+    fn reads_the_users_antigravity_status_line() {
+        let dir = std::env::temp_dir().join(format!("orbit-agy-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(read_agy_status_line(&dir).is_none());
+        fs::write(
+            dir.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"oh-my-posh antigravity","stack_with_default":true}}"#,
+        )
+        .unwrap();
+        let line = read_agy_status_line(&dir).unwrap();
+        assert_eq!(line.command, "oh-my-posh antigravity");
+        assert!(line.stack_with_default);
+        fs::write(
+            dir.join("settings.json"),
+            r#"{"statusLine":{"command":"x","enabled":false}}"#,
+        )
+        .unwrap();
+        assert!(read_agy_status_line(&dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_sessions_keep_their_own_limits_and_tokens() {
+        let now = Utc::now();
+        let tab = Uuid::new_v4();
+        let mut history = UsageHistory::default();
+        let status = parse_status_at(AGY, now).unwrap();
+        let update = SessionUpdate {
+            tab,
+            agent: Some(AgentKind::Agy),
+            project: "orbit".into(),
+            status: Some(status),
+            ..SessionUpdate::default()
+        };
+        assert!(history.apply(&update, now));
+        assert!(
+            history.limits.is_none(),
+            "não mistura com os limites do Claude"
+        );
+        let agy = history.limits_for(AgentKind::Agy).unwrap();
+        assert!(agy.limits.is_subscription());
+        let record = history.record("c0ffee").unwrap();
+        assert_eq!(record.agent, AgentKind::Agy);
+        assert_eq!(record.billing, Billing::Subscription);
+        assert_eq!(record.tokens.total(), 88_244 + 61_074);
+        assert_eq!(
+            history.tab_cost(tab),
+            Some((0.4213, CostSource::ClaudeCode))
+        );
+        assert!(history.to_csv().contains(",antigravity,"));
+        // Registro antigo, sem o campo, continua sendo do Claude.
+        let json = serde_json::to_string(&history).unwrap();
+        let back: UsageHistory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, history);
+        let old = r#"{"records":[{"id":"a","tab":"00000000-0000-0000-0000-000000000000",
+            "started_at":"2026-12-19T00:00:00Z","updated_at":"2026-12-19T00:00:00Z"}]}"#;
+        let old: UsageHistory = serde_json::from_str(old).unwrap();
+        assert_eq!(old.records[0].agent, AgentKind::Claude);
     }
 }

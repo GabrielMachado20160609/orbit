@@ -288,9 +288,19 @@ impl ContextUse {
 
 impl SessionUsage {
     /// Contexto da ultima resposta; `None` antes da primeira.
+    /// Com a janela informada pela CLI (Codex, Antigravity), usa ela; senão estima pelo modelo.
     pub fn context(&self) -> Option<ContextUse> {
-        (self.responses > 0 && self.last_prompt > 0)
-            .then(|| ContextUse::estimate(self.last_prompt, self.model.as_deref()))
+        if self.last_prompt == 0 {
+            return None;
+        }
+        match self.context_window.filter(|w| *w > 0) {
+            Some(window) => Some(ContextUse {
+                used: self.last_prompt,
+                window,
+            }),
+            None => (self.responses > 0)
+                .then(|| ContextUse::estimate(self.last_prompt, self.model.as_deref())),
+        }
     }
 }
 

@@ -36,6 +36,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("resposta", "reply"),
     ("respostas", "replies"),
     ("Contexto: {used} de {window} (estimado)", "Context: {used} of {window} (estimated)"),
+    ("Contexto: {used} de {window}", "Context: {used} of {window}"),
     ("agente", "agent"),
     ("O contexto do {name} está em {percent}%. Use \"Compactar contexto do agente\" na paleta para resumir a conversa.", "{name}'s context is at {percent}%. Use \"Compact agent context\" in the palette to summarize the conversation."),
     ("O Antigravity não tem um comando para compactar a conversa", "Antigravity has no command to compact the conversation"),

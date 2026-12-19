@@ -1,8 +1,10 @@
-//! Tela "Custos e uso" e o item da barra de status com o custo ou os limites do Claude.
+//! Tela "Custos e uso" e o item da barra de status com o custo ou os limites do Claude e do
+//! Antigravity.
 //!
 //! Quem usa assinatura vê quanto da janela de 5 horas e da semana já foi usado; quem usa a API
 //! (Anthropic, Microsoft Foundry, Bedrock, Vertex) vê o custo da sessão, do dia, da semana e do
-//! mês. O dado vem de [`orbit_core::agent_costs`].
+//! mês. No Antigravity as janelas são as da cota do grupo de modelos em uso. O dado vem de
+//! [`orbit_core::agent_costs`].
 
 use std::path::PathBuf;
 
@@ -15,6 +17,7 @@ use orbit_core::agent_costs::{
     self, Billing, BillingPreference, CostSource, CostTotals, DisplayMode, LimitWindow,
     LimitsSnapshot, UsageHistory, UsageRecord, UsageSettings,
 };
+use orbit_core::AgentKind;
 
 use crate::i18n::{self, tr, trf, Language};
 use crate::icons::{self, Icon};
@@ -154,12 +157,13 @@ fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
-/// Janelas da conta que ainda valem.
+/// Janelas da conta do agente que ainda valem.
 pub fn live_windows(
     history: &UsageHistory,
+    agent: AgentKind,
     now: DateTime<Utc>,
 ) -> (Option<LimitWindow>, Option<LimitWindow>) {
-    let Some(snapshot) = history.limits.as_ref() else {
+    let Some(snapshot) = history.limits_for(agent) else {
         return (None, None);
     };
     (
@@ -168,17 +172,22 @@ pub fn live_windows(
     )
 }
 
-/// A conta já mostrou limites de assinatura alguma vez.
-pub fn account_has_limits(history: &UsageHistory) -> bool {
+/// A conta do agente já mostrou limites de assinatura alguma vez.
+pub fn account_has_limits(history: &UsageHistory, agent: AgentKind) -> bool {
     history
-        .limits
-        .as_ref()
+        .limits_for(agent)
         .is_some_and(|l| l.limits.is_subscription())
 }
 
 /// Se o registro entra como custo de API.
-fn counts_as_api(record: &UsageRecord, settings: &UsageSettings, has_limits: bool) -> bool {
+fn counts_as_api(record: &UsageRecord, settings: &UsageSettings, history: &UsageHistory) -> bool {
+    let has_limits = account_has_limits(history, record.agent);
     agent_costs::display_mode(settings.billing, record.billing, has_limits) == DisplayMode::Cost
+}
+
+/// Há algo do Antigravity no histórico.
+fn has_agy(history: &UsageHistory) -> bool {
+    history.agy_limits.is_some() || history.records.iter().any(|r| r.agent == AgentKind::Agy)
 }
 
 fn bar<'a, M: 'a>(used: f64, tokens: ThemeTokens, width: f32) -> Element<'a, M> {
@@ -339,7 +348,14 @@ pub fn view<'a>(
             .size(15)
             .font(tokens.font_semibold())
             .color(tokens.text_primary),
-        muted("Claude Code", tokens),
+        muted(
+            if has_agy(history) {
+                "Claude Code · Antigravity"
+            } else {
+                "Claude Code"
+            },
+            tokens
+        ),
         horizontal_space(),
         button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
             .padding([6, 6])
@@ -349,7 +365,7 @@ pub fn view<'a>(
     .spacing(10)
     .align_y(Alignment::Center);
 
-    let has_limits = account_has_limits(history);
+    let has_limits = account_has_limits(history, AgentKind::Claude);
     let mut body = column![header].spacing(14);
 
     // Assinatura: janelas de 5 horas e da semana.
@@ -359,7 +375,7 @@ pub fn view<'a>(
         BillingPreference::Auto => has_limits,
     };
     if show_limits {
-        let (five, week) = live_windows(history, now);
+        let (five, week) = live_windows(history, AgentKind::Claude, now);
         let seen = has_limits;
         let mut limits = column![
             window_row(tr("Janela de 5 horas"), five, seen, tokens, now),
@@ -378,6 +394,29 @@ pub fn view<'a>(
         };
         limits = limits.push(muted(footer, tokens).size(11));
         body = body.push(section(tr("Assinatura"), limits.into(), tokens));
+    }
+
+    // Antigravity: cota do grupo de modelos em uso (5 horas e semana).
+    let agy_limits = history
+        .agy_limits
+        .as_ref()
+        .filter(|l| l.limits.is_subscription());
+    if let Some(snapshot) = agy_limits.filter(|_| settings.billing != BillingPreference::Api) {
+        let (five, week) = live_windows(history, AgentKind::Agy, now);
+        let limits = column![
+            window_row(tr("Janela de 5 horas"), five, true, tokens, now),
+            window_row(tr("Semana"), week, true, tokens, now),
+            muted(
+                trf(
+                    "Atualizado {ago}, na última resposta do Antigravity. É a cota do grupo de modelos em uso, a mesma do /usage dele.",
+                    &[("ago", &ago(snapshot.observed_at, now))],
+                ),
+                tokens
+            )
+            .size(11),
+        ]
+        .spacing(10);
+        body = body.push(section(tr("Antigravity: cota"), limits.into(), tokens));
     }
 
     // Gateway com limite de gastos.
@@ -413,8 +452,8 @@ pub fn view<'a>(
 
     // Custo.
     let today = agent_costs::start_of_local_day(now);
-    let api = |r: &UsageRecord| counts_as_api(r, settings, has_limits);
-    let subscription = |r: &UsageRecord| !counts_as_api(r, settings, has_limits);
+    let api = |r: &UsageRecord| counts_as_api(r, settings, history);
+    let subscription = |r: &UsageRecord| !counts_as_api(r, settings, history);
     // No automático, o cartão de custo aparece quando há sessão pela API (ou nada ainda, para
     // quem não tem assinatura); só assinatura mostra o equivalente na API.
     let any_api = history.records.iter().any(&api);
@@ -445,6 +484,14 @@ pub fn view<'a>(
             "Estimado pelo Claude Code a preço de tabela, como no /usage. Pode diferir da fatura.",
         )
         .to_string();
+        if history
+            .records
+            .iter()
+            .any(|r| r.agent == AgentKind::Agy && api(r))
+        {
+            note.push(' ');
+            note.push_str(tr("No Antigravity, é a estimativa da própria CLI."));
+        }
         if all.estimated {
             note.push(' ');
             note.push_str(tr(
@@ -504,7 +551,7 @@ pub fn view<'a>(
     let mut rows = column![].spacing(0);
     if recent.is_empty() {
         rows = rows.push(muted(
-            tr("Nenhuma sessão do Claude registrada ainda. Abra uma aba do Claude e o custo aparece aqui depois da primeira resposta."),
+            tr("Nenhuma sessão do Claude ou do Antigravity registrada ainda. Abra uma aba de um deles e o custo aparece aqui depois da primeira resposta."),
             tokens,
         ));
     } else {
@@ -551,7 +598,14 @@ pub fn view<'a>(
                     cell(clock(record.updated_at, now), Length::Fixed(90.0)),
                     cell(record.project.clone(), Length::FillPortion(2)),
                     cell(
-                        record.model.clone().unwrap_or_else(|| "—".into()),
+                        {
+                            let model = record.model.clone().unwrap_or_else(|| "—".into());
+                            if record.agent == AgentKind::Agy {
+                                format!("Antigravity · {model}")
+                            } else {
+                                model
+                            }
+                        },
                         Length::FillPortion(3)
                     ),
                     cell(billing.to_string(), Length::FillPortion(3)),
@@ -654,15 +708,16 @@ pub struct StatusItem {
 pub fn status_item(
     history: &UsageHistory,
     settings: &UsageSettings,
+    agent: AgentKind,
     billing: Billing,
     tab: uuid::Uuid,
     now: DateTime<Utc>,
 ) -> Option<StatusItem> {
-    let has_limits = account_has_limits(history);
+    let has_limits = account_has_limits(history, agent);
     let cost = history.tab_cost(tab);
     match agent_costs::display_mode(settings.billing, billing, has_limits) {
         DisplayMode::Limits => {
-            let (five, week) = live_windows(history, now);
+            let (five, week) = live_windows(history, agent, now);
             if five.is_none() && week.is_none() {
                 return None;
             }
@@ -706,8 +761,9 @@ pub fn status_item(
             let (value, source) = cost?;
             let today = agent_costs::start_of_local_day(now);
             let day = history.totals(Some(today), |r| {
-                agent_costs::display_mode(settings.billing, r.billing, has_limits)
-                    == DisplayMode::Cost
+                r.agent == agent
+                    && agent_costs::display_mode(settings.billing, r.billing, has_limits)
+                        == DisplayMode::Cost
             });
             let mut detail = vec![
                 trf("Esta aba: {usd}", &[("usd", &usd(value))]),
@@ -716,11 +772,14 @@ pub fn status_item(
             if billing != Billing::Unknown {
                 detail.push(tr(billing.label()).to_string());
             }
-            detail.push(match source {
-                CostSource::ClaudeCode => {
+            detail.push(match (source, agent) {
+                (CostSource::ClaudeCode, AgentKind::Agy) => {
+                    tr("Estimado pelo Antigravity a preço de tabela").to_string()
+                }
+                (CostSource::ClaudeCode, _) => {
                     tr("Estimado pelo Claude Code, como no /usage").to_string()
                 }
-                CostSource::Orbit => tr("Estimado pelo Orbit pelos tokens").to_string(),
+                (CostSource::Orbit, _) => tr("Estimado pelo Orbit pelos tokens").to_string(),
             });
             detail.push(tr("Clique para ver custos e uso").to_string());
             Some(StatusItem {
@@ -817,7 +876,7 @@ pub fn view_settings<'a>(
             .spacing(10)
             .align_y(Alignment::Center),
             note(tr(
-                "Abas novas do Claude abrem com uma linha de status do Orbit que lê o custo e os limites, os mesmos do /usage. Se você já tem uma linha de status, ela continua aparecendo. Desligado, o custo é estimado pelos tokens."
+                "Abas novas do Claude e do Antigravity abrem com uma linha de status do Orbit que lê o custo e os limites, os mesmos do /usage. Se você já tem uma linha de status, ela continua aparecendo. Desligado, o custo do Claude é estimado pelos tokens e o Antigravity fica sem uso."
             )),
         ]
         .spacing(8),
@@ -896,7 +955,15 @@ mod tests {
             ..SessionUpdate::default()
         };
         history.apply(&api, now);
-        let item = status_item(&history, &settings, Billing::Foundry, tab, now).unwrap();
+        let item = status_item(
+            &history,
+            &settings,
+            AgentKind::Claude,
+            Billing::Foundry,
+            tab,
+            now,
+        )
+        .unwrap();
         assert!(item.label.contains("1"));
         assert!(!item.warn);
 
@@ -922,7 +989,15 @@ mod tests {
             ..api
         };
         history.apply(&sub, now);
-        let item = status_item(&history, &settings, Billing::Subscription, tab, now).unwrap();
+        let item = status_item(
+            &history,
+            &settings,
+            AgentKind::Claude,
+            Billing::Subscription,
+            tab,
+            now,
+        )
+        .unwrap();
         assert!(item.label.starts_with("5h 85%"), "{}", item.label);
         assert!(item.warn);
         // Preferência API força o custo, mesmo na assinatura.
@@ -930,7 +1005,84 @@ mod tests {
             billing: BillingPreference::Api,
             ..UsageSettings::default()
         };
-        let item = status_item(&history, &api_pref, Billing::Subscription, tab, now).unwrap();
+        let item = status_item(
+            &history,
+            &api_pref,
+            AgentKind::Claude,
+            Billing::Subscription,
+            tab,
+            now,
+        )
+        .unwrap();
         assert!(item.label.starts_with("US$"));
+    }
+
+    #[test]
+    fn antigravity_tab_shows_its_own_quota() {
+        let now = Utc::now();
+        let claude_tab = uuid::Uuid::new_v4();
+        let agy_tab = uuid::Uuid::new_v4();
+        let mut history = UsageHistory::default();
+        let settings = UsageSettings::default();
+        let window = |used: f64| LimitWindow {
+            used_percent: used,
+            resets_at: Some(now + Duration::hours(2)),
+        };
+        // Claude pela API, Antigravity pela assinatura do Google.
+        history.apply(
+            &SessionUpdate {
+                tab: claude_tab,
+                agent: Some(AgentKind::Claude),
+                billing: Billing::Foundry,
+                status: Some(StatusSnapshot {
+                    session_id: Some("c".into()),
+                    cost_usd: Some(2.0),
+                    ..StatusSnapshot::default()
+                }),
+                ..SessionUpdate::default()
+            },
+            now,
+        );
+        history.apply(
+            &SessionUpdate {
+                tab: agy_tab,
+                agent: Some(AgentKind::Agy),
+                status: Some(StatusSnapshot {
+                    session_id: Some("g".into()),
+                    cost_usd: Some(0.42),
+                    limits: RateLimits {
+                        five_hour: Some(window(25.0)),
+                        seven_day: Some(window(6.0)),
+                        spend: None,
+                    },
+                    ..StatusSnapshot::default()
+                }),
+                ..SessionUpdate::default()
+            },
+            now,
+        );
+        let settings_ref = &settings;
+        let agy = status_item(
+            &history,
+            settings_ref,
+            AgentKind::Agy,
+            Billing::Subscription,
+            agy_tab,
+            now,
+        )
+        .unwrap();
+        assert!(agy.label.starts_with("5h 25%"), "{}", agy.label);
+        // A aba do Claude continua com o custo dela, sem a cota do Antigravity.
+        let claude = status_item(
+            &history,
+            settings_ref,
+            AgentKind::Claude,
+            Billing::Foundry,
+            claude_tab,
+            now,
+        )
+        .unwrap();
+        assert!(claude.label.starts_with("US$ 2"), "{}", claude.label);
+        assert!(!account_has_limits(&history, AgentKind::Claude));
     }
 }

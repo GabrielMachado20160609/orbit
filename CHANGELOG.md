@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Uso do Antigravity (agy) como o do Claude**: abas do `agy` abrem com a linha de status do Orbit (`--settings`), que le o JSON que o Antigravity passa a ela. A barra de status mostra a cota de 5 horas e da semana do grupo de modelos em uso (Gemini, ou Claude e GPT), ou o custo para quem entra com chave de API, e os tokens com o contexto usado. A tela "Custos e uso" ganha o cartao "Antigravity: cota" e lista as sessoes do agy. A linha de status do usuario no Antigravity continua aparecendo, e sem ela a linha padrao do agy segue na tela.
+
+### Fixed
+- **Contexto do Codex** usa a janela que o proprio Codex informa, em vez da estimativa feita para o Claude.
+
 ## [0.77.0] - 2026-12-19
 
 ### Added
