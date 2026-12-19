@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-19
+
+### Added
+- **Diff no detalhe do commit na area de Git**: a aba Commit mostra, depois da mensagem, o diff de cada arquivo um embaixo do outro; um clique no cabecalho recolhe ou abre o arquivo. Commits muito grandes mostram os primeiros 60 arquivos (ou cerca de 6 mil linhas) e avisam que o resto esta em Alteracoes.
+- **Arvore de arquivos do commit**: nova aba com todos os arquivos do repositorio naquela versao, com os alterados em destaque; clicar num arquivo mostra o conteudo dele naquela versao, com numeros de linha. Pastas abertas e arquivo escolhido continuam ao trocar de commit.
+- **Diff lado a lado**: um botao no cabecalho do diff alterna entre unificado e lado a lado, nas alteracoes locais, na aba Alteracoes e na aba Commit; nas alteracoes locais ainda da para escolher linhas para preparar, tirar ou descartar.
+
+### Changed
+- O cabecalho do commit ficou mais baixo (SHA e pais na mesma linha) para sobrar espaco para o diff.
+
+### Fixed
+- Agentes instalados pelo npm no Windows (Claude, Codex, Gemini) abrem sem passar pelo `cmd /C`: a linha de status no `--settings`, prompts com quebra de linha e nomes de arquivo com `&` ou `%` nao quebram mais a aba nem viram comando.
+
+### Security
+- Enderecos `orbit://` com pasta de rede (`\\servidor\pasta`) sao recusados, para que um link de pagina nao faca o Windows se conectar ao servidor e entregar o hash NTLM.
+
 ## [0.72.0] - 2026-12-19
 
 ### Added
