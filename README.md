@@ -109,6 +109,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 - **Timeline view** of the same run, so the slow step stands out.
 - **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
 - **Voice** (`Ctrl+Shift+M`) for the agents that support it, named environment profiles, and Claude defaults for model, advisor and permissions.
+- **Claude costs and usage**: on a subscription, the share used of the 5-hour and weekly windows and when each resets; on the API (Anthropic, Microsoft Foundry, Bedrock, Vertex), the cost per tab, day, 7 and 30 days. Shown in the Claude tab status bar and in a "Costs and usage" screen with session history and CSV export.
 
 <img src="docs/images/readme/agent-timeline.png" alt="Timeline of the same run, with one bar per tool and the subagent's steps nested under it" width="100%">
 
@@ -123,6 +124,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 - Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
 - Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
 - Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Gemini has no voice mode.
+- Claude costs and usage: read from the same data as `/usage` through the Claude Code status line (your own status line keeps showing); without it, cost is estimated from tokens with the price table. Settings > Agents > "Costs and usage" picks Automatic, Subscription or API, or turns reading off. Open the screen from `Ctrl+K` or by clicking the status bar.
 - Live flow panel beside Claude tabs (`Ctrl+Shift+L`): a left-to-right tree of each request, its tools, subagents, and answer in typed cards, plus the same tree as a timeline, with step details, Live/Errors filters, tool grouping, zoom, fit to screen, and full screen, read live from the local transcript.
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
