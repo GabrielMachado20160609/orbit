@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-19
+
+### Added
+- **Submodulos, worktrees e pull requests na area de Git**: a barra lateral mostra os submodulos (com rotulo quando nao foram baixados, estao em outro commit ou tem conflito, e "Baixar ou atualizar"), as worktrees (abrir terminal, copiar caminho, remover com confirmacao) e os pull requests abertos do GitHub (pelo `gh` ou pela API REST), com abrir no GitHub, checkout e filtro do grafo. Os PRs sao so leitura.
+
+### Security
+- **Atualizacao automatica confere o SHA-256**: o Orbit calcula o SHA-256 do arquivo baixado e so instala se bater com o codigo que o GitHub publica para o arquivo da release; se nao bater, apaga o arquivo e avisa. Release sem esse codigo nao instala sozinha: o aviso leva a pagina da release.
+
 ## [0.74.0] - 2026-12-19
 
 ### Added
