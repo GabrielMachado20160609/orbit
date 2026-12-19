@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-19
+
+### Added
+- **Preparado para o winget**: manifesto do pacote `cpracideli.Orbit` (tipo portable, comando `orbit`), validado no CI num Windows limpo e enviado ao winget-pkgs a cada nova release depois que a primeira versao for aceita. Quando o Orbit roda de uma pasta do winget, a atualizacao automatica nao troca o executavel: copia `winget upgrade --id cpracideli.Orbit --exact` e avisa na barra de status.
+- **Chave GPG publica dos releases** em `docs/release-key.asc` (fingerprint `ABAF67223F22E2EAF7543702F2D581D8563F8510`), para conferir os arquivos baixados.
+
+### Changed
+- **Cores de sintaxe mais fieis no editor e na area de Git**: destaque proprio com as linguagens do two-face (TypeScript, TSX, TOML, PowerShell, SCSS e outras) e tema no estilo Dark+ / Light+ que puxa strings, numeros e comentarios das cores do tema do Orbit. Variaveis, chamadas, tipos e modulos que a gramatica deixava sem cor (Rust, Python, Go...) ganham cor pelo formato. Diffs (unificado e lado a lado), arvore de arquivos, blame e conflitos usam as mesmas cores.
+
 ## [0.76.0] - 2026-12-19
 
 ### Security

@@ -91,6 +91,8 @@ chmod +x orbit-linux-x86_64.AppImage && ./orbit-linux-x86_64.AppImage
 
 All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) page, together with the `orbit-relay` server for Orbit Remote.
 
+On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget install --id cpracideli.Orbit --exact`) once the package is accepted in winget-pkgs; see [packaging/winget](packaging/winget/README.md). Release files can be checked with the public key in [docs/release-key.asc](docs/release-key.asc) (fingerprint `ABAF6722 3F22E2EA F7543702 F2D581D8 563F8510`).
+
 ### First steps
 
 1. Open a project folder from the welcome screen, or start straight in a terminal with `Ctrl+T`.
@@ -184,7 +186,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 
 - **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details with the diff of every file and a browsable file tree at that commit, unified or side-by-side diffs, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, interactive rebase (keep, reword, squash, fixup, drop and reorder commits by dragging, without an editor), drag a branch onto another to merge or rebase, file history and blame, favorite branches and a graph filtered to one branch or the favorites, submodules, worktrees and the repository's open GitHub pull requests in the sidebar, and conflict handling with Continue and Abort plus a three-column merge editor (mine, result, theirs) where the result can also be typed by hand. The commit button says what is missing while it is off, and the summary has a character counter. Anything that discards work asks first.
 - **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
-- **Editor** with syntax highlighting, find and replace, protection against overwriting changes made outside Orbit (an agent, Git or another editor), Git Blame, LSP diagnostics (the language server only starts in a folder you trust, since it runs the project's own code) and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
+- **Editor** with syntax highlighting (Dark+ / Light+ style colors that follow the Orbit theme, also used in Git diffs, blame and conflicts), find and replace, protection against overwriting changes made outside Orbit (an agent, Git or another editor), Git Blame, LSP diagnostics (the language server only starts in a folder you trust, since it runs the project's own code) and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
 - **Notes** from your Obsidian vault, with wikilinks, backlinks and shell blocks you can run from the note.
 - **Global search** (`Ctrl+Shift+F`) across files, notes and past command blocks.
 - **Integrated browser** (`Ctrl+Shift+O`), an Azure DevOps sprint panel and smart links for work items, issues and PRs.
@@ -343,11 +345,12 @@ orbit/
 │   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
 │   ├── I18N.md                 # Interface language configuration and coverage
 │   ├── images/                 # Screenshots used in this README and the docs
+│   ├── release-key.asc         # Public GPG key for verifying releases
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   └── THEMES.md               # TOML theme format and hot-reload guide
-├── packaging/                  # Linux AppImage packaging script
+├── packaging/                  # Linux AppImage script and winget manifest generator
 ├── vendor/iced_graphics/       # Patched iced_graphics 0.13 (software renderer fix, via [patch.crates-io])
-└── .github/workflows/ci.yml    # Format, Clippy, tests, Windows/Linux builds, releases
+└── .github/workflows/          # CI (format, Clippy, tests, builds, releases) and winget
 ```
 
 </details>
@@ -400,6 +403,8 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [docs/THEMES.md](docs/THEMES.md): custom theme specification
 - [CHANGELOG.md](CHANGELOG.md): full release notes
 - [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md): code signing analysis and checklist
+- [docs/release-key.asc](docs/release-key.asc): public GPG key for verifying releases
+- [packaging/winget](packaging/winget/README.md): winget package `cpracideli.Orbit`
 - [PRIVACY.md](PRIVACY.md): full privacy policy (local storage, optional E2EE relay/Web Push, retention, and controls)
 - [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (`.exe`) and Linux (binary, `.deb`, `.rpm`, `.AppImage`)
 
