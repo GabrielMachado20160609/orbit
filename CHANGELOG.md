@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Conflitos em tres colunas na area de Git**: um arquivo em conflito abre lado a lado a minha versao, o resultado e a versao deles. Cada conflito tem "Usar a minha", "Usar a deles", "As duas" e "Deles e minha", ou tudo de uma vez; as linhas iguais ficam resumidas. "Salvar e marcar resolvido" grava o arquivo e o prepara, mantendo quebras de linha CRLF e o fim do arquivo como estavam.
+
 ## [0.69.0] - 2026-12-18
 
 ### Added

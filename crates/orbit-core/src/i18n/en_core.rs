@@ -16,6 +16,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Nenhum remoto configurado neste repositório", "No remote is set up in this repository"),
     ("O arquivo mudou; atualize e tente de novo", "The file changed; refresh and try again"),
     ("Escolha ao menos uma linha alterada", "Pick at least one changed line"),
+    ("Arquivo binário", "Binary file"),
     ("Há conflitos: resolva os arquivos em Alterações locais e continue", "There are conflicts: resolve the files in Local changes and continue"),
     ("A pasta {path} já existe", "The folder {path} already exists"),
     ("caminho sem nome de arquivo", "path has no file name"),

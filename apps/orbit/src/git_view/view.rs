@@ -17,6 +17,8 @@ use orbit_core::git_history::{
     self, BranchRef, HunkAction, InProgress, RefKind, RefLabel, ResetMode,
 };
 
+use orbit_core::git_conflict::{Choice, Segment};
+
 use super::graph::{self, GraphCell};
 use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
@@ -2284,7 +2286,15 @@ impl GitView {
             self.view_commit_box(staged.len(), tokens),
         ];
 
+        let merge_open = self.merge.as_ref().is_some_and(|m| {
+            m.file.conflict_count() > 0
+                && self
+                    .selected_change
+                    .as_ref()
+                    .is_some_and(|sel| sel.path == m.path)
+        });
         let diff: Element<'_, Msg> = match (&self.selected_change, &self.change_diff) {
+            _ if merge_open => self.view_merge(tokens, mono),
             (Some(sel), Some(Ok(diff))) => {
                 let group = rows
                     .iter()
@@ -2322,6 +2332,357 @@ impl GitView {
                 .height(Length::Fill),
             vertical_rule(1).style(theme::hairline_rule),
             container(diff).width(Length::Fill).height(Length::Fill),
+        ]
+        .into()
+    }
+
+    /// Editor de conflitos em tres colunas: a minha versao, o resultado e a versao deles.
+    fn view_merge(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        let Some(merge) = &self.merge else {
+            return Space::new(Length::Fill, Length::Fill).into();
+        };
+        let busy = self.busy.is_some();
+        let total = merge.file.conflict_count();
+        let (ours_label, theirs_label) = merge
+            .file
+            .conflicts()
+            .next()
+            .map(|c| (c.ours_label.clone(), c.theirs_label.clone()))
+            .unwrap_or_default();
+        let ours_color = tokens.accent;
+        let theirs_color = graph::lane_palette(&tokens)[1];
+
+        let header = container(
+            row![
+                icons::icon(Icon::GitMerge, 14.0, tokens.warning),
+                path_label(&merge.path, tokens),
+                container(
+                    text(trf(
+                        "{chosen} de {total} conflitos resolvidos",
+                        &[("chosen", &merge.chosen()), ("total", &total)]
+                    ))
+                    .size(11)
+                    .font(tokens.font_semibold())
+                )
+                .padding([1, 8])
+                .style(theme::count_pill(merge.complete())),
+                horizontal_space(),
+                small_button(
+                    None,
+                    tr("Minha em todos"),
+                    (!busy).then_some(Msg::ChooseAll(Choice::Ours)),
+                    false,
+                    tokens
+                ),
+                small_button(
+                    None,
+                    tr("Deles em todos"),
+                    (!busy).then_some(Msg::ChooseAll(Choice::Theirs)),
+                    false,
+                    tokens
+                ),
+                button(
+                    row![
+                        icons::icon(Icon::Check, 12.0, tokens.on_accent),
+                        text(tr("Salvar e marcar resolvido"))
+                            .size(12)
+                            .font(tokens.font_semibold())
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 10])
+                .style(theme::primary_button)
+                .on_press_maybe((!busy && merge.complete()).then_some(Msg::SaveResolution)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 12])
+        .width(Length::Fill)
+        .style(|theme: &Theme| {
+            let t = theme::tokens_from_theme(theme);
+            container::Style {
+                background: Some(Background::Color(t.bg_chrome)),
+                ..Default::default()
+            }
+        });
+
+        let column_title = |icon: Icon, title: String, color: Color| {
+            container(
+                row![
+                    icons::icon(icon, 12.0, color),
+                    text(title)
+                        .size(11)
+                        .font(tokens.font_semibold())
+                        .color(color)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::FillPortion(1))
+            .padding([5, 12])
+            .clip(true)
+        };
+        let titles = row![
+            column_title(
+                Icon::GitBranch,
+                if ours_label.is_empty() {
+                    tr("Minha versão").to_string()
+                } else {
+                    trf("Minha versão ({name})", &[("name", &ours_label)])
+                },
+                ours_color
+            ),
+            column_title(Icon::Check, tr("Resultado").into(), tokens.text_secondary),
+            column_title(
+                Icon::GitMerge,
+                if theirs_label.is_empty() {
+                    tr("Versão deles").to_string()
+                } else {
+                    trf("Versão deles ({name})", &[("name", &theirs_label)])
+                },
+                theirs_color
+            ),
+        ];
+
+        let code_lines = |lines: &[String], color: Color, bg: Color| -> Element<'_, Msg> {
+            let mut col = Column::new();
+            if lines.is_empty() {
+                col = col.push(container(muted(tr("(vazio)"), tokens).size(11)).padding([2, 10]));
+            }
+            for l in lines {
+                col = col.push(
+                    container(
+                        text(l.clone())
+                            .font(mono)
+                            .size(12)
+                            .color(color)
+                            .wrapping(Wrapping::WordOrGlyph),
+                    )
+                    .width(Length::Fill)
+                    .padding([1, 10])
+                    .style(move |_: &Theme| container::Style {
+                        background: Some(Background::Color(bg)),
+                        ..Default::default()
+                    }),
+                );
+            }
+            col.width(Length::Fill).into()
+        };
+
+        let mut body = Column::new().spacing(0);
+        let mut index = 0usize;
+        let segments = &merge.file.segments;
+        for (si, seg) in segments.iter().enumerate() {
+            match seg {
+                Segment::Text(lines) => {
+                    // So o contexto perto dos conflitos; o meio vira uma linha resumida.
+                    let has_prev = si > 0;
+                    let has_next = si + 1 < segments.len();
+                    let keep = 3usize;
+                    let mut shown: Vec<&String> = Vec::new();
+                    let mut hidden = 0usize;
+                    if lines.len() <= keep * 2 + 1 || (!has_prev && !has_next) {
+                        shown.extend(lines.iter());
+                    } else {
+                        let head = if has_prev { keep } else { 0 };
+                        let tail = if has_next { keep } else { 0 };
+                        hidden = lines.len().saturating_sub(head + tail);
+                        shown.extend(lines.iter().take(head));
+                        if hidden == 0 {
+                            shown.extend(lines.iter().skip(head));
+                        }
+                    }
+                    let mut col = Column::new();
+                    for l in &shown {
+                        col = col.push(
+                            text((*l).clone())
+                                .font(mono)
+                                .size(12)
+                                .color(tokens.text_muted)
+                                .wrapping(Wrapping::WordOrGlyph),
+                        );
+                    }
+                    if hidden > 0 {
+                        col = col.push(
+                            container(
+                                muted(
+                                    trf("{n} linhas iguais nos dois lados", &[("n", &hidden)]),
+                                    tokens,
+                                )
+                                .size(11),
+                            )
+                            .padding([3, 0]),
+                        );
+                        let tail = if has_next { keep } else { 0 };
+                        for l in lines.iter().skip(lines.len() - tail) {
+                            col = col.push(
+                                text(l.clone())
+                                    .font(mono)
+                                    .size(12)
+                                    .color(tokens.text_muted)
+                                    .wrapping(Wrapping::WordOrGlyph),
+                            );
+                        }
+                    }
+                    body = body.push(container(col).padding([4, 22]).width(Length::Fill));
+                }
+                Segment::Conflict(c) => {
+                    let choice = merge.choices.get(index).copied().flatten();
+                    let i = index;
+                    index += 1;
+                    let side_button = |label: String, this: Choice, color: Color| {
+                        let active = choice == Some(this);
+                        button(
+                            row![
+                                icons::icon(
+                                    if active { Icon::Check } else { Icon::Plus },
+                                    11.0,
+                                    if active { tokens.on_accent } else { color }
+                                ),
+                                text(label)
+                                    .size(11)
+                                    .font(tokens.font_semibold())
+                                    .color(if active { tokens.on_accent } else { color })
+                                    .wrapping(Wrapping::None),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([3, 8])
+                        .style(move |_: &Theme, status: button::Status| {
+                            let hovered =
+                                matches!(status, button::Status::Hovered | button::Status::Pressed);
+                            button::Style {
+                                background: Some(Background::Color(if active {
+                                    color
+                                } else if hovered {
+                                    with_alpha(color, 0.22)
+                                } else {
+                                    with_alpha(color, 0.12)
+                                })),
+                                text_color: color,
+                                border: Border {
+                                    color: with_alpha(color, 0.5),
+                                    width: 1.0,
+                                    radius: 6.0.into(),
+                                },
+                                ..Default::default()
+                            }
+                        })
+                        .on_press_maybe((!busy).then_some(Msg::ChooseConflict(i, this)))
+                    };
+                    let ours_bg = tint(tokens.bg_root, ours_color, 0.12);
+                    let theirs_bg = tint(tokens.bg_root, theirs_color, 0.12);
+                    let ours_col = column![
+                        container(side_button(
+                            tr("Usar a minha").into(),
+                            Choice::Ours,
+                            ours_color
+                        ))
+                        .padding([6, 10]),
+                        code_lines(&c.ours, tokens.text_primary, ours_bg),
+                    ];
+                    let theirs_col = column![
+                        container(side_button(
+                            tr("Usar a deles").into(),
+                            Choice::Theirs,
+                            theirs_color
+                        ))
+                        .padding([6, 10]),
+                        code_lines(&c.theirs, tokens.text_primary, theirs_bg),
+                    ];
+                    let result_body: Element<'_, Msg> = match choice {
+                        Some(ch) => {
+                            let bg = match ch {
+                                Choice::Ours => ours_bg,
+                                Choice::Theirs => theirs_bg,
+                                _ => tint(tokens.bg_root, tokens.success, 0.10),
+                            };
+                            let lines = c.lines_for(ch);
+                            let mut col = Column::new();
+                            col = col.push(code_lines(&lines, tokens.text_primary, bg));
+                            col.into()
+                        }
+                        None => container(
+                            muted(tr("Escolha um lado ou junte os dois"), tokens).size(12),
+                        )
+                        .padding([10, 10])
+                        .width(Length::Fill)
+                        .center_x(Length::Fill)
+                        .into(),
+                    };
+                    let both = row![
+                        side_button(tr("As duas").into(), Choice::OursThenTheirs, tokens.success),
+                        side_button(
+                            tr("Deles e minha").into(),
+                            Choice::TheirsThenOurs,
+                            tokens.success
+                        ),
+                    ]
+                    .spacing(6);
+                    let result_col = column![container(both).padding([6, 10]), result_body];
+                    let card = container(
+                        row![
+                            container(ours_col).width(Length::FillPortion(1)),
+                            vertical_rule(1).style(theme::hairline_rule),
+                            container(result_col).width(Length::FillPortion(1)),
+                            vertical_rule(1).style(theme::hairline_rule),
+                            container(theirs_col).width(Length::FillPortion(1)),
+                        ]
+                        .height(Length::Shrink),
+                    )
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 6.0,
+                        left: 0.0,
+                    })
+                    .style(move |theme: &Theme| {
+                        let t = theme::tokens_from_theme(theme);
+                        let edge = if choice.is_some() {
+                            with_alpha(t.success, 0.5)
+                        } else {
+                            with_alpha(t.warning, 0.55)
+                        };
+                        container::Style {
+                            background: Some(Background::Color(t.raised)),
+                            border: Border {
+                                color: edge,
+                                width: 1.0,
+                                radius: theme::radius::CONTROL.into(),
+                            },
+                            ..Default::default()
+                        }
+                    });
+                    body = body.push(container(card).padding([6, 12]));
+                }
+            }
+        }
+
+        column![
+            header,
+            horizontal_rule(1).style(theme::hairline_rule),
+            container(titles).style(|theme: &Theme| {
+                let t = theme::tokens_from_theme(theme);
+                container::Style {
+                    background: Some(Background::Color(t.bg_chrome)),
+                    ..Default::default()
+                }
+            }),
+            horizontal_rule(1).style(theme::hairline_rule),
+            scrollable(body.padding(Padding {
+                top: 6.0,
+                right: 0.0,
+                bottom: 16.0,
+                left: 0.0
+            }))
+            .style(theme::subtle_scrollbar)
+            .height(Length::Fill),
         ]
         .into()
     }

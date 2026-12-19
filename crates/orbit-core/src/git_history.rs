@@ -526,12 +526,20 @@ pub struct StashEntry {
 }
 
 impl StashEntry {
-    /// Mensagem sem o prefixo `On <branch>: ` / `WIP on <branch>: `.
+    /// Mensagem sem o prefixo `On <branch>: ` / `WIP on <branch>: `; num stash sem mensagem
+    /// (`WIP on main: 1a2b3c4 titulo`) tira tambem o hash.
     pub fn title(&self) -> &str {
-        self.message
-            .split_once(": ")
-            .map(|(_, rest)| rest)
-            .unwrap_or(&self.message)
+        let Some((prefix, rest)) = self.message.split_once(": ") else {
+            return &self.message;
+        };
+        if prefix.starts_with("WIP on ") {
+            if let Some((hash, title)) = rest.split_once(' ') {
+                if hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return title;
+                }
+            }
+        }
+        rest
     }
 }
 
@@ -1435,10 +1443,18 @@ mod tests {
 
     #[test]
     fn parses_stashes_and_titles() {
-        let raw = "stash@{0}\u{1f}abc\u{1f}10\u{1f}On main: deixar para depois\nstash@{1}\u{1f}def\u{1f}5\u{1f}WIP on dev: 123 msg\n";
+        let raw = "stash@{0}\u{1f}abc\u{1f}10\u{1f}On main: deixar para depois\nstash@{1}\u{1f}def\u{1f}5\u{1f}WIP on dev: 1234567 msg\n";
         let s = parse_stashes(raw);
         assert_eq!(s.len(), 2);
         assert_eq!(s[0].title(), "deixar para depois");
+        assert_eq!(s[1].title(), "msg");
+        let wip = StashEntry {
+            selector: "stash@{2}".into(),
+            oid: "x".into(),
+            time: 0,
+            message: "WIP on main: 67ba53c Rascunho das notas".into(),
+        };
+        assert_eq!(wip.title(), "Rascunho das notas");
         assert!(check_stash("stash@{1}").is_ok());
         assert!(check_stash("--all").is_err());
         assert!(check_stash("stash@{x}").is_err());

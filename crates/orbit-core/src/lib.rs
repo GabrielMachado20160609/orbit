@@ -13,6 +13,7 @@ pub mod credential_prompt;
 pub mod custom_agents;
 pub mod env_profiles;
 pub mod git;
+pub mod git_conflict;
 pub mod git_history;
 pub mod i18n;
 pub mod launch_configs;

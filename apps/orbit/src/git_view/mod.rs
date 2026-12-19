@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{scrollable, text_editor, text_input};
 use iced::Task;
 use orbit_core::git::{self, DiffSide, FileDiff, GitError, RepoStatus, ScopeFiles};
+use orbit_core::git_conflict::{self, Choice, ConflictFile};
 use orbit_core::git_history::{
     self, CommitDetail, CommitInfo, GraphRow, HunkAction, InProgress, RefLabel, RepoRefs,
     ResetMode, StashEntry,
@@ -154,6 +155,11 @@ pub enum Op {
         message: String,
         amend: bool,
     },
+    /// Grava o arquivo com os conflitos resolvidos e o prepara.
+    SaveResolution {
+        path: String,
+        content: String,
+    },
     Resolve {
         path: String,
         ours: bool,
@@ -187,6 +193,7 @@ impl Op {
                 | Op::Discard { .. }
                 | Op::Hunk { .. }
                 | Op::Resolve { .. }
+                | Op::SaveResolution { .. }
         )
     }
 
@@ -290,6 +297,10 @@ impl Op {
             }),
             Op::Commit { message, amend } => h::commit_with(root, message, *amend)
                 .map(|oid| trf("Commit {oid} criado", &[("oid", &oid)])),
+            Op::SaveResolution { path, content } => {
+                git_conflict::save_resolution(root, path, content)
+                    .map(|_| trf("{path} resolvido", &[("path", path)]))
+            }
             Op::Resolve { path, ours } => h::resolve_with_side(root, path, *ours)
                 .map(|_| trf("{path} resolvido", &[("path", path)])),
             Op::Finish { op, abort } => h::finish_in_progress(root, *op, *abort).map(|_| {
@@ -347,6 +358,24 @@ pub struct Notice {
     pub is_error: bool,
 }
 
+/// Conflitos de um arquivo e a escolha feita para cada um.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeState {
+    pub path: String,
+    pub file: ConflictFile,
+    pub choices: Vec<Option<Choice>>,
+}
+
+impl MergeState {
+    pub fn chosen(&self) -> usize {
+        self.choices.iter().filter(|c| c.is_some()).count()
+    }
+
+    pub fn complete(&self) -> bool {
+        !self.choices.is_empty() && self.choices.iter().all(Option::is_some)
+    }
+}
+
 /// Leitura rapida do estado do repositorio (a cada atualizacao).
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -397,6 +426,12 @@ pub enum Msg {
     // Alteracoes locais
     SelectChange(ChangeSel),
     ChangeDiffLoaded(u64, ChangeSel, Result<FileDiff, GitError>),
+    ConflictLoaded(u64, String, Result<ConflictFile, GitError>),
+    /// Escolha para o conflito `n` do arquivo; a mesma escolha de novo desfaz.
+    ChooseConflict(usize, Choice),
+    /// A mesma escolha para todos os conflitos do arquivo.
+    ChooseAll(Choice),
+    SaveResolution,
     ToggleLine(usize, usize),
     ClearLines,
     Summary(String),
@@ -463,6 +498,8 @@ pub struct GitView {
     change_diff: Option<Result<FileDiff, GitError>>,
     /// Linhas escolhidas no diff: (trecho, linha do corpo do trecho).
     selected_lines: BTreeSet<(usize, usize)>,
+    /// Arquivo em conflito aberto no editor de tres paineis.
+    merge: Option<MergeState>,
     summary: String,
     description: text_editor::Content,
     amend: bool,
@@ -512,6 +549,7 @@ impl Default for GitView {
             selected_change: None,
             change_diff: None,
             selected_lines: BTreeSet::new(),
+            merge: None,
             summary: String::new(),
             description: text_editor::Content::new(),
             amend: false,
@@ -656,7 +694,46 @@ impl GitView {
         )
     }
 
+    fn is_conflicted(&self, path: &str) -> bool {
+        self.status
+            .as_ref()
+            .and_then(|s| s.find(path))
+            .is_some_and(|e| e.is_conflicted())
+    }
+
+    fn load_conflict(&mut self, path: String) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        let generation = self.diff_gen;
+        let request = path.clone();
+        Task::perform(
+            run_blocking(move || git_conflict::read_conflict_file(&root, &request)),
+            move |result| {
+                Msg::ConflictLoaded(
+                    generation,
+                    path.clone(),
+                    result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
+                )
+            },
+        )
+    }
+
     fn load_change_diff(&mut self) -> Task<Msg> {
+        let diff = self.load_change_diff_only();
+        match self.selected_change.clone() {
+            Some(sel) if self.is_conflicted(&sel.path) => {
+                let conflict = self.load_conflict(sel.path);
+                Task::batch([diff, conflict])
+            }
+            _ => {
+                self.merge = None;
+                diff
+            }
+        }
+    }
+
+    fn load_change_diff_only(&mut self) -> Task<Msg> {
         let (Some(root), Some(sel)) = (self.root.clone(), self.selected_change.clone()) else {
             return Task::none();
         };
@@ -1170,6 +1247,61 @@ impl GitView {
                 }
                 Task::none()
             }
+            Msg::ConflictLoaded(generation, path, result) => {
+                let current = self
+                    .selected_change
+                    .as_ref()
+                    .is_some_and(|sel| sel.path == path);
+                if generation != self.diff_gen || !current {
+                    return Task::none();
+                }
+                match result {
+                    Ok(file) => {
+                        let same = self
+                            .merge
+                            .as_ref()
+                            .is_some_and(|m| m.path == path && m.file == file);
+                        if !same {
+                            let n = file.conflict_count();
+                            self.merge = Some(MergeState {
+                                path,
+                                file,
+                                choices: vec![None; n],
+                            });
+                        }
+                    }
+                    Err(_) => self.merge = None,
+                }
+                Task::none()
+            }
+            Msg::ChooseConflict(index, choice) => {
+                if let Some(merge) = &mut self.merge {
+                    if let Some(slot) = merge.choices.get_mut(index) {
+                        *slot = if *slot == Some(choice) {
+                            None
+                        } else {
+                            Some(choice)
+                        };
+                    }
+                }
+                Task::none()
+            }
+            Msg::ChooseAll(choice) => {
+                if let Some(merge) = &mut self.merge {
+                    merge.choices.iter_mut().for_each(|c| *c = Some(choice));
+                }
+                Task::none()
+            }
+            Msg::SaveResolution => {
+                let Some(merge) = self.merge.as_ref().filter(|m| m.complete()) else {
+                    return Task::none();
+                };
+                let op = Op::SaveResolution {
+                    path: merge.path.clone(),
+                    content: merge.file.resolve(&merge.choices),
+                };
+                self.update(Msg::Run(op))
+            }
             Msg::ToggleLine(hunk, line) => {
                 // Linhas de trechos diferentes nao se misturam: escolher num trecho limpa os
                 // outros.
@@ -1272,6 +1404,9 @@ impl GitView {
                         }
                         if matches!(op, Op::Hunk { .. }) {
                             self.selected_lines.clear();
+                        }
+                        if matches!(op, Op::SaveResolution { .. } | Op::Resolve { .. }) {
+                            self.merge = None;
                         }
                         if matches!(
                             op,
@@ -1500,6 +1635,35 @@ mod tests {
         ] {
             assert!(has_english(text), "{text}");
         }
+    }
+
+    #[test]
+    fn merge_choices_toggle_and_complete() {
+        let file = git_conflict::parse_conflicts(
+            "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\nmeio\n<<<<<<< HEAD\nc\n=======\nd\n>>>>>>> x\n",
+        );
+        let mut view = GitView {
+            selected_change: Some(ChangeSel {
+                path: "f".into(),
+                orig_path: None,
+                side: DiffSide::Unstaged,
+            }),
+            merge: Some(MergeState {
+                path: "f".into(),
+                file,
+                choices: vec![None, None],
+            }),
+            ..GitView::default()
+        };
+        let _ = view.update(Msg::ChooseConflict(0, Choice::Ours));
+        assert_eq!(view.merge.as_ref().unwrap().chosen(), 1);
+        // A mesma escolha de novo desfaz.
+        let _ = view.update(Msg::ChooseConflict(0, Choice::Ours));
+        assert_eq!(view.merge.as_ref().unwrap().chosen(), 0);
+        let _ = view.update(Msg::ChooseAll(Choice::Theirs));
+        let merge = view.merge.as_ref().unwrap();
+        assert!(merge.complete());
+        assert_eq!(merge.file.resolve(&merge.choices), "b\nmeio\nd\n");
     }
 
     #[test]
