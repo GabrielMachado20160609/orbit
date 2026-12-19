@@ -250,3 +250,46 @@ jobs:
       tag: ${{ github.ref_name }}
     secrets:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+
+  dnf-repo:
+    name: dnf repository (GitHub Pages)
+    # Liga com a variável de repositório DNF_REPO = true, depois de ativar o
+    # GitHub Pages (fonte: GitHub Actions) e criar o segredo RPM_SIGNING_KEY.
+    if: startsWith(github.ref, 'refs/tags/v') && vars.DNF_REPO == 'true'
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}rpm/
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download Linux packages
+        uses: actions/download-artifact@v7
+        with:
+          name: orbit-linux-packages
+          path: dist
+
+      - name: Install repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm createrepo-c gnupg
+
+      - name: Build signed dnf repository
+        env:
+          RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+        run: packaging/build-dnf-repo.sh dist/orbit-linux-x86_64.rpm site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v5

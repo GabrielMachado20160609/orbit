@@ -90,7 +90,7 @@ assets = [
 
 [package.metadata.generate-rpm.requires]
 libxkbcommon = "*"
-wayland-devel = "*"
+libwayland-client = "*"
 libX11 = "*"
 libXcursor = "*"
 libXrandr = "*"

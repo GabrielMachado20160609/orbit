@@ -1,0 +1,7 @@
+[orbit]
+name=Orbit
+baseurl=https://cpracideli.github.io/orbit/rpm/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://cpracideli.github.io/orbit/rpm/RPM-GPG-KEY-orbit
