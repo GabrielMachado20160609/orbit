@@ -7209,9 +7209,9 @@ impl OrbitApp {
             "{} {}",
             usage.responses,
             if usage.responses == 1 {
-                "resposta"
+                tr("resposta")
             } else {
-                "respostas"
+                tr("respostas")
             }
         );
         if let Some(model) = &usage.model {
@@ -11812,7 +11812,7 @@ impl OrbitApp {
                     .size(12)
                     .font(FONT_REGULAR)
                     .color(tokens.text_secondary),
-                ui_text("comandos", tokens)
+                ui_text(tr("comandos"), tokens)
                     .size(12)
                     .color(tokens.text_muted),
             ]

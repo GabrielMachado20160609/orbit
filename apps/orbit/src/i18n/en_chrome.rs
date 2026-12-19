@@ -32,6 +32,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Saída", "Output"),
     ("Cache lido", "Cache read"),
     ("Cache gravado", "Cache written"),
+    ("resposta", "reply"),
+    ("respostas", "replies"),
     ("Contexto: {used} de {window} (estimado)", "Context: {used} of {window} (estimated)"),
     ("agente", "agent"),
     ("O contexto do {name} está em {percent}%. Use \"Compactar contexto do agente\" na paleta para resumir a conversa.", "{name}'s context is at {percent}%. Use \"Compact agent context\" in the palette to summarize the conversation."),

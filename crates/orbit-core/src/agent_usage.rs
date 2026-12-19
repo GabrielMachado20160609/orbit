@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::ui_language::Language;
+
 /// Maximo lido por chamada, para um transcript enorme nao prender a thread de uma vez.
 const MAX_READ_PER_POLL: u64 = 8 * 1024 * 1024;
 
@@ -279,31 +281,49 @@ impl SessionUsage {
 
 /// Numero curto em portugues: `950`, `12,4 mil`, `3,1 mi`.
 pub fn compact_count(n: u64) -> String {
-    /// Uma casa decimal abaixo de 100 na unidade; inteiro a partir dai.
-    fn scaled(n: u64, unit_size: u64, unit: &str) -> String {
+    compact_count_in(crate::i18n::language(), n)
+}
+
+/// [`compact_count`] num idioma dado: `12,4 mil` em portugues, `12.4k` em ingles.
+pub fn compact_count_in(language: Language, n: u64) -> String {
+    let (decimal, thousand, million, space) = match language {
+        Language::Portuguese => (',', "mil", "mi", " "),
+        Language::English => ('.', "k", "M", ""),
+    };
+    // Uma casa decimal abaixo de 100 na unidade; inteiro a partir dai.
+    let scaled = |n: u64, unit_size: u64, unit: &str| -> String {
         let tenths = (n * 10 + unit_size / 2) / unit_size;
         if tenths >= 1_000 || tenths.is_multiple_of(10) {
-            format!("{} {unit}", (n + unit_size / 2) / unit_size)
+            format!("{}{space}{unit}", (n + unit_size / 2) / unit_size)
         } else {
-            format!("{},{} {unit}", tenths / 10, tenths % 10)
+            format!("{}{decimal}{}{space}{unit}", tenths / 10, tenths % 10)
         }
-    }
+    };
     if n < 1_000 {
         n.to_string()
     } else if (n + 500) / 1_000 < 1_000 {
-        scaled(n, 1_000, "mil")
+        scaled(n, 1_000, thousand)
     } else {
-        scaled(n, 1_000_000, "mi")
+        scaled(n, 1_000_000, million)
     }
 }
 
-/// Numero inteiro com separador de milhar (`1.234.567`).
+/// Numero inteiro com separador de milhar (`1.234.567`; `1,234,567` em ingles).
 pub fn grouped_count(n: u64) -> String {
+    grouped_count_in(crate::i18n::language(), n)
+}
+
+/// [`grouped_count`] num idioma dado.
+pub fn grouped_count_in(language: Language, n: u64) -> String {
+    let separator = match language {
+        Language::Portuguese => '.',
+        Language::English => ',',
+    };
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('.');
+            out.push(separator);
         }
         out.push(c);
     }
@@ -426,5 +446,18 @@ mod tests {
         assert_eq!(grouped_count(0), "0");
         assert_eq!(grouped_count(1_234_567), "1.234.567");
         assert_eq!(grouped_count(999), "999");
+    }
+
+    #[test]
+    fn formats_counts_in_english() {
+        let en = Language::English;
+        assert_eq!(compact_count_in(en, 950), "950");
+        assert_eq!(compact_count_in(en, 1_000), "1k");
+        assert_eq!(compact_count_in(en, 12_430), "12.4k");
+        assert_eq!(compact_count_in(en, 314_000), "314k");
+        assert_eq!(compact_count_in(en, 999_500), "1M");
+        assert_eq!(compact_count_in(en, 3_140_000), "3.1M");
+        assert_eq!(grouped_count_in(en, 1_234_567), "1,234,567");
+        assert_eq!(grouped_count_in(Language::Portuguese, 6_300), "6.300");
     }
 }
