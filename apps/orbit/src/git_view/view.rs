@@ -21,6 +21,19 @@ use orbit_core::git_conflict::{Choice, Segment};
 use orbit_core::git_rebase::{self, RebaseAction};
 
 use super::graph::{self, GraphCell};
+
+/// Rótulo do botão de fetch. "Buscar" já significa "Search" no catálogo geral do app,
+/// então aqui o inglês segue o termo do Git em vez da tradução comum.
+fn fetch_label() -> &'static str {
+    fetch_label_in(language())
+}
+
+fn fetch_label_in(language: Language) -> &'static str {
+    match language {
+        Language::English => "Fetch",
+        _ => "Buscar",
+    }
+}
 use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
     GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
@@ -565,7 +578,7 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, M
             .color(tokens.text_primary)
             .wrapping(Wrapping::None),
         horizontal_space(),
-        icon_button(Icon::Refresh, tr("Atualizar"), Msg::Refresh, tokens),
+        icon_button(Icon::Refresh, tr("Recarregar"), Msg::Refresh, tokens),
     ]
     .align_y(Alignment::Center)
     .padding([0, 4]);
@@ -1377,7 +1390,7 @@ impl GitView {
         let remote_group = row![
             tool_button(
                 Icon::Fetch,
-                tr("Buscar"),
+                fetch_label(),
                 None,
                 if has_remote {
                     enabled(Msg::Run(Op::Fetch))
@@ -1464,7 +1477,7 @@ impl GitView {
             ),
             tool_button(
                 Icon::Refresh,
-                tr("Atualizar"),
+                tr("Recarregar"),
                 None,
                 Some(Msg::Refresh),
                 tokens
@@ -3496,6 +3509,16 @@ fn view_diff<'a>(
 mod tests {
     use super::*;
     use orbit_core::git::parse_status_v2;
+
+    #[test]
+    fn toolbar_labels_use_git_terms_in_english() {
+        use crate::i18n::translate;
+        assert_eq!(fetch_label_in(Language::English), "Fetch");
+        assert_eq!(fetch_label_in(Language::Portuguese), "Buscar");
+        assert_eq!(translate(Language::English, "Puxar"), "Pull");
+        assert_eq!(translate(Language::English, "Enviar"), "Push");
+        assert_eq!(translate(Language::English, "Recarregar"), "Reload");
+    }
 
     fn z(records: &[&str]) -> Vec<u8> {
         let mut out = Vec::new();
