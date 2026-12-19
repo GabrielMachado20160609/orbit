@@ -600,6 +600,8 @@ pub enum Message {
     ReloadThemesNow,
     ThemeWatchTick,
     ConfigWatchTick,
+    /// Confere se o arquivo da aba ativa mudou fora do Orbit (agente, Git, outro editor).
+    EditorDiskTick,
     /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
     LspTick,
     LspToggleList,
@@ -1954,6 +1956,11 @@ impl OrbitApp {
             iced::time::every(StdDuration::from_millis(200)).map(|_| Message::ConfigWatchTick);
 
         let mut subs = vec![pty_sub, event_sub, theme_watch_sub, config_watch_sub];
+        if self.active_file_id().is_some() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(1500)).map(|_| Message::EditorDiskTick),
+            );
+        }
         if self.floating.tracks_pointer() {
             subs.push(event::listen_with(floating::listen_float_pointer));
         }
@@ -3046,6 +3053,18 @@ impl OrbitApp {
                 if self.config.theme.is_system() && self.os_dark != dark {
                     self.os_dark = dark;
                     self.sync_active_theme_live();
+                }
+            }
+            Message::EditorDiskTick => {
+                let lh = self.editor_line_height();
+                if let Some(id) = self.active_file_id() {
+                    let reloaded = self
+                        .editors
+                        .get_mut(&id)
+                        .is_some_and(|doc| doc.reload_if_changed_on_disk(lh));
+                    if reloaded && self.lsp_files.contains_key(&id) {
+                        self.lsp_pending.insert(id);
+                    }
                 }
             }
             Message::ThemeWatchTick => {

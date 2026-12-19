@@ -103,6 +103,29 @@ pub struct EditorDocument {
     dirty: bool,
     /// Desfazer da última colagem de URL que virou link Markdown.
     link_paste_undo: Option<crate::markdown_paste::LinkPasteUndo>,
+    /// Tamanho e data do arquivo no disco quando foi lido ou salvo pela última vez.
+    disk_stamp: Option<DiskStamp>,
+    /// O arquivo mudou fora do Orbit e a pessoa já foi avisada: o próximo salvar
+    /// substitui a versão do disco.
+    overwrite_armed: bool,
+}
+
+/// Marca do arquivo no disco para perceber mudanças feitas fora do Orbit (agentes, Git,
+/// outro editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DiskStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl DiskStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        meta.is_file().then(|| Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
 }
 
 impl EditorDocument {
@@ -151,7 +174,13 @@ impl EditorDocument {
             )
         })?;
 
-        Ok(Self::from_raw(path, &raw))
+        let stamp = DiskStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        };
+        let mut doc = Self::from_raw(path, &raw);
+        doc.disk_stamp = Some(stamp);
+        Ok(doc)
     }
 
     /// Construct an [`EditorDocument`] directly from an in-memory string.
@@ -199,6 +228,8 @@ impl EditorDocument {
             virtual_title: None,
             dirty: false,
             link_paste_undo: None,
+            disk_stamp: None,
+            overwrite_armed: false,
         };
         doc.saved_text = doc.serialize_text();
         doc
@@ -237,6 +268,8 @@ impl EditorDocument {
             self.syntax_token = token.to_string();
             self.language_label = label;
         }
+        self.disk_stamp = DiskStamp::read(&path);
+        self.overwrite_armed = false;
         self.path = path;
         self.virtual_title = None;
         self.saved_text = serialized;
@@ -343,6 +376,17 @@ impl EditorDocument {
         if self.is_virtual() {
             return Err(tr("Buffer virtual: use Salvar como").to_string());
         }
+        if !self.overwrite_armed && self.changed_on_disk() {
+            // Um agente, o Git ou outro editor gravou o arquivo depois que ele foi aberto:
+            // salvar agora apagaria essas mudanças sem aviso. O segundo salvar confirma.
+            self.overwrite_armed = true;
+            let message = trf(
+                "{name} mudou fora do Orbit depois de aberto. Salve de novo para substituir a versão do disco.",
+                &[("name", &self.file_name())],
+            );
+            self.status_notice = Some(message.clone());
+            return Err(message);
+        }
         let serialized = self.serialize_text();
         fs::write(&self.path, serialized.as_bytes()).map_err(|err| {
             trf(
@@ -352,9 +396,74 @@ impl EditorDocument {
         })?;
         self.saved_text = serialized;
         self.dirty = false;
+        self.disk_stamp = DiskStamp::read(&self.path);
+        self.overwrite_armed = false;
         // The status bar already shows a "Salvo" state badge; keep notices for other messages.
         self.status_notice = None;
         Ok(())
+    }
+
+    /// O arquivo no disco tem outro conteúdo que o lido ou salvo pela última vez.
+    /// Só lê o arquivo quando o tamanho ou a data mudaram.
+    fn changed_on_disk(&self) -> bool {
+        if self.is_virtual() {
+            return false;
+        }
+        let Some(known) = self.disk_stamp else {
+            return false;
+        };
+        let Some(now) = DiskStamp::read(&self.path) else {
+            // Apagado ou inacessível: salvar recria o arquivo.
+            return false;
+        };
+        if now == known {
+            return false;
+        }
+        match fs::read(&self.path) {
+            Ok(bytes) => bytes != self.saved_text.as_bytes(),
+            Err(_) => false,
+        }
+    }
+
+    /// Recarrega o arquivo quando ele mudou fora do Orbit e a aba não tem alterações
+    /// próprias. Devolve `true` quando o texto do buffer mudou.
+    pub fn reload_if_changed_on_disk(&mut self, line_height_px: f32) -> bool {
+        if self.is_virtual() || self.dirty {
+            return false;
+        }
+        let Some(known) = self.disk_stamp else {
+            return false;
+        };
+        let Some(now) = DiskStamp::read(&self.path) else {
+            return false;
+        };
+        if now == known {
+            return false;
+        }
+        let Ok(fresh) = Self::from_file(self.path.clone()) else {
+            // Binário, grande demais ou ilegível agora: mantém o que está na tela e
+            // não tenta de novo até o arquivo mudar outra vez.
+            self.disk_stamp = Some(now);
+            return false;
+        };
+        self.disk_stamp = fresh.disk_stamp;
+        self.overwrite_armed = false;
+        if fresh.saved_text == self.saved_text {
+            return false;
+        }
+        let cursor = self.cursor_position();
+        let viewport_y = self.viewport_y;
+        let text = fresh.buffer_text();
+        self.line_ending = fresh.line_ending;
+        self.trailing_newline = fresh.trailing_newline;
+        self.saved_text = fresh.saved_text;
+        self.replace_undo.clear();
+        self.link_paste_undo = None;
+        self.set_buffer(&text, cursor, line_height_px);
+        self.highlight_line = None;
+        self.viewport_y = viewport_y;
+        self.status_notice = Some(tr("Recarregado: o arquivo mudou fora do Orbit").to_string());
+        true
     }
 
     pub fn open_find(&mut self) {
@@ -1458,6 +1567,77 @@ mod tests {
             detect_syntax(Path::new("notes.unknown")),
             ("txt", "Plain Text")
         );
+    }
+
+    #[test]
+    fn save_does_not_silently_overwrite_changes_made_outside_orbit() {
+        let dir = temp_dir("disk-conflict");
+        let file = dir.join("lib.rs");
+        fs::write(&file, "fn a() {}\n").unwrap();
+        let mut doc = EditorDocument::from_file(file.clone()).expect("load");
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('/')));
+        assert!(doc.is_dirty());
+
+        // Um agente grava o arquivo enquanto a aba tem alterações próprias.
+        fs::write(&file, "fn a() {}\nfn b() {}\n").unwrap();
+        let first = doc.save();
+        assert!(first.is_err(), "first save must warn");
+        assert!(doc.is_dirty());
+        assert!(doc.status_notice.is_some());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "fn a() {}\nfn b() {}\n");
+
+        // O segundo salvar confirma e substitui a versão do disco.
+        doc.save().expect("second save overwrites");
+        assert!(!doc.is_dirty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "/fn a() {}\n");
+
+        // Depois de salvar, um novo salvar sem mudança externa não avisa.
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('/')));
+        doc.save().expect("save without external change");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_ignores_touch_without_content_change() {
+        let dir = temp_dir("disk-touch");
+        let file = dir.join("notes.md");
+        fs::write(&file, "# a\n").unwrap();
+        let mut doc = EditorDocument::from_file(file.clone()).expect("load");
+        // Mesmo conteúdo regravado (data nova): não é conflito.
+        doc.disk_stamp = Some(DiskStamp {
+            len: 0,
+            modified: None,
+        });
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('x')));
+        doc.save().expect("same content on disk is not a conflict");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x# a\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_tab_reloads_when_file_changes_on_disk_and_dirty_tab_waits() {
+        let dir = temp_dir("disk-reload");
+        let file = dir.join("main.py");
+        fs::write(&file, "print(1)\n").unwrap();
+        let mut doc = EditorDocument::from_file(file.clone()).expect("load");
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+
+        fs::write(&file, "print(1)\nprint(2)\n").unwrap();
+        assert!(doc.reload_if_changed_on_disk(18.0));
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.line_count(), 2);
+        assert_eq!(doc.serialize_text(), "print(1)\nprint(2)\n");
+        assert!(doc.status_notice.is_some());
+        // Nada mudou desde a recarga.
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+
+        // Com alterações próprias, a aba não é trocada pelo disco.
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('#')));
+        fs::write(&file, "print(3)\n").unwrap();
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+        assert!(doc.is_dirty());
+        assert!(doc.serialize_text().starts_with('#'));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
