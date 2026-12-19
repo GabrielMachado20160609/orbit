@@ -170,6 +170,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Endereço orbit:// inválido: {err}", "Invalid orbit:// address: {err}"),
     ("Pasta não encontrada: {path}", "Folder not found: {path}"),
     ("orbit://open precisa de ?path=", "orbit://open needs ?path="),
+    (
+        "orbit:// só abre pastas deste computador",
+        "orbit:// only opens folders on this computer",
+    ),
     ("ação desconhecida: {action}", "unknown action: {action}"),
     ("o comando reg {args} falhou", "the reg {args} command failed"),
     ("pasta de aplicativos não encontrada", "applications folder not found"),

@@ -70,13 +70,22 @@ pub fn parse(raw: &str) -> Result<DeepLink, String> {
             .filter(|v| !v.trim().is_empty())
     };
     match action.as_str() {
-        "open" => param("path")
-            .map(|p| DeepLink::Open {
-                path: PathBuf::from(p),
+        "open" => {
+            let path =
+                param("path").ok_or_else(|| tr("orbit://open precisa de ?path=").to_string())?;
+            local_folder(&path)?;
+            Ok(DeepLink::Open {
+                path: PathBuf::from(path),
             })
-            .ok_or_else(|| tr("orbit://open precisa de ?path=").to_string()),
+        }
         "new-tab" | "newtab" | "tab" => Ok(DeepLink::NewTab {
-            cwd: param("cwd").map(PathBuf::from),
+            cwd: match param("cwd") {
+                Some(cwd) => {
+                    local_folder(&cwd)?;
+                    Some(PathBuf::from(cwd))
+                }
+                None => None,
+            },
             text: param("text")
                 .map(|t| clean_text(&t))
                 .filter(|t| !t.is_empty()),
@@ -84,6 +93,18 @@ pub fn parse(raw: &str) -> Result<DeepLink, String> {
         "palette" | "" => Ok(DeepLink::Palette),
         other => Err(trf("ação desconhecida: {action}", &[("action", &other)])),
     }
+}
+
+/// Um endereço `orbit://` pode vir de qualquer página da web. Pasta de rede
+/// (`\\servidor\pasta`, `//servidor/pasta`) fica de fora: só de olhar se ela existe, o
+/// Windows já se conecta ao servidor e entrega o login da pessoa (hash NTLM).
+fn local_folder(path: &str) -> Result<(), String> {
+    let mut start = path.trim_start().chars();
+    let separator = |c: Option<char>| matches!(c, Some('\\' | '/'));
+    if separator(start.next()) && separator(start.next()) {
+        return Err(tr("orbit:// só abre pastas deste computador").to_string());
+    }
+    Ok(())
 }
 
 fn strip_scheme(raw: &str) -> Option<&str> {
@@ -416,6 +437,20 @@ mod tests {
                 path: PathBuf::from("/tmp")
             }
         );
+    }
+
+    #[test]
+    fn network_folders_are_refused() {
+        for link in [
+            "orbit://open?path=%5C%5Catacante%5Cpasta",
+            "orbit://open?path=//atacante/pasta",
+            "orbit://new-tab?cwd=%5C%5C10.0.0.5%5Cc%24",
+            "orbit://new-tab?cwd=%5C/atacante/x",
+        ] {
+            assert!(parse(link).is_err(), "{link}");
+        }
+        assert!(parse("orbit://open?path=C%3A%5Cdev").is_ok());
+        assert!(parse("orbit://new-tab?cwd=%2Fhome%2Fcaio").is_ok());
     }
 
     #[test]
