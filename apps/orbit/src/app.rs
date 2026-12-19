@@ -152,6 +152,7 @@ pub enum SettingsSection {
     Shortcuts,
     Remote,
     Agents,
+    About,
 }
 
 impl SettingsSection {
@@ -165,10 +166,11 @@ impl SettingsSection {
             Self::Orchestrator => Icon::GitFork,
             Self::Shortcuts => Icon::Zap,
             Self::Remote => Icon::Smartphone,
+            Self::About => Icon::Globe,
         }
     }
 
-    const ALL: [SettingsSection; 7] = [
+    const ALL: [SettingsSection; 8] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Agents,
@@ -176,6 +178,7 @@ impl SettingsSection {
         SettingsSection::Orchestrator,
         SettingsSection::Shortcuts,
         SettingsSection::Remote,
+        SettingsSection::About,
     ];
 
     fn label(self) -> &'static str {
@@ -187,6 +190,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => tr("Atalhos"),
             SettingsSection::Remote => tr("Remoto"),
             SettingsSection::Agents => tr("Agentes"),
+            SettingsSection::About => tr("Sobre"),
         }
     }
 
@@ -201,6 +205,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => tr("Clique em Alterar e pressione a nova combinação."),
             SettingsSection::Remote => tr("Orbit Remoto: parear e controlar o celular."),
             SettingsSection::Agents => tr("CLIs de agente detectados e cadastrados por você."),
+            SettingsSection::About => tr("Versão, licença e links do projeto."),
         }
     }
 }
@@ -212,8 +217,8 @@ const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
-        Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R, Shortcuts as S,
-        Terminal as T,
+        About as B, Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R,
+        Shortcuts as S, Terminal as T,
     };
     &[
         E {
@@ -432,6 +437,18 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Agentes personalizados",
             description: "Cadastrar um CLI próprio que aparece no iniciador de agentes.",
             keywords: "agente personalizado custom cadastrar adicionar comando cli aider",
+        },
+        E {
+            section: B,
+            label: "Versão do Orbit",
+            description: "Versão instalada, plataforma e verificação de atualizações.",
+            keywords: "sobre about versao version atualizar update atualizacao release plataforma",
+        },
+        E {
+            section: B,
+            label: "Código-fonte e links",
+            description: "GitHub, licença MIT, notas de versão, issues e privacidade.",
+            keywords: "github repositorio licenca license mit issues bug privacidade privacy changelog",
         },
         E {
             section: O,
@@ -941,6 +958,7 @@ pub enum Message {
 
     // Orbit Remote (see remote.rs / remote_settings.rs)
     Remote(RemoteMsg),
+    About(crate::about_settings::Msg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3105,6 +3123,12 @@ impl OrbitApp {
             Message::ThemeEditor(editor_msg) => {
                 return self.handle_theme_editor_message(editor_msg);
             }
+            Message::About(msg) => match msg {
+                crate::about_settings::Msg::OpenUrl(url) => self.open_web_url(url, true),
+                crate::about_settings::Msg::CheckUpdates => {
+                    return self.update(Message::ExecuteCommand(Command::CheckForUpdates));
+                }
+            },
             Message::Remote(msg) => {
                 if matches!(msg, RemoteMsg::OpenSettings) {
                     self.settings_open = true;
@@ -14075,6 +14099,13 @@ impl OrbitApp {
                 tokens,
             )
             .map(Message::ShortcutSettings),
+            SettingsSection::About => crate::about_settings::view(
+                self.update_available.as_ref().map(|(v, _)| v.as_str()),
+                narrow,
+                density,
+                tokens,
+            )
+            .map(Message::About),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
             )
