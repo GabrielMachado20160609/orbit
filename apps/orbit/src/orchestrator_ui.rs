@@ -354,7 +354,8 @@ impl RunnerConfig {
             .unwrap_or_else(|| (self.kind, model_for(self.kind, TaskTier::Heavy)));
         let prompt = self.prompt_with_vaults(prompt, 3000);
         let (_, args) = headless_command(kind, &model, &prompt);
-        let mut c = Command::new(self.program_for(kind));
+        let (program, args) = orbit_pty::direct_program(&self.program_for(kind), args);
+        let mut c = Command::new(program);
         c.args(args);
         self.apply_vault_env(&mut c);
         c
@@ -387,7 +388,8 @@ impl RunnerConfig {
             let (kind, model) = self.resolve_model(&t.id, t.tier);
             let prompt = self.prompt_with_vaults(&t.prompt, 2000);
             let (_, args) = headless_command(kind, &model, &prompt);
-            let mut c = Command::new(self.program_for(kind));
+            let (program, args) = orbit_pty::direct_program(&self.program_for(kind), args);
+            let mut c = Command::new(program);
             c.args(args);
             self.apply_vault_env(&mut c);
             c

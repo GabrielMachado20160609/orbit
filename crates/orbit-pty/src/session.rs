@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -191,6 +191,13 @@ pub fn resolve_agent_launch(
     if is_windows {
         let lower = program.trim().to_ascii_lowercase();
         if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            // O `cmd.exe` reinterpreta a linha inteira: `"`, `&`, `|`, `%` e quebras de
+            // linha dentro dos argumentos (JSON do `--settings`, contexto do vault) viram
+            // comandos ou cortam a linha. Atalhos do npm apontam para um script do Node ou
+            // um .exe, que recebem os argumentos sem passar pelo `cmd`.
+            if let Some(direct) = npm_shim_launch(Path::new(program.trim()), args) {
+                return direct;
+            }
             let shell = comspec
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -204,6 +211,95 @@ pub fn resolve_agent_launch(
         }
     }
     (program.to_string(), args.to_vec())
+}
+
+/// Para quem inicia a CLI com `std::process::Command` (modo `-p`, orquestrador): no
+/// Windows, um atalho `.cmd` do npm vira o Node com o script do pacote. A biblioteca padrão
+/// recusa argumentos com quebra de linha para `.cmd` ("batch file arguments are invalid"),
+/// e todo prompt tem quebras de linha. Fora desse caso devolve o mesmo programa.
+pub fn direct_program(program: &Path, args: Vec<String>) -> (PathBuf, Vec<String>) {
+    if cfg!(windows) {
+        let lower = program.to_string_lossy().to_ascii_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            if let Some((direct, direct_args)) = npm_shim_launch(program, &args) {
+                return (PathBuf::from(direct), direct_args);
+            }
+        }
+    }
+    (program.to_path_buf(), args)
+}
+
+/// Programa e argumentos que um atalho `.cmd` do npm (cmd-shim) roda, para iniciar o
+/// alvo sem o `cmd.exe` no meio. `None` quando o arquivo não tem a forma conhecida ou o
+/// alvo não existe: aí o chamador volta ao `cmd /C`.
+pub fn npm_shim_launch(shim: &Path, args: &[String]) -> Option<(String, Vec<String>)> {
+    const MAX_SHIM_BYTES: u64 = 16 * 1024;
+    if std::fs::metadata(shim).ok()?.len() > MAX_SHIM_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(shim).ok()?;
+    let dir = shim.parent()?;
+    let (target, with_node) = parse_npm_shim(&text)?;
+    let mut target_path = dir.to_path_buf();
+    for part in target
+        .split(['\\', '/'])
+        .filter(|p| !p.is_empty() && *p != ".")
+    {
+        if part.contains('%') {
+            return None;
+        }
+        target_path.push(part);
+    }
+    if !target_path.is_file() {
+        return None;
+    }
+    let target_str = target_path.to_string_lossy().into_owned();
+    if with_node {
+        let local_node = dir.join("node.exe");
+        let node = if local_node.is_file() {
+            local_node.to_string_lossy().into_owned()
+        } else {
+            "node.exe".to_string()
+        };
+        let mut all = Vec::with_capacity(args.len() + 1);
+        all.push(target_str);
+        all.extend(args.iter().cloned());
+        return Some((node, all));
+    }
+    Some((target_str, args.to_vec()))
+}
+
+/// Lê um atalho do npm: devolve o caminho do alvo relativo à pasta do atalho e se ele roda
+/// pelo Node. Reconhece as linhas `"%_prog%"  "%dp0%\pacote\cli.js" %*` (cmd-shim atual),
+/// `"%~dp0\node.exe"  "%~dp0\pacote\cli.js" %*` (antigo) e `"%dp0%\pacote\app.exe" %*`.
+fn parse_npm_shim(text: &str) -> Option<(String, bool)> {
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.trim_end().ends_with("%*") && l.contains("dp0"))?;
+    let before_args = line.trim_end().strip_suffix("%*")?;
+    let quoted: Vec<&str> = before_args
+        .split('"')
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1)
+        .map(|(_, part)| part)
+        .collect();
+    let last = *quoted.last()?;
+    let relative = ["%dp0%", "%~dp0"]
+        .iter()
+        .find_map(|prefix| last.strip_prefix(prefix))?;
+    let lower = relative.to_ascii_lowercase();
+    let with_node = if [".js", ".cjs", ".mjs"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        true
+    } else if lower.ends_with(".exe") && !before_args.contains("%_prog%") {
+        false
+    } else {
+        return None;
+    };
+    Some((relative.to_string(), with_node))
 }
 
 pub type PtyWaker = Arc<dyn Fn() + Send + Sync>;
@@ -640,6 +736,81 @@ mod tests {
             win_cmd_args,
             vec!["/C", r"C:\Users\dev\AppData\Roaming\npm\claude.cmd"]
         );
+    }
+
+    const CURRENT_NPM_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n";
+
+    #[test]
+    fn parses_npm_cmd_shims() {
+        assert_eq!(
+            parse_npm_shim(CURRENT_NPM_SHIM),
+            Some((
+                r"\node_modules\@anthropic-ai\claude-code\cli.js".to_string(),
+                true
+            ))
+        );
+        let old = "@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\"  \"%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n) ELSE (\r\n  @SETLOCAL\r\n  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n  node  \"%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n)\r\n";
+        assert_eq!(
+            parse_npm_shim(old),
+            Some((
+                r"\node_modules\@openai\codex\bin\codex.js".to_string(),
+                true
+            ))
+        );
+        let native = "@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%dp0%\\node_modules\\tool\\bin\\tool.exe\"   %*\r\n";
+        assert_eq!(
+            parse_npm_shim(native),
+            Some((r"\node_modules\tool\bin\tool.exe".to_string(), false))
+        );
+        // Qualquer outra forma de .cmd volta para o `cmd /C`.
+        assert_eq!(parse_npm_shim("@echo off\r\ncall other.bat %*\r\n"), None);
+        assert_eq!(
+            parse_npm_shim("\"%dp0%\\run.ps1\" %*\r\n"),
+            None,
+            "only scripts for Node or .exe targets"
+        );
+    }
+
+    #[test]
+    fn npm_shim_launches_node_without_cmd_so_arguments_stay_intact() {
+        let dir = std::env::temp_dir().join(format!("orbit-npm-shim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pkg = dir
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("cli.js"), "").unwrap();
+        let shim = dir.join("claude.cmd");
+        std::fs::write(&shim, CURRENT_NPM_SHIM).unwrap();
+
+        let args = vec![
+            "--settings".to_string(),
+            r#"{"statusLine":{"command":"a | b & c"}}"#.to_string(),
+            "linha 1\nlinha \"2\" 50%".to_string(),
+        ];
+        let (program, launch_args) = resolve_agent_launch(
+            &shim.to_string_lossy(),
+            &args,
+            true,
+            Some(r"C:\Windows\System32\cmd.exe"),
+        );
+        assert_eq!(program, "node.exe");
+        assert_eq!(launch_args[0], pkg.join("cli.js").to_string_lossy());
+        assert_eq!(&launch_args[1..], &args[..]);
+
+        // Com um node.exe ao lado do atalho, ele tem preferência.
+        std::fs::write(dir.join("node.exe"), "").unwrap();
+        let (program, _) = resolve_agent_launch(&shim.to_string_lossy(), &args, true, None);
+        assert_eq!(program, dir.join("node.exe").to_string_lossy());
+
+        // Alvo que não existe: volta ao `cmd /C`.
+        std::fs::remove_file(pkg.join("cli.js")).unwrap();
+        let (program, launch_args) =
+            resolve_agent_launch(&shim.to_string_lossy(), &args, true, None);
+        assert_eq!(program, "cmd.exe");
+        assert_eq!(launch_args[0], "/C");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(not(windows))]

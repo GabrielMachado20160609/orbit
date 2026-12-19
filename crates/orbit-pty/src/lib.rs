@@ -18,6 +18,6 @@ pub use powershell::{
     PowerShellSource,
 };
 pub use session::{
-    resolve_agent_launch, resolve_shell_program, LocalPtySession, PtyError, PtyEvent, PtyWaker,
-    PtyWriter, ShellConfig,
+    direct_program, npm_shim_launch, resolve_agent_launch, resolve_shell_program, LocalPtySession,
+    PtyError, PtyEvent, PtyWaker, PtyWriter, ShellConfig,
 };

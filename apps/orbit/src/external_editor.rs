@@ -114,14 +114,11 @@ impl ExternalEditor {
             )
         };
         if let Some(cli) = self.find_cli() {
-            let (program, args) = orbit_pty::resolve_agent_launch(
-                &cli.to_string_lossy(),
-                &cli_args(target, line, folder),
-                cfg!(windows),
-                std::env::var("COMSPEC").ok().as_deref(),
-            );
-            let mut cmd = Command::new(program);
-            cmd.args(args)
+            // No Windows o CLI é um `code.cmd`. A biblioteca padrão do Rust roda `.cmd` pelo
+            // `cmd.exe` escapando cada argumento; montar o `cmd /C` à mão deixava um `&` ou
+            // `%` no nome do arquivo virar comando.
+            let mut cmd = Command::new(&cli);
+            cmd.args(cli_args(target, line, folder))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());

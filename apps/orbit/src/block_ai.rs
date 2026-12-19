@@ -252,10 +252,13 @@ fn run_cli(
     cwd: Option<&Path>,
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    let mut cmd = Process::new(program);
+    // Atalho `.cmd` do npm no Windows: roda o Node direto, porque o prompt tem quebras
+    // de linha e a biblioteca padrão não as passa a um `.cmd`.
+    let (direct, direct_args) = orbit_pty::direct_program(program, args.to_vec());
+    let mut cmd = Process::new(direct);
     // Perfil de ambiente ativo (Configurações > Agentes), ex.: Microsoft Foundry.
     orbit_core::env_profiles::apply_session_env(&mut cmd);
-    cmd.args(args)
+    cmd.args(direct_args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
