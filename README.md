@@ -52,7 +52,7 @@ Every command becomes a block with its folder, duration and exit code. Copy, rer
 <td width="33%" valign="top">
 
 ### One window for the whole project
-File explorer, editor with previews and LSP, Git panel, Obsidian notes, global search and a browser sit next to your terminals.
+File explorer, editor with previews and LSP, a full Git client, Obsidian notes, global search and a browser sit next to your terminals.
 
 </td>
 <td width="33%" valign="top">
@@ -178,10 +178,10 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 
 ### Everything you need beside the terminal
 
-<img src="docs/images/readme/git-panel.png" alt="Git panel showing staged and changed files on a feature branch, with the diff of a new file" width="100%">
+<img src="docs/images/readme/git-area.png" alt="Git area with branches in folders, remotes, tags and stashes on the left, a colored branch graph with branch and tag labels, and the selected commit's details below" width="100%">
 
-- **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
 - **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, interactive rebase (keep, reword, squash, fixup, drop and reorder commits without an editor), and conflict handling with Continue and Abort plus a three-column merge editor (mine, result, theirs). Anything that discards work asks first.
+- **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
 - **Editor** with syntax highlighting, find and replace, Git Blame, LSP diagnostics and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
 - **Notes** from your Obsidian vault, with wikilinks, backlinks and shell blocks you can run from the note.
 - **Global search** (`Ctrl+Shift+F`) across files, notes and past command blocks.
