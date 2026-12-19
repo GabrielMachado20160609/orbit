@@ -9,6 +9,7 @@
 
 mod graph;
 mod prs;
+mod syntax;
 mod view;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -781,6 +782,8 @@ pub struct GitView {
     notice: Option<(Notice, Instant)>,
     dialog: Option<Dialog>,
     last_click: Option<(ClickTarget, Instant)>,
+    /// Cores de sintaxe ja calculadas para o codigo mostrado.
+    syntax: syntax::SyntaxCache,
 }
 
 impl Default for GitView {
@@ -848,6 +851,7 @@ impl Default for GitView {
             notice: None,
             dialog: None,
             last_click: None,
+            syntax: syntax::SyntaxCache::default(),
         }
     }
 }

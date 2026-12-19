@@ -83,8 +83,7 @@ use crate::docker_panel::{self, DockerPanel};
 use crate::drop_paths;
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
-    scan_workspace_files, syntax_theme_for_tokens, EditorDocument, FileFinder, LineNumberGutter,
-    WorkspaceFileEntry,
+    scan_workspace_files, EditorDocument, FileFinder, LineNumberGutter, WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::external_editor::{self, ExternalEditor};
@@ -11513,7 +11512,6 @@ impl OrbitApp {
         }
         .into_element();
 
-        let syntax_theme = syntax_theme_for_tokens(&tokens);
         let markdown = crate::markdown_paste::is_markdown_path(&doc.path);
         let editor_widget = text_editor(&doc.content)
             .placeholder(tr("Arquivo vazio..."))
@@ -11533,7 +11531,10 @@ impl OrbitApp {
                 padding_top,
                 padding_bottom,
             )))
-            .highlight(&doc.syntax_token, syntax_theme)
+            .highlight_with::<crate::code_highlight::Highlighter>(
+                crate::code_highlight::Settings::new(&doc.syntax_token, &tokens),
+                crate::code_highlight::Highlight::editor_format,
+            )
             .on_action(move |action| Message::EditorAction(file_id, action))
             .key_binding({
                 let find_open = doc.find_open;
@@ -22087,14 +22088,16 @@ impl OrbitApp {
             }
 
             if self.notes.is_editing() {
-                let syntax_theme = syntax_theme_for_tokens(&tokens);
                 let note_editor = text_editor(&self.notes.editor_content)
                     .placeholder(tr("Escreva sua nota em Markdown..."))
                     .font(FONT_REGULAR)
                     .size(Pixels(13.0))
                     .padding(10)
                     .height(Length::Fill)
-                    .highlight("md", syntax_theme)
+                    .highlight_with::<crate::code_highlight::Highlighter>(
+                        crate::code_highlight::Settings::new("md", &tokens),
+                        crate::code_highlight::Highlight::editor_format,
+                    )
                     .on_action(Message::NotesEditorAction)
                     .key_binding(notes_editor_key_binding)
                     .style(theme::code_editor_style);

@@ -6,8 +6,9 @@ use std::hash::{Hash, Hasher};
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, checkbox, column, container, horizontal_rule, horizontal_space, mouse_area, row,
-    scrollable, stack, text, text_editor, text_input, tooltip, vertical_rule, Column, Row, Space,
+    button, checkbox, column, container, horizontal_rule, horizontal_space, mouse_area, rich_text,
+    row, scrollable, span, stack, text, text_editor, text_input, tooltip, vertical_rule, Column,
+    Row, Space,
 };
 use iced::{
     alignment, Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme,
@@ -24,6 +25,7 @@ use orbit_core::git_conflict::{Choice, Segment};
 use orbit_core::git_rebase::{self, RebaseAction};
 
 use super::graph::{self, GraphCell};
+use super::syntax::LineSpans;
 
 use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
@@ -2724,6 +2726,10 @@ impl GitView {
                         &self.selected_lines,
                         self.diff_layout,
                         MAX_DIFF_ROWS,
+                        self.syntax
+                            .diff(&f.path, syntax_theme(&tokens), diff)
+                            .as_deref()
+                            .map(Vec::as_slice),
                         tokens,
                         mono,
                     ),
@@ -2872,6 +2878,11 @@ impl GitView {
                     )
                 } else {
                     let mut col = Column::new();
+                    let hl = self.syntax.lines(
+                        path,
+                        syntax_theme(&tokens),
+                        blob.lines.iter().map(String::as_str),
+                    );
                     for (i, line) in blob.lines.iter().enumerate().take(MAX_DIFF_ROWS) {
                         col = col.push(
                             row![
@@ -2881,12 +2892,12 @@ impl GitView {
                                     .color(tokens.fg4)
                                     .width(Length::Fixed(44.0))
                                     .align_x(alignment::Horizontal::Right),
-                                text(line.clone())
-                                    .font(mono)
-                                    .size(12)
-                                    .color(tokens.text_secondary)
-                                    .width(Length::Fill)
-                                    .wrapping(Wrapping::WordOrGlyph),
+                                code_text(
+                                    line,
+                                    hl.as_ref().and_then(|h| h.get(i)),
+                                    tokens.text_secondary,
+                                    mono
+                                ),
                             ]
                             .spacing(12)
                             .padding([0, 12]),
@@ -3112,6 +3123,7 @@ impl GitView {
         let selected = file.selected.and_then(|i| commits.get(i));
         let right: Element<'_, Msg> = match (selected, &file.diff) {
             (Some(item), Some(Ok(diff))) => {
+                let hl = self.syntax.diff(&item.path, syntax_theme(&tokens), diff);
                 let header = container(
                     row![
                         kind_badge(item.kind, tokens, mono),
@@ -3154,6 +3166,7 @@ impl GitView {
                         None,
                         &self.selected_lines,
                         self.diff_layout,
+                        hl.as_deref().map(Vec::as_slice),
                         tokens,
                         mono
                     ),
@@ -3205,6 +3218,11 @@ impl GitView {
             Some(Ok(rows)) => rows,
         };
         let palette = graph::lane_palette(&tokens);
+        let hl = self.syntax.lines(
+            &file.path,
+            syntax_theme(&tokens),
+            rows.iter().map(|r| r.text.as_str()),
+        );
         let mut col = Column::new();
         let mut group = 0usize;
         let mut prev: Option<&str> = None;
@@ -3269,12 +3287,12 @@ impl GitView {
                             .color(tokens.fg4)
                             .width(Length::Fixed(44.0))
                             .align_x(alignment::Horizontal::Right),
-                        text(row_data.text.clone())
-                            .font(mono)
-                            .size(12)
-                            .color(tokens.text_secondary)
-                            .width(Length::Fill)
-                            .wrapping(Wrapping::WordOrGlyph),
+                        code_text(
+                            &row_data.text,
+                            hl.as_ref().and_then(|h| h.get(i)),
+                            tokens.text_secondary,
+                            mono
+                        ),
                     ]
                     .spacing(12)
                     .align_y(Alignment::Center),
@@ -3360,6 +3378,10 @@ impl GitView {
                         None,
                         &self.selected_lines,
                         self.diff_layout,
+                        self.syntax
+                            .diff(&path, syntax_theme(&tokens), diff)
+                            .as_deref()
+                            .map(Vec::as_slice),
                         tokens,
                         mono
                     ),
@@ -3603,6 +3625,10 @@ impl GitView {
                         Some((sel, group, busy)),
                         &self.selected_lines,
                         self.diff_layout,
+                        self.syntax
+                            .diff(&sel.path, syntax_theme(&tokens), diff)
+                            .as_deref()
+                            .map(Vec::as_slice),
                         tokens,
                         mono
                     ),
@@ -3748,15 +3774,19 @@ impl GitView {
             if lines.is_empty() {
                 col = col.push(container(muted(tr("(vazio)"), tokens).size(11)).padding([2, 10]));
             }
-            for l in lines {
+            let hl = self.syntax.lines(
+                &merge.path,
+                syntax_theme(&tokens),
+                lines.iter().map(String::as_str),
+            );
+            for (i, l) in lines.iter().enumerate() {
                 col = col.push(
-                    container(
-                        text(l.clone())
-                            .font(mono)
-                            .size(12)
-                            .color(color)
-                            .wrapping(Wrapping::WordOrGlyph),
-                    )
+                    container(code_text(
+                        l,
+                        hl.as_ref().and_then(|h| h.get(i)),
+                        color,
+                        mono,
+                    ))
                     .width(Length::Fill)
                     .padding([1, 10])
                     .style(move |_: &Theme| container::Style {
@@ -3904,6 +3934,13 @@ impl GitView {
                             container(
                                 text_editor(editor)
                                     .on_action(move |action| Msg::ConflictEdit(i, action))
+                                    .highlight_with::<crate::code_highlight::Highlighter>(
+                                        crate::code_highlight::Settings::new(
+                                            super::syntax::token_for(&merge.path).unwrap_or("txt"),
+                                            &tokens,
+                                        ),
+                                        crate::code_highlight::Highlight::editor_format,
+                                    )
                                     .font(mono)
                                     .size(12)
                                     .padding([4, 10])
@@ -4898,6 +4935,7 @@ fn view_diff<'a>(
     local: Option<LocalCtx<'a>>,
     selected: &std::collections::BTreeSet<(usize, usize)>,
     layout: DiffLayout,
+    hl: Option<&[LineSpans]>,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -4923,6 +4961,7 @@ fn view_diff<'a>(
         selected,
         layout,
         MAX_DIFF_ROWS,
+        hl,
         tokens,
         mono,
     ));
@@ -4962,7 +5001,8 @@ fn view_diff<'a>(
 #[derive(Clone, Copy)]
 enum DiffItem<'a> {
     Hunk(usize, &'a DiffLine),
-    Line(Option<usize>, usize, &'a DiffLine),
+    /// Trecho, posicao no corpo do trecho, posicao em `diff.lines` e a linha.
+    Line(Option<usize>, usize, usize, &'a DiffLine),
 }
 
 /// Linhas do diff sem os cabecalhos de arquivo, ate `max`.
@@ -4970,7 +5010,7 @@ fn diff_items(diff: &FileDiff, max: usize) -> Vec<DiffItem<'_>> {
     let mut items = Vec::new();
     let mut hunk: Option<usize> = None;
     let mut body_index = 0usize;
-    for line in &diff.lines {
+    for (pos, line) in diff.lines.iter().enumerate() {
         if line.kind == DiffLineKind::Meta {
             continue;
         }
@@ -4983,7 +5023,7 @@ fn diff_items(diff: &FileDiff, max: usize) -> Vec<DiffItem<'_>> {
             body_index = 0;
             items.push(DiffItem::Hunk(h, line));
         } else {
-            items.push(DiffItem::Line(hunk, body_index, line));
+            items.push(DiffItem::Line(hunk, body_index, pos, line));
             body_index += 1;
         }
     }
@@ -5037,12 +5077,14 @@ pub(super) fn split_rows<'a>(lines: &[(usize, &'a DiffLine)]) -> Vec<SplitRow<'a
 }
 
 /// Corpo do diff, sem rolagem propria, ate `max` linhas.
+#[allow(clippy::too_many_arguments)]
 fn diff_body<'a>(
     diff: &'a FileDiff,
     local: Option<LocalCtx<'a>>,
     selected: &std::collections::BTreeSet<(usize, usize)>,
     layout: DiffLayout,
     max: usize,
+    hl: Option<&[LineSpans]>,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -5062,12 +5104,18 @@ fn diff_body<'a>(
     let items = diff_items(diff, max);
     let mut col = Column::new();
     let mut pending: Vec<(usize, &'a DiffLine)> = Vec::new();
+    // Posicao em `diff.lines` de cada linha pendente, para achar as cores dela.
+    let mut pending_pos: Vec<usize> = Vec::new();
+    let spans_at = |pos: usize| hl.and_then(|h| h.get(pos));
     let mut pending_hunk: Option<usize> = None;
     let flush_split = |col: Column<'a, Msg>,
                        pending: &mut Vec<(usize, &'a DiffLine)>,
+                       pending_pos: &mut Vec<usize>,
                        hunk: Option<usize>|
      -> Column<'a, Msg> {
         let mut col = col;
+        let first = pending.first().map_or(0, |(i, _)| *i);
+        let pos_of = |index: usize| pending_pos.get(index.wrapping_sub(first)).copied();
         for r in split_rows(pending) {
             let side = |cell: Option<(usize, &'a DiffLine)>,
                         left: bool,
@@ -5082,6 +5130,7 @@ fn diff_body<'a>(
                         hunk_actions.is_some(),
                         selected,
                         paint,
+                        pos_of(index).and_then(spans_at),
                         tokens,
                         mono,
                     ),
@@ -5125,21 +5174,23 @@ fn diff_body<'a>(
             col = col.push(stack![pair(CellPaint::Ghost), pair(CellPaint::Fill)]);
         }
         pending.clear();
+        pending_pos.clear();
         col
     };
     for item in items {
         match item {
             DiffItem::Hunk(h, line) => {
                 if layout == DiffLayout::Split {
-                    col = flush_split(col, &mut pending, pending_hunk);
+                    col = flush_split(col, &mut pending, &mut pending_pos, pending_hunk);
                     pending_hunk = Some(h);
                 }
                 col = col.push(hunk_header(line, h, hunk_actions, selected, tokens, mono));
             }
-            DiffItem::Line(hunk, index, line) => {
+            DiffItem::Line(hunk, index, pos, line) => {
                 if layout == DiffLayout::Split {
                     pending_hunk = hunk;
                     pending.push((index, line));
+                    pending_pos.push(pos);
                 } else {
                     col = col.push(line_cell(
                         line,
@@ -5149,6 +5200,7 @@ fn diff_body<'a>(
                         hunk_actions.is_some(),
                         selected,
                         CellPaint::Normal,
+                        spans_at(pos),
                         tokens,
                         mono,
                     ));
@@ -5157,7 +5209,7 @@ fn diff_body<'a>(
         }
     }
     if layout == DiffLayout::Split {
-        col = flush_split(col, &mut pending, pending_hunk);
+        col = flush_split(col, &mut pending, &mut pending_pos, pending_hunk);
     }
     col.into()
 }
@@ -5282,6 +5334,64 @@ enum CellPaint {
     Fill,
 }
 
+/// Cores de sintaxe que combinam com o tema do Orbit (as mesmas do editor).
+fn syntax_theme(tokens: &ThemeTokens) -> crate::code_highlight::Palette {
+    crate::code_highlight::Palette::from_tokens(tokens)
+}
+
+/// Uma linha de codigo com as cores de sintaxe, quando ha. `base` pinta o que fica sem cor;
+/// se `base` e transparente (a camada que so mede a altura), tudo fica transparente, mas o
+/// texto continua o mesmo para quebrar a linha no mesmo ponto.
+fn code_text<'a>(
+    line: &str,
+    spans: Option<&LineSpans>,
+    base: Color,
+    mono: Font,
+) -> Element<'a, Msg> {
+    let plain = || {
+        text(line.to_string())
+            .font(mono)
+            .size(12)
+            .color(base)
+            .width(Length::Fill)
+            .wrapping(Wrapping::WordOrGlyph)
+            .into()
+    };
+    let Some(spans) = spans.filter(|s| !s.is_empty()) else {
+        return plain();
+    };
+    let hidden = base.a == 0.0;
+    let paint = |c: Color| if hidden { Color::TRANSPARENT } else { c };
+    let mut parts: Vec<iced::widget::text::Span<'a, Msg, Font>> = Vec::new();
+    let mut at = 0usize;
+    for (range, color) in spans {
+        let ok = range.start >= at
+            && range.start <= range.end
+            && range.end <= line.len()
+            && line.is_char_boundary(range.start)
+            && line.is_char_boundary(range.end);
+        if !ok {
+            return plain();
+        }
+        if range.start > at {
+            parts.push(span(line[at..range.start].to_string()).color(paint(base)));
+        }
+        if range.end > range.start {
+            parts.push(span(line[range.clone()].to_string()).color(paint(*color)));
+        }
+        at = range.end;
+    }
+    if at < line.len() {
+        parts.push(span(line[at..].to_string()).color(paint(base)));
+    }
+    rich_text(parts)
+        .font(mono)
+        .size(12)
+        .width(Length::Fill)
+        .wrapping(Wrapping::WordOrGlyph)
+        .into()
+}
+
 /// Uma linha do diff com numeros, marcador e cor; nas alteracoes locais, clicar numa linha
 /// alterada a escolhe.
 #[allow(clippy::too_many_arguments)]
@@ -5293,6 +5403,7 @@ fn line_cell<'a>(
     pickable: bool,
     selected: &std::collections::BTreeSet<(usize, usize)>,
     paint: CellPaint,
+    spans: Option<&LineSpans>,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -5347,14 +5458,7 @@ fn line_cell<'a>(
                 .width(Length::Fixed(12.0))
                 .align_x(alignment::Horizontal::Center),
         )
-        .push(
-            text(line.text.clone())
-                .font(mono)
-                .size(12)
-                .color(fg)
-                .width(Length::Fill)
-                .wrapping(Wrapping::WordOrGlyph),
-        );
+        .push(code_text(&line.text, spans, fg, mono));
     let accent = tokens.accent;
     let cell = container(content)
         .width(Length::Fill)

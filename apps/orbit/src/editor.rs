@@ -2,7 +2,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use iced::alignment;
-use iced::highlighter;
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path as CanvasPath, Text as CanvasText};
 use iced::widget::text::{LineHeight, Shaping};
 use iced::widget::{scrollable, text_editor, text_input};
@@ -1019,15 +1018,6 @@ pub fn detect_syntax(path: &Path) -> (&'static str, &'static str) {
         Some("diff" | "patch") => ("diff", "Diff"),
         Some("bat" | "cmd") => ("bat", "Batch"),
         _ => ("txt", "Plain Text"),
-    }
-}
-
-/// Select the best built-in `iced::highlighter::Theme` matching the active Orbit theme tone.
-pub fn syntax_theme_for_tokens(tokens: &ThemeTokens) -> highlighter::Theme {
-    if tokens.is_light {
-        highlighter::Theme::InspiredGitHub
-    } else {
-        highlighter::Theme::Base16Ocean
     }
 }
 
