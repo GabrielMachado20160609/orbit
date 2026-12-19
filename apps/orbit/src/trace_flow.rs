@@ -1140,10 +1140,10 @@ impl<Message> GraphCanvas<Message> {
             |px: f32, chars_off: usize| ((inner_w / px) as usize).saturating_sub(chars_off).max(4);
         text(
             frame,
-            truncate_chars(&node.kind_label().to_uppercase(), fits(6.4, dur_chars)),
+            truncate_chars(&node.kind_label(), fits(6.2, dur_chars)),
             Point::new(left, label_y),
             color,
-            10.0,
+            11.0,
             self.strong_font,
             false,
         );

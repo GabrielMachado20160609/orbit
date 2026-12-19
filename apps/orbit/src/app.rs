@@ -22935,9 +22935,9 @@ fn view_flow_details<'a>(
     let head = row![
         container(Space::new(Length::Fixed(4.0), Length::Fixed(14.0)))
             .style(theme::flow_kind_bar(color)),
-        ui_text(label.to_uppercase(), tokens)
-            .size(type_scale::CAPTION)
-            .font(tokens.font_semibold())
+        ui_text(label, tokens)
+            .size(type_scale::META)
+            .font(tokens.font_medium())
             .color(color),
         horizontal_space(),
         flow_icon_button(Icon::Close, tr("Fechar"), on_select(id.to_string()), tokens),
