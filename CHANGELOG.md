@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-18
+
 ### Added
 - **Area de Git no menu lateral, no estilo do Fork**: um item novo na barra de atividades abre o Git em tela cheia. A barra lateral mostra alteracoes locais, todos os commits, branches em pastas, remotos, tags e stashes, com filtro. O historico traz o grafo de branches colorido, rotulos de branch e tag, autor, hash e data; o detalhe do commit tem abas Commit e Alteracoes, com acoes de nova branch, tag, cherry-pick, reverter, resetar e checkout. Em alteracoes locais da para preparar por arquivo, por trecho ou so as linhas escolhidas, descartar, corrigir o ultimo commit e escrever resumo e descricao. A barra de cima busca, puxa (merge ou rebase), envia (com forca so por lease), guarda no stash e cria branch. Merge, rebase e cherry-pick com conflito mostram uma faixa com Continuar e Abortar, e cada arquivo pode ficar com a sua versao ou a deles. Clique duplo numa branch faz checkout. Tudo que apaga ou sobrescreve trabalho pede confirmacao. Tambem na paleta: "Area de Git: historico e branches".
+### Fixed
+- Interface em ingles: a contagem de tokens na barra de status e a dica de uso aparecem em ingles (12.4k, 3.1M), e o rodape da tela inicial diz "commands".
 
 ## [0.68.0] - 2026-12-18
 

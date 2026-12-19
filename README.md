@@ -181,6 +181,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 <img src="docs/images/readme/git-panel.png" alt="Git panel showing staged and changed files on a feature branch, with the diff of a new file" width="100%">
 
 - **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
+- **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, and conflict handling with Continue and Abort. Anything that discards work asks first.
 - **Editor** with syntax highlighting, find and replace, Git Blame, LSP diagnostics and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
 - **Notes** from your Obsidian vault, with wikilinks, backlinks and shell blocks you can run from the note.
 - **Global search** (`Ctrl+Shift+F`) across files, notes and past command blocks.
@@ -327,7 +328,7 @@ orbit/
 │   ├── fonts/                  # Embedded Inter and JetBrains Mono + OFL licenses
 │   └── icons/                  # Logo, Windows .ico, and window icons
 ├── crates/
-│   ├── orbit-core/             # Domain model, themes, links, notes, orchestrator, LSP client, storage
+│   ├── orbit-core/             # Domain model, Git and history, themes, links, notes, orchestrator, LSP client, storage
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol, desktop/device clients
