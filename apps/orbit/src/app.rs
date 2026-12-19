@@ -3540,6 +3540,17 @@ impl OrbitApp {
                 let Some((version, _)) = self.update_available.clone() else {
                     return Task::none();
                 };
+                // Instalado pelo winget: quem troca o executavel e o winget, senao ele
+                // perde o controle do pacote. Copia o comando em vez de baixar.
+                if crate::update_install::installed_by_winget() {
+                    let command = crate::update_install::winget_upgrade_command();
+                    return Task::batch([
+                        iced::clipboard::write(command),
+                        self.flash_update_notice(tr(
+                            "Instalado pelo winget: feche o Orbit e rode o comando copiado num terminal",
+                        )),
+                    ]);
+                }
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
                     (UpdatePhase::Ready(_), _) => {
@@ -7153,6 +7164,10 @@ impl OrbitApp {
         }
         if let Some((version, _)) = self.update_available.as_ref() {
             let label = match &self.update_phase {
+                UpdatePhase::Idle if crate::update_install::installed_by_winget() => trf(
+                    "Atualização v{version} disponível no winget",
+                    &[("version", version)],
+                ),
                 UpdatePhase::Idle => {
                     trf("Atualização v{version} disponível", &[("version", version)])
                 }

@@ -51,6 +51,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Enter avança. Esc fecha.", "Enter moves on. Esc closes."),
     ("Inserir no terminal", "Insert into terminal"),
     (
+        "Instalado pelo winget: feche o Orbit e rode o comando copiado num terminal",
+        "Installed with winget: close Orbit and run the copied command in a terminal",
+    ),
+    (
         "Arquivo baixado pequeno demais para ser o Orbit",
         "Downloaded file is too small to be Orbit",
     ),

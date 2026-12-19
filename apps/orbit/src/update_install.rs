@@ -15,6 +15,34 @@ use crate::i18n::{tr, trf};
 /// Abaixo disso o arquivo nao pode ser um executavel valido do Orbit.
 const MIN_EXE_SIZE: u64 = 1024 * 1024;
 
+/// Identificador do Orbit no repositorio do winget.
+pub const WINGET_PACKAGE_ID: &str = "cpracideli.Orbit";
+
+/// Comando que atualiza uma instalacao feita pelo winget.
+pub fn winget_upgrade_command() -> String {
+    format!("winget upgrade --id {WINGET_PACKAGE_ID} --exact")
+}
+
+/// Caminho dentro das pastas em que o winget guarda pacotes portateis
+/// (`...\WinGet\Packages\<id>_<origem>\` ou o atalho em `...\WinGet\Links\`).
+pub fn is_winget_path(path: &Path) -> bool {
+    let p = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    p.contains("\\winget\\packages\\") || p.contains("\\winget\\links\\")
+}
+
+/// O Orbit em execucao foi instalado pelo winget. Nesse caso a troca do executavel
+/// fica com o winget: trocar o arquivo por fora faz o winget recusar a desinstalacao
+/// e a atualizacao seguintes, porque o hash deixa de bater com o que ele registrou.
+pub fn installed_by_winget() -> bool {
+    cfg!(windows)
+        && std::env::current_exe()
+            .map(|exe| is_winget_path(&exe))
+            .unwrap_or(false)
+}
+
 /// Caminho temporario do executavel baixado.
 pub fn download_path(version: &str) -> PathBuf {
     let safe: String = version
@@ -432,6 +460,30 @@ mod tests {
     fn elf_header_detection() {
         assert!(looks_like_elf(b"\x7fELF\x02"));
         assert!(!looks_like_elf(b"MZ"));
+    }
+
+    #[test]
+    fn winget_paths_are_detected() {
+        let user = Path::new(
+            r"C:\Users\ana\AppData\Local\Microsoft\WinGet\Packages\cpracideli.Orbit_Microsoft.Winget.Source_8wekyb3d8bbwe\orbit-windows-x86_64.exe",
+        );
+        let machine = Path::new(
+            r"C:\Program Files\WinGet\Packages\cpracideli.Orbit_x\orbit-windows-x86_64.exe",
+        );
+        let link = Path::new(r"C:\Users\ana\AppData\Local\Microsoft\WinGet\Links\orbit.exe");
+        assert!(is_winget_path(user));
+        assert!(is_winget_path(machine));
+        assert!(is_winget_path(link));
+        assert!(!is_winget_path(Path::new(
+            r"C:\Users\ana\Downloads\orbit-windows-x86_64.exe"
+        )));
+        assert!(!is_winget_path(Path::new(
+            r"C:\Tools\wingetpackages\orbit.exe"
+        )));
+        assert_eq!(
+            winget_upgrade_command(),
+            "winget upgrade --id cpracideli.Orbit --exact"
+        );
     }
 
     #[test]

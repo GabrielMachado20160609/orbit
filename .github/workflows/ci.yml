@@ -223,3 +223,13 @@ jobs:
         with:
           files: release-assets/*
           generate_release_notes: true
+
+  winget:
+    name: WinGet
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    uses: ./.github/workflows/winget.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

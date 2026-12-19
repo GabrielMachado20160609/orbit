@@ -1,0 +1,140 @@
+name: WinGet
+
+# Duas funcoes:
+# - Em PR que mexe no empacotamento do winget: gera o manifesto da ultima release,
+#   roda `winget validate` e instala/desinstala pelo manifesto num Windows limpo.
+# - Depois de cada release (chamado pelo job `winget` do ci.yml) ou a mao
+#   (workflow_dispatch): abre no microsoft/winget-pkgs o PR da nova versao, a partir
+#   do manifesto ja aceito. Precisa do segredo WINGET_TOKEN e do fork
+#   <dono>/winget-pkgs. Veja packaging/winget/README.md.
+
+on:
+  pull_request:
+    paths:
+      - packaging/winget/**
+      - .github/workflows/winget.yml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release a enviar ao winget, por exemplo v0.71.0"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      WINGET_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_ID: cpracideli.Orbit
+  PACKAGE_PATH: manifests/c/cpracideli/Orbit
+
+jobs:
+  validate:
+    name: Validate manifest
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Generate manifest for the latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          dir="$(packaging/winget/generate.sh "${tag#v}" winget-out)"
+          echo "MANIFEST_DIR=$dir" >> "$GITHUB_ENV"
+          for f in "$dir"/*.yaml; do echo "--- $f"; cat "$f"; done
+
+      # O winget da imagem do runner pode ser mais antigo que o esquema 1.28.0. Nesse
+      # caso ele so avisa que o cabecalho `$schema` nao bate com o padrao que conhece
+      # e sai com codigo diferente de zero. Esse aviso e aceito; qualquer outro aviso
+      # ou erro reprova. O pipeline do winget-pkgs valida de novo com o cliente atual.
+      - name: winget validate
+        shell: pwsh
+        run: |
+          winget --version
+          $out = winget validate --manifest "$env:MANIFEST_DIR" --disable-interactivity 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) {
+            $issues = $out -split "`n" | Where-Object { $_ -match 'Manifest (Warning|Error)' }
+            $other = $issues | Where-Object { $_ -notmatch 'schema header URL does not match the expected pattern' }
+            if ($out -notmatch 'succeeded with warnings' -or $other) {
+              throw "winget validate falhou ($code)"
+            }
+            Write-Host "::notice::Unico aviso: cabecalho do esquema 1.28.0, que este winget ainda nao conhece."
+          }
+          exit 0
+
+      - name: Install, check and uninstall from the manifest
+        shell: pwsh
+        run: |
+          winget settings --enable LocalManifestFiles
+          winget install --manifest "$env:MANIFEST_DIR" --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "winget install falhou ($LASTEXITCODE)" }
+          $link = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\orbit.exe"
+          if (-not (Test-Path $link)) {
+            $link = Join-Path $env:ProgramFiles "WinGet\Links\orbit.exe"
+          }
+          if (-not (Test-Path $link)) { throw "o comando 'orbit' nao foi criado pelo winget" }
+          Write-Host "Atalho do comando: $link"
+          # list e uninstall consultam as fontes; a msstore pede aceite de termos, entao
+          # sai do runner em vez de ser aceita.
+          winget source remove msstore --disable-interactivity
+          winget list --name Orbit --disable-interactivity
+          # Instalado de um manifesto local, o pacote aparece como
+          # ARP\User\X64\cpracideli.Orbit__DefaultSource e nao casa com o --id do pacote.
+          winget uninstall --id "ARP\User\X64\${env:PACKAGE_ID}__DefaultSource" --exact --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "winget uninstall falhou ($LASTEXITCODE)" }
+          if (Test-Path $link) { throw "o comando 'orbit' continuou depois da desinstalacao" }
+          exit 0
+
+      - name: Upload generated manifest
+        uses: actions/upload-artifact@v6
+        with:
+          name: winget-manifest
+          path: winget-out
+          if-no-files-found: error
+
+  publish:
+    name: Submit to winget-pkgs
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check token, tag and package
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          run=true
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "::notice::Segredo WINGET_TOKEN nao configurado; envio ao winget pulado."
+            run=false
+          elif [[ "$TAG" == *-* ]]; then
+            echo "::notice::$TAG e pre-release; envio ao winget pulado."
+            run=false
+          elif ! gh api "repos/microsoft/winget-pkgs/contents/$PACKAGE_PATH" --silent 2>/dev/null; then
+            echo "::notice::$PACKAGE_ID ainda nao esta no winget-pkgs; a primeira versao entra pelo PR manual."
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Submit new version
+        if: steps.gate.outputs.run == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: ${{ env.PACKAGE_ID }}
+          release-tag: ${{ inputs.tag }}
+          installers-regex: 'orbit-windows-x86_64\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

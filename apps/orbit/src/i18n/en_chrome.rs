@@ -20,6 +20,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Adicionar link do projeto", "Add project link"),
     ("Agente", "Agent"),
     ("Atualização v{version} disponível", "Update v{version} available"),
+    ("Atualização v{version} disponível no winget", "Update v{version} available in winget"),
     ("Baixando atualização {pct}%", "Downloading update {pct}%"),
     ("Reiniciar para atualizar", "Restart to update"),
     ("1 aguardando", "1 waiting"),
