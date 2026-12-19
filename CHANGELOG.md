@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-19
+
+### Added
+- **Resultado do conflito editavel na area de Git**: no conflito em tres colunas, "Editar" abre o resultado num editor, comecando pela escolha feita ou pelas duas versoes juntas. O texto digitado conta como resolvido e e o que vai para o arquivo; escolher um lado depois troca o texto pela escolha.
+- **Botao de commit explica o que falta**: desligado, fica cinza com borda e diz embaixo o motivo (preparar arquivos, escrever o resumo ou terminar o rebase). O resumo ganha contador de caracteres (aviso acima de 50, perigo acima de 72).
+
+### Changed
+- Area de Git: o fetch se chama "Fetch" tambem em portugues, cada botao da barra de cima tem dica ao passar o mouse e a caixa do historico vira "Filtrar por mensagem, autor ou hash".
+- Rotulos do painel de fluxo sem caixa alta.
+
+### Fixed
+- **Editor nao apaga mais mudancas feitas fora do Orbit**: ao salvar, se o arquivo mudou no disco (agente, Git ou outro editor), o Orbit avisa e so grava no segundo `Ctrl+S`. Uma aba sem alteracoes proprias recarrega sozinha o arquivo novo.
+- O Orbit nao fecha mais ao trocar ou abrir abas em maquinas sem placa de video (acesso remoto, maquina virtual): o renderizador por software ordenava regioes de redesenho invalidas e entrava em panico.
+
 ## [0.71.0] - 2026-12-19
 
 ### Added

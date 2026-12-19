@@ -182,9 +182,9 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 
 <img src="docs/images/readme/git-area.png" alt="Git area with branches in folders, remotes, tags and stashes on the left, a colored branch graph with branch and tag labels, and the selected commit's details below" width="100%">
 
-- **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, interactive rebase (keep, reword, squash, fixup, drop and reorder commits without an editor), and conflict handling with Continue and Abort plus a three-column merge editor (mine, result, theirs). Anything that discards work asks first.
+- **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, interactive rebase (keep, reword, squash, fixup, drop and reorder commits without an editor), and conflict handling with Continue and Abort plus a three-column merge editor (mine, result, theirs) where the result can also be typed by hand. The commit button says what is missing while it is off, and the summary has a character counter. Anything that discards work asks first.
 - **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
-- **Editor** with syntax highlighting, find and replace, Git Blame, LSP diagnostics and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
+- **Editor** with syntax highlighting, find and replace, protection against overwriting changes made outside Orbit (an agent, Git or another editor), Git Blame, LSP diagnostics and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
 - **Notes** from your Obsidian vault, with wikilinks, backlinks and shell blocks you can run from the note.
 - **Global search** (`Ctrl+Shift+F`) across files, notes and past command blocks.
 - **Integrated browser** (`Ctrl+Shift+O`), an Azure DevOps sprint panel and smart links for work items, issues and PRs.
@@ -346,6 +346,7 @@ orbit/
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   └── THEMES.md               # TOML theme format and hot-reload guide
 ├── packaging/                  # Linux AppImage packaging script
+├── vendor/iced_graphics/       # Patched iced_graphics 0.13 (software renderer fix, via [patch.crates-io])
 └── .github/workflows/ci.yml    # Format, Clippy, tests, Windows/Linux builds, releases
 ```
 
