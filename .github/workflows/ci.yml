@@ -8,13 +8,26 @@ on:
       - "v*"
   pull_request:
 
+# Um push novo num PR cancela a execucao anterior do mesmo PR, que ja ficou velha.
+# Na main e nas tags cada execucao vai ate o fim (cache da main e release).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
+  # So a main grava cache. Os PRs leem o cache da main; se cada PR gravasse o seu
+  # (~6 GB por conjunto), o limite de 10 GB do repositorio apagaria o da main.
+  SAVE_RUST_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
   check:
     name: Format, Clippy & Test
     runs-on: ubuntu-latest
+    env:
+      # Backtraces com arquivo e linha, sem o resto do debuginfo: o target e o cache
+      # ficam bem menores e os testes linkam mais rapido.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -27,7 +40,7 @@ jobs:
       - name: Install Linux GUI dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libfontconfig1-dev \
             libxkbcommon-dev \
@@ -46,6 +59,8 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -69,11 +84,14 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # O `cargo check` que vinha antes compilava de novo, em modo dev, o mesmo pacote
+      # com as mesmas features que o build release abaixo ja compila: so gastava tempo.
+      # A chave nova descarta o cache antigo, que ainda carregava esse build dev.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
-
-      - name: Check Windows with browser feature
-        run: cargo check --package orbit --features browser
+        with:
+          key: release
+          save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Build release binary
         run: cargo build --release --package orbit --features browser
@@ -96,7 +114,7 @@ jobs:
       - name: Install Linux GUI dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libfontconfig1-dev \
             libxkbcommon-dev \
@@ -113,6 +131,8 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Build release binary
         run: cargo build --release --package orbit
@@ -171,9 +191,11 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: relay-${{ matrix.target }}
+          save-if: ${{ env.SAVE_RUST_CACHE }}
 
+      # Versoes fixas: o build fica reproduzivel e nao muda sozinho quando sai uma versao nova.
       - name: Install cargo-zigbuild (bundles Zig)
-        run: python3 -m pip install --user cargo-zigbuild
+        run: python3 -m pip install --user cargo-zigbuild==0.25.1 ziglang==0.17.1
 
       - name: Build static orbit-relay
         run: cargo zigbuild --locked --release --package orbit-relay --target ${{ matrix.target }}
