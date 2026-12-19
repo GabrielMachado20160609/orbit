@@ -75,7 +75,7 @@ Everything runs on your machine. No telemetry, no analytics, no crash reports. T
 | Platform | Get it | Notes |
 | --- | --- | --- |
 | **Windows** (x64) | [`orbit-windows-x86_64.exe`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe) | Single portable executable, updates itself from inside the app |
-| **Linux** (x86_64) | [`.AppImage`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.AppImage) · [`.deb`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.deb) · [`.rpm`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.rpm) · [binary](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64) | Pick the format your distribution uses |
+| **Linux** (x86_64) | [`.AppImage`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.AppImage) · [`.deb`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.deb) · [`.rpm`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.rpm) · [binary](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64) | Pick the format your distribution uses; the AppImage and binary update themselves from inside the app |
 | **macOS** | Not available yet | No prebuilt macOS build |
 
 ```bash
@@ -263,7 +263,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 
 - Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
 - Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
-- Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
+- Update check against GitHub Releases, with in-app download and install on Windows and on Linux for the AppImage and standalone binary (disable with `ORBIT_NO_UPDATE_CHECK`).
 - `orbit://` addresses for Raycast, Alfred, PowerToys Run, Flow Launcher, and other launchers (off by default; Settings > Terminal > Window > "Open orbit:// addresses" registers Orbit as the handler on Windows and Linux): `orbit://open?path=<folder>` opens or creates the workspace for that folder, `orbit://new-tab?cwd=<folder>&text=<command>` opens a tab there and types the command at the prompt without running it, and `orbit://palette` opens the command palette. A second `orbit` launch hands the address to the running window over a local, token-protected socket; `orbit <folder>` also opens that folder.
 
 </details>
@@ -305,7 +305,7 @@ Shortcuts can be changed in Settings > Shortcuts, which warns about conflicts.
 - **Links in the editor**: Iced's `text_editor` cannot underline inline alongside syntax highlighting; `Ctrl+click` at the cursor still opens links. Underlines appear in the terminal.
 - **Integrated browser**: on Windows (WebView2) and Linux (WebKitGTK) it is a dedicated window rather than an embedded view; macOS uses the OS default browser. Linux builds need `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
-- **Auto-update**: in-app install is Windows only.
+- **Auto-update**: in-app install covers Windows and the Linux AppImage/binary; `.deb` and `.rpm` installs (or binaries without write permission) are updated by downloading the new package.
 - **Window opacity**: not available on Windows (the graphics backend only offers opaque windows there); on Linux it needs a window compositor.
 - **Font ligatures**: Iced 0.13 splits text at Unicode line-break opportunities before shaping, so `=>`, `<=`, `>=`, `==`, and `===` join, but `!=`, `->`, and `|>` stay separate.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
