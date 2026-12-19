@@ -209,6 +209,12 @@ pub struct AppConfig {
         skip_serializing_if = "crate::agent_options::ClaudeDefaults::is_default"
     )]
     pub claude_defaults: crate::agent_options::ClaudeDefaults,
+    /// Custos e uso dos agentes: forma de cobrança e leitura pela linha de status do Claude.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::agent_costs::UsageSettings::is_default"
+    )]
+    pub usage: crate::agent_costs::UsageSettings,
     /// Perfis de variáveis de ambiente postos nos terminais e agentes (Configurações >
     /// Agentes). Segredos ficam no cofre do sistema, nunca aqui.
     #[serde(
@@ -503,6 +509,7 @@ impl Default for AppConfig {
             agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
         }
@@ -1842,6 +1849,10 @@ host = "-oProxyCommand=x"
                 model: Some("sonnet".into()),
                 advisor: Some("opus".into()),
             },
+            usage: crate::agent_costs::UsageSettings {
+                billing: crate::agent_costs::BillingPreference::Api,
+                read_status_line: false,
+            },
             environment: Default::default(),
             panels: PanelVisibility {
                 docker: true,
@@ -1934,6 +1945,7 @@ host = "-oProxyCommand=x"
             agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
         }

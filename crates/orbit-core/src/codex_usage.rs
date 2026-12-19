@@ -201,6 +201,7 @@ impl CodexUsageReader {
             model: self.model.clone(),
             last_prompt: self.last_prompt,
             context_window: self.context_window,
+            by_model: Default::default(),
         }
     }
 }

@@ -8,12 +8,12 @@
 //!
 //! A leitura e incremental: guarda a posicao no arquivo e so processa as linhas novas.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::ui_language::Language;
@@ -22,7 +22,8 @@ use crate::ui_language::Language;
 const MAX_READ_PER_POLL: u64 = 8 * 1024 * 1024;
 
 /// Tokens somados de uma sessao.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TokenUsage {
     pub input: u64,
     pub output: u64,
@@ -40,7 +41,7 @@ impl TokenUsage {
         self.input + self.cache_read + self.cache_creation
     }
 
-    fn add(&mut self, other: &TokenUsage) {
+    pub fn add(&mut self, other: &TokenUsage) {
         self.input += other.input;
         self.output += other.output;
         self.cache_read += other.cache_read;
@@ -60,6 +61,9 @@ pub struct SessionUsage {
     pub last_prompt: u64,
     /// Janela de contexto informada pela CLI (o Codex informa; o Claude Code não).
     pub context_window: Option<u64>,
+    /// Tokens por modelo, base da estimativa de custo (o Claude Code pode trocar de modelo no
+    /// meio da sessão). Vazio no Codex.
+    pub by_model: BTreeMap<String, TokenUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +105,8 @@ pub struct ClaudeUsageReader {
     pending: Vec<u8>,
     /// Uso por `message.id`; respostas sem id entram com chave sequencial.
     by_message: HashMap<String, TokenUsage>,
+    /// Modelo de cada resposta, pela mesma chave de `by_message`.
+    message_model: HashMap<String, String>,
     order: Vec<String>,
     anonymous: usize,
     model: Option<String>,
@@ -179,9 +185,10 @@ impl ClaudeUsageReader {
             format!("#{}", self.anonymous)
         });
         if self.by_message.insert(key.clone(), usage).is_none() {
-            self.order.push(key);
+            self.order.push(key.clone());
         }
         if let Some(model) = message.model.filter(|m| !m.starts_with('<')) {
+            self.message_model.insert(key, model.clone());
             self.model = Some(model);
         }
         self.last_prompt = usage.prompt();
@@ -189,8 +196,15 @@ impl ClaudeUsageReader {
 
     pub fn summary(&self) -> SessionUsage {
         let mut totals = TokenUsage::default();
-        for usage in self.by_message.values() {
+        let mut by_model: BTreeMap<String, TokenUsage> = BTreeMap::new();
+        for (key, usage) in &self.by_message {
             totals.add(usage);
+            let model = self
+                .message_model
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| "?".to_string());
+            by_model.entry(model).or_default().add(usage);
         }
         SessionUsage {
             totals,
@@ -198,6 +212,7 @@ impl ClaudeUsageReader {
             model: self.model.clone(),
             last_prompt: self.last_prompt,
             context_window: None,
+            by_model,
         }
     }
 }

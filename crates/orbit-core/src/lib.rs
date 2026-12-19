@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_costs;
 pub mod agent_options;
 pub mod agent_resume;
 pub mod agent_trace;

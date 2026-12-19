@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Custos e uso do Claude**: o Orbit registra o custo de cada sessao do Claude Code e mostra, para quem usa assinatura (Pro, Max, Ultra), o percentual usado da janela de 5 horas e da semana, com o horario em que cada uma reinicia; para quem usa a API da Anthropic, o Microsoft Foundry, o Bedrock ou o Vertex, mostra o custo da aba, do dia, de 7 e de 30 dias. O dado e o mesmo do `/usage`, lido pela linha de status do Claude Code (uma linha de status sua continua aparecendo); sem ele, o custo e estimado pelos tokens com a tabela de precos. Fica na barra de status da aba do Claude e na tela "Custos e uso" (paleta ou clique na barra), com historico das sessoes, exportar CSV e limpar. Configuracoes > Agentes > "Custos e uso" escolhe Automatico, Assinatura ou API e desliga a leitura.
+
 ## [0.70.0] - 2026-12-18
 
 ### Added

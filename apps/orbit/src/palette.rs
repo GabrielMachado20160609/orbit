@@ -26,6 +26,8 @@ pub enum Command {
     RescanAgents,
     CompactAgentContext,
     ShowAgentRun,
+    /// Tela "Custos e uso" do Claude.
+    ShowCosts,
     /// Painel do fluxo ao vivo ao lado da aba do Claude.
     ToggleAgentFlow,
     /// Liga a voz do agente da aba ativa (ditado do Claude, conversa do Codex e do Antigravity).
@@ -346,6 +348,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "execucao grafo graph fluxo passos ferramentas subagentes linha do tempo trace claude agente",
+    },
+    StaticCommand {
+        command: Command::ShowCosts,
+        title: "Custos e uso",
+        category: "Agents",
+        shortcut: None,
+        keywords: "custo custos cost usage uso limite limites assinatura subscription api foundry dolar gasto 5h semana semanal claude",
     },
     StaticCommand {
         command: Command::ToggleAgentFlow,

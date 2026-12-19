@@ -18,6 +18,7 @@ mod close_guard;
 mod command_correction;
 mod composer;
 mod composer_vim;
+mod costs_panel;
 #[cfg(windows)]
 mod credential_store;
 mod deep_link;
