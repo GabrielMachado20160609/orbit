@@ -18,6 +18,7 @@ use iced::widget::{scrollable, text_editor, text_input};
 use iced::Task;
 use orbit_core::git::{self, DiffSide, FileDiff, GitError, RepoStatus, ScopeFiles};
 use orbit_core::git_conflict::{self, Choice, ConflictFile};
+use orbit_core::git_files::{self, BlobText, CommitFileDiff};
 use orbit_core::git_history::{
     self, CommitDetail, CommitInfo, GraphRow, HunkAction, InProgress, RefLabel, RepoRefs,
     ResetMode, StashEntry,
@@ -65,6 +66,30 @@ pub enum DetailTab {
     #[default]
     Commit,
     Changes,
+    /// Todos os arquivos do commit, com o conteudo de cada um naquela versao.
+    Tree,
+}
+
+/// Como o diff aparece: uma coluna so ou a versao antiga ao lado da nova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiffLayout {
+    #[default]
+    Unified,
+    Split,
+}
+
+/// Arvore de arquivos de um commit e o arquivo aberto nela.
+#[derive(Debug, Clone, Default)]
+pub struct TreeState {
+    pub oid: String,
+    pub paths: Vec<String>,
+    pub truncated: bool,
+    pub loading: bool,
+    pub error: Option<GitError>,
+    /// Pastas abertas, pelo caminho completo.
+    pub open_dirs: HashSet<String>,
+    pub selected: Option<String>,
+    pub content: Option<Result<BlobText, GitError>>,
 }
 
 /// Arquivo de alteracoes locais em revisao.
@@ -481,6 +506,15 @@ pub enum Msg {
     SetDetailTab(DetailTab),
     SelectDetailFile(String, Option<String>),
     DetailDiffLoaded(u64, Result<FileDiff, GitError>),
+    /// Diffs de todos os arquivos do commit, para a aba Commit.
+    DetailDiffsLoaded(u64, (Vec<CommitFileDiff>, bool)),
+    /// Recolhe ou abre o diff de um arquivo na aba Commit.
+    ToggleCommitFile(String),
+    SetDiffLayout(DiffLayout),
+    TreeLoaded(u64, Result<(Vec<String>, bool), GitError>),
+    ToggleTreeDir(String),
+    SelectTreeFile(String),
+    BlobLoaded(u64, String, Result<BlobText, GitError>),
     CommitFilter(String),
     CopyText(String),
     // Barra lateral
@@ -567,6 +601,13 @@ pub struct GitView {
     detail_tab: DetailTab,
     detail_file: Option<(String, Option<String>)>,
     detail_diff: Option<Result<FileDiff, GitError>>,
+    /// Diffs de todos os arquivos do commit e se algum ficou de fora.
+    detail_diffs: Option<(Vec<CommitFileDiff>, bool)>,
+    /// Arquivos recolhidos na aba Commit.
+    collapsed_files: HashSet<String>,
+    pub diff_layout: DiffLayout,
+    tree: Option<TreeState>,
+    tree_gen: u64,
     commit_filter: String,
 
     selected_change: Option<ChangeSel>,
@@ -622,6 +663,11 @@ impl Default for GitView {
             detail_tab: DetailTab::Commit,
             detail_file: None,
             detail_diff: None,
+            detail_diffs: None,
+            collapsed_files: HashSet::new(),
+            diff_layout: DiffLayout::Unified,
+            tree: None,
+            tree_gen: 0,
             commit_filter: String::new(),
             selected_change: None,
             change_diff: None,
@@ -680,9 +726,11 @@ impl GitView {
     pub fn open(&mut self, cwd: Option<PathBuf>) -> Task<Msg> {
         if cwd.is_some() && self.cwd != cwd {
             let mode = self.mode;
+            let diff_layout = self.diff_layout;
             let collapsed = std::mem::take(&mut self.collapsed);
             *self = Self {
                 mode,
+                diff_layout,
                 collapsed,
                 ..Self::default()
             };
@@ -743,6 +791,96 @@ impl GitView {
             move |result| {
                 Msg::DetailLoaded(
                     generation,
+                    result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
+                )
+            },
+        )
+    }
+
+    /// Escolhe o commit do detalhe e le tudo dele de novo.
+    fn show_commit(&mut self, oid: String) -> Task<Msg> {
+        self.selected_commit = Some(oid.clone());
+        self.detail_file = None;
+        self.detail_diff = None;
+        self.detail_diffs = None;
+        self.collapsed_files.clear();
+        let tree = self.load_tree();
+        Task::batch([self.load_detail(oid), tree])
+    }
+
+    fn load_detail_diffs(&mut self) -> Task<Msg> {
+        let (Some(root), Some(detail), Some(files)) = (
+            self.root.clone(),
+            self.detail.clone(),
+            self.detail_files.clone(),
+        ) else {
+            return Task::none();
+        };
+        let generation = self.detail_gen;
+        Task::perform(
+            run_blocking(move || git_files::commit_diffs(&root, &detail, &files.files)),
+            move |result| Msg::DetailDiffsLoaded(generation, result.unwrap_or((Vec::new(), false))),
+        )
+    }
+
+    /// Le a arvore do commit escolhido, se a aba de arvore esta aberta e ela mudou.
+    fn load_tree(&mut self) -> Task<Msg> {
+        if self.detail_tab != DetailTab::Tree {
+            return Task::none();
+        }
+        let (Some(root), Some(oid)) = (self.root.clone(), self.selected_commit.clone()) else {
+            return Task::none();
+        };
+        if self.tree.as_ref().is_some_and(|t| t.oid == oid) {
+            return Task::none();
+        }
+        // Mantem as pastas abertas e o arquivo escolhido ao trocar de commit.
+        let (open_dirs, selected) = self
+            .tree
+            .take()
+            .map(|t| (t.open_dirs, t.selected))
+            .unwrap_or_default();
+        self.tree = Some(TreeState {
+            oid: oid.clone(),
+            loading: true,
+            open_dirs,
+            selected,
+            ..TreeState::default()
+        });
+        self.tree_gen += 1;
+        let generation = self.tree_gen;
+        Task::perform(
+            run_blocking(move || git_files::list_tree(&root, &oid)),
+            move |result| {
+                Msg::TreeLoaded(
+                    generation,
+                    result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
+                )
+            },
+        )
+    }
+
+    fn load_blob(&mut self) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        let Some(tree) = &mut self.tree else {
+            return Task::none();
+        };
+        let Some(path) = tree.selected.clone() else {
+            return Task::none();
+        };
+        tree.content = None;
+        let oid = tree.oid.clone();
+        self.tree_gen += 1;
+        let generation = self.tree_gen;
+        let request = path.clone();
+        Task::perform(
+            run_blocking(move || git_files::read_blob(&root, &oid, &request)),
+            move |result| {
+                Msg::BlobLoaded(
+                    generation,
+                    path.clone(),
                     result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
                 )
             },
@@ -1145,10 +1283,7 @@ impl GitView {
                 if self.selected_commit.as_ref() == Some(&oid) && self.detail.is_some() {
                     return Task::none();
                 }
-                self.selected_commit = Some(oid.clone());
-                self.detail_file = None;
-                self.detail_diff = None;
-                self.load_detail(oid)
+                self.show_commit(oid)
             }
             Msg::DetailLoaded(generation, result) => {
                 if generation != self.detail_gen {
@@ -1169,10 +1304,12 @@ impl GitView {
                         if !keep {
                             self.detail_file = first;
                         }
+                        let diffs = self.load_detail_diffs();
                         if self.detail_file.is_some() {
-                            return self.load_detail_diff();
+                            return Task::batch([diffs, self.load_detail_diff()]);
                         }
                         self.detail_diff = None;
+                        return diffs;
                     }
                     Err(err) => self.set_notice(err.to_string(), true),
                 }
@@ -1180,6 +1317,95 @@ impl GitView {
             }
             Msg::SetDetailTab(tab) => {
                 self.detail_tab = tab;
+                self.load_tree()
+            }
+            Msg::DetailDiffsLoaded(generation, diffs) => {
+                if generation == self.detail_gen {
+                    self.detail_diffs = Some(diffs);
+                }
+                Task::none()
+            }
+            Msg::ToggleCommitFile(path) => {
+                if !self.collapsed_files.remove(&path) {
+                    self.collapsed_files.insert(path);
+                }
+                Task::none()
+            }
+            Msg::SetDiffLayout(layout) => {
+                self.diff_layout = layout;
+                Task::none()
+            }
+            Msg::TreeLoaded(generation, result) => {
+                if generation != self.tree_gen {
+                    return Task::none();
+                }
+                let Some(tree) = &mut self.tree else {
+                    return Task::none();
+                };
+                tree.loading = false;
+                match result {
+                    Ok((paths, truncated)) => {
+                        tree.paths = paths;
+                        tree.truncated = truncated;
+                        tree.error = None;
+                        if tree.open_dirs.is_empty() {
+                            // Primeira vez: abre as pastas dos arquivos alterados no commit.
+                            if let Some(files) = &self.detail_files {
+                                for f in &files.files {
+                                    tree.open_dirs.extend(view::parent_dirs(&f.path));
+                                }
+                            }
+                        }
+                        let keep = tree
+                            .selected
+                            .as_ref()
+                            .is_some_and(|p| tree.paths.iter().any(|x| x == p));
+                        if !keep {
+                            tree.selected = self
+                                .detail_files
+                                .as_ref()
+                                .and_then(|f| {
+                                    f.files
+                                        .iter()
+                                        .find(|f| tree.paths.contains(&f.path))
+                                        .map(|f| f.path.clone())
+                                })
+                                .or_else(|| tree.paths.first().cloned());
+                        }
+                        if let Some(path) = tree.selected.clone() {
+                            tree.open_dirs.extend(view::parent_dirs(&path));
+                        }
+                        return self.load_blob();
+                    }
+                    Err(err) => tree.error = Some(err),
+                }
+                Task::none()
+            }
+            Msg::ToggleTreeDir(dir) => {
+                if let Some(tree) = &mut self.tree {
+                    if !tree.open_dirs.remove(&dir) {
+                        tree.open_dirs.insert(dir);
+                    }
+                }
+                Task::none()
+            }
+            Msg::SelectTreeFile(path) => {
+                if let Some(tree) = &mut self.tree {
+                    if tree.selected.as_ref() == Some(&path) {
+                        return Task::none();
+                    }
+                    tree.selected = Some(path);
+                }
+                self.load_blob()
+            }
+            Msg::BlobLoaded(generation, path, result) => {
+                if generation == self.tree_gen {
+                    if let Some(tree) = &mut self.tree {
+                        if tree.selected.as_ref() == Some(&path) {
+                            tree.content = Some(result);
+                        }
+                    }
+                }
                 Task::none()
             }
             Msg::SelectDetailFile(path, orig) => {
@@ -1275,9 +1501,7 @@ impl GitView {
                 self.mode = Mode::History;
                 if matches!(item, SideItem::Stash(_)) {
                     // Stash nao esta no historico: mostra so o detalhe.
-                    self.selected_commit = Some(oid.clone());
-                    self.detail_file = None;
-                    return self.load_detail(oid);
+                    return self.show_commit(oid);
                 }
                 match self.commits.iter().position(|c| c.oid == oid) {
                     Some(i) => {
@@ -1289,9 +1513,7 @@ impl GitView {
                             },
                         );
                         let select = if self.selected_commit.as_ref() != Some(&oid) {
-                            self.selected_commit = Some(oid.clone());
-                            self.detail_file = None;
-                            self.load_detail(oid)
+                            self.show_commit(oid)
                         } else {
                             Task::none()
                         };

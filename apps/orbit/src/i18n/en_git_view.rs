@@ -197,4 +197,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Prepare arquivos, trechos ou linhas para o commit", "Stage files, hunks or lines to commit"),
     ("Escreva um resumo para o commit", "Write a summary to commit"),
     ("Escolha um lado, junte os dois ou edite o resultado", "Pick a side, combine both or edit the result"),
+    ("Arquivo grande: só o início aparece aqui.", "Large file: only the beginning shows here."),
+    ("Commit grande: só os primeiros arquivos aparecem aqui. Veja o resto em Alterações.", "Large commit: only the first files show here. See the rest in Changes."),
+    ("Diff lado a lado", "Side-by-side diff"),
+    ("Diff unificado", "Unified diff"),
+    ("Lendo os arquivos...", "Reading the files..."),
+    ("Lista cortada: repositório muito grande.", "List cut short: the repository is very large."),
+    ("antes: {path}", "was: {path}"),
+    ("{n} linha(s)", "{n} line(s)"),
+    ("Árvore de arquivos", "File tree"),
 ];

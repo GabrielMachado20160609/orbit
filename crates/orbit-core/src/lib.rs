@@ -15,6 +15,7 @@ pub mod custom_agents;
 pub mod env_profiles;
 pub mod git;
 pub mod git_conflict;
+pub mod git_files;
 pub mod git_history;
 pub mod git_rebase;
 pub mod i18n;

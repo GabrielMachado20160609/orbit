@@ -12,7 +12,9 @@ use iced::widget::{
 use iced::{
     alignment, Alignment, Background, Border, Color, Element, Font, Length, Padding, Theme,
 };
-use orbit_core::git::{ChangeKind, DiffLineKind, DiffSide, FileDiff, GitError, RepoStatus};
+use orbit_core::git::{
+    ChangeKind, DiffLine, DiffLineKind, DiffSide, FileDiff, GitError, RepoStatus,
+};
 use orbit_core::git_history::{
     self, BranchRef, HunkAction, InProgress, RefKind, RefLabel, ResetMode,
 };
@@ -24,7 +26,7 @@ use super::graph::{self, GraphCell};
 
 use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
-    GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
+    DiffLayout, GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
 };
 use crate::i18n::{language, tr, trf, Language};
 use crate::icons::{self, Icon};
@@ -1896,6 +1898,7 @@ impl GitView {
                 DetailTab::Changes,
                 trf("Alterações ({n})", &[("n", &files)])
             ),
+            tab(DetailTab::Tree, tr("Árvore de arquivos").to_string()),
             horizontal_space(),
             actions,
         ]
@@ -1911,6 +1914,7 @@ impl GitView {
         let body = match self.detail_tab {
             DetailTab::Commit => self.view_commit_info(tokens, mono),
             DetailTab::Changes => self.view_commit_changes(tokens, mono),
+            DetailTab::Tree => self.view_tree_tab(tokens, mono),
         };
         column![
             container(tabs).style(|theme: &Theme| {
@@ -1932,7 +1936,7 @@ impl GitView {
         };
         let person = |title: &'static str, name: &str, email: &str, time: i64| {
             row![
-                avatar(name, email, 38.0, tokens),
+                avatar(name, email, 32.0, tokens),
                 column![
                     caption(tr(title), tokens),
                     row![
@@ -2025,52 +2029,345 @@ impl GitView {
             );
         }
 
-        let mut files_col = Column::new().spacing(1);
-        if let Some(files) = &self.detail_files {
-            files_col = files_col.push(
+        let files_col = self.view_commit_diffs(tokens, mono);
+
+        scrollable(
+            column![
+                column![
+                    people,
+                    row![field("SHA", sha.into()), field("Pais", parents.into())]
+                        .spacing(28)
+                        .align_y(Alignment::Center),
+                    labels,
+                    horizontal_rule(1).style(theme::hairline_rule),
+                    message,
+                ]
+                .spacing(14)
+                .padding(Padding {
+                    top: 16.0,
+                    right: 24.0,
+                    bottom: 14.0,
+                    left: 24.0,
+                }),
+                files_col,
+            ]
+            .spacing(0),
+        )
+        .style(theme::subtle_scrollbar)
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// Diffs de todos os arquivos do commit, um embaixo do outro, como no Fork.
+    fn view_commit_diffs(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        let Some(files) = &self.detail_files else {
+            return Space::new(Length::Fill, Length::Shrink).into();
+        };
+        let header = container(
+            row![
                 caption(
                     trf("{n} arquivo(s) alterado(s)", &[("n", &files.files.len())]),
                     tokens,
                 )
                 .size(12),
+                horizontal_space(),
+                layout_toggle(self.diff_layout, tokens),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 0]);
+        let mut col = Column::new().push(header);
+        let Some((diffs, cut)) = &self.detail_diffs else {
+            return col
+                .push(container(muted(tr("Carregando..."), tokens)).padding([6, 24]))
+                .into();
+        };
+        for item in diffs {
+            let f = &item.file;
+            let open = !self.collapsed_files.contains(&f.path);
+            let (added, removed) = item
+                .diff
+                .as_ref()
+                .map_or((0, 0), |d| (d.added(), d.removed()));
+            let mut title = row![
+                icons::icon(
+                    if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    11.0,
+                    tokens.text_muted
+                ),
+                kind_badge(f.kind, tokens, mono),
+                path_label(&f.path, tokens),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if let Some(orig) = &f.orig_path {
+                title = title.push(muted(trf("antes: {path}", &[("path", orig)]), tokens));
+            }
+            title = title
+                .push(horizontal_space())
+                .push(
+                    text(format!("+{added}"))
+                        .font(mono)
+                        .size(12)
+                        .color(tokens.success),
+                )
+                .push(
+                    text(format!("-{removed}"))
+                        .font(mono)
+                        .size(12)
+                        .color(tokens.danger),
+                );
+            let file_header = button(title)
+                .width(Length::Fill)
+                .padding([6, 12])
+                .style(|theme: &Theme, status: button::Status| {
+                    let t = theme::tokens_from_theme(theme);
+                    button::Style {
+                        background: Some(Background::Color(
+                            if matches!(status, button::Status::Hovered) {
+                                t.hover
+                            } else {
+                                t.bg_chrome
+                            },
+                        )),
+                        text_color: t.text_primary,
+                        border: Border::default(),
+                        ..Default::default()
+                    }
+                })
+                .on_press(Msg::ToggleCommitFile(f.path.clone()));
+            let mut card = Column::new().push(file_header);
+            if open {
+                card = card.push(horizontal_rule(1).style(theme::hairline_rule));
+                card = card.push(match &item.diff {
+                    Ok(diff) => diff_body(
+                        diff,
+                        None,
+                        &self.selected_lines,
+                        self.diff_layout,
+                        MAX_DIFF_ROWS,
+                        tokens,
+                        mono,
+                    ),
+                    Err(err) => container(muted(err.to_string(), tokens))
+                        .padding([8, 12])
+                        .into(),
+                });
+            }
+            col = col.push(container(card).width(Length::Fill).clip(true).style(
+                |theme: &Theme| {
+                    let t = theme::tokens_from_theme(theme);
+                    container::Style {
+                        border: Border {
+                            color: t.line,
+                            width: 1.0,
+                            radius: theme::radius::CONTROL.into(),
+                        },
+                        ..Default::default()
+                    }
+                },
+            ));
+        }
+        if *cut || files.truncated {
+            col = col.push(muted(
+                tr("Commit grande: só os primeiros arquivos aparecem aqui. Veja o resto em Alterações."),
+                tokens,
+            ));
+        }
+        col.spacing(10)
+            .padding(Padding {
+                top: 0.0,
+                right: 24.0,
+                bottom: 24.0,
+                left: 24.0,
+            })
+            .into()
+    }
+
+    /// Arvore de todos os arquivos do commit, com o conteudo do arquivo escolhido.
+    fn view_tree_tab(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        let Some(tree) = &self.tree else {
+            return Space::new(Length::Fill, Length::Fill).into();
+        };
+        if let Some(err) = &tree.error {
+            return empty_state(Icon::Alert, err.to_string(), String::new(), tokens);
+        }
+        if tree.loading {
+            return empty_state(
+                Icon::FolderTree,
+                tr("Lendo os arquivos...").into(),
+                String::new(),
+                tokens,
             );
-            for f in &files.files {
-                files_col = files_col.push(
+        }
+        let changed: std::collections::HashMap<&str, ChangeKind> = self
+            .detail_files
+            .as_ref()
+            .map(|f| f.files.iter().map(|f| (f.path.as_str(), f.kind)).collect())
+            .unwrap_or_default();
+        let nodes = tree_nodes(&tree.paths, &tree.open_dirs);
+        let mut list = Column::new().spacing(1);
+        for node in nodes {
+            let indent = Space::with_width(Length::Fixed(14.0 * node.depth as f32));
+            if node.is_dir {
+                let open = tree.open_dirs.contains(&node.path);
+                list = list.push(
                     button(
                         row![
-                            kind_badge(f.kind, tokens, mono),
-                            path_label(&f.path, tokens)
+                            indent,
+                            icons::icon(
+                                if open {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronRight
+                                },
+                                10.0,
+                                tokens.text_muted
+                            ),
+                            icons::icon(
+                                if open { Icon::FolderOpen } else { Icon::Folder },
+                                14.0,
+                                tokens.text_muted
+                            ),
+                            text(node.name.to_string())
+                                .size(13)
+                                .font(tokens.font_regular())
+                                .color(tokens.text_secondary)
+                                .wrapping(Wrapping::None),
                         ]
-                        .spacing(8)
+                        .spacing(6)
                         .align_y(Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding([4, 6])
+                    .padding([3, 6])
                     .style(side_row_style(false))
-                    .on_press(Msg::SelectDetailFile(f.path.clone(), f.orig_path.clone())),
+                    .on_press(Msg::ToggleTreeDir(node.path.clone())),
+                );
+            } else {
+                let selected = tree.selected.as_deref() == Some(node.path.as_str());
+                let mut r = row![
+                    indent,
+                    Space::with_width(Length::Fixed(10.0)),
+                    icons::icon(Icon::File, 13.0, tokens.text_muted),
+                    text(node.name.to_string())
+                        .size(13)
+                        .font(tokens.font_regular())
+                        .color(if changed.contains_key(node.path.as_str()) {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_secondary
+                        })
+                        .wrapping(Wrapping::None),
+                    horizontal_space(),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                if let Some(kind) = changed.get(node.path.as_str()) {
+                    r = r.push(kind_badge(*kind, tokens, mono));
+                }
+                list = list.push(
+                    button(r)
+                        .width(Length::Fill)
+                        .padding([3, 6])
+                        .style(side_row_style(selected))
+                        .on_press(Msg::SelectTreeFile(node.path.clone())),
                 );
             }
-            if files.truncated {
-                files_col =
-                    files_col.push(muted(tr("Lista cortada: commit muito grande."), tokens));
-            }
         }
-
-        scrollable(
-            column![
-                people,
-                column![field("SHA", sha.into()), field("Pais", parents.into()),].spacing(6),
-                labels,
-                horizontal_rule(1).style(theme::hairline_rule),
-                message,
-                horizontal_rule(1).style(theme::hairline_rule),
-                files_col,
-            ]
-            .spacing(14)
-            .padding([16, 24]),
-        )
-        .style(theme::subtle_scrollbar)
-        .height(Length::Fill)
+        if tree.truncated {
+            list = list.push(
+                container(muted(
+                    tr("Lista cortada: repositório muito grande."),
+                    tokens,
+                ))
+                .padding([6, 8]),
+            );
+        }
+        let content: Element<'_, Msg> = match (&tree.selected, &tree.content) {
+            (Some(path), Some(Ok(blob))) => {
+                let body: Element<'_, Msg> = if blob.binary {
+                    empty_state(
+                        Icon::File,
+                        tr("Arquivo binário").into(),
+                        String::new(),
+                        tokens,
+                    )
+                } else {
+                    let mut col = Column::new();
+                    for (i, line) in blob.lines.iter().enumerate().take(MAX_DIFF_ROWS) {
+                        col = col.push(
+                            row![
+                                text((i + 1).to_string())
+                                    .font(mono)
+                                    .size(12)
+                                    .color(tokens.fg4)
+                                    .width(Length::Fixed(44.0))
+                                    .align_x(alignment::Horizontal::Right),
+                                text(line.clone())
+                                    .font(mono)
+                                    .size(12)
+                                    .color(tokens.text_secondary)
+                                    .width(Length::Fill)
+                                    .wrapping(Wrapping::WordOrGlyph),
+                            ]
+                            .spacing(12)
+                            .padding([0, 12]),
+                        );
+                    }
+                    if blob.truncated || blob.lines.len() > MAX_DIFF_ROWS {
+                        col = col.push(
+                            container(muted(
+                                tr("Arquivo grande: só o início aparece aqui."),
+                                tokens,
+                            ))
+                            .padding([8, 12]),
+                        );
+                    }
+                    scrollable(col.padding([6, 0]))
+                        .style(theme::subtle_scrollbar)
+                        .height(Length::Fill)
+                        .into()
+                };
+                let header = container(
+                    row![
+                        icons::icon(Icon::FileCode, 14.0, tokens.text_muted),
+                        path_label(path, tokens),
+                        horizontal_space(),
+                        muted(trf("{n} linha(s)", &[("n", &blob.lines.len())]), tokens),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .width(Length::Fill)
+                .style(|theme: &Theme| {
+                    let t = theme::tokens_from_theme(theme);
+                    container::Style {
+                        background: Some(Background::Color(t.bg_chrome)),
+                        ..Default::default()
+                    }
+                });
+                column![header, horizontal_rule(1).style(theme::hairline_rule), body].into()
+            }
+            (Some(_), Some(Err(err))) => {
+                empty_state(Icon::Alert, err.to_string(), String::new(), tokens)
+            }
+            _ => Space::new(Length::Fill, Length::Fill).into(),
+        };
+        row![
+            container(
+                scrollable(list.padding(6))
+                    .style(theme::subtle_scrollbar)
+                    .height(Length::Fill)
+            )
+            .width(Length::Fixed(300.0)),
+            vertical_rule(1).style(theme::hairline_rule),
+            container(content).width(Length::Fill).height(Length::Fill),
+        ]
         .into()
     }
 
@@ -2103,9 +2400,16 @@ impl GitView {
                     .map(|(p, _)| p.clone())
                     .unwrap_or_default();
                 column![
-                    diff_header(&path, diff, None, tokens, mono),
+                    diff_header(&path, diff, None, self.diff_layout, tokens, mono),
                     horizontal_rule(1).style(theme::hairline_rule),
-                    view_diff(diff, None, &self.selected_lines, tokens, mono),
+                    view_diff(
+                        diff,
+                        None,
+                        &self.selected_lines,
+                        self.diff_layout,
+                        tokens,
+                        mono
+                    ),
                 ]
                 .into()
             }
@@ -2331,12 +2635,20 @@ impl GitView {
                     .map(|r| r.group)
                     .unwrap_or(ChangeGroup::Unstaged);
                 column![
-                    diff_header(&sel.path, diff, Some((self, sel, group)), tokens, mono),
+                    diff_header(
+                        &sel.path,
+                        diff,
+                        Some((self, sel, group)),
+                        self.diff_layout,
+                        tokens,
+                        mono
+                    ),
                     horizontal_rule(1).style(theme::hairline_rule),
                     view_diff(
                         diff,
                         Some((sel, group, busy)),
                         &self.selected_lines,
+                        self.diff_layout,
                         tokens,
                         mono
                     ),
@@ -3265,6 +3577,90 @@ impl GitView {
     }
 }
 
+/// Pastas que contem `path`, da mais de fora para a mais de dentro (`a`, `a/b`).
+pub(super) fn parent_dirs(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut acc = String::new();
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    for part in parts {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(part);
+        out.push(acc.clone());
+    }
+    out
+}
+
+/// Linha da arvore de arquivos: pasta ou arquivo, com a profundidade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TreeNode<'a> {
+    pub path: String,
+    pub name: &'a str,
+    pub depth: usize,
+    pub is_dir: bool,
+}
+
+/// Arvore visivel a partir dos caminhos (em ordem): pastas antes dos arquivos em cada nivel
+/// e so o conteudo das pastas abertas.
+pub(super) fn tree_nodes<'a>(
+    paths: &'a [String],
+    open: &std::collections::HashSet<String>,
+) -> Vec<TreeNode<'a>> {
+    #[derive(Default)]
+    struct Dir<'a> {
+        dirs: BTreeMap<&'a str, Dir<'a>>,
+        files: Vec<(&'a str, &'a str)>,
+    }
+    let mut root = Dir::default();
+    for path in paths {
+        let mut node = &mut root;
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let name = parts.pop().unwrap_or(path);
+        for part in parts {
+            node = node.dirs.entry(part).or_default();
+        }
+        node.files.push((path.as_str(), name));
+    }
+    fn walk<'a>(
+        dir: &Dir<'a>,
+        prefix: &str,
+        depth: usize,
+        open: &std::collections::HashSet<String>,
+        out: &mut Vec<TreeNode<'a>>,
+    ) {
+        for (name, sub) in &dir.dirs {
+            let path = if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let is_open = open.contains(&path);
+            out.push(TreeNode {
+                path: path.clone(),
+                name,
+                depth,
+                is_dir: true,
+            });
+            if is_open {
+                walk(sub, &path, depth + 1, open, out);
+            }
+        }
+        for (path, name) in &dir.files {
+            out.push(TreeNode {
+                path: path.to_string(),
+                name,
+                depth,
+                is_dir: false,
+            });
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root, "", 0, open, &mut out);
+    out
+}
+
 /// Cor do contador do resumo: normal ate 50 caracteres, aviso ate 72, perigo depois.
 fn summary_count_color(count: usize, tokens: ThemeTokens) -> Color {
     match count {
@@ -3303,6 +3699,7 @@ fn diff_header<'a>(
     path: &str,
     diff: &FileDiff,
     local: Option<(&'a GitView, &'a ChangeSel, ChangeGroup)>,
+    layout: DiffLayout,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -3318,6 +3715,7 @@ fn diff_header<'a>(
             .size(12)
             .color(tokens.danger),
         horizontal_space(),
+        layout_toggle(layout, tokens),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -3405,12 +3803,58 @@ fn diff_header<'a>(
         .into()
 }
 
-/// Diff com numeros de linha. Com `local`, cada trecho ganha botoes para preparar, tirar ou
-/// descartar, e clicar numa linha alterada escolhe so ela.
+/// Escolha entre diff unificado e lado a lado.
+fn layout_toggle<'a>(current: DiffLayout, tokens: ThemeTokens) -> Element<'a, Msg> {
+    let option = |layout: DiffLayout, icon: Icon, tip: &'a str| {
+        let active = current == layout;
+        tooltip(
+            button(icons::icon(
+                icon,
+                13.0,
+                if active {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                },
+            ))
+            .padding([3, 6])
+            .style(side_row_style(active))
+            .on_press(Msg::SetDiffLayout(layout)),
+            container(text(tip).size(11))
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+            tooltip::Position::Bottom,
+        )
+    };
+    container(
+        row![
+            option(DiffLayout::Unified, Icon::Rows, tr("Diff unificado")),
+            option(DiffLayout::Split, Icon::Columns, tr("Diff lado a lado")),
+        ]
+        .spacing(2),
+    )
+    .padding(2)
+    .style(|theme: &Theme| {
+        let t = theme::tokens_from_theme(theme);
+        container::Style {
+            border: Border {
+                color: t.line,
+                width: 1.0,
+                radius: theme::radius::CONTROL.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
+}
+
+/// Diff com numeros de linha, numa area com rolagem. Com `local`, cada trecho ganha botoes
+/// para preparar, tirar ou descartar, e clicar numa linha alterada escolhe so ela.
 fn view_diff<'a>(
     diff: &'a FileDiff,
     local: Option<LocalCtx<'a>>,
     selected: &std::collections::BTreeSet<(usize, usize)>,
+    layout: DiffLayout,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -3430,192 +3874,21 @@ fn view_diff<'a>(
             tokens,
         );
     }
-    let hunk_actions = local.filter(|(sel, group, _)| {
-        sel.side != DiffSide::Untracked && *group != ChangeGroup::Conflict
-    });
-    let mut col = Column::new();
-    let mut hunk: Option<usize> = None;
-    let mut body_index = 0usize;
-    let mut shown = 0usize;
-    for line in &diff.lines {
-        if line.kind == DiffLineKind::Meta {
-            continue;
-        }
-        if shown >= MAX_DIFF_ROWS {
-            break;
-        }
-        shown += 1;
-        if line.kind == DiffLineKind::Hunk {
-            let h = hunk.map_or(0, |h| h + 1);
-            hunk = Some(h);
-            body_index = 0;
-            let mut r = row![text(line.text.clone())
-                .font(mono)
-                .size(12)
-                .color(tokens.accent)
-                .wrapping(Wrapping::None)
-                .width(Length::Fill)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            if let Some((sel, group, busy)) = hunk_actions {
-                let picked = selected.iter().filter(|(sh, _)| *sh == h).count();
-                let lines = (picked > 0).then(|| {
-                    selected
-                        .iter()
-                        .filter(|(sh, _)| *sh == h)
-                        .map(|(_, l)| *l)
-                        .collect::<Vec<_>>()
-                });
-                let op = |action: HunkAction| {
-                    (!busy).then(|| {
-                        Msg::Run(Op::Hunk {
-                            path: sel.path.clone(),
-                            header: line.text.clone(),
-                            lines: lines.clone(),
-                            action,
-                        })
-                    })
-                };
-                let (what, n) = if picked > 0 {
-                    ("linhas", picked)
-                } else {
-                    ("trecho", 0)
-                };
-                let name = |verb: &str| -> String {
-                    match (verb, what) {
-                        ("prep", "linhas") => trf("Preparar {n} linha(s)", &[("n", &n)]),
-                        ("prep", _) => tr("Preparar trecho").into(),
-                        ("tirar", "linhas") => trf("Tirar {n} linha(s)", &[("n", &n)]),
-                        ("tirar", _) => tr("Tirar trecho").into(),
-                        (_, "linhas") => trf("Descartar {n} linha(s)", &[("n", &n)]),
-                        _ => tr("Descartar trecho").into(),
-                    }
-                };
-                if picked > 0 {
-                    r = r.push(
-                        button(muted(tr("Limpar escolha"), tokens).size(11))
-                            .padding([2, 6])
-                            .style(theme::bare_button)
-                            .on_press(Msg::ClearLines),
-                    );
-                }
-                match group {
-                    ChangeGroup::Staged => {
-                        r = r.push(small_button(
-                            Some(Icon::Minus),
-                            name("tirar"),
-                            op(HunkAction::Unstage),
-                            false,
-                            tokens,
-                        ));
-                    }
-                    _ => {
-                        r = r
-                            .push(small_button(
-                                None,
-                                name("desc"),
-                                op(HunkAction::Discard),
-                                true,
-                                tokens,
-                            ))
-                            .push(small_button(
-                                Some(Icon::Plus),
-                                name("prep"),
-                                op(HunkAction::Stage),
-                                false,
-                                tokens,
-                            ));
-                    }
-                }
-            }
-            col = col.push(container(r).width(Length::Fill).padding([4, 12]).style(
-                |theme: &Theme| {
-                    let t = theme::tokens_from_theme(theme);
-                    container::Style {
-                        background: Some(Background::Color(with_alpha(t.accent, 0.07))),
-                        ..Default::default()
-                    }
-                },
-            ));
-            continue;
-        }
-        let index = body_index;
-        body_index += 1;
-        let (marker, fg, bg) = match line.kind {
-            DiffLineKind::Added => (
-                "+",
-                tokens.text_primary,
-                tint(tokens.bg_root, tokens.success, 0.13),
-            ),
-            DiffLineKind::Removed => (
-                "-",
-                tokens.text_primary,
-                tint(tokens.bg_root, tokens.danger, 0.13),
-            ),
-            DiffLineKind::NoNewline => ("", tokens.text_muted, Color::TRANSPARENT),
-            _ => (" ", tokens.text_secondary, Color::TRANSPARENT),
-        };
-        let changed = matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed);
-        let picked = hunk.is_some_and(|h| selected.contains(&(h, index)));
-        let number = |n: Option<u32>| {
-            text(n.map(|n| n.to_string()).unwrap_or_default())
-                .font(mono)
-                .size(12)
-                .color(tokens.fg4)
-                .width(Length::Fixed(40.0))
-                .align_x(alignment::Horizontal::Right)
-        };
-        let content = row![
-            number(line.old_no),
-            number(line.new_no),
-            text(marker)
-                .font(mono)
-                .size(12)
-                .color(fg)
-                .width(Length::Fixed(12.0))
-                .align_x(alignment::Horizontal::Center),
-            text(line.text.clone())
-                .font(mono)
-                .size(12)
-                .color(fg)
-                .width(Length::Fill)
-                .wrapping(Wrapping::WordOrGlyph),
-        ]
-        .spacing(6);
-        let accent = tokens.accent;
-        let cell = container(content)
-            .width(Length::Fill)
-            .padding([1, 12])
-            .style(move |_: &Theme| container::Style {
-                background: Some(Background::Color(if picked {
-                    tint(bg, accent, 0.22)
-                } else {
-                    bg
-                })),
-                border: Border {
-                    color: if picked { accent } else { Color::TRANSPARENT },
-                    width: if picked { 1.0 } else { 0.0 },
-                    radius: 0.0.into(),
-                },
-                ..Default::default()
-            });
-        match (hunk_actions, hunk) {
-            (Some(_), Some(h)) if changed => {
-                col = col.push(
-                    mouse_area(cell)
-                        .interaction(iced::mouse::Interaction::Pointer)
-                        .on_press(Msg::ToggleLine(h, index)),
-                );
-            }
-            _ => col = col.push(cell),
-        }
-    }
+    let mut col = Column::new().push(diff_body(
+        diff,
+        local,
+        selected,
+        layout,
+        MAX_DIFF_ROWS,
+        tokens,
+        mono,
+    ));
     let rendered = diff
         .lines
         .iter()
         .filter(|l| l.kind != DiffLineKind::Meta)
         .count();
-    if diff.truncated || rendered > shown {
+    if diff.truncated || rendered > MAX_DIFF_ROWS {
         col = col.push(
             container(muted(
                 tr("Diff grande: só o início aparece aqui. Use git diff no terminal para ver tudo."),
@@ -3624,6 +3897,9 @@ fn view_diff<'a>(
             .padding([8, 12]),
         );
     }
+    let hunk_actions = local.filter(|(sel, group, _)| {
+        sel.side != DiffSide::Untracked && *group != ChangeGroup::Conflict
+    });
     if hunk_actions.is_some() {
         col = col.push(
             container(muted(
@@ -3637,6 +3913,434 @@ fn view_diff<'a>(
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
         .into()
+}
+
+/// Linha do diff ja numerada: o trecho em que esta e a posicao no corpo dele.
+#[derive(Clone, Copy)]
+enum DiffItem<'a> {
+    Hunk(usize, &'a DiffLine),
+    Line(Option<usize>, usize, &'a DiffLine),
+}
+
+/// Linhas do diff sem os cabecalhos de arquivo, ate `max`.
+fn diff_items(diff: &FileDiff, max: usize) -> Vec<DiffItem<'_>> {
+    let mut items = Vec::new();
+    let mut hunk: Option<usize> = None;
+    let mut body_index = 0usize;
+    for line in &diff.lines {
+        if line.kind == DiffLineKind::Meta {
+            continue;
+        }
+        if items.len() >= max {
+            break;
+        }
+        if line.kind == DiffLineKind::Hunk {
+            let h = hunk.map_or(0, |h| h + 1);
+            hunk = Some(h);
+            body_index = 0;
+            items.push(DiffItem::Hunk(h, line));
+        } else {
+            items.push(DiffItem::Line(hunk, body_index, line));
+            body_index += 1;
+        }
+    }
+    items
+}
+
+/// Uma linha do diff lado a lado: a versao antiga a esquerda e a nova a direita.
+#[derive(Clone, Copy)]
+pub(super) struct SplitRow<'a> {
+    pub left: Option<(usize, &'a DiffLine)>,
+    pub right: Option<(usize, &'a DiffLine)>,
+}
+
+/// Junta as linhas de um trecho em pares: contexto dos dois lados, removidas a esquerda e
+/// adicionadas a direita, alinhadas na ordem em que aparecem.
+pub(super) fn split_rows<'a>(lines: &[(usize, &'a DiffLine)]) -> Vec<SplitRow<'a>> {
+    let mut rows = Vec::new();
+    let mut removed: Vec<(usize, &'a DiffLine)> = Vec::new();
+    let mut added: Vec<(usize, &'a DiffLine)> = Vec::new();
+    let flush = |rows: &mut Vec<SplitRow<'a>>, removed: &mut Vec<_>, added: &mut Vec<_>| {
+        let n = removed.len().max(added.len());
+        for i in 0..n {
+            rows.push(SplitRow {
+                left: removed.get(i).copied(),
+                right: added.get(i).copied(),
+            });
+        }
+        removed.clear();
+        added.clear();
+    };
+    for &(index, line) in lines {
+        match line.kind {
+            DiffLineKind::Removed => {
+                if !added.is_empty() {
+                    flush(&mut rows, &mut removed, &mut added);
+                }
+                removed.push((index, line));
+            }
+            DiffLineKind::Added => added.push((index, line)),
+            _ => {
+                flush(&mut rows, &mut removed, &mut added);
+                rows.push(SplitRow {
+                    left: Some((index, line)),
+                    right: Some((index, line)),
+                });
+            }
+        }
+    }
+    flush(&mut rows, &mut removed, &mut added);
+    rows
+}
+
+/// Corpo do diff, sem rolagem propria, ate `max` linhas.
+fn diff_body<'a>(
+    diff: &'a FileDiff,
+    local: Option<LocalCtx<'a>>,
+    selected: &std::collections::BTreeSet<(usize, usize)>,
+    layout: DiffLayout,
+    max: usize,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, Msg> {
+    if diff.binary {
+        return container(muted(tr("Arquivo binário"), tokens))
+            .padding([8, 12])
+            .into();
+    }
+    if diff.is_empty() {
+        return container(muted(tr("Só o modo ou o nome do arquivo mudou."), tokens))
+            .padding([8, 12])
+            .into();
+    }
+    let hunk_actions = local.filter(|(sel, group, _)| {
+        sel.side != DiffSide::Untracked && *group != ChangeGroup::Conflict
+    });
+    let items = diff_items(diff, max);
+    let mut col = Column::new();
+    let mut pending: Vec<(usize, &'a DiffLine)> = Vec::new();
+    let mut pending_hunk: Option<usize> = None;
+    let flush_split = |col: Column<'a, Msg>,
+                       pending: &mut Vec<(usize, &'a DiffLine)>,
+                       hunk: Option<usize>|
+     -> Column<'a, Msg> {
+        let mut col = col;
+        for r in split_rows(pending) {
+            let side = |cell: Option<(usize, &'a DiffLine)>,
+                        left: bool,
+                        paint: CellPaint|
+             -> Element<'a, Msg> {
+                match cell {
+                    Some((index, line)) => line_cell(
+                        line,
+                        hunk,
+                        index,
+                        DiffNumbers::Side(if left { line.old_no } else { line.new_no }),
+                        hunk_actions.is_some(),
+                        selected,
+                        paint,
+                        tokens,
+                        mono,
+                    ),
+                    None => container(Space::new(Length::Fill, Length::Fixed(18.0)))
+                        .width(Length::Fill)
+                        .height(if paint == CellPaint::Ghost {
+                            Length::Shrink
+                        } else {
+                            Length::Fill
+                        })
+                        .style(move |theme: &Theme| {
+                            let t = theme::tokens_from_theme(theme);
+                            container::Style {
+                                background: (paint != CellPaint::Ghost)
+                                    .then(|| Background::Color(with_alpha(t.text_muted, 0.05))),
+                                ..Default::default()
+                            }
+                        })
+                        .into(),
+                }
+            };
+            let pair = |paint: CellPaint| {
+                let height = if paint == CellPaint::Ghost {
+                    Length::Shrink
+                } else {
+                    Length::Fill
+                };
+                row![
+                    container(side(r.left, true, paint))
+                        .width(Length::FillPortion(1))
+                        .height(height),
+                    vertical_rule(1).style(theme::hairline_rule),
+                    container(side(r.right, false, paint))
+                        .width(Length::FillPortion(1))
+                        .height(height),
+                ]
+                .height(height)
+            };
+            // A primeira camada, invisivel, mede a linha mais alta dos dois lados; a de cima
+            // ocupa essa altura inteira, entao as duas colunas ficam sempre alinhadas.
+            col = col.push(stack![pair(CellPaint::Ghost), pair(CellPaint::Fill)]);
+        }
+        pending.clear();
+        col
+    };
+    for item in items {
+        match item {
+            DiffItem::Hunk(h, line) => {
+                if layout == DiffLayout::Split {
+                    col = flush_split(col, &mut pending, pending_hunk);
+                    pending_hunk = Some(h);
+                }
+                col = col.push(hunk_header(line, h, hunk_actions, selected, tokens, mono));
+            }
+            DiffItem::Line(hunk, index, line) => {
+                if layout == DiffLayout::Split {
+                    pending_hunk = hunk;
+                    pending.push((index, line));
+                } else {
+                    col = col.push(line_cell(
+                        line,
+                        hunk,
+                        index,
+                        DiffNumbers::Both(line.old_no, line.new_no),
+                        hunk_actions.is_some(),
+                        selected,
+                        CellPaint::Normal,
+                        tokens,
+                        mono,
+                    ));
+                }
+            }
+        }
+    }
+    if layout == DiffLayout::Split {
+        col = flush_split(col, &mut pending, pending_hunk);
+    }
+    col.into()
+}
+
+/// Cabecalho `@@` do trecho, com os botoes de preparo nas alteracoes locais.
+fn hunk_header<'a>(
+    line: &'a DiffLine,
+    h: usize,
+    hunk_actions: Option<LocalCtx<'a>>,
+    selected: &std::collections::BTreeSet<(usize, usize)>,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, Msg> {
+    let mut r = row![text(line.text.clone())
+        .font(mono)
+        .size(12)
+        .color(tokens.accent)
+        .wrapping(Wrapping::None)
+        .width(Length::Fill)]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if let Some((sel, group, busy)) = hunk_actions {
+        let picked = selected.iter().filter(|(sh, _)| *sh == h).count();
+        let lines = (picked > 0).then(|| {
+            selected
+                .iter()
+                .filter(|(sh, _)| *sh == h)
+                .map(|(_, l)| *l)
+                .collect::<Vec<_>>()
+        });
+        let op = |action: HunkAction| {
+            (!busy).then(|| {
+                Msg::Run(Op::Hunk {
+                    path: sel.path.clone(),
+                    header: line.text.clone(),
+                    lines: lines.clone(),
+                    action,
+                })
+            })
+        };
+        let (what, n) = if picked > 0 {
+            ("linhas", picked)
+        } else {
+            ("trecho", 0)
+        };
+        let name = |verb: &str| -> String {
+            match (verb, what) {
+                ("prep", "linhas") => trf("Preparar {n} linha(s)", &[("n", &n)]),
+                ("prep", _) => tr("Preparar trecho").into(),
+                ("tirar", "linhas") => trf("Tirar {n} linha(s)", &[("n", &n)]),
+                ("tirar", _) => tr("Tirar trecho").into(),
+                (_, "linhas") => trf("Descartar {n} linha(s)", &[("n", &n)]),
+                _ => tr("Descartar trecho").into(),
+            }
+        };
+        if picked > 0 {
+            r = r.push(
+                button(muted(tr("Limpar escolha"), tokens).size(11))
+                    .padding([2, 6])
+                    .style(theme::bare_button)
+                    .on_press(Msg::ClearLines),
+            );
+        }
+        match group {
+            ChangeGroup::Staged => {
+                r = r.push(small_button(
+                    Some(Icon::Minus),
+                    name("tirar"),
+                    op(HunkAction::Unstage),
+                    false,
+                    tokens,
+                ));
+            }
+            _ => {
+                r = r
+                    .push(small_button(
+                        None,
+                        name("desc"),
+                        op(HunkAction::Discard),
+                        true,
+                        tokens,
+                    ))
+                    .push(small_button(
+                        Some(Icon::Plus),
+                        name("prep"),
+                        op(HunkAction::Stage),
+                        false,
+                        tokens,
+                    ));
+            }
+        }
+    }
+    container(r)
+        .width(Length::Fill)
+        .padding([4, 12])
+        .style(|theme: &Theme| {
+            let t = theme::tokens_from_theme(theme);
+            container::Style {
+                background: Some(Background::Color(with_alpha(t.accent, 0.07))),
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+/// Numeros de linha de uma celula: os dois (unificado) ou so o do lado (lado a lado).
+#[derive(Clone, Copy)]
+enum DiffNumbers {
+    Both(Option<u32>, Option<u32>),
+    /// Lado a lado: so o numero do lado.
+    Side(Option<u32>),
+}
+
+/// Como uma celula do diff e desenhada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellPaint {
+    /// Altura do proprio texto (diff unificado).
+    Normal,
+    /// Invisivel, so para medir a altura da linha no lado a lado.
+    Ghost,
+    /// Ocupa a altura toda que recebe (lado a lado, por cima da medida).
+    Fill,
+}
+
+/// Uma linha do diff com numeros, marcador e cor; nas alteracoes locais, clicar numa linha
+/// alterada a escolhe.
+#[allow(clippy::too_many_arguments)]
+fn line_cell<'a>(
+    line: &'a DiffLine,
+    hunk: Option<usize>,
+    index: usize,
+    numbers: DiffNumbers,
+    pickable: bool,
+    selected: &std::collections::BTreeSet<(usize, usize)>,
+    paint: CellPaint,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, Msg> {
+    let ghost = paint == CellPaint::Ghost;
+    let (marker, fg, bg) = match line.kind {
+        DiffLineKind::Added => (
+            "+",
+            tokens.text_primary,
+            tint(tokens.bg_root, tokens.success, 0.13),
+        ),
+        DiffLineKind::Removed => (
+            "-",
+            tokens.text_primary,
+            tint(tokens.bg_root, tokens.danger, 0.13),
+        ),
+        DiffLineKind::NoNewline => ("", tokens.text_muted, Color::TRANSPARENT),
+        _ => (" ", tokens.text_secondary, Color::TRANSPARENT),
+    };
+    let (fg, bg) = if ghost {
+        (Color::TRANSPARENT, Color::TRANSPARENT)
+    } else {
+        (fg, bg)
+    };
+    let changed = matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed);
+    let picked = !ghost && hunk.is_some_and(|h| selected.contains(&(h, index)));
+    let number_color = if ghost {
+        Color::TRANSPARENT
+    } else {
+        tokens.fg4
+    };
+    let number = |n: Option<u32>| {
+        text(n.map(|n| n.to_string()).unwrap_or_default())
+            .font(mono)
+            .size(12)
+            .color(number_color)
+            .width(Length::Fixed(40.0))
+            .align_x(alignment::Horizontal::Right)
+    };
+    let mut content = Row::new().spacing(6);
+    match numbers {
+        DiffNumbers::Both(old, new) => {
+            content = content.push(number(old)).push(number(new));
+        }
+        DiffNumbers::Side(n) => content = content.push(number(n)),
+    }
+    let content = content
+        .push(
+            text(marker)
+                .font(mono)
+                .size(12)
+                .color(fg)
+                .width(Length::Fixed(12.0))
+                .align_x(alignment::Horizontal::Center),
+        )
+        .push(
+            text(line.text.clone())
+                .font(mono)
+                .size(12)
+                .color(fg)
+                .width(Length::Fill)
+                .wrapping(Wrapping::WordOrGlyph),
+        );
+    let accent = tokens.accent;
+    let cell = container(content)
+        .width(Length::Fill)
+        .height(if paint == CellPaint::Fill {
+            Length::Fill
+        } else {
+            Length::Shrink
+        })
+        .padding([1, 12])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(if picked {
+                tint(bg, accent, 0.22)
+            } else {
+                bg
+            })),
+            border: Border {
+                color: if picked { accent } else { Color::TRANSPARENT },
+                width: if picked { 1.0 } else { 0.0 },
+                radius: 0.0.into(),
+            },
+            ..Default::default()
+        });
+    match hunk {
+        Some(h) if pickable && changed && !ghost => mouse_area(cell)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_press(Msg::ToggleLine(h, index))
+            .into(),
+        _ => cell.into(),
+    }
 }
 
 #[cfg(test)]
@@ -3704,6 +4408,68 @@ mod tests {
         assert_eq!(tree.leaves.len(), 1);
         assert_eq!(tree.folders["feature"].leaves.len(), 2);
         assert_eq!(tree.folders["duet"].folders["x"].leaves.len(), 1);
+    }
+
+    fn dl(kind: DiffLineKind, text: &str) -> DiffLine {
+        DiffLine {
+            kind,
+            old_no: None,
+            new_no: None,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn split_rows_pair_removed_with_added_and_keep_context_on_both_sides() {
+        let lines = [
+            dl(DiffLineKind::Context, "a"),
+            dl(DiffLineKind::Removed, "b"),
+            dl(DiffLineKind::Removed, "c"),
+            dl(DiffLineKind::Added, "B"),
+            dl(DiffLineKind::Context, "d"),
+            dl(DiffLineKind::Added, "e"),
+        ];
+        let indexed: Vec<(usize, &DiffLine)> = lines.iter().enumerate().collect();
+        let rows = split_rows(&indexed);
+        let text = |c: Option<(usize, &DiffLine)>| c.map(|(i, l)| (i, l.text.clone()));
+        let got: Vec<_> = rows.iter().map(|r| (text(r.left), text(r.right))).collect();
+        assert_eq!(
+            got,
+            vec![
+                (Some((0, "a".into())), Some((0, "a".into()))),
+                (Some((1, "b".into())), Some((3, "B".into()))),
+                (Some((2, "c".into())), None),
+                (Some((4, "d".into())), Some((4, "d".into()))),
+                (None, Some((5, "e".into()))),
+            ]
+        );
+    }
+
+    #[test]
+    fn tree_nodes_list_folders_first_and_only_open_ones() {
+        let paths: Vec<String> = ["README.md", "src/app.js", "src/lib/x.js", "styles/a.css"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut open = std::collections::HashSet::new();
+        open.insert("src".to_string());
+        let nodes = tree_nodes(&paths, &open);
+        let got: Vec<(&str, usize, bool)> = nodes
+            .iter()
+            .map(|n| (n.path.as_str(), n.depth, n.is_dir))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("src", 0, true),
+                ("src/lib", 1, true),
+                ("src/app.js", 1, false),
+                ("styles", 0, true),
+                ("README.md", 0, false),
+            ]
+        );
+        assert_eq!(parent_dirs("a/b/c.rs"), vec!["a", "a/b"]);
+        assert!(parent_dirs("c.rs").is_empty());
     }
 
     #[test]

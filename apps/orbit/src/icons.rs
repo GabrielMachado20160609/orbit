@@ -67,6 +67,10 @@ pub enum Icon {
     Stash,
     Tag,
     Check,
+    /// Diff unificado: linhas empilhadas.
+    Rows,
+    /// Diff lado a lado: duas colunas.
+    Columns,
 }
 
 /// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
@@ -141,6 +145,8 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Stash,
     Icon::Tag,
     Icon::Check,
+    Icon::Rows,
+    Icon::Columns,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -1106,6 +1112,28 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&check, stroke);
             }
+            Icon::Rows => {
+                let box_path =
+                    Path::rounded_rectangle(p(2.0, 2.6), sz(12.0, 10.8), (2.0 * scale).into());
+                frame.stroke(&box_path, stroke);
+                for y in [6.2, 9.8] {
+                    let line = Path::new(|b| {
+                        b.move_to(p(2.0, y));
+                        b.line_to(p(14.0, y));
+                    });
+                    frame.stroke(&line, stroke);
+                }
+            }
+            Icon::Columns => {
+                let box_path =
+                    Path::rounded_rectangle(p(2.0, 2.6), sz(12.0, 10.8), (2.0 * scale).into());
+                frame.stroke(&box_path, stroke);
+                let divider = Path::new(|b| {
+                    b.move_to(p(8.0, 2.6));
+                    b.line_to(p(8.0, 13.4));
+                });
+                frame.stroke(&divider, stroke);
+            }
             Icon::Smartphone => {
                 let body =
                     Path::rounded_rectangle(p(4.2, 1.6), sz(7.6, 12.8), (1.8 * scale).into());
@@ -1347,7 +1375,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 60);
+        assert_eq!(ALL_ICONS.len(), 62);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
