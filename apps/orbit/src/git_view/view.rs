@@ -453,6 +453,17 @@ fn empty_state<'a>(
     .into()
 }
 
+/// Corta `text` em `max` caracteres, com reticencias no fim.
+pub(super) fn ellipsize(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out = out.trim_end().to_string();
+    out.push('…');
+    out
+}
+
 /// Ref completa de uma branch da barra lateral (`refs/heads/...` ou `refs/remotes/...`).
 pub(super) fn full_ref(item: &SideItem) -> String {
     match item {
@@ -460,6 +471,9 @@ pub(super) fn full_ref(item: &SideItem) -> String {
         SideItem::Remote(name) => format!("refs/remotes/{name}"),
         SideItem::Tag(name) => format!("refs/tags/{name}"),
         SideItem::Stash(sel) => sel.clone(),
+        SideItem::Submodule(path) => path.clone(),
+        SideItem::Worktree(path) => path.display().to_string(),
+        SideItem::PullRequest(n) => format!("#{n}"),
     }
 }
 
@@ -675,6 +689,9 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, M
         body = body.push(view.view_remotes(tokens, mono));
         body = body.push(view.view_tags(tokens));
         body = body.push(view.view_stashes(tokens));
+        body = body.push(view.view_submodules(tokens));
+        body = body.push(view.view_worktrees(tokens));
+        body = body.push(view.view_pull_requests(tokens));
     }
 
     let dragging = view
@@ -1100,6 +1117,216 @@ impl GitView {
         col.into()
     }
 
+    /// Linha simples da barra lateral: icone, titulo, linha de baixo e um rotulo a direita.
+    fn side_row<'a>(
+        &'a self,
+        item: SideItem,
+        icon: Element<'a, Msg>,
+        title: String,
+        sub: Option<String>,
+        badge: Option<(String, Color)>,
+        tokens: ThemeTokens,
+    ) -> Element<'a, Msg> {
+        let selected = self.side_item.as_ref() == Some(&item);
+        // A barra lateral tem largura fixa: corta com reticencias para caber numa linha.
+        let title = ellipsize(&title, 25);
+        let sub = sub.map(|s| ellipsize(&s, 32));
+        let mut text_col = Column::new().spacing(1).push(
+            label(title, tokens)
+                .color(tokens.text_secondary)
+                .wrapping(Wrapping::None),
+        );
+        if let Some(sub) = sub {
+            text_col = text_col.push(muted(sub, tokens).size(11).wrapping(Wrapping::None));
+        }
+        let mut r = row![
+            Space::with_width(Length::Fixed(16.0)),
+            icon,
+            container(text_col).width(Length::Fill).clip(true),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if let Some((badge, color)) = badge {
+            r = r.push(
+                container(
+                    text(badge)
+                        .size(10)
+                        .font(tokens.font_semibold())
+                        .color(color),
+                )
+                .padding([1, 5])
+                .style(move |_: &Theme| container::Style {
+                    background: Some(Background::Color(with_alpha(color, 0.14))),
+                    border: Border {
+                        radius: 4.0.into(),
+                        ..Border::default()
+                    },
+                    ..Default::default()
+                }),
+            );
+        }
+        button(r)
+            .width(Length::Fill)
+            .padding([4, 6])
+            .style(side_row_style(selected))
+            .on_press(Msg::SelectSide(item))
+            .into()
+    }
+
+    fn view_submodules(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
+        use orbit_core::git_extras::SubmoduleState;
+        let subs: Vec<_> = self
+            .submodules
+            .iter()
+            .filter(|s| self.matches_filter(&s.path))
+            .collect();
+        if subs.is_empty() {
+            return Space::new(Length::Fill, Length::Shrink).into();
+        }
+        let mut col = Column::new().spacing(1).push(self.section_header(
+            Section::Submodules,
+            tr("Submódulos"),
+            subs.len(),
+            tokens,
+        ));
+        if self.collapsed.contains(&Section::Submodules) && self.sidebar_filter.is_empty() {
+            return col.into();
+        }
+        for s in subs {
+            let badge = match s.state {
+                SubmoduleState::Ok => None,
+                SubmoduleState::NotInitialized => {
+                    Some((tr("não baixado").to_string(), tokens.text_muted))
+                }
+                SubmoduleState::Changed => Some((tr("outro commit").to_string(), tokens.warning)),
+                SubmoduleState::Conflict => Some((tr("conflito").to_string(), tokens.danger)),
+            };
+            let sub = Some(match &s.describe {
+                Some(d) => format!("{} · {d}", git_history::short_oid(&s.oid)),
+                None => git_history::short_oid(&s.oid).to_string(),
+            });
+            col = col.push(self.side_row(
+                SideItem::Submodule(s.path.clone()),
+                icons::icon(Icon::Package, 13.0, tokens.text_muted),
+                s.path.clone(),
+                sub,
+                badge,
+                tokens,
+            ));
+        }
+        col.into()
+    }
+
+    fn view_worktrees(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
+        // Uma so e a propria pasta: nada a mostrar.
+        if self.worktrees.len() < 2 {
+            return Space::new(Length::Fill, Length::Shrink).into();
+        }
+        let mut col = Column::new().spacing(1).push(self.section_header(
+            Section::Worktrees,
+            "Worktrees",
+            self.worktrees.len(),
+            tokens,
+        ));
+        if self.collapsed.contains(&Section::Worktrees) && self.sidebar_filter.is_empty() {
+            return col.into();
+        }
+        for w in &self.worktrees {
+            let here = self.root.as_deref() == Some(w.path.as_path());
+            let title = w
+                .branch
+                .clone()
+                .unwrap_or_else(|| trf("HEAD solto em {oid}", &[("oid", &w.head)]));
+            if !self.matches_filter(&title) {
+                continue;
+            }
+            let badge = if here {
+                Some((tr("aqui").to_string(), tokens.accent))
+            } else if w.prunable {
+                Some((tr("sumiu").to_string(), tokens.warning))
+            } else if w.locked {
+                Some((tr("travada").to_string(), tokens.text_muted))
+            } else {
+                None
+            };
+            col = col.push(
+                self.side_row(
+                    SideItem::Worktree(w.path.clone()),
+                    icons::icon(Icon::FolderTree, 13.0, tokens.text_muted),
+                    title,
+                    // So o nome da pasta: o caminho inteiro fica em "Copiar caminho".
+                    Some(
+                        w.path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| w.path.display().to_string()),
+                    ),
+                    badge,
+                    tokens,
+                ),
+            );
+        }
+        col.into()
+    }
+
+    fn view_pull_requests(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
+        let prs = match &self.prs {
+            Some(Ok(None)) => return Space::new(Length::Fill, Length::Shrink).into(),
+            None if !self.prs_loading => return Space::new(Length::Fill, Length::Shrink).into(),
+            Some(Ok(Some(prs))) => Some(prs),
+            _ => None,
+        };
+        let count = prs.map_or(0, |p| p.len());
+        let mut col = Column::new().spacing(1).push(self.section_header(
+            Section::PullRequests,
+            "Pull requests",
+            count,
+            tokens,
+        ));
+        if self.collapsed.contains(&Section::PullRequests) && self.sidebar_filter.is_empty() {
+            return col.into();
+        }
+        let note = |t: String| {
+            container(muted(t, tokens).size(12)).padding(Padding {
+                left: 22.0,
+                top: 2.0,
+                bottom: 4.0,
+                right: 4.0,
+            })
+        };
+        match (&self.prs, prs) {
+            (_, Some(prs)) => {
+                if prs.is_empty() {
+                    col = col.push(note(tr("Nenhum pull request aberto").into()));
+                }
+                for pr in prs {
+                    if !self.matches_filter(&pr.title) && !self.matches_filter(&pr.branch) {
+                        continue;
+                    }
+                    let mut sub = pr.branch.clone();
+                    if !pr.author.is_empty() {
+                        sub.push_str(" · ");
+                        sub.push_str(&pr.author);
+                    }
+                    col = col.push(
+                        self.side_row(
+                            SideItem::PullRequest(pr.number),
+                            icons::icon(Icon::GitPullRequest, 13.0, tokens.success),
+                            format!("#{} {}", pr.number, pr.title),
+                            Some(sub),
+                            pr.draft
+                                .then(|| (tr("rascunho").to_string(), tokens.text_muted)),
+                            tokens,
+                        ),
+                    );
+                }
+            }
+            (Some(Err(err)), _) => col = col.push(note(err.clone())),
+            _ => col = col.push(note(tr("Lendo pull requests...").into())),
+        }
+        col.into()
+    }
+
     fn view_stashes(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(1).push(self.section_header(
             Section::Stashes,
@@ -1285,6 +1512,88 @@ impl GitView {
                     tokens,
                 ));
             }
+            SideItem::Submodule(path) => {
+                buttons.push(menu_item(
+                    Some(Icon::Pull),
+                    tr("Baixar ou atualizar"),
+                    on(Msg::Run(Op::UpdateSubmodule(path.clone()))),
+                    false,
+                    tokens,
+                ));
+                if let Some(root) = &self.root {
+                    buttons.push(menu_item(
+                        Some(Icon::Terminal),
+                        tr("Abrir terminal aqui"),
+                        Some(Msg::OpenTerminal(root.join(path))),
+                        false,
+                        tokens,
+                    ));
+                }
+            }
+            SideItem::Worktree(path) => {
+                let here = self.root.as_deref() == Some(path.as_path());
+                let main = self.worktrees.first().map(|w| &w.path) == Some(path);
+                buttons.push(menu_item(
+                    Some(Icon::Terminal),
+                    tr("Abrir terminal aqui"),
+                    Some(Msg::OpenTerminal(path.clone())),
+                    false,
+                    tokens,
+                ));
+                buttons.push(menu_item(
+                    Some(Icon::Copy),
+                    tr("Copiar caminho"),
+                    Some(Msg::CopyText(path.display().to_string())),
+                    false,
+                    tokens,
+                ));
+                if !here && !main {
+                    buttons.push(menu_item(
+                        Some(Icon::Trash),
+                        tr("Remover"),
+                        on(Msg::Run(Op::RemoveWorktree(path.clone()))),
+                        true,
+                        tokens,
+                    ));
+                }
+            }
+            SideItem::PullRequest(n) => {
+                if let Some(pr) = self.pull_request(*n) {
+                    buttons.push(menu_item(
+                        Some(Icon::ExternalLink),
+                        tr("Abrir no GitHub"),
+                        Some(Msg::OpenUrl(pr.url.clone())),
+                        false,
+                        tokens,
+                    ));
+                    // A branch do PR, quando ela esta num remoto daqui.
+                    if let Some(remote) = self.refs.remotes.iter().find(|b| {
+                        b.name.split_once('/').map(|(_, n)| n) == Some(pr.branch.as_str())
+                    }) {
+                        let local_exists = self.refs.locals.iter().any(|b| b.name == pr.branch);
+                        buttons.push(menu_item(
+                            Some(Icon::Check),
+                            trf("Checkout de {name}", &[("name", &pr.branch)]),
+                            on(Msg::Run(Op::CheckoutRemote {
+                                name: remote.name.clone(),
+                                local_exists,
+                            })),
+                            false,
+                            tokens,
+                        ));
+                        buttons.push(menu_item(
+                            Some(Icon::GitCommit),
+                            tr("Mostrar só esta no grafo"),
+                            Some(Msg::GraphOnly(vec![format!(
+                                "refs/remotes/{}",
+                                remote.name
+                            )])),
+                            false,
+                            tokens,
+                        ));
+                    }
+                }
+            }
         }
         if matches!(item, SideItem::Local(_) | SideItem::Remote(_)) {
             let refname = full_ref(item);
@@ -1335,6 +1644,21 @@ impl GitView {
             }
         }
         let (icon, name) = match item {
+            SideItem::Submodule(path) => (Icon::Package, path.clone()),
+            SideItem::Worktree(path) => (
+                Icon::FolderTree,
+                self.worktrees
+                    .iter()
+                    .find(|w| &w.path == path)
+                    .and_then(|w| w.branch.clone())
+                    .unwrap_or_else(|| path.display().to_string()),
+            ),
+            SideItem::PullRequest(n) => (
+                Icon::GitPullRequest,
+                self.pull_request(*n)
+                    .map(|p| format!("#{} {}", p.number, p.title))
+                    .unwrap_or_else(|| format!("#{n}")),
+            ),
             SideItem::Local(n) => (Icon::GitBranch, n.clone()),
             SideItem::Remote(n) => (Icon::Globe, n.clone()),
             SideItem::Tag(n) => (Icon::Tag, n.clone()),
@@ -5189,6 +5513,13 @@ mod tests {
         );
         assert_eq!(parent_dirs("a/b/c.rs"), vec!["a", "a/b"]);
         assert!(parent_dirs("c.rs").is_empty());
+    }
+
+    #[test]
+    fn ellipsize_keeps_short_text_and_cuts_long_text() {
+        assert_eq!(ellipsize("curto", 10), "curto");
+        assert_eq!(ellipsize("um texto bem comprido", 8), "um text…");
+        assert_eq!(ellipsize("ação longa demais", 5).chars().count(), 5);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! sobrescrevem trabalho passam por uma confirmacao na tela.
 
 mod graph;
+mod prs;
 mod view;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -16,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use iced::widget::{scrollable, text_editor, text_input};
 use iced::Task;
-use orbit_core::git::{self, DiffSide, FileDiff, GitError, RepoStatus, ScopeFiles};
+use orbit_core::git::{self, DiffSide, FileDiff, GitError, RepoStatus, ScopeFiles, Worktree};
 use orbit_core::git_conflict::{self, Choice, ConflictFile};
+use orbit_core::git_extras::{self, PullRequest, Submodule};
 use orbit_core::git_files::{self, BlameRow, BlobText, CommitFileDiff, FileCommit};
 use orbit_core::git_history::{
     self, CommitDetail, CommitInfo, GraphRow, HunkAction, InProgress, RefLabel, RepoRefs,
@@ -133,6 +135,9 @@ pub enum Section {
     Remotes,
     Tags,
     Stashes,
+    Submodules,
+    Worktrees,
+    PullRequests,
 }
 
 /// Item escolhido na barra lateral; mostra as acoes dele logo abaixo.
@@ -142,6 +147,9 @@ pub enum SideItem {
     Remote(String),
     Tag(String),
     Stash(String),
+    Submodule(String),
+    Worktree(PathBuf),
+    PullRequest(u64),
 }
 
 /// Operacao que escreve no repositorio.
@@ -240,6 +248,9 @@ pub enum Op {
         branch: String,
         onto: String,
     },
+    /// Baixa o submodulo ou o poe no commit que o repositorio espera.
+    UpdateSubmodule(String),
+    RemoveWorktree(PathBuf),
 }
 
 impl Op {
@@ -402,6 +413,14 @@ impl Op {
                     )
                 })
             }
+            Op::UpdateSubmodule(path) => git_extras::update_submodule(root, path)
+                .map(|_| trf("Submódulo {path} atualizado", &[("path", path)])),
+            Op::RemoveWorktree(path) => git::remove_worktree(root, path).map(|_| {
+                trf(
+                    "Worktree {path} removida",
+                    &[("path", &path.display().to_string())],
+                )
+            }),
             Op::Favorite { refname, on } => {
                 git_files::set_favorite(root, refname, *on).map(|_| String::new())
             }
@@ -547,6 +566,8 @@ pub struct Snapshot {
     pub stashes: Vec<StashEntry>,
     pub in_progress: Option<InProgress>,
     pub favorites: Vec<String>,
+    pub submodules: Vec<Submodule>,
+    pub worktrees: Vec<Worktree>,
 }
 
 fn read_snapshot(cwd: &Path) -> Result<Snapshot, GitError> {
@@ -556,6 +577,8 @@ fn read_snapshot(cwd: &Path) -> Result<Snapshot, GitError> {
     let stashes = git_history::read_stashes(&root).unwrap_or_default();
     let in_progress = git_history::in_progress(&root);
     let favorites = git_files::read_favorites(&root);
+    let submodules = git_extras::list_submodules(&root).unwrap_or_default();
+    let worktrees = git::list_worktrees(&root).unwrap_or_default();
     Ok(Snapshot {
         root,
         status,
@@ -563,6 +586,8 @@ fn read_snapshot(cwd: &Path) -> Result<Snapshot, GitError> {
         stashes,
         in_progress,
         favorites,
+        submodules,
+        worktrees,
     })
 }
 
@@ -606,6 +631,9 @@ pub enum Msg {
     GotoCommit(String),
     /// Mostra no grafo so estas branches (refs completas); vazio mostra todas.
     GraphOnly(Vec<String>),
+    PullRequestsLoaded(PathBuf, Result<Option<Vec<PullRequest>>, String>),
+    /// Abre um endereco http(s) no navegador do sistema.
+    OpenUrl(String),
     /// Botao apertado numa branch da barra lateral: escolhe e comeca a arrastar.
     SidePress(SideItem),
     /// Botao solto numa branch da barra lateral: solta o que estava sendo arrastado.
@@ -692,6 +720,13 @@ pub struct GitView {
     in_progress: Option<InProgress>,
     /// Branches favoritas (refs completas), guardadas no `.git/config` do repositorio.
     favorites: Vec<String>,
+    submodules: Vec<Submodule>,
+    worktrees: Vec<Worktree>,
+    /// Pull requests do GitHub; `Ok(None)` quando o repositorio nao e do GitHub.
+    prs: Option<Result<Option<Vec<PullRequest>>, String>>,
+    prs_loading: bool,
+    /// Raiz para a qual os pull requests foram lidos.
+    prs_root: Option<PathBuf>,
     /// So estas branches no grafo (refs completas); vazio mostra todas.
     graph_only: Vec<String>,
     file: Option<FileState>,
@@ -768,6 +803,11 @@ impl Default for GitView {
             stashes: Vec::new(),
             in_progress: None,
             favorites: Vec::new(),
+            submodules: Vec::new(),
+            worktrees: Vec::new(),
+            prs: None,
+            prs_loading: false,
+            prs_root: None,
             graph_only: Vec::new(),
             file: None,
             file_gen: 0,
@@ -916,6 +956,35 @@ impl GitView {
                 Msg::DetailLoaded(
                     generation,
                     result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
+                )
+            },
+        )
+    }
+
+    pub(super) fn pull_request(&self, number: u64) -> Option<&PullRequest> {
+        self.prs
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(Option::as_ref)
+            .and_then(|prs| prs.iter().find(|p| p.number == number))
+    }
+
+    fn load_pull_requests(&mut self) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        if self.prs_loading {
+            return Task::none();
+        }
+        self.prs_root = Some(root.clone());
+        self.prs_loading = true;
+        let request = root.clone();
+        Task::perform(
+            run_blocking(move || prs::fetch_pull_requests(&request)),
+            move |result| {
+                Msg::PullRequestsLoaded(
+                    root.clone(),
+                    result.unwrap_or(Err(tr("Leitura interrompida").to_string())),
                 )
             },
         )
@@ -1306,6 +1375,15 @@ impl GitView {
                 "Fazer rebase",
                 false,
             )),
+            Op::RemoveWorktree(path) => Some(c(
+                trf(
+                    "Remover a worktree {path}?",
+                    &[("path", &path.display().to_string())],
+                ),
+                tr("A pasta é apagada do disco. O git recusa se ela tiver alterações sem commit; a branch continua.").into(),
+                "Remover",
+                true,
+            )),
             Op::Finish { abort: true, op } => Some(c(
                 trf("Abortar: {op}?", &[("op", &tr(op.label()))]),
                 tr("O repositório volta para o estado de antes da operação.").into(),
@@ -1343,6 +1421,8 @@ impl GitView {
             Msg::Noop => Task::none(),
             Msg::Refresh => {
                 self.log_key = None;
+                // Os pull requests sao relidos quando o snapshot chega.
+                self.prs_root = None;
                 self.load_snapshot()
             }
             Msg::Tick => {
@@ -1378,12 +1458,17 @@ impl GitView {
                 self.stashes = snapshot.stashes;
                 self.in_progress = snapshot.in_progress;
                 self.favorites = snapshot.favorites;
+                self.submodules = snapshot.submodules;
+                self.worktrees = snapshot.worktrees;
                 let mut tasks = Vec::new();
                 let mut key = refs_key(&self.refs);
                 key.push_str(&self.graph_only.join(" "));
                 if self.log_key.as_ref() != Some(&key) {
                     self.log_key = Some(key);
                     tasks.push(self.load_log(0));
+                }
+                if self.prs_root.as_ref() != self.root.as_ref() {
+                    tasks.push(self.load_pull_requests());
                 }
                 let switched = self.reconcile_change();
                 if switched || (status_changed && self.selected_change.is_some()) {
@@ -1755,6 +1840,19 @@ impl GitView {
                 }
                 Task::none()
             }
+            Msg::PullRequestsLoaded(root, result) => {
+                if self.root.as_ref() == Some(&root) {
+                    self.prs_loading = false;
+                    self.prs = Some(result);
+                }
+                Task::none()
+            }
+            Msg::OpenUrl(url) => {
+                if let Err(err) = crate::links::open_url(&url, true) {
+                    self.set_notice(err, true);
+                }
+                Task::none()
+            }
             Msg::GraphOnly(refs) => {
                 self.graph_only = refs;
                 self.mode = Mode::History;
@@ -1854,6 +1952,9 @@ impl GitView {
                         .iter()
                         .find(|s| &s.selector == sel)
                         .map(|s| s.oid.clone()),
+                    SideItem::Submodule(_) | SideItem::Worktree(_) | SideItem::PullRequest(_) => {
+                        None
+                    }
                 };
                 self.side_item = if self.side_item.as_ref() == Some(&item) && !double {
                     None
@@ -2198,6 +2299,7 @@ impl GitView {
                                 | Op::DeleteRemoteBranch(_)
                                 | Op::DeleteTag(_)
                                 | Op::StashDrop(_)
+                                | Op::RemoveWorktree(_)
                         ) {
                             self.side_item = None;
                         }
@@ -2227,6 +2329,9 @@ impl GitView {
                 }
                 if op.changes_history() {
                     self.log_key = None;
+                }
+                if matches!(op, Op::Fetch | Op::Push { .. }) {
+                    self.prs_root = None;
                 }
                 self.load_snapshot()
             }
