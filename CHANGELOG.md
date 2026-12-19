@@ -7,11 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-19
+
 ### Added
 - **Uso do Antigravity (agy) como o do Claude**: abas do `agy` abrem com a linha de status do Orbit (`--settings`), que le o JSON que o Antigravity passa a ela. A barra de status mostra a cota de 5 horas e da semana do grupo de modelos em uso (Gemini, ou Claude e GPT), ou o custo para quem entra com chave de API, e os tokens com o contexto usado. A tela "Custos e uso" ganha o cartao "Antigravity: cota" e lista as sessoes do agy. A linha de status do usuario no Antigravity continua aparecendo, e sem ela a linha padrao do agy segue na tela.
+- **Tela Sobre nas Configuracoes**: nova secao "Sobre" em Configuracoes com versao atual, plataforma, licenca MIT, botao para verificar atualizacoes e links do projeto (GitHub, Releases, Politica de privacidade e Licenca).
+- **Repositorio dnf no GitHub Pages**: job opcional no CI (ativado por `DNF_REPO`) que assina o RPM da release, gera os metadados assinados com `createrepo_c` e publica em `cpracideli.github.io/orbit/rpm/` (`packaging/orbit.repo`) para instalar com `dnf install orbit`. O pacote `.rpm` passa a depender de `libwayland-client` em vez de `wayland-devel`.
+
+### Security
+- **Assinatura GPG em `SHA256SUMS` verificada pelo atualizador**: o CI gera `SHA256SUMS` de todos os arquivos da release e assina com a chave GPG do projeto (`SHA256SUMS.asc`, fingerprint `ABAF67223F22E2EAF7543702F2D581D8563F8510`). O atualizador automatico agora exige `SHA256SUMS` e `SHA256SUMS.asc`, valida a assinatura com a chave publica embutida e confere o hash antes de instalar (falhas apagam o arquivo baixado).
+
+### Changed
+- **CI mais rapido**: cache do Cargo gravado apenas na `main`, cancelamento de execucoes antigas e remocao do build duplicado no Windows.
 
 ### Fixed
 - **Contexto do Codex** usa a janela que o proprio Codex informa, em vez da estimativa feita para o Claude.
+- **Build sem a feature `browser`**: removido `#[allow(dead_code)]` duplicado em `WEBVIEW2_BROWSER_ARGS` que falhava no Clippy.
 
 ## [0.77.0] - 2026-12-19
 

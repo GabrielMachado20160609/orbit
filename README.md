@@ -91,7 +91,7 @@ chmod +x orbit-linux-x86_64.AppImage && ./orbit-linux-x86_64.AppImage
 
 All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) page, together with the `orbit-relay` server for Orbit Remote.
 
-On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget install --id cpracideli.Orbit --exact`) once the package is accepted in winget-pkgs; see [packaging/winget](packaging/winget/README.md). Release files can be checked with the public key in [docs/release-key.asc](docs/release-key.asc) (fingerprint `ABAF6722 3F22E2EA F7543702 F2D581D8 563F8510`).
+On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget install --id cpracideli.Orbit --exact`) once the package is accepted in winget-pkgs; see [packaging/winget](packaging/winget/README.md). On Fedora, an optional signed `dnf` repository configuration is in [packaging/orbit.repo](packaging/orbit.repo). Every release publishes `SHA256SUMS` and a detached GPG signature `SHA256SUMS.asc` verifiable with the public key in [docs/release-key.asc](docs/release-key.asc) (fingerprint `ABAF6722 3F22E2EA F7543702 F2D581D8 563F8510`).
 
 ### First steps
 
@@ -111,7 +111,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Timeline view** of the same run, so the slow step stands out.
 - **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
 - **Voice** (`Ctrl+Shift+M`) for the agents that support it, named environment profiles, and Claude defaults for model, advisor and permissions.
-- **Claude costs and usage**: on a subscription, the share used of the 5-hour and weekly windows and when each resets; on the API (Anthropic, Microsoft Foundry, Bedrock, Vertex), the cost per tab, day, 7 and 30 days. Shown in the Claude tab status bar and in a "Costs and usage" screen with session history and CSV export.
+- **Claude and Antigravity costs and usage**: on a subscription, the share used of the 5-hour and weekly windows and when each resets (for Claude and per model group in Antigravity `agy`); on the API (Anthropic, Microsoft Foundry, Bedrock, Vertex, or Antigravity with an API key), the cost per tab, day, 7 and 30 days, plus tokens and context usage. Shown in the tab status bar and in a "Costs and usage" screen with session history and CSV export.
 
 <img src="docs/images/readme/agent-timeline.png" alt="Timeline of the same run, with one bar per tool and the subagent's steps nested under it" width="100%">
 
@@ -126,7 +126,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
 - Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
 - Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Gemini has no voice mode.
-- Claude costs and usage: read from the same data as `/usage` through the Claude Code status line (your own status line keeps showing); without it, cost is estimated from tokens with the price table. Settings > Agents > "Costs and usage" picks Automatic, Subscription or API, or turns reading off. Open the screen from `Ctrl+K` or by clicking the status bar.
+- Claude and Antigravity costs and usage: read through the Claude Code and Antigravity (`agy --settings`) status lines (your own status line keeps showing); without it, cost is estimated from tokens with the price table, and Codex/Antigravity context bars use the window size reported by each CLI. Settings > Agents > "Costs and usage" picks Automatic, Subscription or API, or turns reading off. Open the screen from `Ctrl+K` or by clicking the status bar.
 - Live flow panel beside Claude tabs (`Ctrl+Shift+L`): a left-to-right tree of each request, its tools, subagents, and answer in typed cards, plus the same tree as a timeline, with step details, Live/Errors filters, tool grouping, zoom, fit to screen, and full screen, read live from the local transcript.
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
@@ -268,7 +268,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 - Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
 - Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
-- Update check against GitHub Releases, with in-app download and install on Windows and on Linux for the AppImage and standalone binary (disable with `ORBIT_NO_UPDATE_CHECK`).
+- Update check against GitHub Releases (also available in Settings > About alongside version, platform, license, and project links), with in-app download and install on Windows and on Linux for the AppImage and standalone binary (disable with `ORBIT_NO_UPDATE_CHECK`). Before installing, Orbit checks both the SHA-256 published by GitHub and the GPG signature of `SHA256SUMS.asc` against the embedded public key.
 - `orbit://` addresses for Raycast, Alfred, PowerToys Run, Flow Launcher, and other launchers (off by default; Settings > Terminal > Window > "Open orbit:// addresses" registers Orbit as the handler on Windows and Linux): `orbit://open?path=<folder>` opens or creates the workspace for that folder, `orbit://new-tab?cwd=<folder>&text=<command>` opens a tab there and types the command at the prompt without running it, and `orbit://palette` opens the command palette. A second `orbit` launch hands the address to the running window over a local, token-protected socket; `orbit <folder>` also opens that folder.
 
 </details>
@@ -310,7 +310,7 @@ Shortcuts can be changed in Settings > Shortcuts, which warns about conflicts.
 - **Links in the editor**: Iced's `text_editor` cannot underline inline alongside syntax highlighting; `Ctrl+click` at the cursor still opens links. Underlines appear in the terminal.
 - **Integrated browser**: on Windows (WebView2) and Linux (WebKitGTK) it is a dedicated window rather than an embedded view; macOS uses the OS default browser. Linux builds need `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
-- **Auto-update**: in-app install covers Windows and the Linux AppImage/binary and only installs a download whose SHA-256 matches the one GitHub publishes for the release asset; `.deb` and `.rpm` installs (or binaries without write permission) are updated by downloading the new package.
+- **Auto-update**: in-app install covers Windows and the Linux AppImage/binary and only installs a download whose SHA-256 matches both GitHub's release asset digest and a GPG-verified `SHA256SUMS` (`SHA256SUMS.asc`); `.deb` and `.rpm` installs (or binaries without write permission) are updated by downloading the new package.
 - **Window opacity**: not available on Windows (the graphics backend only offers opaque windows there); on Linux it needs a window compositor.
 - **Font ligatures**: Iced 0.13 splits text at Unicode line-break opportunities before shaping, so `=>`, `<=`, `>=`, `==`, and `===` join, but `!=`, `->`, and `|>` stay separate.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
@@ -348,7 +348,7 @@ orbit/
 │   ├── release-key.asc         # Public GPG key for verifying releases
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   └── THEMES.md               # TOML theme format and hot-reload guide
-├── packaging/                  # Linux AppImage script and winget manifest generator
+├── packaging/                  # Linux AppImage, dnf repository, and winget manifest scripts
 ├── vendor/iced_graphics/       # Patched iced_graphics 0.13 (software renderer fix, via [patch.crates-io])
 └── .github/workflows/          # CI (format, Clippy, tests, builds, releases) and winget
 ```
