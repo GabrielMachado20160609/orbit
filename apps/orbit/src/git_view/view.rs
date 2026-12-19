@@ -15,6 +15,7 @@ use iced::{
 use orbit_core::git::{
     ChangeKind, DiffLine, DiffLineKind, DiffSide, FileDiff, GitError, RepoStatus,
 };
+use orbit_core::git_files;
 use orbit_core::git_history::{
     self, BranchRef, HunkAction, InProgress, RefKind, RefLabel, ResetMode,
 };
@@ -26,7 +27,7 @@ use super::graph::{self, GraphCell};
 
 use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
-    DiffLayout, GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
+    DiffLayout, FileTab, GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
 };
 use crate::i18n::{language, tr, trf, Language};
 use crate::icons::{self, Icon};
@@ -452,6 +453,41 @@ fn empty_state<'a>(
     .into()
 }
 
+/// Ref completa de uma branch da barra lateral (`refs/heads/...` ou `refs/remotes/...`).
+pub(super) fn full_ref(item: &SideItem) -> String {
+    match item {
+        SideItem::Local(name) => format!("refs/heads/{name}"),
+        SideItem::Remote(name) => format!("refs/remotes/{name}"),
+        SideItem::Tag(name) => format!("refs/tags/{name}"),
+        SideItem::Stash(sel) => sel.clone(),
+    }
+}
+
+/// Botoes de historico e blame de um arquivo a partir de uma versao.
+fn file_buttons<'a>(path: &str, rev: Option<&str>, tokens: ThemeTokens) -> Element<'a, Msg> {
+    let open = |tab: FileTab| Msg::OpenFile {
+        path: path.to_string(),
+        rev: rev.map(str::to_string),
+        tab,
+    };
+    row![
+        icon_button(
+            Icon::History,
+            tr("Histórico do arquivo"),
+            open(FileTab::History),
+            tokens
+        ),
+        icon_button(
+            Icon::FileText,
+            tr("Blame: quem mudou cada linha"),
+            open(FileTab::Blame),
+            tokens
+        ),
+    ]
+    .spacing(2)
+    .into()
+}
+
 pub(super) fn side_click_index(item: &SideItem) -> usize {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     format!("{item:?}").hash(&mut hasher);
@@ -634,6 +670,7 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, M
 
     let mut body = Column::new().spacing(2);
     if view.root.is_some() {
+        body = body.push(view.view_favorites(tokens, mono));
         body = body.push(view.view_branches(tokens, mono));
         body = body.push(view.view_remotes(tokens, mono));
         body = body.push(view.view_tags(tokens));
@@ -751,6 +788,39 @@ impl GitView {
         col.into()
     }
 
+    /// Branches marcadas como favoritas, locais ou remotas, antes de todas as outras.
+    fn view_favorites(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        let mut rows: Vec<(&BranchRef, bool)> = Vec::new();
+        for r in &self.favorites {
+            if let Some(name) = r.strip_prefix("refs/heads/") {
+                if let Some(b) = self.refs.locals.iter().find(|b| b.name == name) {
+                    rows.push((b, false));
+                }
+            } else if let Some(name) = r.strip_prefix("refs/remotes/") {
+                if let Some(b) = self.refs.remotes.iter().find(|b| b.name == name) {
+                    rows.push((b, true));
+                }
+            }
+        }
+        rows.retain(|(b, _)| self.matches_filter(&b.name));
+        if rows.is_empty() {
+            return Space::new(Length::Fill, Length::Shrink).into();
+        }
+        let mut col = Column::new().push(self.section_header(
+            Section::Favorites,
+            tr("Favoritas"),
+            rows.len(),
+            tokens,
+        ));
+        if self.collapsed.contains(&Section::Favorites) && self.sidebar_filter.is_empty() {
+            return col.into();
+        }
+        for (b, remote) in rows {
+            col = col.push(self.view_branch_row(b, 0, remote, true, tokens, mono));
+        }
+        col.into()
+    }
+
     fn view_remotes(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
         let remotes: Vec<&BranchRef> = self
             .refs
@@ -831,16 +901,18 @@ impl GitView {
             }
         }
         for b in &tree.leaves {
-            col = col.push(self.view_branch_row(b, depth, remote, tokens, mono));
+            col = col.push(self.view_branch_row(b, depth, remote, false, tokens, mono));
         }
         col.into()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn view_branch_row<'a>(
         &'a self,
         b: &'a BranchRef,
         depth: usize,
         remote: bool,
+        full_name: bool,
         tokens: ThemeTokens,
         mono: Font,
     ) -> Element<'a, Msg> {
@@ -850,7 +922,12 @@ impl GitView {
             SideItem::Local(b.name.clone())
         };
         let selected = self.side_item.as_ref() == Some(&item);
-        let leaf = b.name.rsplit('/').next().unwrap_or(&b.name).to_string();
+        let favorite = self.favorites.contains(&full_ref(&item));
+        let leaf = if full_name {
+            b.name.clone()
+        } else {
+            b.name.rsplit('/').next().unwrap_or(&b.name).to_string()
+        };
         let mut r = row![
             Space::with_width(Length::Fixed(14.0 * depth as f32 + 16.0)),
             icons::icon(
@@ -901,6 +978,9 @@ impl GitView {
         }
         if b.gone {
             r = r.push(muted(tr("sumiu"), tokens).size(11));
+        }
+        if favorite && !full_name {
+            r = r.push(icons::icon(Icon::Star, 11.0, tokens.warning));
         }
         let col = Column::new().push(
             button(r)
@@ -1138,6 +1218,54 @@ impl GitView {
                 ));
             }
         }
+        if matches!(item, SideItem::Local(_) | SideItem::Remote(_)) {
+            let refname = full_ref(item);
+            let favorite = self.favorites.contains(&refname);
+            let only_this = self.graph_only == [refname.clone()];
+            // Apagar continua por ultimo.
+            let has_delete = match item {
+                SideItem::Local(name) => head.as_deref() != Some(name.as_str()),
+                _ => true,
+            };
+            let at = if has_delete {
+                buttons.len().saturating_sub(1)
+            } else {
+                buttons.len()
+            };
+            let mut extra: Vec<Element<'a, Msg>> = Vec::new();
+            extra.push(menu_item(
+                Some(Icon::Star),
+                if favorite {
+                    tr("Tirar das favoritas")
+                } else {
+                    tr("Marcar como favorita")
+                },
+                on(Msg::Run(Op::Favorite {
+                    refname: refname.clone(),
+                    on: !favorite,
+                })),
+                false,
+                tokens,
+            ));
+            extra.push(menu_item(
+                Some(Icon::GitCommit),
+                if only_this {
+                    tr("Mostrar todas no grafo")
+                } else {
+                    tr("Mostrar só esta no grafo")
+                },
+                Some(Msg::GraphOnly(if only_this {
+                    Vec::new()
+                } else {
+                    vec![refname]
+                })),
+                false,
+                tokens,
+            ));
+            for (i, e) in extra.into_iter().enumerate() {
+                buttons.insert(at + i, e);
+            }
+        }
         let (icon, name) = match item {
             SideItem::Local(n) => (Icon::GitBranch, n.clone()),
             SideItem::Remote(n) => (Icon::Globe, n.clone()),
@@ -1218,6 +1346,7 @@ impl GitView {
                 let content = match self.mode {
                     Mode::History => self.view_history(tokens, mono),
                     Mode::Changes => self.view_changes(tokens, mono),
+                    Mode::File => self.view_file(tokens, mono),
                 };
                 let mut col = column![self.view_toolbar(tokens, mono)]
                     .push(horizontal_rule(1).style(theme::hairline_rule));
@@ -1589,10 +1718,60 @@ impl GitView {
         let palette = graph::lane_palette(&tokens);
         let head_oid = self.refs.head_oid.as_deref();
 
+        let graph_filter: Element<'_, Msg> = if !self.graph_only.is_empty() {
+            let names: Vec<&str> = self
+                .graph_only
+                .iter()
+                .map(|r| {
+                    r.strip_prefix("refs/heads/")
+                        .or_else(|| r.strip_prefix("refs/remotes/"))
+                        .unwrap_or(r)
+                })
+                .collect();
+            let label = if self.graph_only == self.favorites && self.favorites.len() > 1 {
+                tr("Só favoritas").to_string()
+            } else {
+                trf("Só {names}", &[("names", &names.join(", "))])
+            };
+            tooltip(
+                button(
+                    row![
+                        icons::icon(Icon::GitBranch, 11.0, tokens.on_accent),
+                        text(label)
+                            .size(11)
+                            .font(tokens.font_semibold())
+                            .color(tokens.on_accent)
+                            .wrapping(Wrapping::None),
+                        icons::icon(Icon::Close, 10.0, tokens.on_accent),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([2, 8])
+                .style(theme::primary_button)
+                .on_press(Msg::GraphOnly(Vec::new())),
+                container(text(tr("Mostrar todas as branches de novo")).size(11))
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .into()
+        } else if !self.favorites.is_empty() {
+            small_button(
+                Some(Icon::Star),
+                tr("Só favoritas"),
+                Some(Msg::GraphOnly(self.favorites.clone())),
+                false,
+                tokens,
+            )
+        } else {
+            Space::with_width(Length::Shrink).into()
+        };
         let header = container(
             row![
                 Space::with_width(Length::Fixed(graph_w)),
                 caption(tr("Descrição"), tokens).width(Length::Fill),
+                graph_filter,
                 container(
                     text_input(
                         tr("Filtrar por mensagem, autor ou hash"),
@@ -2107,8 +2286,10 @@ impl GitView {
             if let Some(orig) = &f.orig_path {
                 title = title.push(muted(trf("antes: {path}", &[("path", orig)]), tokens));
             }
+            let rev = self.detail.as_ref().map(|d| d.oid.as_str());
             title = title
                 .push(horizontal_space())
+                .push(file_buttons(&f.path, rev, tokens))
                 .push(
                     text(format!("+{added}"))
                         .font(mono)
@@ -2338,6 +2519,7 @@ impl GitView {
                         path_label(path, tokens),
                         horizontal_space(),
                         muted(trf("{n} linha(s)", &[("n", &blob.lines.len())]), tokens),
+                        file_buttons(path, Some(&tree.oid), tokens),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -2371,6 +2553,376 @@ impl GitView {
         .into()
     }
 
+    /// Historico ou blame de um arquivo, em tela cheia, com Voltar.
+    fn view_file(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+        let Some(file) = &self.file else {
+            return Space::new(Length::Fill, Length::Fill).into();
+        };
+        let tab = |t: FileTab, label: &'static str| {
+            let active = file.tab == t;
+            button(
+                text(tr(label))
+                    .size(12)
+                    .font(if active {
+                        tokens.font_semibold()
+                    } else {
+                        tokens.font_medium()
+                    })
+                    .color(if active {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    }),
+            )
+            .padding([4, 10])
+            .style(side_row_style(active))
+            .on_press(Msg::SetFileTab(t))
+        };
+        let mut head = row![
+            small_button(
+                Some(Icon::ChevronLeft),
+                tr("Voltar"),
+                Some(Msg::CloseFile),
+                false,
+                tokens
+            ),
+            icons::icon(Icon::FileCode, 14.0, tokens.text_muted),
+            path_label(&file.path, tokens),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if let Some(rev) = &file.rev {
+            head = head.push(muted(
+                trf(
+                    "a partir de {oid}",
+                    &[("oid", &git_history::short_oid(rev))],
+                ),
+                tokens,
+            ));
+        }
+        head = head.push(horizontal_space()).push(
+            container(
+                row![
+                    tab(FileTab::History, "Histórico"),
+                    tab(FileTab::Blame, "Blame")
+                ]
+                .spacing(2),
+            )
+            .padding(2)
+            .style(|theme: &Theme| {
+                let t = theme::tokens_from_theme(theme);
+                container::Style {
+                    border: Border {
+                        color: t.line,
+                        width: 1.0,
+                        radius: theme::radius::CONTROL.into(),
+                    },
+                    ..Default::default()
+                }
+            }),
+        );
+        let header = container(head)
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(|theme: &Theme| {
+                let t = theme::tokens_from_theme(theme);
+                container::Style {
+                    background: Some(Background::Color(t.bg_chrome)),
+                    ..Default::default()
+                }
+            });
+        let body = match file.tab {
+            FileTab::History => self.view_file_history(file, tokens, mono),
+            FileTab::Blame => self.view_blame(file, tokens, mono),
+        };
+        column![header, horizontal_rule(1).style(theme::hairline_rule), body].into()
+    }
+
+    fn view_file_history<'a>(
+        &'a self,
+        file: &'a super::FileState,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let commits = match &file.commits {
+            None => {
+                return empty_state(
+                    Icon::History,
+                    tr("Lendo o histórico...").into(),
+                    String::new(),
+                    tokens,
+                )
+            }
+            Some(Err(err)) => {
+                return empty_state(Icon::Alert, error_text(err), String::new(), tokens)
+            }
+            Some(Ok(c)) if c.is_empty() => {
+                return empty_state(
+                    Icon::History,
+                    tr("Nenhum commit mexeu neste arquivo").into(),
+                    tr("Arquivos novos ainda não têm histórico.").into(),
+                    tokens,
+                )
+            }
+            Some(Ok(c)) => c,
+        };
+        let mut list = Column::new().spacing(1);
+        for (i, item) in commits.iter().enumerate() {
+            let c = &item.commit;
+            let selected = file.selected == Some(i);
+            let mut sub = row![
+                avatar(&c.author, &c.email, 16.0, tokens),
+                muted(c.author.clone(), tokens)
+                    .size(11)
+                    .wrapping(Wrapping::None),
+                muted(format_time(c.time), tokens)
+                    .size(11)
+                    .wrapping(Wrapping::None),
+                horizontal_space(),
+                text(c.short().to_string())
+                    .font(mono)
+                    .size(11)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            if item.orig_path.is_some() {
+                sub = sub.push(kind_badge(item.kind, tokens, mono));
+            }
+            list = list.push(
+                button(
+                    column![
+                        text(c.subject.clone())
+                            .size(13)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
+                        sub,
+                    ]
+                    .spacing(3),
+                )
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(side_row_style(selected))
+                .on_press(Msg::SelectFileCommit(i)),
+            );
+        }
+        if commits.len() >= git_files::MAX_FILE_HISTORY {
+            list = list.push(
+                container(muted(
+                    tr("Só os commits mais recentes aparecem aqui."),
+                    tokens,
+                ))
+                .padding([6, 10]),
+            );
+        }
+        let selected = file.selected.and_then(|i| commits.get(i));
+        let right: Element<'_, Msg> = match (selected, &file.diff) {
+            (Some(item), Some(Ok(diff))) => {
+                let header = container(
+                    row![
+                        kind_badge(item.kind, tokens, mono),
+                        path_label(&item.path, tokens),
+                        text(format!("+{}", diff.added()))
+                            .font(mono)
+                            .size(12)
+                            .color(tokens.success),
+                        text(format!("-{}", diff.removed()))
+                            .font(mono)
+                            .size(12)
+                            .color(tokens.danger),
+                        horizontal_space(),
+                        small_button(
+                            Some(Icon::GitCommit),
+                            tr("Ver commit"),
+                            Some(Msg::GotoCommit(item.commit.oid.clone())),
+                            false,
+                            tokens
+                        ),
+                        layout_toggle(self.diff_layout, tokens),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .width(Length::Fill)
+                .style(|theme: &Theme| {
+                    let t = theme::tokens_from_theme(theme);
+                    container::Style {
+                        background: Some(Background::Color(t.bg_chrome)),
+                        ..Default::default()
+                    }
+                });
+                column![
+                    header,
+                    horizontal_rule(1).style(theme::hairline_rule),
+                    view_diff(
+                        diff,
+                        None,
+                        &self.selected_lines,
+                        self.diff_layout,
+                        tokens,
+                        mono
+                    ),
+                ]
+                .into()
+            }
+            (_, Some(Err(err))) => empty_state(Icon::Alert, err.to_string(), String::new(), tokens),
+            _ => Space::new(Length::Fill, Length::Fill).into(),
+        };
+        row![
+            container(
+                scrollable(list.padding(6))
+                    .style(theme::subtle_scrollbar)
+                    .height(Length::Fill)
+            )
+            .width(Length::Fixed(360.0)),
+            vertical_rule(1).style(theme::hairline_rule),
+            container(right).width(Length::Fill).height(Length::Fill),
+        ]
+        .into()
+    }
+
+    fn view_blame<'a>(
+        &'a self,
+        file: &'a super::FileState,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
+        let rows = match &file.blame {
+            None => {
+                return empty_state(
+                    Icon::FileText,
+                    tr("Lendo quem mudou cada linha...").into(),
+                    String::new(),
+                    tokens,
+                )
+            }
+            Some(Err(err)) => {
+                return empty_state(Icon::Alert, error_text(err), String::new(), tokens)
+            }
+            Some(Ok(rows)) if rows.is_empty() => {
+                return empty_state(
+                    Icon::File,
+                    tr("Nada para mostrar").into(),
+                    tr("O arquivo está vazio ou é binário.").into(),
+                    tokens,
+                )
+            }
+            Some(Ok(rows)) => rows,
+        };
+        let palette = graph::lane_palette(&tokens);
+        let mut col = Column::new();
+        let mut group = 0usize;
+        let mut prev: Option<&str> = None;
+        for (i, row_data) in rows.iter().enumerate().take(MAX_DIFF_ROWS) {
+            let b = &row_data.blame;
+            let first = prev != Some(b.hash.as_str());
+            if first && prev.is_some() {
+                group += 1;
+            }
+            prev = Some(b.hash.as_str());
+            let gutter: Element<'_, Msg> = if first {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                b.hash.hash(&mut hasher);
+                let color = palette[(hasher.finish() % palette.len() as u64) as usize];
+                let hash: Element<'_, Msg> = if b.is_uncommitted() {
+                    muted(tr("sem commit"), tokens).size(11).into()
+                } else {
+                    button(
+                        text(b.short_hash().to_string())
+                            .font(mono)
+                            .size(11)
+                            .color(color),
+                    )
+                    .padding(0)
+                    .style(theme::bare_button)
+                    .on_press(Msg::GotoCommit(b.hash.clone()))
+                    .into()
+                };
+                tooltip(
+                    row![
+                        hash,
+                        text(b.author.clone())
+                            .size(11)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_secondary)
+                            .wrapping(Wrapping::None),
+                        horizontal_space(),
+                        muted(format_time(b.author_time), tokens)
+                            .size(11)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    container(text(b.summary.clone()).size(11))
+                        .max_width(420)
+                        .padding([4, 8])
+                        .style(theme::tooltip_box),
+                    tooltip::Position::Right,
+                )
+                .into()
+            } else {
+                Space::with_width(Length::Fill).into()
+            };
+            let shade = group % 2 == 1;
+            col = col.push(
+                container(
+                    row![
+                        container(gutter).width(Length::Fixed(300.0)).clip(true),
+                        text((i + 1).to_string())
+                            .font(mono)
+                            .size(12)
+                            .color(tokens.fg4)
+                            .width(Length::Fixed(44.0))
+                            .align_x(alignment::Horizontal::Right),
+                        text(row_data.text.clone())
+                            .font(mono)
+                            .size(12)
+                            .color(tokens.text_secondary)
+                            .width(Length::Fill)
+                            .wrapping(Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding {
+                    top: if first { 3.0 } else { 0.0 },
+                    right: 12.0,
+                    bottom: 0.0,
+                    left: 12.0,
+                })
+                .width(Length::Fill)
+                .style(move |theme: &Theme| {
+                    let t = theme::tokens_from_theme(theme);
+                    container::Style {
+                        background: shade
+                            .then(|| Background::Color(with_alpha(t.text_muted, 0.05))),
+                        border: Border {
+                            color: if first { t.line } else { Color::TRANSPARENT },
+                            width: 0.0,
+                            radius: 0.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
+            );
+        }
+        if rows.len() > MAX_DIFF_ROWS {
+            col = col.push(
+                container(muted(
+                    tr("Arquivo grande: só o início aparece aqui."),
+                    tokens,
+                ))
+                .padding([8, 12]),
+            );
+        }
+        scrollable(col.padding([6, 0]))
+            .style(theme::subtle_scrollbar)
+            .height(Length::Fill)
+            .into()
+    }
+
     fn view_commit_changes(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
         let mut list = Column::new().spacing(1);
         if let Some(files) = &self.detail_files {
@@ -2400,7 +2952,15 @@ impl GitView {
                     .map(|(p, _)| p.clone())
                     .unwrap_or_default();
                 column![
-                    diff_header(&path, diff, None, self.diff_layout, tokens, mono),
+                    diff_header(
+                        &path,
+                        diff,
+                        None,
+                        self.diff_layout,
+                        self.detail.as_ref().map(|d| d.oid.as_str()),
+                        tokens,
+                        mono
+                    ),
                     horizontal_rule(1).style(theme::hairline_rule),
                     view_diff(
                         diff,
@@ -2640,6 +3200,7 @@ impl GitView {
                         diff,
                         Some((self, sel, group)),
                         self.diff_layout,
+                        None,
                         tokens,
                         mono
                     ),
@@ -3700,6 +4261,7 @@ fn diff_header<'a>(
     diff: &FileDiff,
     local: Option<(&'a GitView, &'a ChangeSel, ChangeGroup)>,
     layout: DiffLayout,
+    rev: Option<&str>,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -3715,6 +4277,7 @@ fn diff_header<'a>(
             .size(12)
             .color(tokens.danger),
         horizontal_space(),
+        file_buttons(path, rev, tokens),
         layout_toggle(layout, tokens),
     ]
     .spacing(8)

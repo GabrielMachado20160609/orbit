@@ -147,4 +147,5 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ),
     ("tag <real/> vazia", "empty <real/> tag"),
     ("tag <integer/> vazia", "empty <integer/> tag"),
+    ("Branch inválida: {name}", "Invalid branch: {name}"),
 ];

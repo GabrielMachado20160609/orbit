@@ -51,7 +51,7 @@ pub fn short_oid(oid: &str) -> &str {
     oid.get(..7).unwrap_or(oid)
 }
 
-const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e";
+pub(crate) const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e";
 
 /// Le a saida de `git log` no formato [`LOG_FORMAT`].
 pub fn parse_log(raw: &str) -> Vec<CommitInfo> {

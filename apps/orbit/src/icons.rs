@@ -71,6 +71,9 @@ pub enum Icon {
     Rows,
     /// Diff lado a lado: duas colunas.
     Columns,
+    Star,
+    /// Historico: relogio com seta.
+    History,
 }
 
 /// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
@@ -147,6 +150,8 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Check,
     Icon::Rows,
     Icon::Columns,
+    Icon::Star,
+    Icon::History,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -1134,6 +1139,45 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&divider, stroke);
             }
+            Icon::Star => {
+                let star = Path::new(|b| {
+                    for i in 0..10 {
+                        let r = if i % 2 == 0 { 6.4 } else { 2.7 };
+                        let a = -FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                        let pt = p(8.0 + r * a.cos(), 8.4 + r * a.sin());
+                        if i == 0 {
+                            b.move_to(pt);
+                        } else {
+                            b.line_to(pt);
+                        }
+                    }
+                    b.close();
+                });
+                frame.stroke(&star, stroke);
+            }
+            Icon::History => {
+                let arc = Path::new(|b| {
+                    b.arc(path::Arc {
+                        center: p(8.4, 8.0),
+                        radius: 5.6 * scale,
+                        start_angle: Radians(-2.6),
+                        end_angle: Radians(2.9),
+                    });
+                });
+                frame.stroke(&arc, stroke);
+                let head = Path::new(|b| {
+                    b.move_to(p(1.6, 4.2));
+                    b.line_to(p(3.4, 6.0));
+                    b.line_to(p(5.4, 4.6));
+                });
+                frame.stroke(&head, stroke);
+                let hands = Path::new(|b| {
+                    b.move_to(p(8.4, 5.0));
+                    b.line_to(p(8.4, 8.2));
+                    b.line_to(p(10.4, 9.4));
+                });
+                frame.stroke(&hands, stroke);
+            }
             Icon::Smartphone => {
                 let body =
                     Path::rounded_rectangle(p(4.2, 1.6), sz(7.6, 12.8), (1.8 * scale).into());
@@ -1375,7 +1419,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 62);
+        assert_eq!(ALL_ICONS.len(), 64);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

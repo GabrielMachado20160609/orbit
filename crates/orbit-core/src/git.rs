@@ -31,7 +31,8 @@ pub enum ChangeKind {
 }
 
 impl ChangeKind {
-    fn from_code(code: char) -> Option<Self> {
+    /// Tipo pela letra do `git diff --name-status` (`M`, `A`, `R`...).
+    pub fn from_code(code: char) -> Option<Self> {
         match code {
             'M' => Some(Self::Modified),
             'T' => Some(Self::TypeChanged),
