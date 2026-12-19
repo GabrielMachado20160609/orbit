@@ -37,7 +37,20 @@ pub struct DownloadInfo {
     /// SHA-256 publicado pelo GitHub para o asset (64 dígitos hex, minúsculos). O download
     /// só é instalado se o arquivo baixado tiver exatamente este código.
     pub sha256: Option<String>,
+    /// SHA256SUMS assinado (GPG) publicado na release.
+    pub checksums: Option<ChecksumAssets>,
 }
+
+/// Arquivos publicados na release para autenticar o download (assinatura GPG).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecksumAssets {
+    pub sums_url: String,
+    pub sig_url: String,
+}
+
+/// Nome do arquivo de checksums e da assinatura GPG publicados na release.
+pub const SUMS_ASSET_NAME: &str = "SHA256SUMS";
+pub const SUMS_SIG_ASSET_NAME: &str = "SHA256SUMS.asc";
 
 /// Nome do asset que o auto-update procura na release.
 pub const WINDOWS_ASSET_NAME: &str = "orbit-windows-x86_64.exe";
@@ -84,18 +97,26 @@ struct AssetInfo {
 
 fn find_download(assets: &[AssetInfo]) -> Option<DownloadInfo> {
     let wanted = platform_asset_name()?;
-    assets
-        .iter()
-        .find(|a| a.name == wanted && a.browser_download_url.starts_with("https://"))
-        // Sem o código de verificação não há atualização automática: o aviso continua e
-        // leva à página da versão.
-        .and_then(|a| {
-            Some(DownloadInfo {
-                url: a.browser_download_url.clone(),
-                size: a.size.filter(|s| *s > 0),
-                sha256: Some(parse_sha256_digest(a.digest.as_deref()?)?),
-            })
-        })
+    let find = |name: &str| {
+        assets
+            .iter()
+            .find(|a| a.name == name && a.browser_download_url.starts_with("https://"))
+    };
+    // Sem o codigo de verificacao nem a assinatura da release nao ha atualizacao
+    // automatica: o aviso continua e leva a pagina da versao.
+    let binary = find(wanted)?;
+    let sha256 = parse_sha256_digest(binary.digest.as_deref()?)?;
+    let sums = find(SUMS_ASSET_NAME)?;
+    let sig = find(SUMS_SIG_ASSET_NAME)?;
+    Some(DownloadInfo {
+        url: binary.browser_download_url.clone(),
+        size: binary.size.filter(|s| *s > 0),
+        sha256: Some(sha256),
+        checksums: Some(ChecksumAssets {
+            sums_url: sums.browser_download_url.clone(),
+            sig_url: sig.browser_download_url.clone(),
+        }),
+    })
 }
 
 /// `sha256:<64 hex>` vira os 64 dígitos em minúsculas; qualquer outra forma é recusada.
@@ -200,6 +221,7 @@ pub fn check_blocking() -> UpdateStatus {
                 url,
                 size: None,
                 sha256: None,
+                checksums: None,
             });
         }
         return status;
@@ -269,8 +291,9 @@ mod tests {
     #[test]
     fn extracts_platform_asset() {
         let name = platform_asset_name().expect("plataforma suportada");
+        let base = "https://github.com/cpracideli/orbit/releases/download/v0.26.0";
         let body = release_with_assets(&format!(
-            r#"[{{"name":"{name}","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/{name}","size":5242880,"digest":"sha256:{DIGEST}"}}]"#
+            r#"[{{"name":"{name}","browser_download_url":"{base}/{name}","size":5242880,"digest":"sha256:{DIGEST}"}},{{"name":"SHA256SUMS","browser_download_url":"{base}/SHA256SUMS","size":100}},{{"name":"SHA256SUMS.asc","browser_download_url":"{base}/SHA256SUMS.asc","size":200}}]"#
         ));
         let UpdateStatus::Available { download, .. } = evaluate_release_json(&body, "0.25.0")
         else {
@@ -286,6 +309,18 @@ mod tests {
     }
 
     const DIGEST: &str = "F36C959A80D05AAC31348528B07E91DFECBD73BA2EC5F787DA8146FFFB1828EA";
+
+    #[test]
+    fn release_without_signed_checksums_gives_no_download() {
+        let name = platform_asset_name().expect("plataforma suportada");
+        let body = release_with_assets(&format!(
+            r#"[{{"name":"{name}","browser_download_url":"https://x/{name}","size":10,"digest":"sha256:{DIGEST}"}}]"#
+        ));
+        assert!(matches!(
+            evaluate_release_json(&body, "0.25.0"),
+            UpdateStatus::Available { download: None, .. }
+        ));
+    }
 
     #[test]
     fn asset_without_valid_digest_is_not_installed_automatically() {

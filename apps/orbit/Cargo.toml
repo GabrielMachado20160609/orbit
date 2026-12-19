@@ -12,6 +12,7 @@ default = ["browser"]
 browser = ["dep:tao", "dep:wry"]
 
 [dependencies]
+pgp = "0.22"
 base64 = "0.22"
 chrono.workspace = true
 iced.workspace = true

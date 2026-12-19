@@ -2,6 +2,34 @@
 
 pub const ENTRIES: &[(&str, &str)] = &[
     (
+        "Chave de verificação da atualização inválida",
+        "Invalid update verification key",
+    ),
+    (
+        "Assinatura da atualização inválida; instalação cancelada",
+        "Invalid update signature; installation cancelled",
+    ),
+    (
+        "Falha ao baixar a verificação da atualização",
+        "Failed to download the update verification files",
+    ),
+    (
+        "Atualização sem assinatura publicada; baixe manualmente",
+        "No signed update published; download it manually",
+    ),
+    (
+        "Plataforma sem atualização automática",
+        "This platform has no automatic update",
+    ),
+    (
+        "Checksum da atualização não confere; instalação cancelada",
+        "Update checksum mismatch; installation cancelled",
+    ),
+    (
+        "Verificação da atualização sem entrada para este arquivo",
+        "Update verification has no entry for this file",
+    ),
+    (
         "Tudo salvo, sem agentes ativos",
         "All saved, no active agents",
     ),

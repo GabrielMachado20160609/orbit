@@ -218,6 +218,23 @@ jobs:
           cp dist/orbit-linux-packages/*.deb dist/orbit-linux-packages/*.rpm dist/orbit-linux-packages/*.AppImage release-assets/
           chmod +x release-assets/orbit-linux-x86_64 release-assets/orbit-relay-linux-* release-assets/*.AppImage
 
+      - name: Sign release checksums
+        env:
+          ORBIT_GPG_PRIVATE_KEY: ${{ secrets.ORBIT_GPG_PRIVATE_KEY }}
+          ORBIT_GPG_PASSPHRASE: ${{ secrets.ORBIT_GPG_PASSPHRASE }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
+          printf '%s' "$ORBIT_GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          fpr=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
+          test "$fpr" = "ABAF67223F22E2EAF7543702F2D581D8563F8510"
+          cd release-assets
+          sha256sum $(ls | grep -v '^SHA256SUMS') > SHA256SUMS
+          printf '%s' "$ORBIT_GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 --local-user "$fpr" --detach-sign --armor --output SHA256SUMS.asc SHA256SUMS
+          gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+          cat SHA256SUMS
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:

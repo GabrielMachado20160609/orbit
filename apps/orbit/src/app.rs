@@ -3575,6 +3575,7 @@ impl OrbitApp {
                             version,
                             info.size,
                             info.sha256,
+                            info.checksums,
                         );
                         return Task::run(stream, |event| match event {
                             crate::update_install::DownloadEvent::Progress(p) => {
