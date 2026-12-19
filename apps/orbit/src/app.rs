@@ -41,7 +41,7 @@ use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
-use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
+use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry, LspSeverity};
 use orbit_core::orchestrator_advisor::{AdvisorSettings, Role, Usage};
 use orbit_core::{
     build_ai_vault_context, decode_orbit_note_url, delete_user_theme, detect_agents,
@@ -606,6 +606,10 @@ pub enum Message {
     LspTick,
     LspToggleList,
     LspJump(FileId, usize, usize),
+    /// Confia na pasta pendente e liga os servidores de linguagem dos arquivos abertos nela.
+    LspTrustFolder,
+    /// "Agora não": não liga nem pergunta de novo nesta execução.
+    LspTrustDismiss,
     SystemThemeTick,
     SystemThemeDetected(bool),
     ThemeEditor(ThemeEditorMessage),
@@ -1066,6 +1070,11 @@ pub struct OrbitApp {
     lsp_pending: HashSet<FileId>,
     lsp_diags: HashMap<FileId, Vec<LspDiagnostic>>,
     lsp_list_open: bool,
+    /// Pasta ainda não confiável onde um arquivo aberto ligaria um servidor de linguagem;
+    /// a barra do editor pergunta antes de ligar.
+    lsp_trust_pending: Option<PathBuf>,
+    /// Pastas em que a pessoa respondeu "Agora não" nesta execução.
+    lsp_trust_declined: HashSet<PathBuf>,
     modifiers: keyboard::Modifiers,
     /// Abas usadas por ultimo (por workspace) e o alternador Ctrl+Tab.
     tab_mru: MruOrder,
@@ -1613,6 +1622,8 @@ impl OrbitApp {
             lsp_pending: HashSet::new(),
             lsp_diags: HashMap::new(),
             lsp_list_open: false,
+            lsp_trust_pending: None,
+            lsp_trust_declined: HashSet::new(),
             modifiers: keyboard::Modifiers::empty(),
             tab_mru: MruOrder::default(),
             tab_switcher: TabSwitcher::default(),
@@ -3640,6 +3651,12 @@ impl OrbitApp {
                 }
             }
             Message::LspTick => self.lsp_tick(),
+            Message::LspTrustFolder => self.trust_pending_lsp_folder(),
+            Message::LspTrustDismiss => {
+                if let Some(root) = self.lsp_trust_pending.take() {
+                    self.lsp_trust_declined.insert(root);
+                }
+            }
             Message::LspToggleList => {
                 self.lsp_list_open = !self.lsp_list_open;
             }
@@ -10371,6 +10388,48 @@ impl OrbitApp {
                     .style(theme::secondary_button)
                     .on_press(Message::EditorTogglePreview),
                 );
+            }
+
+            if self
+                .lsp_trust_pending
+                .as_ref()
+                .is_some_and(|root| doc.path.starts_with(root))
+            {
+                bar_row = bar_row
+                    .push(
+                        tooltip(
+                            ui_text(tr("Ligar a análise de código nesta pasta?"), tokens)
+                                .size(11)
+                                .wrapping(Wrapping::None),
+                            container(
+                                ui_text(
+                                    tr("O servidor de linguagem roda código do projeto (build.rs, macros). Confie só em pastas que você conhece."),
+                                    tokens,
+                                )
+                                .size(11),
+                            )
+                            .padding([4, 8])
+                            .max_width(320.0)
+                            .style(theme::tooltip_box),
+                            tooltip::Position::Bottom,
+                        ),
+                    )
+                    .push(
+                        button(ui_text(tr("Confiar"), tokens).size(11).wrapping(Wrapping::None))
+                            .padding(find_pad)
+                            .style(theme::secondary_button)
+                            .on_press(Message::LspTrustFolder),
+                    )
+                    .push(
+                        button(
+                            ui_text(tr("Agora não"), tokens)
+                                .size(11)
+                                .wrapping(Wrapping::None),
+                        )
+                        .padding(find_pad)
+                        .style(theme::secondary_button)
+                        .on_press(Message::LspTrustDismiss),
+                    );
             }
 
             bar_row = bar_row
@@ -19816,7 +19875,17 @@ impl OrbitApp {
         let Some(doc) = self.editors.get(&file_id) else {
             return;
         };
-        if LspLanguage::from_path(&doc.path).is_none() {
+        let Some(language) = LspLanguage::from_path(&doc.path) else {
+            return;
+        };
+        if !self.config.lsp_trusts(&root) {
+            // Um servidor de linguagem roda código do projeto (build.rs, macros, plugins):
+            // numa pasta nova, só depois de a pessoa confiar nela.
+            if !self.lsp_trust_declined.contains(&root)
+                && LspServerRegistry::from_env().resolve(language).is_some()
+            {
+                self.lsp_trust_pending = Some(root);
+            }
             return;
         }
         let text = doc.serialize_text();
@@ -19829,6 +19898,25 @@ impl OrbitApp {
             self.lsp_files.insert(file_id, root);
         } else if !manager.is_open(&path) && manager.running_servers().is_empty() {
             self.lsp.remove(&root);
+        }
+    }
+
+    /// Grava a pasta pendente como confiável e liga o LSP dos arquivos já abertos nela.
+    fn trust_pending_lsp_folder(&mut self) {
+        let Some(root) = self.lsp_trust_pending.take() else {
+            return;
+        };
+        if self.config.trust_lsp_folder(root.clone()) {
+            self.persist_config();
+        }
+        let waiting: Vec<FileId> = self
+            .editors
+            .iter()
+            .filter(|(id, doc)| !self.lsp_files.contains_key(id) && doc.path.starts_with(&root))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            self.lsp_open_file(id, root.clone());
         }
     }
 

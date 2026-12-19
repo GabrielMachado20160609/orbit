@@ -2,6 +2,16 @@
 
 pub const ENTRIES: &[(&str, &str)] = &[
     ("0 resultados", "0 results"),
+    ("Agora não", "Not now"),
+    ("Confiar", "Trust"),
+    (
+        "Ligar a análise de código nesta pasta?",
+        "Turn on code analysis in this folder?",
+    ),
+    (
+        "O servidor de linguagem roda código do projeto (build.rs, macros). Confie só em pastas que você conhece.",
+        "The language server runs the project's code (build.rs, macros). Only trust folders you know.",
+    ),
     (
         "Abrir arquivo do workspace (ex: app.rs ou src/main.rs:42)...",
         "Open a workspace file (e.g. app.rs or src/main.rs:42)...",

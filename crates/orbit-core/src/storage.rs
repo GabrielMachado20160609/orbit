@@ -226,6 +226,29 @@ pub struct AppConfig {
     /// a chave mostra todos; instalações novas começam no modo essencial.
     #[serde(default, skip_serializing_if = "PanelVisibility::is_default")]
     pub panels: PanelVisibility,
+    /// Pastas em que a pessoa deixou o Orbit ligar servidores de linguagem. Um servidor
+    /// como o rust-analyzer roda código do projeto (build.rs, macros), então uma pasta nova
+    /// só liga depois de um "Confiar".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lsp_trusted_folders: Vec<PathBuf>,
+}
+
+impl AppConfig {
+    /// `root` está numa pasta confiável (ela mesma ou dentro de uma).
+    pub fn lsp_trusts(&self, root: &std::path::Path) -> bool {
+        self.lsp_trusted_folders
+            .iter()
+            .any(|trusted| root.starts_with(trusted))
+    }
+
+    /// Marca `root` como confiável. `false` quando já era.
+    pub fn trust_lsp_folder(&mut self, root: std::path::PathBuf) -> bool {
+        if self.lsp_trusts(&root) {
+            return false;
+        }
+        self.lsp_trusted_folders.push(root);
+        true
+    }
 }
 
 /// Quais painéis menos usados aparecem (Configurações > Aparência > Painéis).
@@ -512,6 +535,7 @@ impl Default for AppConfig {
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
+            lsp_trusted_folders: Vec::new(),
         }
     }
 }
@@ -1347,6 +1371,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lsp_trust_covers_the_folder_and_its_subfolders_only() {
+        let mut cfg = AppConfig::default();
+        let root = PathBuf::from("/home/caio/orbit");
+        assert!(!cfg.lsp_trusts(&root));
+        assert!(cfg.trust_lsp_folder(root.clone()));
+        assert!(!cfg.trust_lsp_folder(root.join("crates")));
+        assert!(cfg.lsp_trusts(&root));
+        assert!(cfg.lsp_trusts(&root.join("crates")));
+        assert!(!cfg.lsp_trusts(&PathBuf::from("/home/caio/orbit-fork")));
+        assert!(!cfg.lsp_trusts(&PathBuf::from("/home/caio")));
+
+        let text = toml::to_string(&cfg).unwrap();
+        let back: AppConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back.lsp_trusted_folders, vec![root]);
+        assert!(!toml::to_string(&AppConfig::default())
+            .unwrap()
+            .contains("lsp_trusted_folders"));
+    }
+
+    #[test]
     fn terminal_bell_is_off_by_default_and_round_trips() {
         assert_eq!(AppConfig::default().terminal_bell, TerminalBell::Off);
         let config = AppConfig {
@@ -1858,6 +1902,7 @@ host = "-oProxyCommand=x"
                 docker: true,
                 ..PanelVisibility::ESSENTIAL
             },
+            lsp_trusted_folders: vec![PathBuf::from("/home/caio/orbit")],
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1948,6 +1993,7 @@ host = "-oProxyCommand=x"
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
+            lsp_trusted_folders: Vec::new(),
         }
         .sanitized();
         assert_eq!(
