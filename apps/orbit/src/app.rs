@@ -3548,8 +3548,12 @@ impl OrbitApp {
                     }
                     (UpdatePhase::Idle, Some(info)) => {
                         self.update_phase = UpdatePhase::Downloading(0);
-                        let stream =
-                            crate::update_install::download_stream(info.url, version, info.size);
+                        let stream = crate::update_install::download_stream(
+                            info.url,
+                            version,
+                            info.size,
+                            info.sha256,
+                        );
                         return Task::run(stream, |event| match event {
                             crate::update_install::DownloadEvent::Progress(p) => {
                                 Message::UpdateDownloadProgress(p)

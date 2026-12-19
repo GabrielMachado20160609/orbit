@@ -33,6 +33,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Confere o SHA-256 publicado pelo GitHub antes de instalar uma atualização.
+sha2 = "0.10"
 # Mesma versao que o `resvg` do iced (feature `svg`): valida o XML e le o tamanho na previa.
 usvg = { version = "0.42", default-features = false }
 trash.workspace = true

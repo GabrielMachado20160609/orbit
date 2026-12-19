@@ -59,6 +59,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Downloaded file size differs from the published one",
     ),
     (
+        "O arquivo baixado não confere com o código SHA-256 publicado na versão",
+        "The downloaded file does not match the SHA-256 code published with the release",
+    ),
+    (
         "Arquivo baixado não é um executável válido",
         "Downloaded file is not a valid executable",
     ),

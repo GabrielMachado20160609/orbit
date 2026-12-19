@@ -34,6 +34,9 @@ pub enum UpdateStatus {
 pub struct DownloadInfo {
     pub url: String,
     pub size: Option<u64>,
+    /// SHA-256 publicado pelo GitHub para o asset (64 dígitos hex, minúsculos). O download
+    /// só é instalado se o arquivo baixado tiver exatamente este código.
+    pub sha256: Option<String>,
 }
 
 /// Nome do asset que o auto-update procura na release.
@@ -74,6 +77,9 @@ struct AssetInfo {
     browser_download_url: String,
     #[serde(default)]
     size: Option<u64>,
+    /// `sha256:<hex>`, calculado pelo GitHub ao receber o arquivo.
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 fn find_download(assets: &[AssetInfo]) -> Option<DownloadInfo> {
@@ -81,10 +87,22 @@ fn find_download(assets: &[AssetInfo]) -> Option<DownloadInfo> {
     assets
         .iter()
         .find(|a| a.name == wanted && a.browser_download_url.starts_with("https://"))
-        .map(|a| DownloadInfo {
-            url: a.browser_download_url.clone(),
-            size: a.size.filter(|s| *s > 0),
+        // Sem o código de verificação não há atualização automática: o aviso continua e
+        // leva à página da versão.
+        .and_then(|a| {
+            Some(DownloadInfo {
+                url: a.browser_download_url.clone(),
+                size: a.size.filter(|s| *s > 0),
+                sha256: Some(parse_sha256_digest(a.digest.as_deref()?)?),
+            })
         })
+}
+
+/// `sha256:<64 hex>` vira os 64 dígitos em minúsculas; qualquer outra forma é recusada.
+fn parse_sha256_digest(digest: &str) -> Option<String> {
+    let hex = digest.trim().strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
 }
 
 /// Versao numerica `major.minor.patch` com marcador de pre-release.
@@ -178,7 +196,11 @@ pub fn check_blocking() -> UpdateStatus {
         if let (UpdateStatus::Available { download, .. }, Ok(url)) =
             (&mut status, std::env::var(FAKE_ASSET_ENV))
         {
-            *download = Some(DownloadInfo { url, size: None });
+            *download = Some(DownloadInfo {
+                url,
+                size: None,
+                sha256: None,
+            });
         }
         return status;
     }
@@ -248,7 +270,7 @@ mod tests {
     fn extracts_platform_asset() {
         let name = platform_asset_name().expect("plataforma suportada");
         let body = release_with_assets(&format!(
-            r#"[{{"name":"{name}","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/{name}","size":5242880}}]"#
+            r#"[{{"name":"{name}","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/{name}","size":5242880,"digest":"sha256:{DIGEST}"}}]"#
         ));
         let UpdateStatus::Available { download, .. } = evaluate_release_json(&body, "0.25.0")
         else {
@@ -257,6 +279,35 @@ mod tests {
         let d = download.expect("asset");
         assert!(d.url.ends_with(name));
         assert_eq!(d.size, Some(5_242_880));
+        assert_eq!(
+            d.sha256.as_deref(),
+            Some(DIGEST.to_ascii_lowercase().as_str())
+        );
+    }
+
+    const DIGEST: &str = "F36C959A80D05AAC31348528B07E91DFECBD73BA2EC5F787DA8146FFFB1828EA";
+
+    #[test]
+    fn asset_without_valid_digest_is_not_installed_automatically() {
+        let name = platform_asset_name().unwrap();
+        for digest in [
+            String::new(),
+            r#","digest":null"#.to_string(),
+            r#","digest":"md5:abc""#.to_string(),
+            r#","digest":"sha256:1234""#.to_string(),
+            format!(r#","digest":"sha256:{}zz""#, &DIGEST[..62]),
+        ] {
+            let body = release_with_assets(&format!(
+                r#"[{{"name":"{name}","browser_download_url":"https://x/{name}","size":10{digest}}}]"#
+            ));
+            assert!(
+                matches!(
+                    evaluate_release_json(&body, "0.25.0"),
+                    UpdateStatus::Available { download: None, .. }
+                ),
+                "{digest}"
+            );
+        }
     }
 
     #[test]
