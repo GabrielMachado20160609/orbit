@@ -180,7 +180,7 @@ impl Op {
     /// Texto da barra enquanto roda.
     fn busy_label(&self) -> String {
         match self {
-            Op::Fetch => tr("Buscando...").into(),
+            Op::Fetch => tr("Baixando dos remotos...").into(),
             Op::Pull { .. } => tr("Puxando...").into(),
             Op::Push { .. } => tr("Enviando...").into(),
             Op::Commit { .. } => tr("Fazendo commit...").into(),
@@ -379,16 +379,66 @@ pub struct MergeState {
     pub path: String,
     pub file: ConflictFile,
     pub choices: Vec<Option<Choice>>,
+    /// Texto digitado na coluna do meio; vence a escolha do mesmo conflito.
+    pub custom: Vec<Option<String>>,
 }
 
 impl MergeState {
+    pub fn new(path: String, file: ConflictFile) -> Self {
+        let n = file.conflict_count();
+        Self {
+            path,
+            file,
+            choices: vec![None; n],
+            custom: vec![None; n],
+        }
+    }
+
+    fn is_resolved(&self, index: usize) -> bool {
+        self.custom.get(index).is_some_and(Option::is_some)
+            || self.choices.get(index).is_some_and(Option::is_some)
+    }
+
     pub fn chosen(&self) -> usize {
-        self.choices.iter().filter(|c| c.is_some()).count()
+        (0..self.choices.len())
+            .filter(|i| self.is_resolved(*i))
+            .count()
     }
 
     pub fn complete(&self) -> bool {
-        !self.choices.is_empty() && self.choices.iter().all(Option::is_some)
+        !self.choices.is_empty() && (0..self.choices.len()).all(|i| self.is_resolved(i))
     }
+
+    /// Linhas que ficam no lugar do conflito `index`: o texto digitado ou a escolha.
+    pub fn result_lines(&self, index: usize) -> Option<Vec<String>> {
+        if let Some(Some(typed)) = self.custom.get(index) {
+            return Some(typed_lines(typed));
+        }
+        let choice = self.choices.get(index).copied().flatten()?;
+        self.file
+            .conflicts()
+            .nth(index)
+            .map(|c| c.lines_for(choice))
+    }
+
+    /// O arquivo com tudo resolvido como esta na tela.
+    pub fn resolved_text(&self) -> String {
+        let picks: Vec<Option<Vec<String>>> = (0..self.choices.len())
+            .map(|i| self.result_lines(i))
+            .collect();
+        self.file.resolve_lines(&picks)
+    }
+}
+
+/// Linhas de um texto do editor (que sempre termina com uma quebra de linha).
+fn typed_lines(text: &str) -> Vec<String> {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() {
+        return Vec::new();
+    }
+    body.split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+        .collect()
 }
 
 /// Leitura rapida do estado do repositorio (a cada atualizacao).
@@ -446,6 +496,10 @@ pub enum Msg {
     ChooseConflict(usize, Choice),
     /// A mesma escolha para todos os conflitos do arquivo.
     ChooseAll(Choice),
+    /// Passa o conflito `n` para edicao livre na coluna do meio.
+    EditConflict(usize),
+    /// Digitacao no editor do conflito `n`.
+    ConflictEdit(usize, text_editor::Action),
     SaveResolution,
     /// Abre o rebase interativo a partir do commit (exclusivo).
     StartRebase(String),
@@ -521,6 +575,8 @@ pub struct GitView {
     selected_lines: BTreeSet<(usize, usize)>,
     /// Arquivo em conflito aberto no editor de tres paineis.
     merge: Option<MergeState>,
+    /// Editores da coluna do meio, por conflito, quando a pessoa digita o resultado.
+    merge_editors: HashMap<usize, text_editor::Content>,
     summary: String,
     description: text_editor::Content,
     amend: bool,
@@ -571,6 +627,7 @@ impl Default for GitView {
             change_diff: None,
             selected_lines: BTreeSet::new(),
             merge: None,
+            merge_editors: HashMap::new(),
             summary: String::new(),
             description: text_editor::Content::new(),
             amend: false,
@@ -1283,12 +1340,8 @@ impl GitView {
                             .as_ref()
                             .is_some_and(|m| m.path == path && m.file == file);
                         if !same {
-                            let n = file.conflict_count();
-                            self.merge = Some(MergeState {
-                                path,
-                                file,
-                                choices: vec![None; n],
-                            });
+                            self.merge_editors.clear();
+                            self.merge = Some(MergeState::new(path, file));
                         }
                     }
                     Err(_) => self.merge = None,
@@ -1297,8 +1350,11 @@ impl GitView {
             }
             Msg::ChooseConflict(index, choice) => {
                 if let Some(merge) = &mut self.merge {
+                    // Escolher um lado troca o texto digitado pela escolha.
+                    let typed = merge.custom.get_mut(index).and_then(Option::take).is_some();
+                    self.merge_editors.remove(&index);
                     if let Some(slot) = merge.choices.get_mut(index) {
-                        *slot = if *slot == Some(choice) {
+                        *slot = if *slot == Some(choice) && !typed {
                             None
                         } else {
                             Some(choice)
@@ -1310,6 +1366,41 @@ impl GitView {
             Msg::ChooseAll(choice) => {
                 if let Some(merge) = &mut self.merge {
                     merge.choices.iter_mut().for_each(|c| *c = Some(choice));
+                    merge.custom.iter_mut().for_each(|c| *c = None);
+                    self.merge_editors.clear();
+                }
+                Task::none()
+            }
+            Msg::EditConflict(index) => {
+                let Some(merge) = &mut self.merge else {
+                    return Task::none();
+                };
+                if index >= merge.choices.len() || self.merge_editors.contains_key(&index) {
+                    return Task::none();
+                }
+                // Comeca do que ja esta no resultado; sem escolha, das duas versoes.
+                let start = merge.result_lines(index).unwrap_or_else(|| {
+                    merge
+                        .file
+                        .conflicts()
+                        .nth(index)
+                        .map(|c| c.lines_for(Choice::OursThenTheirs))
+                        .unwrap_or_default()
+                });
+                let text = start.join("\n");
+                merge.custom[index] = Some(format!("{text}\n"));
+                self.merge_editors
+                    .insert(index, text_editor::Content::with_text(&text));
+                Task::none()
+            }
+            Msg::ConflictEdit(index, action) => {
+                if let (Some(merge), Some(editor)) =
+                    (&mut self.merge, self.merge_editors.get_mut(&index))
+                {
+                    editor.perform(action);
+                    if let Some(slot) = merge.custom.get_mut(index) {
+                        *slot = Some(editor.text());
+                    }
                 }
                 Task::none()
             }
@@ -1319,7 +1410,7 @@ impl GitView {
                 };
                 let op = Op::SaveResolution {
                     path: merge.path.clone(),
-                    content: merge.file.resolve(&merge.choices),
+                    content: merge.resolved_text(),
                 };
                 self.update(Msg::Run(op))
             }
@@ -1512,6 +1603,7 @@ impl GitView {
                         }
                         if matches!(op, Op::SaveResolution { .. } | Op::Resolve { .. }) {
                             self.merge = None;
+                            self.merge_editors.clear();
                         }
                         if matches!(
                             op,
@@ -1648,6 +1740,27 @@ impl GitView {
         }
     }
 
+    /// Por que o commit ainda nao pode ser feito, ja traduzido, ou `None`.
+    pub fn commit_blocked_reason(&self) -> Option<&'static str> {
+        if self.busy.is_some() {
+            return None;
+        }
+        if self.in_progress == Some(InProgress::Rebase) {
+            return Some(tr("Termine o rebase para fazer commit"));
+        }
+        let staged = self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.staged().next().is_some());
+        if !staged && !(self.amend && self.has_head()) {
+            return Some(tr("Prepare arquivos, trechos ou linhas para o commit"));
+        }
+        if self.summary.trim().is_empty() {
+            return Some(tr("Escreva um resumo para o commit"));
+        }
+        None
+    }
+
     pub fn can_commit(&self) -> bool {
         let staged = self
             .status
@@ -1760,11 +1873,7 @@ mod tests {
                 orig_path: None,
                 side: DiffSide::Unstaged,
             }),
-            merge: Some(MergeState {
-                path: "f".into(),
-                file,
-                choices: vec![None, None],
-            }),
+            merge: Some(MergeState::new("f".into(), file)),
             ..GitView::default()
         };
         let _ = view.update(Msg::ChooseConflict(0, Choice::Ours));
@@ -1775,7 +1884,47 @@ mod tests {
         let _ = view.update(Msg::ChooseAll(Choice::Theirs));
         let merge = view.merge.as_ref().unwrap();
         assert!(merge.complete());
-        assert_eq!(merge.file.resolve(&merge.choices), "b\nmeio\nd\n");
+        assert_eq!(merge.resolved_text(), "b\nmeio\nd\n");
+    }
+
+    #[test]
+    fn typed_result_wins_until_a_side_is_picked() {
+        let file = git_conflict::parse_conflicts(
+            "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\nmeio\n<<<<<<< HEAD\nc\n=======\nd\n>>>>>>> x\n",
+        );
+        let mut view = GitView {
+            merge: Some(MergeState::new("f".into(), file)),
+            ..GitView::default()
+        };
+        // Editar sem escolha comeca com as duas versoes.
+        let _ = view.update(Msg::EditConflict(0));
+        let merge = view.merge.as_ref().unwrap();
+        assert_eq!(merge.result_lines(0), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(merge.chosen(), 1);
+        let _ = view.update(Msg::ConflictEdit(
+            0,
+            text_editor::Action::Edit(text_editor::Edit::Insert('z')),
+        ));
+        let _ = view.update(Msg::ChooseConflict(1, Choice::Theirs));
+        let merge = view.merge.as_ref().unwrap();
+        assert!(merge.complete());
+        assert_eq!(merge.resolved_text(), "za\nb\nmeio\nd\n");
+        // Escolher um lado descarta o texto digitado.
+        let _ = view.update(Msg::ChooseConflict(0, Choice::Ours));
+        let merge = view.merge.as_ref().unwrap();
+        assert_eq!(merge.resolved_text(), "a\nmeio\nd\n");
+        assert!(view.merge_editors.is_empty());
+    }
+
+    #[test]
+    fn commit_reason_explains_the_disabled_button() {
+        let mut view = GitView::default();
+        assert!(view.commit_blocked_reason().is_some());
+        view.summary = "Arruma".into();
+        view.amend = true;
+        view.refs.head_oid = Some("abc".into());
+        assert_eq!(view.commit_blocked_reason(), None);
+        assert!(view.can_commit());
     }
 
     #[test]

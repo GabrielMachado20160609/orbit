@@ -22,18 +22,6 @@ use orbit_core::git_rebase::{self, RebaseAction};
 
 use super::graph::{self, GraphCell};
 
-/// Rótulo do botão de fetch. "Buscar" já significa "Search" no catálogo geral do app,
-/// então aqui o inglês segue o termo do Git em vez da tradução comum.
-fn fetch_label() -> &'static str {
-    fetch_label_in(language())
-}
-
-fn fetch_label_in(language: Language) -> &'static str {
-    match language {
-        Language::English => "Fetch",
-        _ => "Buscar",
-    }
-}
 use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
     GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
@@ -124,6 +112,7 @@ fn side_row_style(selected: bool) -> impl Fn(&Theme, button::Status) -> button::
 fn tool_button<'a>(
     icon: Icon,
     text_label: &'a str,
+    tip: &'a str,
     badge: Option<u32>,
     msg: Option<Msg>,
     tokens: ThemeTokens,
@@ -177,7 +166,16 @@ fn tool_button<'a>(
     if let Some(msg) = msg {
         b = b.on_press(msg);
     }
-    b.into()
+    tooltip(
+        b,
+        container(text(tip).size(11).font(tokens.font_medium()))
+            .max_width(260)
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+        tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .into()
 }
 
 fn small_button<'a>(
@@ -1390,7 +1388,8 @@ impl GitView {
         let remote_group = row![
             tool_button(
                 Icon::Fetch,
-                fetch_label(),
+                "Fetch",
+                tr("Baixa as novidades dos remotos sem mexer nas suas branches"),
                 None,
                 if has_remote {
                     enabled(Msg::Run(Op::Fetch))
@@ -1402,6 +1401,7 @@ impl GitView {
             tool_button(
                 Icon::Pull,
                 tr("Puxar"),
+                tr("Traz os commits do remoto para a branch atual"),
                 Some(behind),
                 if has_branch && head.is_some_and(|h| h.upstream.is_some()) {
                     enabled(Msg::Open(Dialog::Pull { rebase: false }))
@@ -1413,6 +1413,7 @@ impl GitView {
             tool_button(
                 Icon::Push,
                 tr("Enviar"),
+                tr("Envia os commits da branch atual para o remoto"),
                 Some(ahead),
                 if has_branch && has_remote {
                     enabled(Msg::Open(Dialog::Push { force: false }))
@@ -1429,6 +1430,7 @@ impl GitView {
             tool_button(
                 Icon::Stash,
                 "Stash",
+                tr("Guarda as alterações locais e deixa a pasta limpa"),
                 None,
                 if dirty {
                     enabled(Msg::Open(Dialog::Stash {
@@ -1442,6 +1444,7 @@ impl GitView {
             tool_button(
                 Icon::GitBranch,
                 tr("Nova branch"),
+                tr("Cria uma branch a partir do commit atual"),
                 None,
                 enabled(Msg::Open(Dialog::NewBranch {
                     name: String::new(),
@@ -1471,6 +1474,7 @@ impl GitView {
             tool_button(
                 Icon::Terminal,
                 "Terminal",
+                tr("Abre um terminal na raiz do repositório"),
                 None,
                 self.root.clone().map(Msg::OpenTerminal),
                 tokens
@@ -1478,6 +1482,7 @@ impl GitView {
             tool_button(
                 Icon::Refresh,
                 tr("Recarregar"),
+                tr("Lê de novo branches, commits e alterações"),
                 None,
                 Some(Msg::Refresh),
                 tokens
@@ -1587,12 +1592,15 @@ impl GitView {
                 Space::with_width(Length::Fixed(graph_w)),
                 caption(tr("Descrição"), tokens).width(Length::Fill),
                 container(
-                    text_input(tr("Buscar commit, autor ou hash"), &self.commit_filter)
-                        .on_input(Msg::CommitFilter)
-                        .padding([3, 8])
-                        .size(12)
-                        .font(tokens.font_regular())
-                        .style(theme::command_input_style)
+                    text_input(
+                        tr("Filtrar por mensagem, autor ou hash"),
+                        &self.commit_filter
+                    )
+                    .on_input(Msg::CommitFilter)
+                    .padding([3, 8])
+                    .size(12)
+                    .font(tokens.font_regular())
+                    .style(theme::command_input_style)
                 )
                 .width(Length::Fixed(240.0)),
                 Space::with_width(Length::Fixed(12.0)),
@@ -2414,7 +2422,7 @@ impl GitView {
                     .align_y(Alignment::Center),
                 )
                 .padding([5, 10])
-                .style(theme::primary_button)
+                .style(primary_style)
                 .on_press_maybe((!busy && merge.complete()).then_some(Msg::SaveResolution)),
             ]
             .spacing(8)
@@ -2555,12 +2563,12 @@ impl GitView {
                     let choice = merge.choices.get(index).copied().flatten();
                     let i = index;
                     index += 1;
-                    let side_button = |label: String, this: Choice, color: Color| {
-                        let active = choice == Some(this);
+                    let typed = merge.custom.get(i).is_some_and(Option::is_some);
+                    let pill = |label: String, active: bool, icon: Icon, color: Color, msg: Msg| {
                         button(
                             row![
                                 icons::icon(
-                                    if active { Icon::Check } else { Icon::Plus },
+                                    if active { Icon::Check } else { icon },
                                     11.0,
                                     if active { tokens.on_accent } else { color }
                                 ),
@@ -2594,7 +2602,16 @@ impl GitView {
                                 ..Default::default()
                             }
                         })
-                        .on_press_maybe((!busy).then_some(Msg::ChooseConflict(i, this)))
+                        .on_press_maybe((!busy).then_some(msg))
+                    };
+                    let side_button = |label: String, this: Choice, color: Color| {
+                        pill(
+                            label,
+                            choice == Some(this) && !typed,
+                            Icon::Plus,
+                            color,
+                            Msg::ChooseConflict(i, this),
+                        )
                     };
                     let ours_bg = tint(tokens.bg_root, ours_color, 0.12);
                     let theirs_bg = tint(tokens.bg_root, theirs_color, 0.12);
@@ -2616,26 +2633,67 @@ impl GitView {
                         .padding([6, 10]),
                         code_lines(&c.theirs, tokens.text_primary, theirs_bg),
                     ];
-                    let result_body: Element<'_, Msg> = match choice {
-                        Some(ch) => {
-                            let bg = match ch {
-                                Choice::Ours => ours_bg,
-                                Choice::Theirs => theirs_bg,
-                                _ => tint(tokens.bg_root, tokens.success, 0.10),
-                            };
-                            let lines = c.lines_for(ch);
-                            let mut col = Column::new();
-                            col = col.push(code_lines(&lines, tokens.text_primary, bg));
-                            col.into()
-                        }
-                        None => container(
-                            muted(tr("Escolha um lado ou junte os dois"), tokens).size(12),
-                        )
-                        .padding([10, 10])
-                        .width(Length::Fill)
-                        .center_x(Length::Fill)
-                        .into(),
-                    };
+                    let result_body: Element<'_, Msg> =
+                        if let Some(editor) = self.merge_editors.get(&i) {
+                            container(
+                                text_editor(editor)
+                                    .on_action(move |action| Msg::ConflictEdit(i, action))
+                                    .font(mono)
+                                    .size(12)
+                                    .padding([4, 10])
+                                    .style(move |theme: &Theme, status| {
+                                        let t = theme::tokens_from_theme(theme);
+                                        let border = match status {
+                                            text_editor::Status::Focused => t.accent,
+                                            _ => with_alpha(t.accent, 0.45),
+                                        };
+                                        text_editor::Style {
+                                            background: Background::Color(tint(
+                                                t.bg_root, t.success, 0.08,
+                                            )),
+                                            border: Border {
+                                                color: border,
+                                                width: 1.0,
+                                                radius: 4.0.into(),
+                                            },
+                                            icon: t.text_muted,
+                                            placeholder: t.text_muted,
+                                            value: t.text_primary,
+                                            selection: with_alpha(t.accent, 0.34),
+                                        }
+                                    }),
+                            )
+                            .padding(Padding {
+                                top: 0.0,
+                                right: 6.0,
+                                bottom: 0.0,
+                                left: 6.0,
+                            })
+                            .into()
+                        } else {
+                            match choice {
+                                Some(ch) => {
+                                    let bg = match ch {
+                                        Choice::Ours => ours_bg,
+                                        Choice::Theirs => theirs_bg,
+                                        _ => tint(tokens.bg_root, tokens.success, 0.10),
+                                    };
+                                    code_lines(&c.lines_for(ch), tokens.text_primary, bg)
+                                }
+                                None => container(
+                                    muted(
+                                        tr("Escolha um lado, junte os dois ou edite o resultado"),
+                                        tokens,
+                                    )
+                                    .size(12)
+                                    .align_x(alignment::Horizontal::Center),
+                                )
+                                .padding([10, 10])
+                                .width(Length::Fill)
+                                .center_x(Length::Fill)
+                                .into(),
+                            }
+                        };
                     let both = row![
                         side_button(tr("As duas").into(), Choice::OursThenTheirs, tokens.success),
                         side_button(
@@ -2643,8 +2701,16 @@ impl GitView {
                             Choice::TheirsThenOurs,
                             tokens.success
                         ),
+                        pill(
+                            tr("Editar").into(),
+                            typed,
+                            Icon::Edit,
+                            tokens.accent,
+                            Msg::EditConflict(i),
+                        ),
                     ]
-                    .spacing(6);
+                    .spacing(6)
+                    .wrap();
                     let result_col = column![container(both).padding([6, 10]), result_body];
                     let card = container(
                         row![
@@ -2665,7 +2731,7 @@ impl GitView {
                     })
                     .style(move |theme: &Theme| {
                         let t = theme::tokens_from_theme(theme);
-                        let edge = if choice.is_some() {
+                        let edge = if choice.is_some() || typed {
                             with_alpha(t.success, 0.5)
                         } else {
                             with_alpha(t.warning, 0.55)
@@ -2709,14 +2775,46 @@ impl GitView {
     }
 
     fn view_commit_box(&self, staged: usize, tokens: ThemeTokens) -> Element<'_, Msg> {
+        let count = self.summary.chars().count();
         let summary = text_input(tr("Resumo do commit"), &self.summary)
             .id(summary_input_id())
             .on_input(Msg::Summary)
             .on_submit(Msg::Commit)
-            .padding([7, 10])
+            .padding(Padding {
+                top: 7.0,
+                right: 44.0,
+                bottom: 7.0,
+                left: 10.0,
+            })
             .size(13)
             .font(tokens.font_medium())
             .style(theme::command_input_style);
+        let counter = tooltip(
+            text(count.to_string())
+                .size(11)
+                .font(tokens.font_medium())
+                .color(summary_count_color(count, tokens)),
+            container(
+                text(tr("Até 50 caracteres no resumo lê melhor; acima de 72 ele é cortado em vários lugares"))
+                    .size(11),
+            )
+            .max_width(260)
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        );
+        let summary = stack![
+            summary,
+            container(counter)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Right)
+                .center_y(Length::Fill)
+                .padding(Padding {
+                    right: 10.0,
+                    ..Padding::ZERO
+                }),
+        ];
         let description = text_editor(&self.description)
             .placeholder(tr("Descrição (opcional)"))
             .on_action(Msg::Description)
@@ -2756,17 +2854,25 @@ impl GitView {
         } else {
             "Commit".to_string()
         };
+        let enabled = self.can_commit();
         let commit = button(
             container(text(label_text).size(13).font(tokens.font_semibold()))
                 .center_x(Length::Fill),
         )
         .width(Length::Fill)
         .padding([8, 12])
-        .style(theme::primary_button)
-        .on_press_maybe(self.can_commit().then_some(Msg::Commit));
-        container(column![summary, description, amend, commit].spacing(8))
-            .padding(10)
-            .into()
+        .style(primary_style)
+        .on_press_maybe(enabled.then_some(Msg::Commit));
+        let mut col = column![summary, description, amend, commit].spacing(8);
+        if let Some(reason) = self.commit_blocked_reason().filter(|_| !enabled) {
+            col = col.push(
+                muted(reason, tokens)
+                    .size(11)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center),
+            );
+        }
+        container(col).padding(10).into()
     }
 
     // -----------------------------------------------------------------------------------
@@ -3159,6 +3265,34 @@ impl GitView {
     }
 }
 
+/// Cor do contador do resumo: normal ate 50 caracteres, aviso ate 72, perigo depois.
+fn summary_count_color(count: usize, tokens: ThemeTokens) -> Color {
+    match count {
+        0..=50 => tokens.text_muted,
+        51..=72 => tokens.warning,
+        _ => tokens.danger,
+    }
+}
+
+/// Botao principal da area (commit, salvar resolucao): ligado na cor de destaque; desligado
+/// fica cinza de verdade, com borda, para nao parecer um botao que so esta mais claro.
+fn primary_style(theme: &Theme, status: button::Status) -> button::Style {
+    let t = theme::tokens_from_theme(theme);
+    if status == button::Status::Disabled {
+        return button::Style {
+            background: Some(Background::Color(with_alpha(t.text_muted, 0.08))),
+            text_color: with_alpha(t.text_muted, 0.8),
+            border: Border {
+                color: t.line,
+                width: 1.0,
+                radius: t.radius_sm().into(),
+            },
+            ..Default::default()
+        };
+    }
+    theme::primary_button(theme, status)
+}
+
 // ---------------------------------------------------------------------------------------
 // Diff
 // ---------------------------------------------------------------------------------------
@@ -3513,8 +3647,6 @@ mod tests {
     #[test]
     fn toolbar_labels_use_git_terms_in_english() {
         use crate::i18n::translate;
-        assert_eq!(fetch_label_in(Language::English), "Fetch");
-        assert_eq!(fetch_label_in(Language::Portuguese), "Buscar");
         assert_eq!(translate(Language::English, "Puxar"), "Pull");
         assert_eq!(translate(Language::English, "Enviar"), "Push");
         assert_eq!(translate(Language::English, "Recarregar"), "Reload");

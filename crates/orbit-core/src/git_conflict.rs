@@ -75,14 +75,25 @@ impl ConflictFile {
     /// Monta o arquivo com uma escolha por conflito, na ordem. Conflitos sem escolha
     /// (`None`) voltam com os marcadores.
     pub fn resolve(&self, choices: &[Option<Choice>]) -> String {
+        let picks: Vec<Option<Vec<String>>> = self
+            .conflicts()
+            .enumerate()
+            .map(|(i, c)| choices.get(i).copied().flatten().map(|ch| c.lines_for(ch)))
+            .collect();
+        self.resolve_lines(&picks)
+    }
+
+    /// Como [`ConflictFile::resolve`], mas cada conflito recebe as linhas prontas (uma
+    /// escolha ou um texto digitado). `None` volta com os marcadores.
+    pub fn resolve_lines(&self, picks: &[Option<Vec<String>>]) -> String {
         let mut lines: Vec<String> = Vec::new();
         let mut index = 0usize;
         for seg in &self.segments {
             match seg {
                 Segment::Text(t) => lines.extend(t.iter().cloned()),
                 Segment::Conflict(c) => {
-                    match choices.get(index).copied().flatten() {
-                        Some(choice) => lines.extend(c.lines_for(choice)),
+                    match picks.get(index).and_then(Option::as_ref) {
+                        Some(picked) => lines.extend(picked.iter().cloned()),
                         None => {
                             lines.push(format!("<<<<<<< {}", c.ours_label).trim_end().to_string());
                             lines.extend(c.ours.iter().cloned());
@@ -271,6 +282,23 @@ mod tests {
         assert_eq!(out, "inicio\nminha\nmeio\nc\nfim\n");
         let out = f.resolve(&[Some(Choice::OursThenTheirs), Some(Choice::TheirsThenOurs)]);
         assert_eq!(out, "inicio\nminha\ndeles\nmais deles\nmeio\nc\na\nfim\n");
+    }
+
+    #[test]
+    fn typed_lines_replace_a_conflict() {
+        let f = parse_conflicts(FILE);
+        let picks = vec![
+            Some(vec!["escrita".to_string(), "a mão".to_string()]),
+            Some(vec![]),
+        ];
+        assert_eq!(
+            f.resolve_lines(&picks),
+            "inicio\nescrita\na mão\nmeio\nfim\n"
+        );
+        // Um conflito sem escolha continua com os marcadores.
+        let out = f.resolve_lines(&[None, Some(vec!["c".to_string()])]);
+        assert!(out.starts_with("inicio\n<<<<<<< HEAD\n"));
+        assert!(out.ends_with("meio\nc\nfim\n"));
     }
 
     #[test]
