@@ -88,6 +88,7 @@ pub enum Command {
     ToggleBrowser,
     ToggleProcesses,
     ToggleGit,
+    OpenGitArea,
     RenameTab,
     HistorySearch,
     GlobalSearch,
@@ -738,6 +739,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Git",
         shortcut: Some("Ctrl+Shift+G"),
         keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm revisar revisao review aprovar descartar agente",
+    },
+    StaticCommand {
+        command: Command::OpenGitArea,
+        title: "Área de Git: histórico e branches",
+        category: "Git",
+        shortcut: None,
+        keywords: "git fork historico history grafo graph commits log branches tags stash fetch pull push buscar puxar enviar trecho hunk linha cherry pick rebase merge conflito",
     },
     StaticCommand {
         command: Command::RenameTab,

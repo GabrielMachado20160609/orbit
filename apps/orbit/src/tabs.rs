@@ -13,6 +13,7 @@ pub enum ToolTabKind {
     Notes,
     Browser,
     Orchestrator,
+    Git,
 }
 
 impl ToolTabKind {
@@ -21,6 +22,7 @@ impl ToolTabKind {
             Self::Notes => "Notas",
             Self::Browser => "Navegador",
             Self::Orchestrator => "Orquestrador",
+            Self::Git => "Git",
         }
     }
 }

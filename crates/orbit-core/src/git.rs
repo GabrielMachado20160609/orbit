@@ -725,13 +725,20 @@ impl fmt::Display for GitError {
 
 impl std::error::Error for GitError {}
 
-fn git_command(cwd: &Path) -> Command {
+pub(crate) fn git_command(cwd: &Path) -> Command {
+    let mut cmd = git_command_with_magic(cwd);
+    // Caminhos vindos do status sao literais: `*`, `?` e `:(` nao viram pathspec.
+    cmd.arg("--literal-pathspecs");
+    cmd
+}
+
+/// Como [`git_command`], mas sem `--literal-pathspecs`: para comandos que montam pathspecs
+/// proprios por dentro (o `stash -u` limpa os arquivos novos com `:/`).
+pub(crate) fn git_command_with_magic(cwd: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         .args([
             "--no-optional-locks",
-            // Caminhos vindos do status sao literais: `*`, `?` e `:(` nao viram pathspec.
-            "--literal-pathspecs",
             "-c",
             "core.quotepath=false",
             "-c",
@@ -748,7 +755,7 @@ fn git_command(cwd: &Path) -> Command {
     cmd
 }
 
-fn run(cwd: &Path, args: &[&str]) -> Result<Output, GitError> {
+pub(crate) fn run(cwd: &Path, args: &[&str]) -> Result<Output, GitError> {
     git_command(cwd).args(args).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             GitError::NotInstalled
@@ -758,7 +765,7 @@ fn run(cwd: &Path, args: &[&str]) -> Result<Output, GitError> {
     })
 }
 
-fn failure(output: &Output) -> GitError {
+pub(crate) fn failure(output: &Output) -> GitError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let line = stderr
         .lines()
@@ -889,7 +896,7 @@ fn read_untracked(root: &Path, path: &str) -> Result<FileDiff, GitError> {
 /// Caminhos por chamada do git, para nao estourar o limite de linha de comando do Windows.
 const PATHS_PER_CALL: usize = 200;
 
-fn run_checked(cwd: &Path, args: &[&str]) -> Result<Output, GitError> {
+pub(crate) fn run_checked(cwd: &Path, args: &[&str]) -> Result<Output, GitError> {
     let output = run(cwd, args)?;
     if output.status.success() {
         Ok(output)
@@ -1025,7 +1032,7 @@ pub fn commit(root: &Path, message: &str) -> Result<String, GitError> {
 }
 
 /// O `git commit` costuma explicar o motivo no stdout (ex.: nada preparado).
-fn commit_failure(output: &Output) -> GitError {
+pub(crate) fn commit_failure(output: &Output) -> GitError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stderr

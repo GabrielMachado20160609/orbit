@@ -59,6 +59,14 @@ pub enum Icon {
     AgentAgy,
     Bell,
     Mic,
+    GitCommit,
+    GitMerge,
+    Fetch,
+    Pull,
+    Push,
+    Stash,
+    Tag,
+    Check,
 }
 
 /// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
@@ -125,6 +133,14 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::AgentCodex,
     Icon::AgentGemini,
     Icon::AgentAgy,
+    Icon::GitCommit,
+    Icon::GitMerge,
+    Icon::Fetch,
+    Icon::Pull,
+    Icon::Push,
+    Icon::Stash,
+    Icon::Tag,
+    Icon::Check,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -984,6 +1000,112 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&lines, stroke);
             }
+            Icon::GitCommit => {
+                // Lucide `git-commit-horizontal`
+                frame.stroke(&Path::circle(p(8.0, 8.0), 2.8 * scale), stroke);
+                let line = Path::new(|b| {
+                    b.move_to(p(1.5, 8.0));
+                    b.line_to(p(5.2, 8.0));
+                    b.move_to(p(10.8, 8.0));
+                    b.line_to(p(14.5, 8.0));
+                });
+                frame.stroke(&line, stroke);
+            }
+            Icon::GitMerge => {
+                // Lucide `git-merge`
+                let r = 1.75 * scale;
+                frame.stroke(&Path::circle(p(4.4, 3.6), r), stroke);
+                frame.stroke(&Path::circle(p(11.8, 11.6), r), stroke);
+                let lines = Path::new(|b| {
+                    b.move_to(p(4.4, 5.4));
+                    b.line_to(p(4.4, 14.2));
+                    b.move_to(p(4.4, 5.6));
+                    b.quadratic_curve_to(p(4.6, 11.4), p(10.0, 11.6));
+                });
+                frame.stroke(&lines, stroke);
+            }
+            Icon::Fetch => {
+                // Nuvem com seta para baixo
+                let cloud = Path::new(|b| {
+                    b.move_to(p(4.6, 11.0));
+                    b.bezier_curve_to(p(1.4, 11.0), p(1.2, 6.8), p(4.4, 6.6));
+                    b.bezier_curve_to(p(4.9, 3.0), p(10.4, 2.4), p(11.4, 5.8));
+                    b.bezier_curve_to(p(14.8, 5.8), p(15.4, 10.8), p(11.6, 11.0));
+                });
+                let arrow = Path::new(|b| {
+                    b.move_to(p(8.0, 7.4));
+                    b.line_to(p(8.0, 14.2));
+                    b.move_to(p(5.9, 12.2));
+                    b.line_to(p(8.0, 14.3));
+                    b.line_to(p(10.1, 12.2));
+                });
+                frame.stroke(&cloud, stroke);
+                frame.stroke(&arrow, stroke);
+            }
+            Icon::Pull => {
+                // Seta para baixo sobre uma barra
+                let arrow = Path::new(|b| {
+                    b.move_to(p(8.0, 1.8));
+                    b.line_to(p(8.0, 10.6));
+                    b.move_to(p(4.4, 7.2));
+                    b.line_to(p(8.0, 10.8));
+                    b.line_to(p(11.6, 7.2));
+                    b.move_to(p(3.0, 14.0));
+                    b.line_to(p(13.0, 14.0));
+                });
+                frame.stroke(&arrow, stroke);
+            }
+            Icon::Push => {
+                // Seta para cima saindo de uma barra
+                let arrow = Path::new(|b| {
+                    b.move_to(p(8.0, 12.0));
+                    b.line_to(p(8.0, 2.2));
+                    b.move_to(p(4.4, 5.6));
+                    b.line_to(p(8.0, 2.0));
+                    b.line_to(p(11.6, 5.6));
+                    b.move_to(p(3.0, 14.0));
+                    b.line_to(p(13.0, 14.0));
+                });
+                frame.stroke(&arrow, stroke);
+            }
+            Icon::Stash => {
+                // Lucide `archive`
+                let lid = Path::rounded_rectangle(p(1.8, 2.6), sz(12.4, 3.4), (1.0 * scale).into());
+                let body = Path::new(|b| {
+                    b.move_to(p(2.8, 6.0));
+                    b.line_to(p(2.8, 12.6));
+                    b.quadratic_curve_to(p(2.8, 13.6), p(3.8, 13.6));
+                    b.line_to(p(12.2, 13.6));
+                    b.quadratic_curve_to(p(13.2, 13.6), p(13.2, 12.6));
+                    b.line_to(p(13.2, 6.0));
+                    b.move_to(p(6.4, 8.8));
+                    b.line_to(p(9.6, 8.8));
+                });
+                frame.stroke(&lid, stroke);
+                frame.stroke(&body, stroke);
+            }
+            Icon::Tag => {
+                // Lucide `tag`
+                let tag = Path::new(|b| {
+                    b.move_to(p(2.0, 2.6));
+                    b.line_to(p(2.0, 7.6));
+                    b.line_to(p(8.6, 14.2));
+                    b.line_to(p(14.2, 8.6));
+                    b.line_to(p(7.6, 2.0));
+                    b.line_to(p(2.6, 2.0));
+                    b.close();
+                });
+                frame.stroke(&tag, stroke);
+                frame.fill(&Path::circle(p(5.2, 5.2), 1.05 * scale), self.color);
+            }
+            Icon::Check => {
+                let check = Path::new(|b| {
+                    b.move_to(p(3.0, 8.4));
+                    b.line_to(p(6.4, 11.8));
+                    b.line_to(p(13.0, 4.4));
+                });
+                frame.stroke(&check, stroke);
+            }
             Icon::Smartphone => {
                 let body =
                     Path::rounded_rectangle(p(4.2, 1.6), sz(7.6, 12.8), (1.8 * scale).into());
@@ -1225,7 +1347,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 52);
+        assert_eq!(ALL_ICONS.len(), 60);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

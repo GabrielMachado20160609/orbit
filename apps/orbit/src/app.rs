@@ -88,6 +88,7 @@ use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::external_editor::{self, ExternalEditor};
 use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
+use crate::git_view;
 use crate::global_search;
 use crate::history_search;
 use crate::i18n::{tr, trf};
@@ -898,6 +899,8 @@ pub enum Message {
     ComposerPasteText(Option<String>),
     /// Painel Git (paleta: "Git", Ctrl+Shift+G).
     Git(git_panel::Msg),
+    /// Area de Git em tela cheia (menu lateral).
+    GitView(git_view::Msg),
     History(history_search::Msg),
     BlockFilter(block_filter::Msg),
     Global(global_search::Msg),
@@ -933,6 +936,7 @@ pub enum Message {
 pub enum ActivityItem {
     Sessions,
     Files,
+    Git,
     Notes,
     Orchestrator,
     Browser,
@@ -1011,6 +1015,7 @@ pub struct OrbitApp {
     processes: ProcessPanel,
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
+    git_view: git_view::GitView,
     history: history_search::HistorySearch,
     /// Saved command history per workspace, for the gray prompt suggestion.
     saved_history: suggestions::SavedHistory,
@@ -1557,6 +1562,7 @@ impl OrbitApp {
             composer: ComposerState::new().with_drafts_dir(drafts_dir),
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
+            git_view: git_view::GitView::default(),
             history: history_search::HistorySearch::default(),
             saved_history: HashMap::new(),
             block_filter: block_filter::BlockFilter::default(),
@@ -1880,6 +1886,8 @@ impl OrbitApp {
             event::listen_with(listen_snippet_events)
         } else if self.git.is_open() {
             event::listen_with(listen_git_events)
+        } else if self.git_view.has_dialog() && self.git_tab_active() {
+            event::listen_with(listen_git_view_dialog_events)
         } else if self.history.is_open() {
             event::listen_with(listen_history_events)
         } else if self.block_filter.is_open() {
@@ -1966,6 +1974,12 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(git_panel::REFRESH_INTERVAL)
                     .map(|_| Message::Git(git_panel::Msg::Tick)),
+            );
+        }
+        if self.git_tab_active() {
+            subs.push(
+                iced::time::every(git_view::REFRESH_INTERVAL)
+                    .map(|_| Message::GitView(git_view::Msg::Tick)),
             );
         }
         if self.docker.is_open() {
@@ -2059,6 +2073,7 @@ impl OrbitApp {
                     self.acknowledge_focused_agent();
                     self.sync_terminal_focus();
                     self.persist_state();
+                    return self.sync_git_view();
                 }
             }
             Message::WelcomeMoveFocus(delta) => {
@@ -2171,6 +2186,9 @@ impl OrbitApp {
                 self.persist_state();
                 if self.active_file_id().is_some() {
                     return focus_code_editor();
+                }
+                if self.git_view.needs_repo() {
+                    return self.sync_git_view();
                 }
             }
             Message::CloseTab(tab_id) => {
@@ -4438,6 +4456,16 @@ impl OrbitApp {
                 }
                 return Task::none();
             }
+            Message::GitView(git_view::Msg::OpenTerminal(path)) => {
+                self.open_new_tab_in_dir(SessionKind::Shell, path);
+                return Task::none();
+            }
+            Message::GitView(git_view::Msg::Tick) if self.git_view.needs_repo() => {
+                return self.sync_git_view();
+            }
+            Message::GitView(msg) => {
+                return self.git_view.update(msg).map(Message::GitView);
+            }
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
                 self.git.close();
                 self.open_new_tab_in_dir(SessionKind::Shell, path);
@@ -4724,6 +4752,27 @@ impl OrbitApp {
                     tabs.select_tab(tab_id);
                 }
             }
+            ActivityItem::Git => {
+                // A pasta vem do terminal ou arquivo ativo antes de a aba do Git assumir.
+                let cwd = self
+                    .active_live_cwd()
+                    .or_else(|| self.active_workspace_root());
+                let tab_id = self.open_tool_tab(ToolTabKind::Git);
+                if let Some(tabs) = self.active_tabs_mut() {
+                    tabs.select_tab(tab_id);
+                }
+                let task = self
+                    .git_view
+                    .open(cwd.or_else(|| self.git_view.root().map(Path::to_path_buf)))
+                    .map(Message::GitView);
+                if same {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else {
+                    self.sidebar_visible = true;
+                }
+                self.sync_terminal_focus();
+                return task;
+            }
             ActivityItem::Sessions | ActivityItem::Files => {}
         }
 
@@ -4759,7 +4808,7 @@ impl OrbitApp {
                 }
             }
             Some(ToolTabKind::Browser) => {}
-            Some(ToolTabKind::Orchestrator) | None => {}
+            Some(ToolTabKind::Orchestrator) | Some(ToolTabKind::Git) | None => {}
         }
     }
 
@@ -4773,6 +4822,10 @@ impl OrbitApp {
         match self.active_activity {
             ActivityItem::Sessions => self.view_sidebar(),
             ActivityItem::Files => self.view_explorer_panel(),
+            ActivityItem::Git => {
+                git_view::sidebar(&self.git_view, self.active_tokens, self.git_mono_font())
+                    .map(Message::GitView)
+            }
             ActivityItem::Notes if !self.config.panels.notes => self.view_sidebar(),
             ActivityItem::Notes => container(self.view_notes_sidebar())
                 .width(Length::Fixed(248.0))
@@ -5848,6 +5901,41 @@ impl OrbitApp {
         }
     }
 
+    /// Com a area de Git na tela, aponta para o repositorio do workspace ativo quando ela
+    /// ainda nao tem um ou mostra o de outro workspace.
+    fn sync_git_view(&mut self) -> Task<Message> {
+        if !self.git_tab_active() {
+            return Task::none();
+        }
+        let Some(ws_root) = self.active_workspace_root() else {
+            return Task::none();
+        };
+        let same_place = self
+            .git_view
+            .cwd()
+            .is_some_and(|cwd| cwd.starts_with(&ws_root) || ws_root.starts_with(cwd))
+            || self
+                .git_view
+                .root()
+                .is_some_and(|root| ws_root.starts_with(root));
+        if same_place {
+            return Task::none();
+        }
+        self.git_view.open(Some(ws_root)).map(Message::GitView)
+    }
+
+    /// A aba ativa e a area de Git.
+    fn git_tab_active(&self) -> bool {
+        self.active_tab()
+            .and_then(TerminalTab::tool_kind)
+            .is_some_and(|kind| kind == ToolTabKind::Git)
+    }
+
+    /// Fonte mono do terminal, usada em hashes e diffs da area de Git.
+    fn git_mono_font(&self) -> iced::Font {
+        self.appearance.font_for_style(false, false)
+    }
+
     fn view_activity_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
 
@@ -5936,6 +6024,13 @@ impl OrbitApp {
                 tr("Arquivos do projeto"),
                 is_active(ActivityItem::Files),
                 Message::ActivitySelect(ActivityItem::Files),
+                false,
+            ))
+            .push(activity_slot(
+                Icon::GitBranch,
+                "Git",
+                is_active(ActivityItem::Git),
+                Message::ActivitySelect(ActivityItem::Git),
                 false,
             ));
         if self.config.panels.notes {
@@ -8440,6 +8535,10 @@ impl OrbitApp {
                     ToolTabKind::Notes => self.view_notes_stage(),
                     ToolTabKind::Browser => self.view_browser_panel(),
                     ToolTabKind::Orchestrator => self.view_orchestrator_tab(),
+                    ToolTabKind::Git => self
+                        .git_view
+                        .view(self.active_tokens, self.git_mono_font())
+                        .map(Message::GitView),
                 }
             } else if let Some(file_id) = tab.file_id() {
                 self.view_file_editor(file_id)
@@ -14673,6 +14772,12 @@ impl OrbitApp {
                 }
             }
             Command::RenameTab => return self.start_tab_rename(),
+            Command::OpenGitArea => {
+                if self.active_activity == ActivityItem::Git && self.git_tab_active() {
+                    return Task::none();
+                }
+                return self.handle_activity_select(ActivityItem::Git);
+            }
             Command::ToggleGit => {
                 if self.git.is_open() {
                     self.git.close();
@@ -17951,6 +18056,7 @@ impl OrbitApp {
                 (Some(ToolTabKind::Notes), _) => Icon::FileMarkdown,
                 (Some(ToolTabKind::Browser), _) => Icon::Globe,
                 (Some(ToolTabKind::Orchestrator), _) => Icon::Agent,
+                (Some(ToolTabKind::Git), _) => Icon::GitBranch,
                 (None, Some(agent)) => icons::agent_icon(agent),
                 (None, None) if tab.file_id().is_some() => Icon::FileText,
                 (None, None) => Icon::Terminal,
@@ -22810,6 +22916,31 @@ fn listen_azure_events(event: Event, status: event::Status, window: window::Id) 
     crate::azure_panel::key_msg(&event, status).map(Message::Azure)
 }
 
+/// Janela aberta na area de Git: Esc fecha.
+fn listen_git_view_dialog_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::GitView(git_view::Msg::CloseDialog)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Enter),
+            ..
+        }) => Some(Message::GitView(git_view::Msg::DialogEnter)),
+        _ => None,
+    }
+}
+
 fn listen_git_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
@@ -24195,6 +24326,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::CheckForUpdates => Icon::Export,
         Command::ToggleBrowser => Icon::Globe,
         Command::ToggleGit | Command::ToggleGitBlame => Icon::GitBranch,
+        Command::OpenGitArea => Icon::GitCommit,
         Command::ToggleExplorer => Icon::FolderTree,
         _ => return None,
     })

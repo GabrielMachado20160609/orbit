@@ -32,6 +32,7 @@ mod external_editor;
 mod file_preview;
 mod git_blame;
 mod git_panel;
+mod git_view;
 mod global_hotkey;
 mod global_search;
 mod history_search;

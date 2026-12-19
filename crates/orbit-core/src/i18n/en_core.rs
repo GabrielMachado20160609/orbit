@@ -10,6 +10,13 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Escreva o nome da branch", "Write the branch name"),
     ("Nome de branch inválido: {name}", "Invalid branch name: {name}"),
     ("Base inválida: {base}", "Invalid base: {base}"),
+    ("Stash inválido: {name}", "Invalid stash: {name}"),
+    ("Commit inválido: {oid}", "Invalid commit: {oid}"),
+    ("Nome inválido: {name}", "Invalid name: {name}"),
+    ("Nenhum remoto configurado neste repositório", "No remote is set up in this repository"),
+    ("O arquivo mudou; atualize e tente de novo", "The file changed; refresh and try again"),
+    ("Escolha ao menos uma linha alterada", "Pick at least one changed line"),
+    ("Há conflitos: resolva os arquivos em Alterações locais e continue", "There are conflicts: resolve the files in Local changes and continue"),
     ("A pasta {path} já existe", "The folder {path} already exists"),
     ("caminho sem nome de arquivo", "path has no file name"),
     (
