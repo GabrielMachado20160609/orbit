@@ -177,4 +177,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Versão deles", "Their version"),
     ("{chosen} de {total} conflitos resolvidos", "{chosen} of {total} conflicts resolved"),
     ("{n} linhas iguais nos dois lados", "{n} lines identical on both sides"),
+    ("Escolha um commit mais antigo da branch atual para o rebase", "Pick an older commit of the current branch for the rebase"),
+    ("Faça checkout de uma branch para o rebase", "Check out a branch for the rebase"),
+    ("Guarde no stash ou faça commit das alterações antes do rebase", "Stash or commit your changes before the rebase"),
+    ("Rebase interativo concluído", "Interactive rebase finished"),
+    ("Iniciar rebase", "Start rebase"),
+    ("Nova mensagem", "New message"),
+    ("O primeiro da lista é aplicado primeiro. Use as setas para mudar a ordem. Os commits são reescritos; se a branch já foi enviada, o próximo envio precisa ser forçado.", "The first in the list is applied first. Use the arrows to change the order. The commits are rewritten; if the branch was already pushed, the next push has to be forced."),
+    ("Rebase interativo de {branch} desde {oid}", "Interactive rebase of {branch} since {oid}"),
+    ("Rebase interativo", "Interactive rebase"),
 ];

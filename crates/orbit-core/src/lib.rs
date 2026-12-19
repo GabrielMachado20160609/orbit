@@ -15,6 +15,7 @@ pub mod env_profiles;
 pub mod git;
 pub mod git_conflict;
 pub mod git_history;
+pub mod git_rebase;
 pub mod i18n;
 pub mod launch_configs;
 pub mod link_peek;

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Conflitos em tres colunas na area de Git**: um arquivo em conflito abre lado a lado a minha versao, o resultado e a versao deles. Cada conflito tem "Usar a minha", "Usar a deles", "As duas" e "Deles e minha", ou tudo de uma vez; as linhas iguais ficam resumidas. "Salvar e marcar resolvido" grava o arquivo e o prepara, mantendo quebras de linha CRLF e o fim do arquivo como estavam.
+- **Rebase interativo na area de Git**: no detalhe de um commit da branch atual, "Rebase interativo" abre a lista dos commits depois dele. Cada um pode ser mantido, ter a mensagem trocada, ser juntado ao anterior (com ou sem a mensagem) ou removido, e as setas mudam a ordem. A lista avisa antes de comecar quando algo nao fecha, e o rebase so roda com a arvore limpa; conflitos caem na mesma faixa de Continuar e Abortar.
 
 ## [0.69.0] - 2026-12-18
 

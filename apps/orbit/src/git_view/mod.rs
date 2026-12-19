@@ -22,6 +22,7 @@ use orbit_core::git_history::{
     self, CommitDetail, CommitInfo, GraphRow, HunkAction, InProgress, RefLabel, RepoRefs,
     ResetMode, StashEntry,
 };
+use orbit_core::git_rebase::{self, RebaseAction, RebaseStep};
 use orbit_core::secrets::StagedSecret;
 
 use crate::git_panel::run_blocking;
@@ -154,6 +155,11 @@ pub enum Op {
     Commit {
         message: String,
         amend: bool,
+    },
+    /// Rebase interativo da branch atual sobre `base` com os passos escolhidos.
+    InteractiveRebase {
+        base: String,
+        steps: Vec<RebaseStep>,
     },
     /// Grava o arquivo com os conflitos resolvidos e o prepara.
     SaveResolution {
@@ -297,6 +303,10 @@ impl Op {
             }),
             Op::Commit { message, amend } => h::commit_with(root, message, *amend)
                 .map(|oid| trf("Commit {oid} criado", &[("oid", &oid)])),
+            Op::InteractiveRebase { base, steps } => {
+                git_rebase::run_interactive_rebase(root, base, steps)
+                    .map(|_| tr("Rebase interativo concluído").into())
+            }
             Op::SaveResolution { path, content } => {
                 git_conflict::save_resolution(root, path, content)
                     .map(|_| trf("{path} resolvido", &[("path", path)]))
@@ -338,6 +348,11 @@ pub enum Dialog {
     Confirm(Confirm),
     /// Escolha do tipo de reset para um commit.
     Reset(String),
+    /// Rebase interativo: um passo por commit depois de `base`, do mais velho ao mais novo.
+    Rebase {
+        base: String,
+        steps: Vec<RebaseStep>,
+    },
     /// Segredos nas linhas preparadas: revisar ou commitar mesmo assim.
     Secrets(Vec<StagedSecret>),
 }
@@ -432,6 +447,12 @@ pub enum Msg {
     /// A mesma escolha para todos os conflitos do arquivo.
     ChooseAll(Choice),
     SaveResolution,
+    /// Abre o rebase interativo a partir do commit (exclusivo).
+    StartRebase(String),
+    RebaseLoaded(String, Result<Vec<CommitInfo>, GitError>),
+    RebaseSetAction(usize, RebaseAction),
+    RebaseMove(usize, bool),
+    RebaseMessage(usize, String),
     ToggleLine(usize, usize),
     ClearLines,
     Summary(String),
@@ -1302,6 +1323,90 @@ impl GitView {
                 };
                 self.update(Msg::Run(op))
             }
+            Msg::StartRebase(base) => {
+                if self.change_count() > 0 {
+                    self.set_notice(
+                        tr("Guarde no stash ou faça commit das alterações antes do rebase"),
+                        true,
+                    );
+                    return Task::none();
+                }
+                if self.refs.head_branch.is_none() {
+                    self.set_notice(tr("Faça checkout de uma branch para o rebase"), true);
+                    return Task::none();
+                }
+                let Some(root) = self.root.clone() else {
+                    return Task::none();
+                };
+                let request = base.clone();
+                Task::perform(
+                    run_blocking(move || git_rebase::rebase_commits(&root, &request)),
+                    move |result| {
+                        Msg::RebaseLoaded(
+                            base.clone(),
+                            result.unwrap_or(Err(GitError::Failed(
+                                tr("Leitura interrompida").into(),
+                            ))),
+                        )
+                    },
+                )
+            }
+            Msg::RebaseLoaded(base, result) => {
+                match result {
+                    Ok(commits) if commits.is_empty() => self.set_notice(
+                        tr("Escolha um commit mais antigo da branch atual para o rebase"),
+                        false,
+                    ),
+                    Ok(commits) => {
+                        let steps = commits
+                            .into_iter()
+                            .map(|c| RebaseStep {
+                                message: c.subject.clone(),
+                                subject: c.subject,
+                                oid: c.oid,
+                                action: RebaseAction::Pick,
+                            })
+                            .collect();
+                        self.dialog = Some(Dialog::Rebase { base, steps });
+                    }
+                    Err(err) => self.set_notice(err.to_string(), true),
+                }
+                Task::none()
+            }
+            Msg::RebaseSetAction(index, action) => {
+                if let Some(Dialog::Rebase { steps, .. }) = &mut self.dialog {
+                    if let Some(step) = steps.get_mut(index) {
+                        step.action = action;
+                    }
+                }
+                if action == RebaseAction::Reword {
+                    return text_input::focus(text_input::Id::new(format!(
+                        "orbit-git-rebase-{index}"
+                    )));
+                }
+                Task::none()
+            }
+            Msg::RebaseMove(index, up) => {
+                if let Some(Dialog::Rebase { steps, .. }) = &mut self.dialog {
+                    let target = if up {
+                        index.checked_sub(1)
+                    } else {
+                        (index + 1 < steps.len()).then_some(index + 1)
+                    };
+                    if let Some(target) = target {
+                        steps.swap(index, target);
+                    }
+                }
+                Task::none()
+            }
+            Msg::RebaseMessage(index, value) => {
+                if let Some(Dialog::Rebase { steps, .. }) = &mut self.dialog {
+                    if let Some(step) = steps.get_mut(index) {
+                        step.message = value;
+                    }
+                }
+                Task::none()
+            }
             Msg::ToggleLine(hunk, line) => {
                 // Linhas de trechos diferentes nao se misturam: escolher num trecho limpa os
                 // outros.
@@ -1504,6 +1609,13 @@ impl GitView {
                     }
                     Dialog::Secrets(_) => return self.update(Msg::CommitAnyway),
                     Dialog::Reset(_) => return Task::none(),
+                    Dialog::Rebase { base, steps } => {
+                        if git_rebase::validate_steps(&steps).is_some() {
+                            self.dialog = Some(Dialog::Rebase { base, steps });
+                            return Task::none();
+                        }
+                        Op::InteractiveRebase { base, steps }
+                    }
                 };
                 self.update(Msg::Run(op))
             }

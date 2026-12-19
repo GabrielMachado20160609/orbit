@@ -18,6 +18,7 @@ use orbit_core::git_history::{
 };
 
 use orbit_core::git_conflict::{Choice, Segment};
+use orbit_core::git_rebase::{self, RebaseAction};
 
 use super::graph::{self, GraphCell};
 use super::{
@@ -1829,6 +1830,13 @@ impl GitView {
                 ))
                 .push(small_button(
                     None,
+                    tr("Rebase interativo"),
+                    on(Msg::StartRebase(oid.clone())),
+                    false,
+                    tokens,
+                ))
+                .push(small_button(
+                    None,
                     "Cherry-pick",
                     on(Msg::Run(Op::CherryPick(oid.clone()))),
                     false,
@@ -2947,6 +2955,156 @@ impl GitView {
                     ],
                 ]
             }
+            Dialog::Rebase { base, steps } => {
+                let branch = self.refs.head_branch.clone().unwrap_or_default();
+                let mut list = Column::new().spacing(4);
+                let last = steps.len().saturating_sub(1);
+                for (i, step) in steps.iter().enumerate() {
+                    let dropped = step.action == RebaseAction::Drop;
+                    let melds = step.action.melds();
+                    let arrow = |icon: Icon, enabled: bool, up: bool| {
+                        button(icons::icon(
+                            icon,
+                            12.0,
+                            if enabled {
+                                tokens.text_secondary
+                            } else {
+                                with_alpha(tokens.text_muted, 0.4)
+                            },
+                        ))
+                        .padding([3, 4])
+                        .style(theme::icon_ghost_button)
+                        .on_press_maybe(enabled.then_some(Msg::RebaseMove(i, up)))
+                    };
+                    let action_color = match step.action {
+                        RebaseAction::Pick => tokens.text_secondary,
+                        RebaseAction::Reword => tokens.accent,
+                        RebaseAction::Squash | RebaseAction::Fixup => tokens.warning,
+                        RebaseAction::Drop => tokens.danger,
+                    };
+                    let picker = iced::widget::pick_list(
+                        &RebaseAction::ALL[..],
+                        Some(step.action),
+                        move |a| Msg::RebaseSetAction(i, a),
+                    )
+                    .text_size(12)
+                    .padding([3, 8])
+                    .width(Length::Fixed(196.0))
+                    .style(theme::settings_pick_list)
+                    .menu_style(theme::settings_pick_menu);
+                    let mut row_el = row![
+                        column![
+                            arrow(Icon::ChevronUp, i > 0, true),
+                            arrow(Icon::ChevronDown, i < last, false)
+                        ]
+                        .spacing(0),
+                        container(Space::new(Length::Fixed(3.0), Length::Fixed(26.0))).style(
+                            move |_: &Theme| container::Style {
+                                background: Some(Background::Color(action_color)),
+                                border: Border {
+                                    radius: 2.0.into(),
+                                    ..Border::default()
+                                },
+                                ..Default::default()
+                            }
+                        ),
+                        text(git_history::short_oid(&step.oid).to_string())
+                            .font(mono)
+                            .size(12)
+                            .color(tokens.text_muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    if melds {
+                        row_el = row_el.push(icons::icon(Icon::GitMerge, 12.0, tokens.warning));
+                    }
+                    row_el = row_el
+                        .push(
+                            container(
+                                text(step.subject.clone())
+                                    .size(13)
+                                    .font(tokens.font_regular())
+                                    .color(if dropped {
+                                        with_alpha(tokens.text_muted, 0.6)
+                                    } else {
+                                        tokens.text_primary
+                                    })
+                                    .wrapping(Wrapping::None),
+                            )
+                            .width(Length::Fill)
+                            .clip(true),
+                        )
+                        .push(picker);
+                    let mut item = Column::new().spacing(4).push(row_el);
+                    if step.action == RebaseAction::Reword {
+                        item = item.push(
+                            container(
+                                text_input(tr("Nova mensagem"), &step.message)
+                                    .id(text_input::Id::new(format!("orbit-git-rebase-{i}")))
+                                    .on_input(move |v| Msg::RebaseMessage(i, v))
+                                    .padding([5, 8])
+                                    .size(12)
+                                    .font(tokens.font_regular())
+                                    .style(theme::command_input_style),
+                            )
+                            .padding(Padding {
+                                left: 50.0,
+                                ..Padding::ZERO
+                            }),
+                        );
+                    }
+                    list = list.push(container(item).padding([4, 6]).width(Length::Fill).style(
+                        move |theme: &Theme| {
+                            let t = theme::tokens_from_theme(theme);
+                            container::Style {
+                                background: Some(Background::Color(if dropped {
+                                    with_alpha(t.danger, 0.06)
+                                } else {
+                                    t.bg_surface
+                                })),
+                                border: Border {
+                                    color: t.line,
+                                    width: 1.0,
+                                    radius: theme::radius::CONTROL.into(),
+                                },
+                                ..Default::default()
+                            }
+                        },
+                    ));
+                }
+                let problem = git_rebase::validate_steps(steps);
+                let mut col = column![
+                    title(trf(
+                        "Rebase interativo de {branch} desde {oid}",
+                        &[("branch", &branch), ("oid", &git_history::short_oid(base))]
+                    )),
+                    muted(
+                        tr("O primeiro da lista é aplicado primeiro. Use as setas para mudar a ordem. Os commits são reescritos; se a branch já foi enviada, o próximo envio precisa ser forçado."),
+                        tokens
+                    ),
+                    scrollable(list)
+                        .style(theme::subtle_scrollbar)
+                        .height(Length::Shrink),
+                ];
+                if let Some(problem) = problem {
+                    col = col.push(
+                        row![
+                            icons::icon(Icon::Alert, 13.0, tokens.warning),
+                            text(orbit_core::i18n::tr(problem))
+                                .size(12)
+                                .font(tokens.font_regular())
+                                .color(tokens.warning),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                col.push(actions(
+                    tr("Iniciar rebase").into(),
+                    false,
+                    problem.is_none() && self.busy.is_none(),
+                ))
+            }
             Dialog::Secrets(secrets) => {
                 let mut list = Column::new().spacing(2);
                 for s in secrets.iter().take(5) {
@@ -2974,8 +3132,14 @@ impl GitView {
                 ]
             }
         };
+        let width = if matches!(dialog, Dialog::Rebase { .. }) {
+            720.0
+        } else {
+            440.0
+        };
         container(content.spacing(12))
-            .width(Length::Fixed(440.0))
+            .width(Length::Fixed(width))
+            .max_height(640)
             .padding(20)
             .style(theme::palette_card)
             .into()
