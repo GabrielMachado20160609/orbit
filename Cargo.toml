@@ -8,6 +8,8 @@ members = [
     "crates/orbit-relay",
     "apps/orbit",
 ]
+# Patched third-party crates (see vendor/README.md); not part of the workspace.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.71.0"
@@ -40,3 +42,9 @@ notify = { version = "8", default-features = false, features = ["macos_fsevent"]
 trash = "5"
 uuid = { version = "1", features = ["v4", "serde"] }
 vte = "0.13"
+
+# iced 0.13 crashes the software renderer (PCs without a GPU, remote desktop,
+# virtual machines) when a damage region has a NaN coordinate. The vendored
+# copy only changes `damage::group`; drop this when moving to iced 0.14.
+[patch.crates-io]
+iced_graphics = { path = "vendor/iced_graphics" }
