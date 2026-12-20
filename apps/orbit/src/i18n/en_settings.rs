@@ -435,4 +435,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Versão instalada, plataforma e verificação de atualizações.", "Installed version, platform and update check."),
     ("Código-fonte e links", "Source code and links"),
     ("GitHub, licença MIT, notas de versão, issues e privacidade.", "GitHub, MIT license, release notes, issues and privacy."),
+    ("Envie outra mensagem: ela entra na fila", "Send another message: it joins the queue"),
+    ("Na fila", "Queued"),
 ];

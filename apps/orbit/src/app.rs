@@ -659,6 +659,7 @@ pub enum Message {
     OrchestratorConfirm,
     OrchestratorTaskInput(String),
     OrchestratorStart,
+    OrchestratorUnqueue(usize),
     OrchestratorTick,
     OrchestratorSelect(String),
     OrchestratorGraphView(crate::orchestrator_ui::GraphView),
@@ -2628,50 +2629,27 @@ impl OrbitApp {
             }
             Message::OrchestratorStart => {
                 let task = self.orchestrator.task_input.trim().to_string();
-                if task.is_empty() || self.orchestrator.is_active() {
+                if task.is_empty() || self.orchestrator.phase == Phase::Review {
                     return Task::none();
                 }
-                let providers = orchestrator_providers(&self.detected_agents);
-                let active = resolve_active_provider(
-                    &providers,
-                    self.config.orchestrator_provider.as_deref(),
-                )
-                .cloned();
-                let cwd = self
-                    .active_workspace()
-                    .map(|w| w.cwd.clone())
-                    .or_else(|| std::env::current_dir().ok())
-                    .unwrap_or_else(|| PathBuf::from("."));
-                if let Some(mut cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
-                    if self.config.orchestrator_mode == OrchestratorMode::Manual {
-                        let profile = self
-                            .config
-                            .orchestrator_manual_profile
-                            .clone()
-                            .unwrap_or_else(|| ManualProfile::default_for(cfg.kind));
-                        cfg = cfg.with_manual(profile, &providers);
-                    } else if self.config.orchestrator_mode == OrchestratorMode::Advisor {
-                        let settings = self
-                            .config
-                            .orchestrator_advisor
-                            .clone()
-                            .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
-                        cfg = cfg.with_advisor(settings, &providers);
-                    }
-                    let vaults = self.active_linked_vaults();
-                    if !vaults.is_empty() {
-                        let name = self
-                            .active_workspace()
-                            .map(|w| w.name.clone())
-                            .unwrap_or_default();
-                        let context = build_ai_vault_context(&vaults, &name, Some(&task), 6000);
-                        cfg = cfg.with_vault_context(context, vaults);
-                    }
-                    self.orchestrator.start(cfg, task, providers);
+                if self.orchestrator.is_active() {
+                    // Ocupado: a mensagem entra na fila e roda ao terminar.
+                    self.orchestrator.enqueue(&task);
+                    self.orchestrator.task_input.clear();
+                    return Task::none();
+                }
+                self.start_orchestrator_run(task, None);
+            }
+            Message::OrchestratorUnqueue(idx) => {
+                if idx < self.orchestrator.queued.len() {
+                    self.orchestrator.queued.remove(idx);
                 }
             }
             Message::OrchestratorTick => {
                 self.orchestrator.poll(Instant::now());
+                if let Some((task, planner_task)) = self.orchestrator.take_next_followup() {
+                    self.start_orchestrator_run(task, Some(planner_task));
+                }
             }
             Message::OrchestratorSelect(id) => {
                 self.orchestrator.selected = Some(id);
@@ -9652,15 +9630,18 @@ impl OrbitApp {
 
         // Task row: discreet input + primary action (or Parar while active).
         let busy = orch.is_active();
-        let mut input = text_input(
-            tr("Descreva a tarefa para o orquestrador"),
-            &orch.task_input,
-        )
-        .size(13)
-        .padding([8, 10])
-        .font(tokens.font_regular())
-        .style(theme::command_input_style);
-        if !busy {
+        let reviewing = orch.phase == Phase::Review;
+        let placeholder = if busy && !reviewing {
+            tr("Envie outra mensagem: ela entra na fila")
+        } else {
+            tr("Descreva a tarefa para o orquestrador")
+        };
+        let mut input = text_input(placeholder, &orch.task_input)
+            .size(13)
+            .padding([8, 10])
+            .font(tokens.font_regular())
+            .style(theme::command_input_style);
+        if !reviewing {
             input = input
                 .on_input(Message::OrchestratorTaskInput)
                 .on_submit(Message::OrchestratorStart);
@@ -9679,17 +9660,26 @@ impl OrbitApp {
             .spacing(8)
             .into()
         } else if busy {
-            button(
-                row![
-                    icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                    ui_text(tr("Parar"), tokens).size(12),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 14])
-            .style(theme::secondary_button)
-            .on_press(Message::OrchestratorStop)
+            row![
+                button(ui_text(tr("Enviar"), tokens).size(12))
+                    .padding([8, 14])
+                    .style(theme::primary_button)
+                    .on_press_maybe(
+                        (!orch.task_input.trim().is_empty()).then_some(Message::OrchestratorStart)
+                    ),
+                button(
+                    row![
+                        icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
+                        ui_text(tr("Parar"), tokens).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 14])
+                .style(theme::secondary_button)
+                .on_press(Message::OrchestratorStop),
+            ]
+            .spacing(8)
             .into()
         } else {
             let enabled = can_run && !orch.task_input.trim().is_empty();
@@ -9713,6 +9703,29 @@ impl OrbitApp {
                 .into()
             }
         };
+        if !orch.queued.is_empty() {
+            let mut queue = column![ui_text(tr("Na fila"), tokens)
+                .size(11)
+                .color(tokens.text_muted)]
+            .spacing(4);
+            for (idx, msg) in orch.queued.iter().enumerate() {
+                let preview: String = msg.chars().take(90).collect();
+                queue = queue.push(
+                    row![
+                        ui_text(format!("{}. {preview}", idx + 1), tokens)
+                            .size(12)
+                            .width(Length::Fill),
+                        button(ui_text("×", tokens).size(12))
+                            .padding([0, 6])
+                            .style(theme::bare_button)
+                            .on_press(Message::OrchestratorUnqueue(idx)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            body = body.push(queue);
+        }
         body = body.push(row![input, action].spacing(8).align_y(Alignment::Center));
         if let Some(ws) = self
             .active_workspace()
@@ -20733,6 +20746,51 @@ impl OrbitApp {
                     }
                 }
                 Task::none()
+            }
+        }
+    }
+
+    /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila).
+    fn start_orchestrator_run(&mut self, task: String, planner_task: Option<String>) {
+        let providers = orchestrator_providers(&self.detected_agents);
+        let active =
+            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
+                .cloned();
+        let cwd = self
+            .active_workspace()
+            .map(|w| w.cwd.clone())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        if let Some(mut cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
+            if self.config.orchestrator_mode == OrchestratorMode::Manual {
+                let profile = self
+                    .config
+                    .orchestrator_manual_profile
+                    .clone()
+                    .unwrap_or_else(|| ManualProfile::default_for(cfg.kind));
+                cfg = cfg.with_manual(profile, &providers);
+            } else if self.config.orchestrator_mode == OrchestratorMode::Advisor {
+                let settings = self
+                    .config
+                    .orchestrator_advisor
+                    .clone()
+                    .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
+                cfg = cfg.with_advisor(settings, &providers);
+            }
+            let vaults = self.active_linked_vaults();
+            if !vaults.is_empty() {
+                let name = self
+                    .active_workspace()
+                    .map(|w| w.name.clone())
+                    .unwrap_or_default();
+                let context = build_ai_vault_context(&vaults, &name, Some(&task), 6000);
+                cfg = cfg.with_vault_context(context, vaults);
+            }
+            match planner_task {
+                Some(p) => self
+                    .orchestrator
+                    .start_with_context(cfg, task, p, providers),
+                None => self.orchestrator.start(cfg, task, providers),
             }
         }
     }

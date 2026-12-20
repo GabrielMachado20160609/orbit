@@ -792,6 +792,9 @@ fn spawn_subtask(
     });
 }
 
+/// Quanto do resumo anterior entra como contexto de uma mensagem em fila.
+const FOLLOWUP_CONTEXT_CHARS: usize = 4000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     Idle,
@@ -868,6 +871,8 @@ pub fn advisor_call_index(id: &str) -> Option<usize> {
 /// All orchestrator state owned by the app.
 pub struct OrchestratorState {
     pub task_input: String,
+    /// Mensagens enviadas com o orquestrador ocupado; rodam em ordem ao terminar.
+    pub queued: Vec<String>,
     pub task: String,
     pub phase: Phase,
     pub plan: Option<Plan>,
@@ -927,6 +932,7 @@ impl Default for OrchestratorState {
     fn default() -> Self {
         Self {
             task_input: String::new(),
+            queued: Vec::new(),
             task: String::new(),
             phase: Phase::Idle,
             plan: None,
@@ -1072,6 +1078,7 @@ impl OrchestratorState {
         self.view_providers.clear();
         self.view_provider.clear();
         self.task_input.clear();
+        self.queued.clear();
         self.task.clear();
         self.plan = None;
         self.runs.clear();
@@ -1318,6 +1325,19 @@ impl OrchestratorState {
 
     /// Start planning + execution for `task` in the background.
     pub fn start(&mut self, cfg: RunnerConfig, task: String, providers: Vec<OrchestratorProvider>) {
+        let planner_task = task.clone();
+        self.start_with_context(cfg, task, planner_task, providers);
+    }
+
+    /// Como `start`, mas o planejador recebe `planner_task` (pedido + contexto) enquanto a
+    /// tela e o resumo mostram só `task`.
+    pub fn start_with_context(
+        &mut self,
+        cfg: RunnerConfig,
+        task: String,
+        planner_task: String,
+        providers: Vec<OrchestratorProvider>,
+    ) {
         self.new_generation();
         self.viewing = None;
         self.view_models.clear();
@@ -1337,12 +1357,37 @@ impl OrchestratorState {
         self.reset_budget();
         spawn_planner(
             cfg,
-            task,
+            planner_task,
             providers,
             self.generation,
             self.queue.clone(),
             self.cancel.clone(),
         );
+    }
+
+    /// Guarda uma mensagem enviada com o orquestrador ocupado.
+    pub fn enqueue(&mut self, message: &str) {
+        let message = message.trim();
+        if !message.is_empty() {
+            self.queued.push(message.to_string());
+        }
+    }
+
+    /// Tira a proxima mensagem da fila quando a rodada terminou bem. Devolve o pedido
+    /// mostrado e o texto do planejador, que inclui o pedido anterior e o resumo.
+    pub fn take_next_followup(&mut self) -> Option<(String, String)> {
+        if self.phase != Phase::Finished || self.queued.is_empty() || self.viewing.is_some() {
+            return None;
+        }
+        let next = self.queued.remove(0);
+        let summary = self.summary.as_deref().unwrap_or("").trim();
+        let summary: String = summary.chars().take(FOLLOWUP_CONTEXT_CHARS).collect();
+        let planner = format!(
+            "Contexto: pedido anterior do usuario:\n{}\n\nResultado da rodada anterior:\n{summary}\n\n\
+             Novo pedido do usuario (continue a partir do que ja foi feito):\n{next}",
+            self.task
+        );
+        Some((next, planner))
     }
 
     /// Run the current plan again from scratch.
@@ -1371,6 +1416,7 @@ impl OrchestratorState {
             self.discard_review();
             return;
         }
+        self.queued.clear();
         self.cancel.store(true, Ordering::SeqCst);
         self.cancel_all_nodes();
         self.generation += 1;
@@ -3670,5 +3716,42 @@ mod tests {
                 assert!(crate::i18n::has_english(label), "{label:?}");
             }
         }
+    }
+
+    #[test]
+    fn queued_messages_wait_for_a_finished_run_and_carry_its_context() {
+        let mut st = OrchestratorState {
+            task: "primeira".into(),
+            ..Default::default()
+        };
+        st.enqueue("  segunda  ");
+        st.enqueue("   ");
+        assert_eq!(st.queued, vec!["segunda".to_string()]);
+
+        st.phase = Phase::Running;
+        assert!(st.take_next_followup().is_none());
+
+        st.phase = Phase::Finished;
+        st.summary = Some("resumo da primeira".into());
+        let (shown, planner) = st.take_next_followup().expect("follow-up");
+        assert_eq!(shown, "segunda");
+        assert!(planner.contains("primeira") && planner.contains("resumo da primeira"));
+        assert!(planner.ends_with("segunda"));
+        assert!(st.queued.is_empty());
+        assert!(st.take_next_followup().is_none());
+    }
+
+    #[test]
+    fn stopping_or_resetting_drops_the_queue() {
+        let mut st = OrchestratorState {
+            phase: Phase::Running,
+            ..Default::default()
+        };
+        st.enqueue("outra");
+        st.stop();
+        assert!(st.queued.is_empty());
+        st.enqueue("mais uma");
+        st.reset();
+        assert!(st.queued.is_empty());
     }
 }
