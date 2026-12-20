@@ -67,6 +67,7 @@ Native desktop client built with **Iced 0.13**:
 - Uses a lightweight periodic subscription (`40ms`) to drain non-blocking PTY events without stalling UI rendering.
 - Keeps UI styling isolated in `theme.rs` with zero emojis and clear status indicators.
 - Connects to paired Orbit Servers as a *device* (`servers.rs`, Orbit Server Phase 2a): one reconnecting `DeviceHandle` per server, identity and server list in `servers.json` (0600); server projects show in the sidebar with a cloud icon.
+- Remote tabs (`remote_tabs.rs`, Phase 2b): a server session gets a local `SessionId` and a `TerminalSession`, so the regular terminal widget renders it; `write_to_pty` and `resize_session` go through the `SessionTransport` trait (`SessionHost` for local PTYs, `RemoteTabs` for `Input`/`Resize` to the server), and output arrives as ordered `TerminalOutput` with `Ack`.
 
 ## Preparing for Future Remote Support
 
@@ -75,5 +76,5 @@ Native desktop client built with **Iced 0.13**:
 Because `orbit-core` is completely decoupled from `orbit-pty` and `apps/orbit`, adding remote workspaces later does not require rewriting the UI or domain model:
 
 1. **Event-driven state**: `OrbitEvent` already derives `Serialize` and `Deserialize`, so the same event stream can travel over local channels, SSH tunnels, QUIC, or WebSockets.
-2. **Swappable session transport**: `apps/orbit` interacts with sessions through command submission, interrupts, resize, and event draining. Introducing a `SessionTransport` trait allows `LocalPtySession` and a future `RemoteSession` (talking to an `orbit-daemon` on a remote host) to coexist side by side inside the same workspace UI.
+2. **Swappable session transport**: `apps/orbit` interacts with sessions through command submission, interrupts, resize, and event draining. The `SessionTransport` trait (`apps/orbit/src/remote_tabs.rs`) lets `LocalPtySession` and a future `RemoteSession` (talking to an `orbit-daemon` on a remote host) to coexist side by side inside the same workspace UI.
 3. **Headless daemon reuse**: `apps/orbit-server` reuses `orbit-core`, `orbit-pty`, `orbit-term`, `orbit-host` and `orbit-remote-client` directly on a remote Linux server (`aarch64` / `x86_64`) with zero Iced or graphics dependencies. See [SERVER.md](SERVER.md).

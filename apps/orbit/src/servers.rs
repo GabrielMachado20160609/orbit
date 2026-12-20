@@ -215,7 +215,6 @@ impl Default for ServerRuntime {
 }
 
 impl ServerRuntime {
-    #[allow(dead_code)] // gates remote tab actions (Phase 2b)
     pub fn has_capability(&self, name: &str) -> bool {
         self.capabilities.iter().any(|c| c == name)
     }
@@ -241,6 +240,8 @@ pub struct ServersState {
     pub(crate) error: Option<String>,
     pub(crate) notice: Option<String>,
     next_generation: u64,
+    /// Servers that (re)connected since the app last asked (remote tabs resubscribe).
+    reconnected: Vec<String>,
 }
 
 impl ServersState {
@@ -278,6 +279,7 @@ impl ServersState {
             error,
             notice,
             next_generation: 1,
+            reconnected: Vec::new(),
         }
     }
 
@@ -289,9 +291,20 @@ impl ServersState {
         self.runtime.get(server_id)
     }
 
-    #[allow(dead_code)] // remote tab titles (Phase 2b)
     pub fn server(&self, server_id: &str) -> Option<&ServerEntry> {
         self.file.servers.iter().find(|s| s.id == server_id)
+    }
+
+    /// Servers that connected (again) since the last call.
+    pub fn take_reconnected(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reconnected)
+    }
+
+    /// Workspaces of every server, for syncing remote tabs.
+    pub fn all_workspaces(&self) -> impl Iterator<Item = (&str, &[RemoteWorkspaceSummary])> {
+        self.runtime
+            .iter()
+            .map(|(id, rt)| (id.as_str(), rt.workspaces.as_slice()))
     }
 
     pub fn connected_count(&self) -> usize {
@@ -470,6 +483,7 @@ impl ServersState {
             ServerWorkerEvent::Connected(handle) => {
                 runtime.handle = Some(handle);
                 runtime.status = ConnectionStatus::Connected;
+                self.reconnected.push(server_id);
             }
             ServerWorkerEvent::Lost { message } => {
                 runtime.handle = None;
@@ -971,7 +985,7 @@ mod tests {
 /// Ponta a ponta: relay local + `orbit-server` real; o desktop pareia pelo link,
 /// reconecta pelo worker e recebe nome, capabilities e projetos do servidor.
 #[cfg(all(test, unix))]
-mod e2e {
+pub(super) mod e2e {
     use super::*;
     use iced::futures::StreamExt;
     use orbit_relay::{RelayConfig, RelayServer};
@@ -1152,5 +1166,131 @@ mod e2e {
         assert!(rt.has_capability("open_shell"));
         assert_eq!(rt.workspaces[0].name, "demo");
         assert_eq!(state.connected_count(), 1);
+    }
+}
+
+/// Ponta a ponta das abas remotas (Fase 2b): shell aberto no servidor, entrada
+/// digitada no desktop e saída em ordem com `Ack`, tudo pelo relay.
+#[cfg(all(test, unix))]
+mod e2e_tabs {
+    use super::e2e::{pump_until, Harness};
+    use super::*;
+    use crate::remote_tabs::{RemoteTabs, SessionTransport};
+
+    async fn flush(state: &ServersState, tabs: &mut RemoteTabs) {
+        for (server_id, message) in tabs.take_outbox() {
+            let handle = state.runtime[&server_id].handle.clone().expect("connected");
+            handle.0.send(message).await.expect("send to server");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_tab_types_into_a_server_shell_and_reads_its_output() {
+        let harness = Harness::start("tabs").await;
+        let url = harness.pairing_url().await;
+        let parsed = parse_pairing_url(&url).unwrap();
+        let identity = DeviceIdentity::generate();
+        let entry = pair_server(url, parsed.relay_ws_url, identity.clone())
+            .await
+            .unwrap();
+        let dir = harness.base.join("desktop-config");
+        std::fs::create_dir_all(&dir).unwrap();
+        ServersFile {
+            identity: Some(identity.clone()),
+            servers: vec![entry.clone()],
+        }
+        .save(&ServersFile::path_in(&dir))
+        .unwrap();
+        let mut state = ServersState::load(&dir);
+        let mut stream = Box::pin(server_worker(entry.clone(), identity, 0));
+        let mut inbound = Vec::new();
+        let sid = entry.id.clone();
+        pump_until(&mut state, &mut stream, &mut inbound, |s, _| {
+            s.runtime(&sid)
+                .is_some_and(|r| r.is_connected() && !r.workspaces.is_empty())
+        })
+        .await;
+        assert_eq!(state.take_reconnected(), std::slice::from_ref(&sid));
+        let workspace_id = state.runtime(&sid).unwrap().workspaces[0].id.clone();
+
+        let mut tabs = RemoteTabs::default();
+        tabs.expect_open(&sid);
+        let handle = state.runtime[&sid].handle.clone().unwrap();
+        handle
+            .0
+            .send(RemoteMessage::OpenShell {
+                workspace_id,
+                cols: Some(100),
+                rows: Some(30),
+            })
+            .await
+            .unwrap();
+        pump_until(&mut state, &mut stream, &mut inbound, |_, inb| {
+            inb.iter()
+                .any(|i| matches!(i.message, RemoteMessage::SessionOpened { .. }))
+        })
+        .await;
+        let session_id = inbound
+            .iter()
+            .find_map(|i| match &i.message {
+                RemoteMessage::SessionOpened { session_id } => Some(session_id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(tabs.take_expected_open(&sid));
+        let (tab, new) = tabs.open(&sid, &session_id, "Shell");
+        assert!(new);
+        tabs.resize(tab, 90, 28).unwrap();
+        tabs.write(tab, b"echo ORBIT_DESKTOP_$((40+2))\n").unwrap();
+        flush(&state, &mut tabs).await;
+
+        let mut screen = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !String::from_utf8_lossy(&screen).contains("ORBIT_DESKTOP_42") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no output from the server shell"
+            );
+            inbound.clear();
+            pump_until(&mut state, &mut stream, &mut inbound, |_, inb| {
+                inb.iter()
+                    .any(|i| matches!(i.message, RemoteMessage::TerminalOutput { .. }))
+            })
+            .await;
+            for item in inbound.drain(..) {
+                if let RemoteMessage::TerminalOutput {
+                    session_id: out_session,
+                    seq,
+                    data,
+                    is_base64,
+                } = item.message
+                {
+                    if let Some((id, bytes)) =
+                        tabs.accept_output(&item.server_id, &out_session, seq, &data, is_base64)
+                    {
+                        assert_eq!(id, tab);
+                        screen.extend_from_slice(&bytes);
+                    }
+                }
+            }
+            // Acks keep the credit window open.
+            flush(&state, &mut tabs).await;
+        }
+
+        // Ending the session on the server removes it from the project list.
+        tabs.end_on_server(tab);
+        flush(&state, &mut tabs).await;
+        handle.0.send(RemoteMessage::ListWorkspaces).await.unwrap();
+        let sid2 = sid.clone();
+        let gone = session_id.clone();
+        pump_until(&mut state, &mut stream, &mut inbound, move |s, _| {
+            s.runtime(&sid2).is_some_and(|r| {
+                !r.workspaces
+                    .iter()
+                    .flat_map(|w| w.sessions.iter())
+                    .any(|x| x.id == gone)
+            })
+        })
+        .await;
     }
 }

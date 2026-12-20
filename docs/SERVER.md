@@ -133,6 +133,10 @@ servidores ao mesmo tempo.
   (`orbit-server revoke`), o app para de tentar e mostra *Acesso revogado*.
 - Os projetos do servidor aparecem na barra lateral com ícone de nuvem e o nome do
   servidor.
+- Clique numa sessão do servidor para abri-la numa aba remota (mesmo terminal do Orbit);
+  o `+` ao lado do projeto abre um shell novo no servidor. Fechar a aba só fecha a vista
+  no desktop; *Encerrar no servidor* termina a sessão lá. Links de arquivos, explorador e
+  ações de bloco agem neste computador e ficam desativados nas abas remotas.
 
 ## Cópia de segurança (backup)
 

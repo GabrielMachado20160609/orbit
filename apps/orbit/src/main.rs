@@ -58,6 +58,7 @@ mod process_panel;
 mod remote;
 mod remote_input;
 mod remote_settings;
+mod remote_tabs;
 mod servers;
 mod servers_settings;
 mod settings_ui;
@@ -133,6 +134,8 @@ fn main() -> iced::Result {
     // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
     let update = |app: &mut OrbitApp, message| {
         let task = app.update(message);
+        // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
+        let task = iced::Task::batch([task, app.flush_remote_tabs()]);
         app.sync_embedded_browser();
         app.track_tab_mru();
         task

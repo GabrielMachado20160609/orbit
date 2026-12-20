@@ -962,6 +962,22 @@ pub enum Message {
     Remote(RemoteMsg),
     /// Orbit Server client: paired servers (see servers.rs / servers_settings.rs).
     Servers(crate::servers::ServersMsg),
+    /// Opens (or focuses) a server session as a remote tab.
+    OpenRemoteSession {
+        server_id: String,
+        session_id: String,
+        title: String,
+    },
+    /// New shell in a server project; its tab opens when the server replies.
+    RemoteNewShell {
+        server_id: String,
+        workspace_id: String,
+    },
+    SelectRemoteTab(SessionId),
+    /// Closes the desktop tab; the session keeps running on the server.
+    CloseRemoteTab(SessionId),
+    /// Ends the session on the server (`CloseSession`).
+    EndRemoteSession(SessionId),
     About(crate::about_settings::Msg),
 }
 
@@ -1227,6 +1243,8 @@ pub struct OrbitApp {
     remote: RemoteState,
     /// Orbit Servers this desktop is paired with (as a client), see `servers.rs`.
     servers: crate::servers::ServersState,
+    /// Server sessions open as desktop tabs (Phase 2b), see `remote_tabs.rs`.
+    remote_tabs: crate::remote_tabs::RemoteTabs,
     /// Cursor position of each shell session at its last scrollback save.
     scrollback_saved: HashMap<SessionId, (i64, usize)>,
     /// Sessões que tocaram o sino fora de vista; a aba mostra um sino até ser vista.
@@ -1749,6 +1767,7 @@ impl OrbitApp {
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
             remote,
             servers,
+            remote_tabs: crate::remote_tabs::RemoteTabs::default(),
             scrollback_saved: HashMap::new(),
             bell_marks: HashSet::new(),
             closed_tabs: closed_tabs::ClosedStack::default(),
@@ -2120,6 +2139,18 @@ impl OrbitApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // Choosing a local workspace, tab or session leaves the remote tab view.
+        if matches!(
+            message,
+            Message::SelectWorkspace(_)
+                | Message::SelectSession(_)
+                | Message::SelectTab(_)
+                | Message::NewSession(_)
+                | Message::OpenAgentPicker
+        ) && self.remote_tabs.active.take().is_some()
+        {
+            self.sync_terminal_focus();
+        }
         match message {
             Message::SelectWorkspace(workspace_id) => {
                 if let Some(cwd) = self
@@ -3116,8 +3147,88 @@ impl OrbitApp {
                 }
             },
             Message::Servers(msg) => {
-                let (task, _inbound) = self.servers.update(msg);
+                if let crate::servers::ServersMsg::Remove(server_id) = &msg {
+                    for id in self.remote_tabs.forget_server(server_id) {
+                        self.terminals.remove(&id);
+                    }
+                }
+                let (task, inbound) = self.servers.update(msg);
+                if let Some(inbound) = inbound {
+                    self.apply_server_inbound(inbound);
+                }
+                for server_id in self.servers.take_reconnected() {
+                    let size = self.last_grid_size;
+                    for id in self.remote_tabs.resubscribe_server(&server_id) {
+                        // The server replays a fresh snapshot of the screen.
+                        self.terminals.insert(
+                            id,
+                            TerminalSession::new(id, size.cols, size.rows, &self.appearance),
+                        );
+                    }
+                }
+                let workspaces: Vec<(String, Vec<orbit_core::remote::RemoteWorkspaceSummary>)> =
+                    self.servers
+                        .all_workspaces()
+                        .filter(|(_, ws)| !ws.is_empty())
+                        .map(|(id, ws)| (id.to_string(), ws.to_vec()))
+                        .collect();
+                for (server_id, ws) in &workspaces {
+                    self.remote_tabs.sync_sessions(server_id, ws);
+                }
                 return task.map(Message::Servers);
+            }
+            Message::OpenRemoteSession {
+                server_id,
+                session_id,
+                title,
+            } => {
+                self.open_remote_tab(&server_id, &session_id, &title);
+            }
+            Message::RemoteNewShell {
+                server_id,
+                workspace_id,
+            } => {
+                let Some(runtime) = self.servers.runtime(&server_id) else {
+                    return Task::none();
+                };
+                let message = if runtime.has_capability("open_shell") {
+                    let (cols, rows) = crate::remote_tabs::clamp_remote_size(
+                        self.last_grid_size.cols,
+                        self.last_grid_size.rows,
+                    );
+                    orbit_core::remote::RemoteMessage::OpenShell {
+                        workspace_id,
+                        cols: Some(cols),
+                        rows: Some(rows),
+                    }
+                } else {
+                    orbit_core::remote::RemoteMessage::StartTerminal { workspace_id }
+                };
+                self.remote_tabs.expect_open(&server_id);
+                return self.servers.send(&server_id, message).map(Message::Servers);
+            }
+            Message::SelectRemoteTab(id) => {
+                if self.remote_tabs.get(id).is_some() {
+                    self.remote_tabs.active = Some(id);
+                    self.sync_terminal_focus();
+                }
+            }
+            Message::CloseRemoteTab(id) => {
+                if self.remote_tabs.close(id).is_some() {
+                    self.terminals.remove(&id);
+                    self.sync_terminal_focus();
+                }
+            }
+            Message::EndRemoteSession(id) => {
+                let allowed = self.remote_tabs.get(id).is_some_and(|tab| {
+                    self.servers
+                        .runtime(&tab.server_id)
+                        .is_some_and(|r| r.has_capability("close_session"))
+                });
+                if allowed && self.remote_tabs.end_on_server(id).is_some() {
+                    self.terminals.remove(&id);
+                    self.sync_terminal_focus();
+                }
             }
             Message::Remote(msg) => {
                 if matches!(msg, RemoteMsg::OpenSettings) {
@@ -6847,6 +6958,127 @@ impl OrbitApp {
             .into()
     }
 
+    /// Remote tab view: strip of server tabs, a short note about local-only
+    /// features and the terminal. `None` when no remote tab is active.
+    fn view_remote_pane(&self) -> Option<Element<'_, Message>> {
+        let active = self.remote_tabs.active_tab()?;
+        let tokens = self.active_tokens;
+        let mut strip = row![].spacing(4).align_y(Alignment::Center);
+        for tab in self.remote_tabs.tabs() {
+            let is_active = tab.id == active.id;
+            let server = self
+                .servers
+                .server(&tab.server_id)
+                .map_or("", |s| s.name.as_str());
+            let label = row![
+                icons::icon(
+                    Icon::Cloud,
+                    12.0,
+                    if is_active {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    }
+                ),
+                text(tab.title.as_str())
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .color(if is_active {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    })
+                    .wrapping(Wrapping::None),
+                text(server)
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            strip = strip.push(
+                row![
+                    button(label)
+                        .padding([5, 10])
+                        .style(theme::nav_item_button(is_active))
+                        .on_press(Message::SelectRemoteTab(tab.id)),
+                    button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                        .padding([4, 4])
+                        .style(theme::tab_close_button)
+                        .on_press(Message::CloseRemoteTab(tab.id)),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
+        }
+        let can_end = self
+            .servers
+            .runtime(&active.server_id)
+            .is_some_and(|r| r.has_capability("close_session"));
+        let mut header = row![scrollable(strip)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
+            ))
+            .width(Length::Fill),]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if can_end && !active.ended {
+            header = header.push(
+                button(ui_text(tr("Encerrar no servidor"), tokens).size(11))
+                    .padding([4, 10])
+                    .style(theme::danger_ghost_button)
+                    .on_press(Message::EndRemoteSession(active.id)),
+            );
+        }
+        let connected = self
+            .servers
+            .runtime(&active.server_id)
+            .is_some_and(crate::servers::ServerRuntime::is_connected);
+        let note = if active.ended {
+            tr("A sessão terminou no servidor.")
+        } else if !connected {
+            tr("Sem conexão com o servidor. Reconectando…")
+        } else {
+            tr(REMOTE_LOCAL_ONLY_NOTICE)
+        };
+        let mut appearance = self.appearance;
+        appearance.cursor_blink_visible = self.cursor_blink_visible;
+        let body: Element<'_, Message> = match self.terminals.get(&active.id) {
+            Some(term) => TerminalWidget::new(
+                term,
+                appearance,
+                !self.input_overlay_active() && !active.ended,
+                false,
+                &self.link_detector,
+                &self.active_link_context,
+                Message::Terminal,
+            )
+            .into(),
+            None => Space::new(Length::Fill, Length::Fill).into(),
+        };
+        Some(
+            column![
+                container(header).padding([6, 10]),
+                container(
+                    ui_text(note, tokens)
+                        .size(11)
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None)
+                )
+                .padding([0, 14]),
+                container(body)
+                    .padding([6, 0])
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ]
+            .spacing(2)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        )
+    }
+
     /// Projects of the paired Orbit Servers: cloud icon, project and server name,
     /// connection dot. `None` when no server is paired.
     fn view_sidebar_servers(&self) -> Option<Element<'_, Message>> {
@@ -6891,7 +7123,17 @@ impl OrbitApp {
                 );
                 continue;
             }
+            let can_open = runtime.is_some_and(crate::servers::ServerRuntime::is_connected);
             for ws in projects {
+                let mut new_shell = button(icons::icon(Icon::Plus, 12.0, tokens.text_muted))
+                    .padding([3, 4])
+                    .style(theme::icon_ghost_button);
+                if can_open {
+                    new_shell = new_shell.on_press(Message::RemoteNewShell {
+                        server_id: server.id.clone(),
+                        workspace_id: ws.id.clone(),
+                    });
+                }
                 col = col.push(
                     container(
                         row![
@@ -6907,16 +7149,62 @@ impl OrbitApp {
                                 .color(tokens.text_muted)
                                 .wrapping(Wrapping::None),
                             horizontal_space(),
-                            container(ui_text(format!("{}", ws.sessions.len()), tokens).size(10))
-                                .padding([1, 6])
-                                .style(theme::count_pill(false)),
+                            new_shell,
                             status_dot(dot_color, 6.0),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .padding([7, 10]),
+                    .padding([5, 10]),
                 );
+                for session in &ws.sessions {
+                    let open_tab = self.remote_tabs.find(&server.id, &session.id);
+                    let active = open_tab.is_some_and(|t| self.remote_tabs.active == Some(t.id));
+                    let icon = match session.kind {
+                        orbit_core::remote::RemoteSessionKind::Shell => Icon::Terminal,
+                        orbit_core::remote::RemoteSessionKind::Agent => Icon::Agent,
+                    };
+                    let mut item = button(
+                        row![
+                            icons::icon(
+                                icon,
+                                12.0,
+                                if active {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_muted
+                                }
+                            ),
+                            text(session.title.as_str())
+                                .size(12)
+                                .font(tokens.font_regular())
+                                .color(if active {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_secondary
+                                })
+                                .wrapping(Wrapping::None),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding(iced::Padding {
+                        top: 4.0,
+                        right: 10.0,
+                        bottom: 4.0,
+                        left: 32.0,
+                    })
+                    .style(theme::nav_item_button(active));
+                    if can_open {
+                        item = item.on_press(Message::OpenRemoteSession {
+                            server_id: server.id.clone(),
+                            session_id: session.id.clone(),
+                            title: session.title.clone(),
+                        });
+                    }
+                    col = col.push(item);
+                }
             }
         }
         Some(col.into())
@@ -9012,7 +9300,9 @@ impl OrbitApp {
     }
 
     fn view_main_pane(&self) -> Element<'_, Message> {
-        let body: Element<'_, Message> = if let Some(tab) = self.active_tab() {
+        let body: Element<'_, Message> = if let Some(remote) = self.view_remote_pane() {
+            remote
+        } else if let Some(tab) = self.active_tab() {
             if let Some(kind) = tab.tool_kind() {
                 match kind {
                     ToolTabKind::Notes => self.view_notes_stage(),
@@ -18516,6 +18806,21 @@ impl OrbitApp {
         session_id: SessionId,
         event: TerminalEvent,
     ) -> Task<Message> {
+        // Links to local files, explorer drops and block actions use this computer;
+        // on a server tab they are off, with a short notice.
+        if self.remote_tabs.owns_tab(session_id)
+            && matches!(
+                event,
+                TerminalEvent::CtrlClick { .. }
+                    | TerminalEvent::PeekClick { .. }
+                    | TerminalEvent::DropHere
+                    | TerminalEvent::BlockAction(..)
+            )
+        {
+            self.explorer_drag = None;
+            self.block_notice = Some(tr(REMOTE_LOCAL_ONLY_NOTICE).to_string());
+            return Task::none();
+        }
         match event {
             TerminalEvent::Input(bytes) => {
                 if bytes.as_slice() == b"\r" && self.config.prompt_natural_language {
@@ -18685,6 +18990,11 @@ impl OrbitApp {
     fn sync_terminal_focus(&mut self) {
         let focused_session = if let Some(sid) = self.detached_focused_session() {
             Some(sid)
+        } else if self.remote_tabs.active.is_some()
+            && self.window_focused
+            && !self.input_overlay_active()
+        {
+            self.remote_tabs.active
         } else if self.window_focused
             && !self.input_overlay_active()
             && self.floating_focused_session().is_some()
@@ -18830,7 +19140,113 @@ impl OrbitApp {
             if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
                 tracker.on_resize(Utc::now());
             }
-            let _ = self.host.resize(session_id, cols, rows);
+            if let Err(err) = self
+                .transport_for(session_id)
+                .resize(session_id, cols, rows)
+            {
+                eprintln!("orbit: resize failed: {err}");
+            }
+        }
+    }
+
+    /// Local PTY or remote tab: the only two places that reach a session's
+    /// process (write and resize) go through [`SessionTransport`].
+    fn transport_for(
+        &mut self,
+        session_id: SessionId,
+    ) -> &mut dyn crate::remote_tabs::SessionTransport {
+        use crate::remote_tabs::SessionTransport;
+        if self.remote_tabs.owns(session_id) {
+            &mut self.remote_tabs
+        } else {
+            &mut self.host
+        }
+    }
+
+    /// Sends queued remote-tab messages (input, resize, ack, subscribe) to their
+    /// servers. `Resize` only goes to servers that announce the capability.
+    pub fn flush_remote_tabs(&mut self) -> Task<Message> {
+        let outbox = self.remote_tabs.take_outbox();
+        if outbox.is_empty() {
+            return Task::none();
+        }
+        Task::batch(outbox.into_iter().filter_map(|(server_id, message)| {
+            let resize = matches!(message, orbit_core::remote::RemoteMessage::Resize { .. });
+            if resize
+                && !self
+                    .servers
+                    .runtime(&server_id)
+                    .is_some_and(|r| r.has_capability("resize"))
+            {
+                return None;
+            }
+            Some(self.servers.send(&server_id, message).map(Message::Servers))
+        }))
+    }
+
+    fn open_remote_tab(&mut self, server_id: &str, session_id: &str, title: &str) {
+        let (id, new) = self.remote_tabs.open(server_id, session_id, title);
+        if new {
+            let size = self.last_grid_size;
+            self.terminals.insert(
+                id,
+                TerminalSession::new(id, size.cols, size.rows, &self.appearance),
+            );
+        }
+        self.sync_terminal_focus();
+    }
+
+    /// Server messages that concern remote tabs: output, new sessions, errors.
+    fn apply_server_inbound(&mut self, inbound: crate::servers::Inbound) {
+        use orbit_core::remote::RemoteMessage;
+        let server_id = inbound.server_id;
+        match inbound.message {
+            RemoteMessage::TerminalOutput {
+                session_id,
+                seq,
+                data,
+                is_base64,
+            } => {
+                if let Some((id, bytes)) =
+                    self.remote_tabs
+                        .accept_output(&server_id, &session_id, seq, &data, is_base64)
+                {
+                    if let Some(term) = self.terminals.get_mut(&id) {
+                        let _ = term.feed(&bytes);
+                    }
+                }
+            }
+            RemoteMessage::SessionOpened { session_id }
+            | RemoteMessage::SessionStarted { session_id } => {
+                if self.remote_tabs.take_expected_open(&server_id) {
+                    let title = self
+                        .servers
+                        .runtime(&server_id)
+                        .and_then(|r| {
+                            r.workspaces
+                                .iter()
+                                .flat_map(|w| w.sessions.iter())
+                                .find(|s| s.id == session_id)
+                                .map(|s| s.title.clone())
+                        })
+                        .unwrap_or_else(|| "Terminal".to_string());
+                    self.open_remote_tab(&server_id, &session_id, &title);
+                    // Ask for the list so the new session shows in the sidebar.
+                    self.remote_tabs.queue_list_workspaces(&server_id);
+                }
+            }
+            RemoteMessage::Error { message, .. } => {
+                let name = self
+                    .servers
+                    .server(&server_id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                self.block_notice = Some(trf(
+                    "Servidor {name}: {message}",
+                    &[("name", &name), ("message", &message)],
+                ));
+            }
+            _ => {}
         }
     }
 
@@ -18903,7 +19319,7 @@ impl OrbitApp {
         if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
             tracker.on_pty_write(bytes, Utc::now());
         }
-        if let Some(Err(err)) = self.host.write(session_id, bytes) {
+        if let Err(err) = self.transport_for(session_id).write(session_id, bytes) {
             if let Some(term) = self.terminals.get_mut(&session_id) {
                 let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
             }
@@ -24637,6 +25053,10 @@ fn theme_swatch_dot<'a>(
         ))
         .into()
 }
+
+/// Short notice on server tabs: features that act on this computer are off there.
+const REMOTE_LOCAL_ONLY_NOTICE: &str =
+    "Sessão no servidor: links de arquivos, explorador e ações de bloco locais ficam desativados.";
 
 fn status_dot<'a>(color: Color, size: f32) -> Element<'a, Message> {
     container(Space::new(Length::Fixed(size), Length::Fixed(size)))
