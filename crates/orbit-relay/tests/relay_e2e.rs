@@ -169,6 +169,7 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
         workspace_id: "ws-main".to_string(),
         prompt: mobile_secret.to_string(),
         provider: Some("claude".to_string()),
+        skip_permissions: false,
     };
     device.send(from_mobile.clone()).await.expect("device send");
 
@@ -263,6 +264,7 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
         .send(RemoteMessage::Hello {
             version: PROTOCOL_VERSION,
             device_name: "iPhone Teste".to_string(),
+            capabilities: Vec::new(),
         })
         .await
         .expect("send hello after reconnect");
@@ -273,6 +275,7 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
                 RemoteMessage::Hello {
                     version: PROTOCOL_VERSION,
                     device_name: "iPhone Teste".to_string(),
+                    capabilities: Vec::new(),
                 }
             );
         }

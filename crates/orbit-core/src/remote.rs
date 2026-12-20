@@ -30,7 +30,42 @@ use crate::orchestrator_run::SubtaskState;
 use crate::{AgentStatus, SessionKind};
 
 /// Current Orbit Remote application protocol version.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// Version 2 adds optional capabilities on `Hello`, `Resize`, `OpenShell`,
+/// `SessionOpened`, `CloseSession`, `CreateWorkspace`, `AccessLog`, and
+/// `StartAgent.skip_permissions`. Version 1 peers stay compatible because all
+/// new fields use `serde(default)` and unknown variants are optional.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Minimum/maximum terminal dimensions accepted by [`RemoteMessage::Resize`].
+pub const MIN_REMOTE_COLS: u16 = 20;
+pub const MAX_REMOTE_COLS: u16 = 500;
+pub const MIN_REMOTE_ROWS: u16 = 5;
+pub const MAX_REMOTE_ROWS: u16 = 200;
+
+/// Capability flags advertised in [`RemoteMessage::Hello::capabilities`].
+pub mod capabilities {
+    /// Host is a headless `orbit-server` instance.
+    pub const SERVER: &str = "server";
+    /// Host accepts [`super::RemoteMessage::Resize`] from clients.
+    pub const RESIZE: &str = "resize";
+    /// Host accepts [`super::RemoteMessage::OpenShell`].
+    pub const OPEN_SHELL: &str = "open_shell";
+    /// Host accepts [`super::RemoteMessage::CloseSession`].
+    pub const CLOSE_SESSION: &str = "close_session";
+    /// Host accepts [`super::RemoteMessage::CreateWorkspace`].
+    pub const CREATE_WORKSPACE: &str = "create_workspace";
+    /// Host supports choosing agent permission mode (`skip_permissions`).
+    pub const AGENT_PERMISSIONS: &str = "agent_permissions";
+    /// Host supports reading remote access logs (`AccessLog`).
+    pub const ACCESS_LOG: &str = "access_log";
+    /// Host supports remote file explorer (`ListDir` / `ReadFile`).
+    pub const FILES: &str = "files";
+    /// Host supports remote Git operations (`Git*`).
+    pub const GIT: &str = "git";
+    /// Host supports remote Obsidian notes (`ListNotes` / `ReadNote` / `SaveNote`).
+    pub const NOTES: &str = "notes";
+}
 
 /// Default credit window when subscribing to a terminal session if the caller
 /// does not specify a custom value.
@@ -205,8 +240,14 @@ fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RemoteMessage {
-    /// Initial handshake greeting identifying protocol version and peer name.
-    Hello { version: u32, device_name: String },
+    /// Initial handshake greeting identifying protocol version, peer name, and
+    /// optional host capabilities (v2+).
+    Hello {
+        version: u32,
+        device_name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
+    },
     /// Application-level liveness probe.
     Ping { nonce: u64 },
     /// Response to [`RemoteMessage::Ping`] echoing the same nonce.
@@ -254,7 +295,7 @@ pub enum RemoteMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// Request the desktop to launch a new agent session in a workspace.
+    /// Request the desktop/server to launch a new agent session in a workspace.
     /// An empty `prompt` opens the agent without typing anything into it.
     StartAgent {
         workspace_id: String,
@@ -262,12 +303,44 @@ pub enum RemoteMessage {
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        skip_permissions: bool,
     },
     /// Request the desktop to open a new shell tab in a workspace's folder.
     StartTerminal { workspace_id: String },
     /// Reply to [`RemoteMessage::StartAgent`] or [`RemoteMessage::StartTerminal`]:
     /// the new tab's session id, sent after an updated [`RemoteMessage::Workspaces`].
     SessionStarted { session_id: String },
+    /// Request resizing a session PTY (v2, 20..=500 cols x 5..=200 rows).
+    Resize {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// Request opening a new shell session in a workspace with an optional initial size (v2).
+    OpenShell {
+        workspace_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
+    },
+    /// Reply to [`RemoteMessage::OpenShell`] carrying the newly opened session id (v2).
+    SessionOpened { session_id: String },
+    /// Request closing an existing session on the server (v2, owner-only).
+    CloseSession { session_id: String },
+    /// Request registering a new workspace folder inside `allowed_roots` (v2, owner-only).
+    CreateWorkspace { name: String, path: String },
+    /// Request recent server access log entries (owner-only, no terminal contents).
+    AccessLog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Recent server access log entries.
+    AccessLogResult {
+        #[serde(default)]
+        entries: Vec<String>,
+    },
     /// Request recent Orchestrator runs (newest first). `limit` defaults to
     /// 20 on the desktop and is capped at 50.
     ListOrchestratorRuns {
@@ -1766,6 +1839,47 @@ pub fn agent_usage_message(
     }
 }
 
+/// Validates terminal dimensions for [`RemoteMessage::Resize`] (`20..=500` x `5..=200`).
+pub fn validate_remote_size(cols: u16, rows: u16) -> Result<(u16, u16), String> {
+    if !(MIN_REMOTE_COLS..=MAX_REMOTE_COLS).contains(&cols) {
+        return Err(format!(
+            "Terminal columns must be between {MIN_REMOTE_COLS} and {MAX_REMOTE_COLS}."
+        ));
+    }
+    if !(MIN_REMOTE_ROWS..=MAX_REMOTE_ROWS).contains(&rows) {
+        return Err(format!(
+            "Terminal rows must be between {MIN_REMOTE_ROWS} and {MAX_REMOTE_ROWS}."
+        ));
+    }
+    Ok((cols, rows))
+}
+
+/// Resolves `path` with `canonicalize` and verifies it is an existing directory
+/// contained within at least one canonicalized entry of `allowed_roots`.
+pub fn validate_allowed_path(path: &str, allowed_roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Workspace path is invalid.".to_string());
+    }
+    if allowed_roots.is_empty() {
+        return Err("No allowed_roots configured on this server.".to_string());
+    }
+    let canon_target =
+        std::fs::canonicalize(trimmed).map_err(|_| "Workspace path does not exist.".to_string())?;
+    if !canon_target.is_dir() {
+        return Err("Workspace path is not a directory.".to_string());
+    }
+    let inside = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canon_root| canon_target.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !inside {
+        return Err("Workspace path is outside allowed_roots.".to_string());
+    }
+    Ok(canon_target)
+}
+
 /// Chunk ready to be transmitted over the wire as [`RemoteMessage::TerminalOutput`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequencedChunk {
@@ -1945,6 +2059,7 @@ mod tests {
             RemoteMessage::Hello {
                 version: PROTOCOL_VERSION,
                 device_name: "iPhone do Caio".to_string(),
+                capabilities: vec![capabilities::SERVER.to_string()],
             },
             RemoteMessage::Ping { nonce: 42 },
             RemoteMessage::Pong { nonce: 42 },
@@ -2023,22 +2138,49 @@ mod tests {
                 workspace_id: "ws-1".to_string(),
                 prompt: "Fix failing clippy lint".to_string(),
                 provider: Some("claude".to_string()),
+                skip_permissions: true,
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
                 prompt: "Run tests".to_string(),
                 provider: None,
+                skip_permissions: false,
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
                 prompt: String::new(),
                 provider: None,
+                skip_permissions: false,
             },
             RemoteMessage::StartTerminal {
                 workspace_id: "ws-1".to_string(),
             },
             RemoteMessage::SessionStarted {
                 session_id: "sess-9".to_string(),
+            },
+            RemoteMessage::Resize {
+                session_id: "sess-1".to_string(),
+                cols: 120,
+                rows: 40,
+            },
+            RemoteMessage::OpenShell {
+                workspace_id: "ws-1".to_string(),
+                cols: Some(120),
+                rows: Some(40),
+            },
+            RemoteMessage::SessionOpened {
+                session_id: "sess-10".to_string(),
+            },
+            RemoteMessage::CloseSession {
+                session_id: "sess-10".to_string(),
+            },
+            RemoteMessage::CreateWorkspace {
+                name: "demo".to_string(),
+                path: "/srv/projects/demo".to_string(),
+            },
+            RemoteMessage::AccessLog { limit: Some(25) },
+            RemoteMessage::AccessLogResult {
+                entries: vec!["2026-12-20T00:00:00Z pair dev-1".to_string()],
             },
             RemoteMessage::ListOrchestratorRuns { limit: Some(20) },
             RemoteMessage::ListOrchestratorRuns { limit: None },
@@ -2123,8 +2265,65 @@ mod tests {
                 workspace_id: "w1".to_string(),
                 prompt: "go".to_string(),
                 provider: None,
+                skip_permissions: false,
             }
         );
+
+        // v1 Hello without capabilities deserializes cleanly and omits empty capabilities.
+        let v1_hello: RemoteMessage =
+            serde_json::from_str(r#"{"type":"hello","version":1,"device_name":"Phone"}"#).unwrap();
+        assert_eq!(
+            v1_hello,
+            RemoteMessage::Hello {
+                version: 1,
+                device_name: "Phone".to_string(),
+                capabilities: Vec::new(),
+            }
+        );
+        let hv = serde_json::to_value(&v1_hello).unwrap();
+        assert!(hv.get("capabilities").is_none());
+    }
+
+    #[test]
+    fn protocol_v2_size_and_allowed_roots_validation() {
+        assert_eq!(validate_remote_size(80, 24).unwrap(), (80, 24));
+        assert_eq!(validate_remote_size(20, 5).unwrap(), (20, 5));
+        assert_eq!(validate_remote_size(500, 200).unwrap(), (500, 200));
+        assert!(validate_remote_size(19, 24).is_err());
+        assert!(validate_remote_size(501, 24).is_err());
+        assert!(validate_remote_size(80, 4).is_err());
+        assert!(validate_remote_size(80, 201).is_err());
+
+        let base = std::env::temp_dir().join(format!("orbit-allowed-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let allowed = base.join("projects");
+        let child = allowed.join("app");
+        let outside = base.join("secret");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        assert!(
+            validate_allowed_path(child.to_str().unwrap(), std::slice::from_ref(&allowed)).is_ok()
+        );
+        assert!(
+            validate_allowed_path(outside.to_str().unwrap(), std::slice::from_ref(&allowed))
+                .is_err()
+        );
+        assert!(validate_allowed_path(
+            &format!("{}/../secret", allowed.display()),
+            std::slice::from_ref(&allowed)
+        )
+        .is_err());
+        #[cfg(unix)]
+        {
+            let link = allowed.join("escape");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(
+                validate_allowed_path(link.to_str().unwrap(), std::slice::from_ref(&allowed))
+                    .is_err()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

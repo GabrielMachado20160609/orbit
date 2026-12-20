@@ -10,9 +10,9 @@ use base64::Engine as _;
 use chrono::DateTime;
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
 use orbit_core::remote::{
-    error_codes, CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteOrchestratorRun,
-    RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary, SequencedChunk,
-    PROTOCOL_VERSION,
+    capabilities, error_codes, validate_remote_size, CreditWindow, RemoteAgentStatus,
+    RemoteMessage, RemoteOrchestratorRun, RemoteSessionKind, RemoteSessionSummary,
+    RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
 };
 use orbit_core::{AgentKind, AgentStatus, SessionId, Workspace, WorkspaceId};
 
@@ -277,6 +277,33 @@ impl RemoteProtocolState {
         ready
     }
 
+    /// Notifica outros assinantes de `session_id` sobre mudanca de tamanho (CSI 8 ; rows ; cols t).
+    pub fn notify_resize(
+        &mut self,
+        origin_device: &str,
+        session_id: &str,
+        size: (u16, u16),
+    ) -> Vec<(String, RemoteMessage)> {
+        let report = size_report(size);
+        let mut ready = Vec::new();
+        for (key, window) in &mut self.output_windows {
+            if key.1 != session_id {
+                continue;
+            }
+            let changed = self.output_sizes.insert(key.clone(), size) != Some(size);
+            if key.0 == origin_device || !changed {
+                continue;
+            }
+            for chunk in push_bytes(window, report.as_bytes()) {
+                ready.push((
+                    key.0.clone(),
+                    terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64),
+                ));
+            }
+        }
+        ready
+    }
+
     /// Remove assinaturas de uma sessao encerrada.
     pub fn remove_session(&mut self, session_id: &str) {
         self.output_windows.retain(|(_, sid), _| sid != session_id);
@@ -317,6 +344,11 @@ impl RemoteProtocolState {
 pub trait HostBackend {
     /// Nome anunciado no `Hello` de resposta (ex.: `"Orbit Desktop"` ou `server_name`).
     fn device_name(&self) -> String;
+    /// Capacidades opcionais anunciadas no `Hello` (v2). Desktop deixa vazio; `orbit-server`
+    /// anuncia `server`, `resize`, `open_shell`, `close_session`, `create_workspace`, etc.
+    fn capabilities(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Lista atual de workspaces e sessoes.
     fn workspaces(&self) -> Vec<RemoteWorkspaceSummary>;
     /// `true` se a sessao existir e tiver um PTY vivo.
@@ -332,13 +364,48 @@ pub trait HostBackend {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String>;
+    /// Inicia um agente com escolha explicita de pular permissoes (quando o host suporta).
+    fn start_agent_with_options(
+        &mut self,
+        workspace: WorkspaceId,
+        kind: AgentKind,
+        prompt: &str,
+        _skip_permissions: bool,
+    ) -> Result<SessionId, String> {
+        self.start_agent(workspace, kind, prompt)
+    }
     /// Inicia um novo shell no workspace.
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String>;
+    /// Abre shell com dimensoes iniciais opcionais (`OpenShell`, v2).
+    fn open_shell(
+        &mut self,
+        workspace: WorkspaceId,
+        _cols: Option<u16>,
+        _rows: Option<u16>,
+    ) -> Result<SessionId, String> {
+        self.start_terminal(workspace)
+    }
+    /// Redimensiona o PTY e emulador da sessao (`Resize`, v2).
+    fn resize(&mut self, _id: SessionId, _cols: u16, _rows: u16) -> Result<(), String> {
+        Err("Resize is not supported by this host.".to_string())
+    }
+    /// Encerra uma sessao no servidor (`CloseSession`, v2).
+    fn close_session(&mut self, _id: SessionId) -> Result<(), String> {
+        Err("Closing sessions is not supported by this host.".to_string())
+    }
+    /// Registra novo workspace em `allowed_roots` (`CreateWorkspace`, v2).
+    fn create_workspace(&mut self, _name: &str, _path: &str) -> Result<(), String> {
+        Err("Creating workspaces is not supported by this host.".to_string())
+    }
     /// Agentes instalados e disponiveis neste host (na ordem de preferencia).
     fn available_agents(&self) -> Vec<AgentKind>;
     /// Rodadas recentes do Orquestrador, ja ordenadas e limitadas a `limit`.
     fn orchestrator_runs(&self, _limit: usize) -> RemoteMessage {
         RemoteMessage::OrchestratorRuns { runs: Vec::new() }
+    }
+    /// Registros recentes de acesso (`AccessLog`, v2).
+    fn access_log(&self, _limit: usize) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -419,6 +486,7 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             RemoteMessage::Hello {
                 version: PROTOCOL_VERSION,
                 device_name: backend.device_name(),
+                capabilities: backend.capabilities(),
             },
         )]),
         RemoteMessage::Ping { nonce } => {
@@ -490,6 +558,7 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             workspace_id,
             prompt,
             provider,
+            skip_permissions,
         } => {
             if prompt.len() > MAX_REMOTE_PROMPT_BYTES {
                 return DispatchOutcome::Handled(vec![(
@@ -522,7 +591,7 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     )]);
                 }
             };
-            match backend.start_agent(workspace_id, kind, &prompt) {
+            match backend.start_agent_with_options(workspace_id, kind, &prompt, skip_permissions) {
                 Ok(session_id) => {
                     let workspaces = backend.workspaces();
                     DispatchOutcome::Handled(vec![
@@ -589,6 +658,197 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     },
                 )]),
             }
+        }
+        RemoteMessage::Resize {
+            session_id,
+            cols,
+            rows,
+        } => {
+            if !backend
+                .capabilities()
+                .iter()
+                .any(|c| c == capabilities::RESIZE)
+            {
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            if let Err(message) = validate_remote_size(cols, rows) {
+                return DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::INVALID_PAYLOAD.to_string(),
+                        message,
+                    },
+                )]);
+            }
+            let parsed = session_id.parse::<SessionId>().ok();
+            let Some(id) = parsed.filter(|id| backend.session_running(*id)) else {
+                return DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::SESSION_NOT_FOUND.to_string(),
+                        message: "The requested session is not running.".to_string(),
+                    },
+                )]);
+            };
+            match backend.resize(id, cols, rows) {
+                Ok(()) => DispatchOutcome::Handled(proto.notify_resize(
+                    device_id,
+                    &session_id,
+                    (cols, rows),
+                )),
+                Err(message) => DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::INTERNAL_ERROR.to_string(),
+                        message,
+                    },
+                )]),
+            }
+        }
+        RemoteMessage::OpenShell {
+            workspace_id,
+            cols,
+            rows,
+        } => {
+            if !backend
+                .capabilities()
+                .iter()
+                .any(|c| c == capabilities::OPEN_SHELL)
+            {
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            if let (Some(c), Some(r)) = (cols, rows) {
+                if let Err(message) = validate_remote_size(c, r) {
+                    return DispatchOutcome::Handled(vec![(
+                        device_id.to_string(),
+                        RemoteMessage::Error {
+                            code: error_codes::INVALID_PAYLOAD.to_string(),
+                            message,
+                        },
+                    )]);
+                }
+            }
+            let Some(workspace_id) = workspace_id.parse::<WorkspaceId>().ok() else {
+                return DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::WORKSPACE_NOT_FOUND.to_string(),
+                        message: "The requested workspace does not exist.".to_string(),
+                    },
+                )]);
+            };
+            match backend.open_shell(workspace_id, cols, rows) {
+                Ok(session_id) => {
+                    let workspaces = backend.workspaces();
+                    DispatchOutcome::Handled(vec![
+                        (
+                            device_id.to_string(),
+                            RemoteMessage::Workspaces { workspaces },
+                        ),
+                        (
+                            device_id.to_string(),
+                            RemoteMessage::SessionOpened {
+                                session_id: session_id.to_string(),
+                            },
+                        ),
+                    ])
+                }
+                Err(message) => DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::INTERNAL_ERROR.to_string(),
+                        message,
+                    },
+                )]),
+            }
+        }
+        RemoteMessage::CloseSession { session_id } => {
+            if !backend
+                .capabilities()
+                .iter()
+                .any(|c| c == capabilities::CLOSE_SESSION)
+            {
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            let Some(id) = session_id
+                .parse::<SessionId>()
+                .ok()
+                .filter(|id| backend.session_running(*id))
+            else {
+                return DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::SESSION_NOT_FOUND.to_string(),
+                        message: "The requested session is not running.".to_string(),
+                    },
+                )]);
+            };
+            match backend.close_session(id) {
+                Ok(()) => {
+                    proto.remove_session(&session_id);
+                    let workspaces = backend.workspaces();
+                    let out = proto
+                        .connected_devices()
+                        .iter()
+                        .map(|dev| {
+                            (
+                                dev.clone(),
+                                RemoteMessage::Workspaces {
+                                    workspaces: workspaces.clone(),
+                                },
+                            )
+                        })
+                        .collect();
+                    DispatchOutcome::Handled(out)
+                }
+                Err(message) => DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::INTERNAL_ERROR.to_string(),
+                        message,
+                    },
+                )]),
+            }
+        }
+        RemoteMessage::CreateWorkspace { name, path } => {
+            if !backend
+                .capabilities()
+                .iter()
+                .any(|c| c == capabilities::CREATE_WORKSPACE)
+            {
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            match backend.create_workspace(&name, &path) {
+                Ok(()) => {
+                    let workspaces = backend.workspaces();
+                    DispatchOutcome::Handled(vec![(
+                        device_id.to_string(),
+                        RemoteMessage::Workspaces { workspaces },
+                    )])
+                }
+                Err(message) => DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::INVALID_PAYLOAD.to_string(),
+                        message,
+                    },
+                )]),
+            }
+        }
+        RemoteMessage::AccessLog { limit } => {
+            if !backend
+                .capabilities()
+                .iter()
+                .any(|c| c == capabilities::ACCESS_LOG)
+            {
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            let cap = limit.unwrap_or(50).clamp(1, 500) as usize;
+            let entries = backend.access_log(cap);
+            DispatchOutcome::Handled(vec![(
+                device_id.to_string(),
+                RemoteMessage::AccessLogResult { entries },
+            )])
         }
         RemoteMessage::ApprovalDecision { id, .. } => DispatchOutcome::Handled(vec![(
             device_id.to_string(),
@@ -781,6 +1041,24 @@ mod tests {
                 workspace_id: backend.ws_id.to_string(),
                 prompt: "oi".into(),
                 provider: None,
+                skip_permissions: false,
+            },
+            RemoteMessage::Resize {
+                session_id: shared.clone(),
+                cols: 120,
+                rows: 40,
+            },
+            RemoteMessage::OpenShell {
+                workspace_id: backend.ws_id.to_string(),
+                cols: Some(80),
+                rows: Some(24),
+            },
+            RemoteMessage::CloseSession {
+                session_id: shared.clone(),
+            },
+            RemoteMessage::CreateWorkspace {
+                name: "x".into(),
+                path: "/tmp".into(),
             },
             RemoteMessage::ListDir {
                 workspace_id: backend.ws_id.to_string(),
@@ -835,6 +1113,7 @@ mod tests {
                 workspace_id: ws_id.clone(),
                 prompt: "a".repeat(MAX_REMOTE_PROMPT_BYTES + 1),
                 provider: None,
+                skip_permissions: false,
             },
         );
         assert!(matches!(
@@ -852,6 +1131,7 @@ mod tests {
                 workspace_id: ws_id.clone(),
                 prompt: "oi".into(),
                 provider: Some("gemini".into()),
+                skip_permissions: false,
             },
         );
         assert!(matches!(
@@ -869,6 +1149,7 @@ mod tests {
                 workspace_id: ws_id,
                 prompt: "rodar testes".into(),
                 provider: Some("codex".into()),
+                skip_permissions: true,
             },
         );
         assert_eq!(out.len(), 3);
@@ -897,5 +1178,197 @@ mod tests {
             res,
             DispatchOutcome::Unhandled(RemoteMessage::ListDir { .. })
         ));
+    }
+
+    #[test]
+    fn dispatch_v2_capabilities_gate_resize_open_close_and_create() {
+        struct ServerBackend {
+            ws_id: WorkspaceId,
+            sess_id: SessionId,
+            resized: Vec<(SessionId, u16, u16)>,
+            closed: Vec<SessionId>,
+            created: Vec<(String, String)>,
+            caps: Vec<String>,
+        }
+        impl HostBackend for ServerBackend {
+            fn device_name(&self) -> String {
+                "Oracle Server".into()
+            }
+            fn capabilities(&self) -> Vec<String> {
+                self.caps.clone()
+            }
+            fn workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
+                vec![RemoteWorkspaceSummary {
+                    id: self.ws_id.to_string(),
+                    name: "orbit".into(),
+                    path: "/srv/orbit".into(),
+                    sessions: vec![],
+                }]
+            }
+            fn session_running(&self, id: SessionId) -> bool {
+                id == self.sess_id
+            }
+            fn snapshot(&self, _id: SessionId) -> (String, (u16, u16)) {
+                (String::new(), (80, 24))
+            }
+            fn write(&mut self, _id: SessionId, _bytes: &[u8]) {}
+            fn start_agent(
+                &mut self,
+                _w: WorkspaceId,
+                _k: AgentKind,
+                _p: &str,
+            ) -> Result<SessionId, String> {
+                Ok(SessionId::new_v4())
+            }
+            fn start_terminal(&mut self, _w: WorkspaceId) -> Result<SessionId, String> {
+                Ok(SessionId::new_v4())
+            }
+            fn open_shell(
+                &mut self,
+                _w: WorkspaceId,
+                _c: Option<u16>,
+                _r: Option<u16>,
+            ) -> Result<SessionId, String> {
+                Ok(SessionId::new_v4())
+            }
+            fn resize(&mut self, id: SessionId, cols: u16, rows: u16) -> Result<(), String> {
+                self.resized.push((id, cols, rows));
+                Ok(())
+            }
+            fn close_session(&mut self, id: SessionId) -> Result<(), String> {
+                self.closed.push(id);
+                Ok(())
+            }
+            fn create_workspace(&mut self, name: &str, path: &str) -> Result<(), String> {
+                self.created.push((name.into(), path.into()));
+                Ok(())
+            }
+            fn available_agents(&self) -> Vec<AgentKind> {
+                vec![AgentKind::Claude]
+            }
+        }
+
+        // Desktop-like host without v2 capabilities silently ignores v2 messages.
+        let mut desktop = ServerBackend {
+            ws_id: WorkspaceId::new_v4(),
+            sess_id: SessionId::new_v4(),
+            resized: Vec::new(),
+            closed: Vec::new(),
+            created: Vec::new(),
+            caps: Vec::new(),
+        };
+        let mut proto = RemoteProtocolState::new();
+        let sid = desktop.sess_id.to_string();
+        assert!(dispatch(
+            &mut desktop,
+            &mut proto,
+            "dev-1",
+            None,
+            RemoteMessage::Resize {
+                session_id: sid.clone(),
+                cols: 120,
+                rows: 40,
+            }
+        )
+        .is_empty());
+        assert!(desktop.resized.is_empty());
+
+        // Server host advertises capabilities and handles Resize/OpenShell/CloseSession/CreateWorkspace.
+        let mut srv = ServerBackend {
+            ws_id: WorkspaceId::new_v4(),
+            sess_id: SessionId::new_v4(),
+            resized: Vec::new(),
+            closed: Vec::new(),
+            created: Vec::new(),
+            caps: vec![
+                capabilities::SERVER.into(),
+                capabilities::RESIZE.into(),
+                capabilities::OPEN_SHELL.into(),
+                capabilities::CLOSE_SESSION.into(),
+                capabilities::CREATE_WORKSPACE.into(),
+            ],
+        };
+        let mut proto = RemoteProtocolState::new();
+        proto.device_connected("dev-1".into());
+        proto.device_connected("dev-2".into());
+        let sid = srv.sess_id.to_string();
+        let wid = srv.ws_id.to_string();
+        let _ = proto.subscribe_terminal("dev-1", &sid, 16, b"", (80, 24));
+        let _ = proto.subscribe_terminal("dev-2", &sid, 16, b"", (80, 24));
+
+        // Resize notifies dev-2 (the other subscriber) with CSI 8 ; rows ; cols t.
+        let out = dispatch(
+            &mut srv,
+            &mut proto,
+            "dev-1",
+            None,
+            RemoteMessage::Resize {
+                session_id: sid.clone(),
+                cols: 132,
+                rows: 42,
+            },
+        );
+        assert_eq!(srv.resized, vec![(srv.sess_id, 132, 42)]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "dev-2");
+
+        // Out-of-range resize fails.
+        let out = dispatch(
+            &mut srv,
+            &mut proto,
+            "dev-1",
+            None,
+            RemoteMessage::Resize {
+                session_id: sid.clone(),
+                cols: 10,
+                rows: 40,
+            },
+        );
+        assert!(matches!(
+            out.as_slice(),
+            [(_, RemoteMessage::Error { code, .. })] if code == error_codes::INVALID_PAYLOAD
+        ));
+
+        // OpenShell replies with Workspaces + SessionOpened.
+        let out = dispatch(
+            &mut srv,
+            &mut proto,
+            "dev-1",
+            None,
+            RemoteMessage::OpenShell {
+                workspace_id: wid,
+                cols: Some(100),
+                rows: Some(30),
+            },
+        );
+        assert_eq!(out.len(), 2);
+        assert!(matches!(out[1].1, RemoteMessage::SessionOpened { .. }));
+
+        // CreateWorkspace + CloseSession.
+        let out = dispatch(
+            &mut srv,
+            &mut proto,
+            "dev-1",
+            None,
+            RemoteMessage::CreateWorkspace {
+                name: "demo".into(),
+                path: "/srv/demo".into(),
+            },
+        );
+        assert!(matches!(
+            out.as_slice(),
+            [(_, RemoteMessage::Workspaces { .. })]
+        ));
+        assert_eq!(srv.created.len(), 1);
+
+        let out = dispatch(
+            &mut srv,
+            &mut proto,
+            "dev-1",
+            None,
+            RemoteMessage::CloseSession { session_id: sid },
+        );
+        assert_eq!(srv.closed, vec![srv.sess_id]);
+        assert_eq!(out.len(), 2);
     }
 }

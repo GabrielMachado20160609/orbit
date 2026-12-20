@@ -26,9 +26,12 @@ de agente, grafo do Orquestrador e Web Push/VAPID. O que falta está em
 - **Biblioteca cliente (`crates/orbit-remote-client`)**: criptografia, protocolo de
   fio e os handles assíncronos `DesktopHandle` (usado pelo app) e `DeviceHandle`
   (usado pelos testes e pela futura UI mobile).
-- **Protocolo de aplicação (`orbit_core::remote::RemoteMessage`)**: JSON versionado
-  (`Hello`, `Ping/Pong`, `ListWorkspaces/Workspaces`, `Subscribe/Ack/TerminalOutput`
-  com janela de crédito, `Input`, aprovações, `StartAgent`, `Error`).
+- **Protocolo de aplicação (`orbit_core::remote::RemoteMessage`, v2)**: JSON versionado
+  (`Hello` com `capabilities` opcionais, `Ping/Pong`, `ListWorkspaces/Workspaces`,
+  `Subscribe/Ack/TerminalOutput` com janela de crédito, `Input`, `Resize`, `OpenShell`/
+  `SessionOpened`, `CloseSession`, `CreateWorkspace`, `AccessLog`, aprovações,
+  `StartAgent` com `skip_permissions`, arquivos, Git, notas, uso/cotas e `Error`).
+  Clientes v1 seguem compatíveis; convidados somente leitura recebem `read_only`.
 - **App (`apps/orbit/src/remote.rs` e `remote_settings.rs`)**: configuração,
   reconexão automática, pareamento por QR, revogação e indicador na barra de status;
   o app implementa `orbit_host::remote::HostBackend` e delega o despacho do protocolo

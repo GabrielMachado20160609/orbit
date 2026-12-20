@@ -985,6 +985,7 @@ mod tests {
             serde_json::to_vec(&RemoteMessage::Hello {
                 version: 1,
                 device_name: "Browser test".to_string(),
+                capabilities: Vec::new(),
             })
             .unwrap(),
             serde_json::to_vec(&RemoteMessage::ListWorkspaces).unwrap(),

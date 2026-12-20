@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Orbit Server (Fase 1b — Protocolo remoto v2)**: sobe `PROTOCOL_VERSION` para `2` mantendo retrocompatibilidade total com clientes v1; `Hello` passa a anunciar `capabilities` opcionais (`server`, `resize`, `open_shell`, `close_session`, `create_workspace`, `agent_permissions`, `access_log`), adiciona `Resize` (`20..=500` x `5..=200` com broadcast `CSI 8;rows;cols t` para outros clientes), `OpenShell`/`SessionOpened`, `CloseSession`, `CreateWorkspace` (com validação `canonicalize` em `allowed_roots`), `AccessLog`/`AccessLogResult` e opção `skip_permissions` em `StartAgent`. Convidados somente leitura continuam bloqueados com `read_only`.
+
 ### Changed
 - **Orbit Server (Fase 0b — `orbit-host::remote`)**: extraida do `app.rs` e `remote.rs` a logica pura do protocolo remoto (`RemoteProtocolState`, `HostBackend`, `dispatch`/`dispatch_or_passthrough`, janelas de credito, validacoes de entrada/prompt e isolamento de convidados somente leitura) para `crates/orbit-host`, sem Iced e sem tokio.
 

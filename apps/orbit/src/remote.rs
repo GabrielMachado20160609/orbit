@@ -1005,6 +1005,7 @@ fn reply_for_with_name(
         RemoteMessage::Hello { .. } => Some(RemoteMessage::Hello {
             version: PROTOCOL_VERSION,
             device_name: desktop_name.unwrap_or(DESKTOP_HELLO_NAME).to_string(),
+            capabilities: Vec::new(),
         }),
         RemoteMessage::ListWorkspaces => Some(RemoteMessage::Workspaces {
             workspaces: workspaces(),
@@ -1744,7 +1745,8 @@ mod tests {
             d(RemoteMessage::StartAgent {
                 workspace_id: "w".into(),
                 prompt: "x".into(),
-                provider: None
+                provider: None,
+                skip_permissions: false,
             }),
             Deny
         );
@@ -1800,6 +1802,7 @@ mod tests {
             &RemoteMessage::Hello {
                 version: 1,
                 device_name: "iPhone".into(),
+                capabilities: Vec::new(),
             },
             Vec::new,
         ) {
