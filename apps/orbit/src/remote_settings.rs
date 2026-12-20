@@ -409,7 +409,7 @@ fn device_row<'a>(
     device: &'a PairedDevice,
     tokens: ThemeTokens,
 ) -> Element<'a, RemoteMsg> {
-    let online = state.connected.contains(&device.device_id);
+    let online = state.is_device_connected(&device.device_id);
     let paired = device
         .paired_at
         .with_timezone(&chrono::Local)

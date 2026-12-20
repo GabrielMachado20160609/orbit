@@ -8,5 +8,7 @@ description = "Ciclo de vida dos terminais e agentes do Orbit, sem interface (ba
 
 # Sem Iced e sem tokio: este crate tambem roda no `orbit-server`, que nao tem janela.
 [dependencies]
+base64 = "0.22"
+chrono.workspace = true
 orbit-core.workspace = true
 orbit-pty.workspace = true

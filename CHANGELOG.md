@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Orbit Server (Fase 0b — `orbit-host::remote`)**: extraida do `app.rs` e `remote.rs` a logica pura do protocolo remoto (`RemoteProtocolState`, `HostBackend`, `dispatch`/`dispatch_or_passthrough`, janelas de credito, validacoes de entrada/prompt e isolamento de convidados somente leitura) para `crates/orbit-host`, sem Iced e sem tokio.
+
 ## [0.80.0] - 2026-12-19
 
 ### Added

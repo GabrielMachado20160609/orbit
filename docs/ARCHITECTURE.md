@@ -16,6 +16,8 @@ Orbit is structured as a Cargo workspace with focused packages (the core three b
               | crates/orbit-host         |
               | - SessionHost (PTY owner) |
               | - ShellSpec / AgentSpec   |
+              | - remote::dispatch        |
+              | - RemoteProtocolState     |
               +-------------+-------------+
                            |
            +---------------+---------------+
@@ -50,10 +52,11 @@ Local execution engine built on `portable-pty` and `vte`:
 
 ### 3. `crates/orbit-host`
 
-Headless session lifecycle shared by the desktop app and the future `orbit-server` (Orbit Server, Phase 0a). Depends only on `orbit-core` and `orbit-pty`: **no Iced, no tokio** (`cargo tree -p orbit-host | grep -iE 'iced|tokio'` must stay empty).
+Headless session lifecycle and remote protocol engine shared by the desktop app and `orbit-server` (Orbit Server, Phase 0a + 0b). Depends only on `orbit-core`, `orbit-pty`, `base64` and `chrono`: **no Iced, no tokio** (`cargo tree -p orbit-host | grep -iE 'iced|tokio'` must stay empty).
 
 - **`SessionHost`**: owns `HashMap<SessionId, LocalPtySession>` plus the kind of each session (`HostedKind::Shell`, `Agent(AgentKind)`, `CustomAgent { id }`). Methods: `spawn_shell`, `spawn_agent`, `write`, `resize`, `close`, `close_all`, `contains`, `ids`, `get`, `kind` and `drain() -> Vec<(SessionId, Vec<PtyEvent>)>`.
 - **`ShellSpec` / `AgentSpec`**: everything needed to open a session (folder, shell, shell integration, environment, program and arguments, initial size and waker). Built by pure functions: `shell_spec`, `builtin_agent_spec` (resume arguments from `agent_resume::launch_args`, model/effort options, Claude defaults, status line, vaults and the agent folder in `PATH`) and `custom_agent_spec`.
+- **`remote` (`HostBackend`, `RemoteProtocolState`, `dispatch`, `dispatch_or_passthrough`)**: pure remote protocol decision engine (credit windows, `CSI 8 ; rows ; cols t` size reports, guest read-only isolation, payload size/provider validations, `StartAgent` / `StartTerminal` / `Subscribe` / `Ack` / `Input` handling).
 - The terminal emulator (`TerminalSession`) stays in `apps/orbit/src/terminal` because it still mixes the emulator with the Iced render cache; each `PtyEvent` is still handled by the app.
 
 ### 4. `apps/orbit`

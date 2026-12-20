@@ -16,18 +16,29 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::i18n::{tr, trf};
+#[cfg(test)]
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task};
-use orbit_core::orchestrator_history::OrchestratorRunRecord;
 #[cfg(test)]
-use orbit_core::remote::PROTOCOL_VERSION;
-use orbit_core::remote::{
-    CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteOrchestratorRun, RemoteSessionKind,
-    RemoteSessionSummary, RemoteWorkspaceSummary,
+use orbit_core::orchestrator_history::OrchestratorRunRecord;
+use orbit_core::remote::{RemoteAgentStatus, RemoteMessage, RemoteWorkspaceSummary};
+#[cfg(test)]
+use orbit_core::remote::{RemoteSessionKind, PROTOCOL_VERSION};
+use orbit_core::RemoteConfig;
+#[cfg(test)]
+use orbit_core::{AgentStatus, Workspace};
+#[cfg(test)]
+use orbit_host::remote::MAX_TERMINAL_CHUNK;
+#[cfg(test)]
+use orbit_host::remote::{
+    guest_decision, guest_workspace_summaries, GuestDecision, DEFAULT_ORCHESTRATOR_RUNS,
+    MAX_ORCHESTRATOR_RUNS,
 };
-use orbit_core::{AgentStatus, RemoteConfig, SessionId, Workspace};
+pub use orbit_host::remote::{
+    orchestrator_runs_limit, orchestrator_runs_message, workspace_summaries, RemoteProtocolState,
+};
 use orbit_remote_client::{
     decode_key_b64, safety_number, to_ws_endpoint, ClientError, DesktopEvent, DesktopHandle,
     DesktopIdentity, PairedDevice, PairingOffer, PushReason,
@@ -44,12 +55,6 @@ const MAX_BACKOFF_SECS: u64 = 30;
 const MAX_ERROR_CHARS: usize = 90;
 /// Longest label accepted when renaming a paired device.
 pub const MAX_DEVICE_NAME_CHARS: usize = 40;
-const MAX_TERMINAL_QUEUE: usize = 256;
-const MAX_TERMINAL_CHUNK: usize = 8 * 1024;
-/// Runs returned by `ListOrchestratorRuns` when the phone sends no limit.
-pub const DEFAULT_ORCHESTRATOR_RUNS: usize = 20;
-/// Upper bound for `ListOrchestratorRuns.limit`.
-pub const MAX_ORCHESTRATOR_RUNS: usize = 50;
 
 /// Persisted Orbit Remote settings (`remote.json`, mode 0600 on Unix because
 /// it contains the desktop's static private key).
@@ -295,16 +300,11 @@ pub struct RemoteState {
     pub(crate) status: ConnectionStatus,
     handle: Option<RemoteHandle>,
     generation: u64,
-    pub(crate) connected: BTreeSet<String>,
+    pub(crate) proto: RemoteProtocolState,
     pub(crate) pairing: PairingUi,
     /// Device being renamed: (device id, text typed so far).
     pub(crate) renaming: Option<(String, String)>,
     pub(crate) now: DateTime<Utc>,
-    output_windows: HashMap<(String, String), CreditWindow>,
-    /// Terminal size (cols, rows) each subscriber last heard about, so the phone can lay the
-    /// stream out on a grid of the same width as the desktop.
-    output_sizes: HashMap<(String, String), (u16, u16)>,
-    reported_agent_status: HashMap<String, RemoteAgentStatus>,
     pushed_agent_status: HashMap<String, RemoteAgentStatus>,
     /// Link de compartilhamento esperando o convidado abrir.
     pub(crate) share_offer: Option<ShareOffer>,
@@ -355,13 +355,10 @@ impl RemoteState {
             status,
             handle: None,
             generation: 0,
-            connected: BTreeSet::new(),
+            proto: RemoteProtocolState::new(),
             pairing: PairingUi::Idle,
             renaming: None,
             now: Utc::now(),
-            output_windows: HashMap::new(),
-            output_sizes: HashMap::new(),
-            reported_agent_status: HashMap::new(),
             pushed_agent_status: HashMap::new(),
             share_offer: None,
             share_ready: None,
@@ -399,7 +396,11 @@ impl RemoteState {
     }
 
     pub fn connected_count(&self) -> usize {
-        self.connected.len()
+        self.proto.connected_count()
+    }
+
+    pub fn is_device_connected(&self, device_id: &str) -> bool {
+        self.proto.is_connected(device_id)
     }
 
     pub fn accepts_generation(&self, generation: u64) -> bool {
@@ -412,13 +413,6 @@ impl RemoteState {
             .shares
             .iter()
             .find(|g| g.device_id == device_id)
-    }
-
-    /// Se o aparelho pode receber notícias da aba: aparelhos pareados por QR veem tudo,
-    /// convidados só a aba compartilhada.
-    fn may_see(&self, device_id: &str, session_id: &str) -> bool {
-        self.guest_grant(device_id)
-            .is_none_or(|g| g.session_id == session_id)
     }
 
     /// Abas com convidado ou link aberto.
@@ -472,6 +466,7 @@ impl RemoteState {
     /// Starts streaming a session to a device. `snapshot` is what the screen shows now
     /// (see `TerminalEmulator::screen_snapshot`), sent first so later output that redraws in
     /// place lands on the right lines; it starts with the terminal size, `size` (cols, rows).
+    #[cfg(test)]
     pub fn subscribe_terminal(
         &mut self,
         device_id: &str,
@@ -480,37 +475,18 @@ impl RemoteState {
         snapshot: &[u8],
         size: (u16, u16),
     ) -> Vec<RemoteMessage> {
-        let window = window.clamp(1, 128);
-        let key = (device_id.to_string(), session_id.to_string());
-        let mut credit = CreditWindow::new(window);
-        let ready = push_bytes(&mut credit, snapshot)
-            .into_iter()
-            .map(|chunk| terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64))
-            .collect();
-        self.output_windows.insert(key.clone(), credit);
-        self.output_sizes.insert(key, size);
-        ready
+        self.proto
+            .subscribe_terminal(device_id, session_id, window, snapshot, size)
     }
 
+    #[cfg(test)]
     pub fn acknowledge_terminal(
         &mut self,
         device_id: &str,
         session_id: &str,
         seq: u64,
     ) -> Vec<RemoteMessage> {
-        let key = (device_id.to_string(), session_id.to_string());
-        self.output_windows
-            .get_mut(&key)
-            .map(|window| {
-                window
-                    .on_ack(seq)
-                    .into_iter()
-                    .map(|chunk| {
-                        terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.proto.acknowledge_terminal(device_id, session_id, seq)
     }
 
     /// Queues raw PTY output for every device subscribed to the session. When the terminal
@@ -522,24 +498,7 @@ impl RemoteState {
         data: &[u8],
         size: (u16, u16),
     ) -> Vec<(String, RemoteMessage)> {
-        let mut ready = Vec::new();
-        for (key, window) in &mut self.output_windows {
-            if key.1 != session_id {
-                continue;
-            }
-            let mut bytes = Vec::new();
-            if self.output_sizes.insert(key.clone(), size) != Some(size) {
-                bytes.extend_from_slice(size_report(size).as_bytes());
-            }
-            bytes.extend_from_slice(data);
-            for chunk in push_bytes(window, &bytes) {
-                ready.push((
-                    key.0.clone(),
-                    terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64),
-                ));
-            }
-        }
-        ready
+        self.proto.publish_terminal_output(session_id, data, size)
     }
 
     pub fn status_notifications(
@@ -547,25 +506,14 @@ impl RemoteState {
         session_id: &str,
         status: RemoteAgentStatus,
     ) -> Vec<(String, RemoteMessage)> {
-        if self.reported_agent_status.get(session_id) == Some(&status) {
-            return Vec::new();
-        }
-        self.reported_agent_status
-            .insert(session_id.to_string(), status);
-        self.connected
-            .iter()
-            .filter(|device_id| self.may_see(device_id, session_id))
-            .map(|device_id| {
-                (
-                    device_id.clone(),
-                    RemoteMessage::AgentStatus {
-                        session_id: session_id.to_string(),
-                        status,
-                        detail: None,
-                    },
-                )
+        let shares = self.settings.shares.clone();
+        self.proto
+            .status_notifications(session_id, status, |device_id, sid| {
+                shares
+                    .iter()
+                    .find(|g| g.device_id == device_id)
+                    .is_none_or(|g| g.session_id == sid)
             })
-            .collect()
     }
 
     /// Whether Web Push wake-ups are enabled in settings.
@@ -846,9 +794,7 @@ impl RemoteState {
     fn reset_connection(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.handle = None;
-        self.connected.clear();
-        self.output_windows.clear();
-        self.output_sizes.clear();
+        self.proto.clear_all();
         self.pairing = PairingUi::Idle;
         self.share_offer = None;
         self.status = if self.is_enabled() {
@@ -905,9 +851,7 @@ impl RemoteState {
         {
             self.renaming = None;
         }
-        self.connected.remove(&device_id);
-        self.output_windows
-            .retain(|(subscribed_device, _), _| subscribed_device != &device_id);
+        self.proto.device_disconnected(&device_id);
         self.sync_shared_devices();
         self.persist();
         match self.handle.clone() {
@@ -943,8 +887,7 @@ impl RemoteState {
             WorkerEvent::Lost { message } => {
                 self.handle = None;
                 self.share_offer = None;
-                self.connected.clear();
-                self.output_windows.clear();
+                self.proto.clear_all();
                 if matches!(
                     self.pairing,
                     PairingUi::Showing { .. } | PairingUi::Requesting
@@ -993,12 +936,10 @@ impl RemoteState {
                 self.persist();
             }
             DesktopEvent::DeviceConnected { device_id } => {
-                self.connected.insert(device_id);
+                self.proto.device_connected(device_id);
             }
             DesktopEvent::DeviceDisconnected { device_id } => {
-                self.connected.remove(&device_id);
-                self.output_windows
-                    .retain(|(subscribed_device, _), _| subscribed_device != &device_id);
+                self.proto.device_disconnected(&device_id);
             }
 
             DesktopEvent::MessageReceived { .. } => {}
@@ -1044,30 +985,6 @@ fn push_reason_for_transition(
     }
 }
 
-/// xterm's "report size in characters" form, which the phone's screen reads as a resize.
-fn size_report((cols, rows): (u16, u16)) -> String {
-    format!("\x1b[8;{rows};{cols}t")
-}
-
-/// Splits bytes into base64 chunks on the credit window; returns the ones it lets out now.
-fn push_bytes(window: &mut CreditWindow, data: &[u8]) -> Vec<orbit_core::remote::SequencedChunk> {
-    data.chunks(MAX_TERMINAL_CHUNK)
-        .filter_map(|bytes| {
-            let part = base64::engine::general_purpose::STANDARD.encode(bytes);
-            window.push_chunk_bounded(part, true, MAX_TERMINAL_QUEUE).0
-        })
-        .collect()
-}
-
-fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool) -> RemoteMessage {
-    RemoteMessage::TerminalOutput {
-        session_id: session_id.to_string(),
-        seq,
-        data,
-        is_base64,
-    }
-}
-
 /// Builds the simple protocol replies used by unit tests.
 #[cfg(test)]
 pub fn reply_for(
@@ -1098,106 +1015,6 @@ fn reply_for_with_name(
         )),
         _ => None,
     }
-}
-
-/// Effective run count for a `ListOrchestratorRuns { limit }` request.
-pub fn orchestrator_runs_limit(limit: Option<u32>) -> usize {
-    limit
-        .map(|n| usize::try_from(n).unwrap_or(MAX_ORCHESTRATOR_RUNS))
-        .unwrap_or(DEFAULT_ORCHESTRATOR_RUNS)
-        .min(MAX_ORCHESTRATOR_RUNS)
-}
-
-/// `OrchestratorRuns` reply for persisted `records`: newest first, at most
-/// `limit` runs (pure, no disk access).
-pub fn orchestrator_runs_message(records: &[OrchestratorRunRecord], limit: usize) -> RemoteMessage {
-    let mut sorted: Vec<&OrchestratorRunRecord> = records.iter().collect();
-    sorted.sort_by(|a, b| {
-        let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
-        parse(&b.started_at)
-            .cmp(&parse(&a.started_at))
-            .then_with(|| b.id.cmp(&a.id))
-    });
-    RemoteMessage::OrchestratorRuns {
-        runs: sorted
-            .into_iter()
-            .take(limit)
-            .map(RemoteOrchestratorRun::from)
-            .collect(),
-    }
-}
-
-/// Snapshot of the app's workspaces and sessions for `ListWorkspaces`.
-pub fn workspace_summaries(
-    workspaces: &[Workspace],
-    status_of: impl Fn(SessionId) -> Option<AgentStatus>,
-) -> Vec<RemoteWorkspaceSummary> {
-    workspaces
-        .iter()
-        .map(|ws| RemoteWorkspaceSummary {
-            id: ws.id.to_string(),
-            name: ws.name.clone(),
-            path: ws.cwd.display().to_string(),
-            sessions: ws
-                .sessions
-                .iter()
-                .map(|s| RemoteSessionSummary {
-                    id: s.id.to_string(),
-                    title: s.title.clone(),
-                    kind: RemoteSessionKind::from(s.kind),
-                    status: status_of(s.id)
-                        .map(RemoteAgentStatus::from)
-                        .unwrap_or(RemoteAgentStatus::Idle),
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-/// O que fazer com um pedido de convidado (aparelho que entrou por link).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuestDecision {
-    /// Responder como para qualquer aparelho (`Hello`, `Ping`, a aba compartilhada).
-    Allow,
-    /// Responder com a lista filtrada só com a aba compartilhada.
-    FilteredWorkspaces,
-    /// Recusar: o convidado só lê uma aba.
-    Deny,
-}
-
-/// Convidados leem a aba compartilhada e nada mais: não digitam, não abrem agentes, não
-/// aprovam, não veem outras abas nem o Orquestrador.
-pub fn guest_decision(message: &RemoteMessage, shared_session: &str) -> GuestDecision {
-    match message {
-        RemoteMessage::Hello { .. } | RemoteMessage::Ping { .. } => GuestDecision::Allow,
-        RemoteMessage::ListWorkspaces => GuestDecision::FilteredWorkspaces,
-        RemoteMessage::Subscribe { session_id, .. } | RemoteMessage::Ack { session_id, .. }
-            if session_id == shared_session =>
-        {
-            GuestDecision::Allow
-        }
-        _ => GuestDecision::Deny,
-    }
-}
-
-/// Lista que um convidado vê: só a aba compartilhada, sem o caminho da pasta.
-pub fn guest_workspace_summaries(
-    workspaces: &[Workspace],
-    session_id: &str,
-    status_of: impl Fn(SessionId) -> Option<AgentStatus>,
-) -> Vec<RemoteWorkspaceSummary> {
-    workspace_summaries(workspaces, status_of)
-        .into_iter()
-        .filter_map(|mut ws| {
-            ws.sessions.retain(|s| s.id == session_id);
-            if ws.sessions.is_empty() {
-                return None;
-            }
-            ws.path = String::new();
-            ws.id = String::new();
-            Some(ws)
-        })
-        .collect()
 }
 
 /// Short, user-facing message for a client error.
@@ -1831,7 +1648,7 @@ mod tests {
             }),
             Vec::new,
         );
-        state.connected.insert("phone".into());
+        state.proto.device_connected("phone".into());
         let grant = state.guest_grant("g1").cloned().unwrap();
         assert_eq!(grant.session_id, "s1");
         assert!(grant.expires_at > Utc::now());
@@ -1957,7 +1774,7 @@ mod tests {
     fn agent_status_only_broadcasts_transitions_to_connected_devices() {
         let dir = temp_dir("agent-status");
         let mut state = RemoteState::load(&dir);
-        state.connected.insert("device-a".to_string());
+        state.proto.device_connected("device-a".to_string());
         let first = state.status_notifications("session-a", RemoteAgentStatus::Running);
         assert_eq!(first.len(), 1);
         assert!(matches!(

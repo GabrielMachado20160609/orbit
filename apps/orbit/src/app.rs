@@ -16403,267 +16403,64 @@ impl OrbitApp {
             .map(Message::Remote)
     }
 
-    /// Pedido de um convidado que entrou por link: só vê a aba compartilhada e não digita.
-    fn handle_guest_message(
-        &mut self,
-        device_id: String,
-        grant: crate::remote::ShareGrant,
-        message: RemoteMessage,
-    ) -> Task<Message> {
-        let session = grant
-            .session_id
-            .parse::<SessionId>()
-            .ok()
-            .filter(|id| self.host.contains(*id));
-        if grant.expires_at <= Utc::now() || session.is_none() {
-            return self.expire_remote_shares();
-        }
-        match crate::remote::guest_decision(&message, &grant.session_id) {
-            crate::remote::GuestDecision::Allow => {
-                self.handle_remote_message_unchecked(device_id, message)
-            }
-            crate::remote::GuestDecision::FilteredWorkspaces => {
-                let workspaces = crate::remote::guest_workspace_summaries(
-                    &self.workspaces,
-                    &grant.session_id,
-                    |id| self.agent_trackers.get(&id).map(AgentStateMachine::status),
-                );
-                self.send_remote_message(device_id, RemoteMessage::Workspaces { workspaces })
-            }
-            crate::remote::GuestDecision::Deny => self.send_remote_message(
-                device_id,
-                RemoteMessage::Error {
-                    code: orbit_core::remote::error_codes::READ_ONLY.to_string(),
-                    message: "This link only shows one tab, read-only.".to_string(),
-                },
-            ),
-        }
-    }
-
     fn handle_remote_message(
         &mut self,
         device_id: String,
         message: RemoteMessage,
     ) -> Task<Message> {
-        if let Some(grant) = self.remote.guest_grant(&device_id).cloned() {
-            return self.handle_guest_message(device_id, grant, message);
+        let guest_session = if let Some(grant) = self.remote.guest_grant(&device_id).cloned() {
+            let alive = grant
+                .session_id
+                .parse::<SessionId>()
+                .ok()
+                .is_some_and(|id| self.host.contains(id));
+            if grant.expires_at <= Utc::now() || !alive {
+                return self.expire_remote_shares();
+            }
+            Some(grant.session_id)
+        } else {
+            None
+        };
+
+        let mut proto = std::mem::take(&mut self.remote.proto);
+        let (outcome, pending_tasks) = {
+            let mut backend = DesktopHostBackend {
+                app: self,
+                pending_tasks: Vec::new(),
+            };
+            let outcome = orbit_host::remote::dispatch_or_passthrough(
+                &mut backend,
+                &mut proto,
+                &device_id,
+                guest_session.as_deref(),
+                message,
+            );
+            (outcome, backend.pending_tasks)
+        };
+        self.remote.proto = proto;
+
+        match outcome {
+            orbit_host::remote::DispatchOutcome::Handled(messages) => {
+                let mut tasks = pending_tasks;
+                tasks.extend(
+                    messages
+                        .into_iter()
+                        .map(|(target, msg)| self.send_remote_message(target, msg)),
+                );
+                Task::batch(tasks)
+            }
+            orbit_host::remote::DispatchOutcome::Unhandled(message) => {
+                self.handle_remote_extension_message(device_id, message)
+            }
         }
-        self.handle_remote_message_unchecked(device_id, message)
     }
 
-    fn handle_remote_message_unchecked(
+    fn handle_remote_extension_message(
         &mut self,
         device_id: String,
         message: RemoteMessage,
     ) -> Task<Message> {
         match message {
-            RemoteMessage::Hello { .. } => self.send_remote_message(
-                device_id,
-                RemoteMessage::Hello {
-                    version: orbit_core::remote::PROTOCOL_VERSION,
-                    device_name: self
-                        .config
-                        .remote
-                        .desktop_name
-                        .clone()
-                        .unwrap_or_else(|| "Orbit Desktop".to_string()),
-                },
-            ),
-            RemoteMessage::Ping { nonce } => {
-                self.send_remote_message(device_id, RemoteMessage::Pong { nonce })
-            }
-            RemoteMessage::ListWorkspaces => {
-                let workspaces = crate::remote::workspace_summaries(&self.workspaces, |id| {
-                    self.agent_trackers.get(&id).map(AgentStateMachine::status)
-                });
-                self.send_remote_message(device_id, RemoteMessage::Workspaces { workspaces })
-            }
-            RemoteMessage::ListOrchestratorRuns { limit } => {
-                let reply = crate::remote::orchestrator_runs_message(
-                    &orbit_core::orchestrator_history::load_runs(),
-                    crate::remote::orchestrator_runs_limit(limit),
-                );
-                self.send_remote_message(device_id, reply)
-            }
-            RemoteMessage::Subscribe { session_id, window } => {
-                let parsed = session_id.parse::<SessionId>().ok();
-                if parsed.is_some_and(|id| self.session_ref(id).is_some() && self.host.contains(id))
-                {
-                    let (snapshot, size) = parsed
-                        .and_then(|id| self.terminals.get(&id))
-                        .map(|term| {
-                            let size = term.size();
-                            (
-                                term.emulator().screen_snapshot(REMOTE_SNAPSHOT_HISTORY),
-                                (size.cols, size.rows),
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            (
-                                String::new(),
-                                (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
-                            )
-                        });
-                    let messages = self.remote.subscribe_terminal(
-                        &device_id,
-                        &session_id,
-                        window,
-                        snapshot.as_bytes(),
-                        size,
-                    );
-                    Task::batch(
-                        messages
-                            .into_iter()
-                            .map(|message| self.send_remote_message(device_id.clone(), message)),
-                    )
-                } else {
-                    self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::SESSION_NOT_FOUND.to_string(),
-                            message: "The requested session is not running.".to_string(),
-                        },
-                    )
-                }
-            }
-            RemoteMessage::Ack { session_id, seq } => {
-                let tasks: Vec<Task<Message>> = self
-                    .remote
-                    .acknowledge_terminal(&device_id, &session_id, seq)
-                    .into_iter()
-                    .map(|message| self.send_remote_message(device_id.clone(), message))
-                    .collect();
-                Task::batch(tasks)
-            }
-            RemoteMessage::Input { session_id, data } => {
-                if data.len() > 64 * 1024 {
-                    return self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
-                            message: "Terminal input exceeds 64 KiB.".to_string(),
-                        },
-                    );
-                }
-                let parsed = session_id.parse::<SessionId>().ok();
-                if let Some(id) =
-                    parsed.filter(|id| self.session_ref(*id).is_some() && self.host.contains(*id))
-                {
-                    let plan = self.remote_input.input(id, &data, Instant::now());
-                    self.run_remote_input_plan(id, plan)
-                } else {
-                    self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::SESSION_NOT_FOUND.to_string(),
-                            message: "The requested session is not running.".to_string(),
-                        },
-                    )
-                }
-            }
-            RemoteMessage::StartAgent {
-                workspace_id,
-                prompt,
-                provider,
-            } => {
-                if prompt.len() > 8192 {
-                    return self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
-                            message: "Agent prompt must be at most 8192 bytes.".to_string(),
-                        },
-                    );
-                }
-                let Some(workspace_id) = workspace_id.parse::<WorkspaceId>().ok() else {
-                    return self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND.to_string(),
-                            message: "The requested workspace does not exist.".to_string(),
-                        },
-                    );
-                };
-                let provider = provider.as_deref().map(str::trim).filter(|s| !s.is_empty());
-                let agent = self.detected_agents.iter().find(|agent| {
-                    agent.is_available()
-                        && provider.is_some_and(|value| {
-                            agent.name.eq_ignore_ascii_case(value)
-                                || agent.kind.binary().eq_ignore_ascii_case(value)
-                                || agent.kind.tab_title().eq_ignore_ascii_case(value)
-                        })
-                });
-                let kind = match (provider, agent) {
-                    (Some(_), Some(agent)) => agent.kind,
-                    (Some(_), None) => {
-                        return self.send_remote_message(
-                            device_id,
-                            RemoteMessage::Error {
-                                code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
-                                message: "The requested agent provider is unavailable.".to_string(),
-                            },
-                        );
-                    }
-                    (None, _) => {
-                        let Some(agent) = self
-                            .detected_agents
-                            .iter()
-                            .find(|agent| agent.is_available())
-                        else {
-                            return self.send_remote_message(
-                                device_id,
-                                RemoteMessage::Error {
-                                    code: orbit_core::remote::error_codes::INTERNAL_ERROR
-                                        .to_string(),
-                                    message: "No agent provider is available.".to_string(),
-                                },
-                            );
-                        };
-                        agent.kind
-                    }
-                };
-                match self.start_remote_agent(workspace_id, kind, &prompt) {
-                    Ok(session_id) => Task::batch([
-                        self.send_remote_message(
-                            device_id.clone(),
-                            RemoteMessage::AgentStatus {
-                                session_id: session_id.to_string(),
-                                status: RemoteAgentStatus::Running,
-                                detail: Some("Sessão do agente iniciada".to_string()),
-                            },
-                        ),
-                        self.send_remote_session_started(device_id, session_id),
-                    ]),
-                    Err(message) => self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::INTERNAL_ERROR.to_string(),
-                            message,
-                        },
-                    ),
-                }
-            }
-            RemoteMessage::StartTerminal { workspace_id } => {
-                let Some(workspace_id) = workspace_id.parse::<WorkspaceId>().ok() else {
-                    return self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND.to_string(),
-                            message: "The requested workspace does not exist.".to_string(),
-                        },
-                    );
-                };
-                match self.start_remote_shell(workspace_id) {
-                    Ok(session_id) => self.send_remote_session_started(device_id, session_id),
-                    Err(message) => self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::INTERNAL_ERROR.to_string(),
-                            message,
-                        },
-                    ),
-                }
-            }
             RemoteMessage::ListDir { workspace_id, path } => {
                 let Some(ws) = workspace_id
                     .parse::<WorkspaceId>()
@@ -16963,13 +16760,6 @@ impl OrbitApp {
                 let msg = orbit_core::remote::agent_usage_message(&self.usage_history, Utc::now());
                 self.send_remote_message(device_id, msg)
             }
-            RemoteMessage::ApprovalDecision { id, .. } => self.send_remote_message(
-                device_id,
-                RemoteMessage::Error {
-                    code: orbit_core::remote::error_codes::APPROVAL_NOT_FOUND.to_string(),
-                    message: format!("No pending approval exists for {id}."),
-                },
-            ),
             _ => Task::none(),
         }
     }
@@ -17089,26 +16879,6 @@ impl OrbitApp {
             .open_tab(session_id, title);
         self.persist_state();
         Ok(session_id)
-    }
-
-    /// Manda a lista atualizada e depois o id da aba nova, para o celular abrir a aba.
-    fn send_remote_session_started(
-        &self,
-        device_id: String,
-        session_id: SessionId,
-    ) -> Task<Message> {
-        let workspaces = crate::remote::workspace_summaries(&self.workspaces, |id| {
-            self.agent_trackers.get(&id).map(AgentStateMachine::status)
-        });
-        Task::batch([
-            self.send_remote_message(device_id.clone(), RemoteMessage::Workspaces { workspaces }),
-            self.send_remote_message(
-                device_id,
-                RemoteMessage::SessionStarted {
-                    session_id: session_id.to_string(),
-                },
-            ),
-        ])
     }
 
     /// Starts `kind` in a new tab of `workspace_id` and writes `input` to its PTY.
@@ -25471,6 +25241,90 @@ fn config_reload_notice(
         if notice.as_deref() == Some(text.as_str()) {
             *notice = None;
         }
+    }
+}
+
+struct DesktopHostBackend<'a> {
+    app: &'a mut OrbitApp,
+    pending_tasks: Vec<Task<Message>>,
+}
+
+impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
+    fn device_name(&self) -> String {
+        self.app
+            .config
+            .remote
+            .desktop_name
+            .clone()
+            .unwrap_or_else(|| "Orbit Desktop".to_string())
+    }
+
+    fn workspaces(&self) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
+        orbit_host::remote::workspace_summaries(&self.app.workspaces, |id| {
+            self.app
+                .agent_trackers
+                .get(&id)
+                .map(AgentStateMachine::status)
+        })
+    }
+
+    fn session_running(&self, id: SessionId) -> bool {
+        self.app.session_ref(id).is_some() && self.app.host.contains(id)
+    }
+
+    fn snapshot(&self, id: SessionId) -> (String, (u16, u16)) {
+        self.app
+            .terminals
+            .get(&id)
+            .map(|term| {
+                let size = term.size();
+                (
+                    term.emulator().screen_snapshot(REMOTE_SNAPSHOT_HISTORY),
+                    (size.cols, size.rows),
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    String::new(),
+                    (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
+                )
+            })
+    }
+
+    fn write(&mut self, id: SessionId, bytes: &[u8]) {
+        let data = String::from_utf8_lossy(bytes);
+        let plan = self.app.remote_input.input(id, &data, Instant::now());
+        self.pending_tasks
+            .push(self.app.run_remote_input_plan(id, plan));
+    }
+
+    fn start_agent(
+        &mut self,
+        workspace: WorkspaceId,
+        kind: AgentKind,
+        prompt: &str,
+    ) -> Result<SessionId, String> {
+        self.app.start_remote_agent(workspace, kind, prompt)
+    }
+
+    fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
+        self.app.start_remote_shell(workspace)
+    }
+
+    fn available_agents(&self) -> Vec<AgentKind> {
+        self.app
+            .detected_agents
+            .iter()
+            .filter(|a| a.is_available())
+            .map(|a| a.kind)
+            .collect()
+    }
+
+    fn orchestrator_runs(&self, limit: usize) -> RemoteMessage {
+        orbit_host::remote::orchestrator_runs_message(
+            &orbit_core::orchestrator_history::load_runs(),
+            limit,
+        )
     }
 }
 
