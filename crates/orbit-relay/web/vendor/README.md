@@ -16,3 +16,11 @@ The corresponding license texts are in `LICENSES.txt`.
 with esbuild as an IIFE that exposes the global `jsQR(data, width, height)`. It is
 the QR reader used by the app everywhere (camera and photo), because the Safari on
 iOS has no `BarcodeDetector`. The license text is in `jsQR-LICENSE.txt`.
+
+## Wide-screen terminal emulator (xterm.js)
+
+- `@xterm/xterm` 6.0.0 (`xterm.mjs`, `xterm.css`) — MIT License
+- `@xterm/addon-fit` 0.11.0 (`addon-fit.mjs`) — MIT License
+
+Loaded lazily on viewports `>= 900px` for full-color interactive terminal rendering
+against `orbit-server` and desktop hosts. License notice included in `LICENSES.txt`.

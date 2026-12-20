@@ -9,7 +9,13 @@ import {
   TERM_FONT_DEFAULT,
   TERM_FONT_MAX,
   TERM_FONT_MIN,
+  WIDE_BREAKPOINT,
   addSnippet,
+  clampRemoteSize,
+  computeTerminalSize,
+  hasCapability,
+  isWideViewport,
+  orbitXtermTheme,
   clampTermFontSize,
   cleanDesktopName,
   connectionLabel,
@@ -385,4 +391,40 @@ test("usage formatters and note markdown renderer escape HTML and render wikilin
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /<pre class="note-pre">let a = 1;<\/pre>/);
+});
+
+test("wide layout starts at 900px and capabilities gate v2 controls", () => {
+  assert.equal(WIDE_BREAKPOINT, 900);
+  assert.equal(isWideViewport(899), false);
+  assert.equal(isWideViewport(900), true);
+  assert.equal(isWideViewport(1440), true);
+  assert.equal(isWideViewport(undefined), false);
+  assert.equal(hasCapability(["server", "resize"], "resize"), true);
+  assert.equal(hasCapability(["server"], "close_session"), false);
+  assert.equal(hasCapability(undefined, "server"), false);
+  assert.equal(hasCapability("server", "server"), false);
+});
+
+test("remote terminal sizes stay inside the protocol limits", () => {
+  assert.deepEqual(clampRemoteSize(120, 40), { cols: 120, rows: 40 });
+  assert.deepEqual(clampRemoteSize(2, 1), { cols: 20, rows: 5 });
+  assert.deepEqual(clampRemoteSize(9999, 9999), { cols: 500, rows: 200 });
+  assert.deepEqual(clampRemoteSize("x", null), { cols: 80, rows: 24 });
+  assert.deepEqual(computeTerminalSize(850, 195), { cols: 101, rows: 10 });
+  // Unmeasured (hidden) host falls back to the classic 80x24.
+  assert.deepEqual(computeTerminalSize(0, 0), { cols: 80, rows: 24 });
+});
+
+test("xterm theme follows the accent and the light/dark mode", () => {
+  const dark = orbitXtermTheme("#5EB1A6", false);
+  assert.equal(dark.background, "#111214");
+  assert.equal(dark.cursor, "#5EB1A6");
+  const light = orbitXtermTheme("#4560E6", true);
+  assert.notEqual(light.background, dark.background);
+  assert.equal(light.cursor, "#4560E6");
+  for (const theme of [dark, light]) {
+    for (const key of ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]) {
+      assert.match(theme[key], /^#[0-9A-F]{6}$/i);
+    }
+  }
 });
