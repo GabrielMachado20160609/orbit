@@ -259,38 +259,82 @@ fn sha256_matches(actual: &[u8], expected_hex: &str) -> bool {
             })
 }
 
+/// Remove o prefixo verbatim `\\?\` que `current_exe()` pode devolver no Windows e que
+/// o `cmd.exe` nao entende (`\\?\C:\x` vira `C:\x`; `\\?\UNC\srv\share` vira
+/// `\\srv\share`). Caminhos normais passam intactos.
+pub fn normalize_windows_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
 /// Conteudo do `orbit-update.cmd`: espera o app sair, troca o exe e relanca.
 ///
 /// O Windows deixa renomear um exe em execucao, mas nao abri-lo para escrita. Por
 /// isso o laco testa a abertura para escrita (`>>` sem gravar nada) e so depois
-/// faz o `move`. Nao depende de PID nem de parsing do `tasklist`.
+/// faz o `move`. Nao depende de PID nem de parsing do `tasklist`. A espera usa
+/// `ping` porque `timeout` falha na hora quando nao ha console interativo.
+/// Falhas sao registradas em `%TEMP%\orbit-update.log`.
 pub fn build_update_script(current_exe: &Path, new_exe: &Path) -> String {
-    let cur = current_exe.display();
-    let new = new_exe.display();
+    let cur = normalize_windows_path(current_exe);
+    let new = normalize_windows_path(new_exe);
+    let cur = cur.display();
+    let new = new.display();
     format!(
         "@echo off\r\n\
 setlocal\r\n\
+set \"log=%TEMP%\\orbit-update.log\"\r\n\
 set /a tries=0\r\n\
 :wait\r\n\
 set /a tries+=1\r\n\
-if %tries% gtr 60 goto fail\r\n\
-2>nul (>>\"{cur}\" (call )) || (timeout /t 1 /nobreak >nul & goto wait)\r\n\
+if %tries% gtr 60 goto failwait\r\n\
+2>nul (>>\"{cur}\" (call )) || (ping -n 2 127.0.0.1 >nul & goto wait)\r\n\
+del /f /q \"{cur}.old\" >nul 2>nul\r\n\
 move /y \"{cur}\" \"{cur}.old\" >nul\r\n\
-if errorlevel 1 goto fail\r\n\
+if errorlevel 1 goto failmove\r\n\
 copy /y \"{new}\" \"{cur}\" >nul\r\n\
 if errorlevel 1 (\r\n\
   move /y \"{cur}.old\" \"{cur}\" >nul\r\n\
-  goto fail\r\n\
+  goto failcopy\r\n\
 )\r\n\
 start \"\" \"{cur}\"\r\n\
 del /f /q \"{cur}.old\" >nul 2>nul\r\n\
 del /f /q \"{new}\" >nul 2>nul\r\n\
 goto end\r\n\
+:failwait\r\n\
+echo %date% %time% timeout aguardando o Orbit fechar: {cur} >> \"%log%\"\r\n\
+goto fail\r\n\
+:failmove\r\n\
+echo %date% %time% erro no move de {cur} para .old >> \"%log%\"\r\n\
+goto fail\r\n\
+:failcopy\r\n\
+echo %date% %time% erro no copy de {new} para {cur} >> \"%log%\"\r\n\
 :fail\r\n\
 start \"\" \"{cur}\"\r\n\
 :end\r\n\
 (goto) 2>nul & del \"%~f0\"\r\n"
     )
+}
+
+/// Confirma que da para gravar na pasta do executavel (cria e apaga um arquivo).
+fn check_dir_writable(exe: &Path) -> Result<(), String> {
+    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    let probe = dir.join(format!(".orbit-write-test-{}", std::process::id()));
+    let ok = std::fs::write(&probe, b"x").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    if ok {
+        Ok(())
+    } else {
+        Err(trf(
+            "Sem permissão para gravar em {path}; baixe a nova versão manualmente",
+            &[("path", &dir.display())],
+        ))
+    }
 }
 
 /// Dispara a troca do executavel. O chamador deve fechar o app em seguida.
@@ -299,12 +343,15 @@ pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
         return install_on_linux(new_exe);
     }
     let current = std::env::current_exe()
+        .map(|p| normalize_windows_path(&p))
         .map_err(|_| tr("Não foi possível localizar o executável atual").to_string())?;
+    let new_exe = normalize_windows_path(new_exe);
     if !new_exe.is_file() {
         return Err(tr("Arquivo da atualização não encontrado").into());
     }
+    check_dir_writable(&current)?;
     let script = std::env::temp_dir().join("orbit-update.cmd");
-    std::fs::write(&script, build_update_script(&current, new_exe))
+    std::fs::write(&script, build_update_script(&current, &new_exe))
         .map_err(|_| tr("Não foi possível preparar o script de atualização").to_string())?;
     spawn_detached(&script)
 }
@@ -363,15 +410,18 @@ fn install_on_linux(_new_exe: &Path) -> Result<(), String> {
 #[cfg(windows)]
 fn spawn_detached(script: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    std::process::Command::new("cmd")
-        .arg("/C")
-        .arg("start")
-        .arg("/b")
-        .arg("")
-        .arg(script)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+    let shell = std::env::var_os("ComSpec")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "cmd.exe".into());
+    std::process::Command::new(shell)
+        .args(["/d", "/c"])
+        .raw_arg(format!("\"{}\"", script.display()))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
         .map_err(|_| tr("Não foi possível iniciar o script de atualização").to_string())
@@ -517,28 +567,55 @@ mod tests {
         assert!(!s.contains("tasklist"));
         assert!(!s.contains("find \""));
         assert!(!s.contains("PID"));
-        assert!(s.contains("if %tries% gtr 60 goto fail"));
-        assert!(s.contains("timeout /t 1"));
+        assert!(s.contains("if %tries% gtr 60 goto failwait"));
+        assert!(s.contains("ping -n 2 127.0.0.1 >nul"));
+        assert!(!s.contains("timeout /t"));
         let mv = "move /y \"C:\\Orbit\\orbit.exe\" \"C:\\Orbit\\orbit.exe.old\"";
         let mv_at = s.find(mv).unwrap();
         let wait_at = s.find(":wait").unwrap();
         let lock = s
-            .find("2>nul (>>\"C:\\Orbit\\orbit.exe\" (call )) || (timeout /t 1 /nobreak >nul & goto wait)")
+            .find("2>nul (>>\"C:\\Orbit\\orbit.exe\" (call )) || (ping -n 2 127.0.0.1 >nul & goto wait)")
             .unwrap();
         let cp = s.find("copy /y").unwrap();
         let restore = s
             .find("move /y \"C:\\Orbit\\orbit.exe.old\" \"C:\\Orbit\\orbit.exe\"")
             .unwrap();
         let start = s.find("start \"\"").unwrap();
-        let del = s.find("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
+        let pre_del = s.find("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
+        let del = s.rfind("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
+        assert!(lock < pre_del && pre_del < mv_at);
         // espera a trava de escrita antes do move; move falho vai para :fail
         assert!(wait_at < lock && lock < mv_at && mv_at < cp);
-        assert!(s[mv_at..cp].contains("if errorlevel 1 goto fail"));
+        assert!(s[mv_at..cp].contains("if errorlevel 1 goto failmove"));
+        assert!(s.contains("orbit-update.log"));
         assert!(cp < restore && restore < start && start < del);
         assert!(s.contains(r"C:\Temp\orbit-update-0.26.0.exe"));
         // :fail relanca o exe atual
         let fail = s.find(":fail").unwrap();
         assert!(s[fail..].contains("start \"\" \"C:\\Orbit\\orbit.exe\""));
+    }
+
+    #[test]
+    fn normalize_strips_verbatim_prefix() {
+        let n = |p: &str| {
+            normalize_windows_path(Path::new(p))
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(n(r"\\?\C:\Orbit\orbit.exe"), r"C:\Orbit\orbit.exe");
+        assert_eq!(n(r"\\?\UNC\srv\share\orbit.exe"), r"\\srv\share\orbit.exe");
+        assert_eq!(n(r"C:\Orbit\orbit.exe"), r"C:\Orbit\orbit.exe");
+        assert_eq!(n(r"\\srv\share\o.exe"), r"\\srv\share\o.exe");
+    }
+
+    #[test]
+    fn script_normalizes_verbatim_paths() {
+        let s = build_update_script(
+            Path::new(r"\\?\C:\Orbit\orbit.exe"),
+            Path::new(r"\\?\C:\Temp\n.exe"),
+        );
+        assert!(!s.contains(r"\\?\"));
+        assert!(s.contains("\"C:\\Orbit\\orbit.exe\""));
     }
 
     #[test]
