@@ -66,6 +66,7 @@ Native desktop client built with **Iced 0.13**:
 - Owns the workspace/session list (`orbit-core`) and keeps the live PTYs in a `SessionHost` (`orbit-host`); `drain_all_ptys` iterates `host.drain()`.
 - Uses a lightweight periodic subscription (`40ms`) to drain non-blocking PTY events without stalling UI rendering.
 - Keeps UI styling isolated in `theme.rs` with zero emojis and clear status indicators.
+- Connects to paired Orbit Servers as a *device* (`servers.rs`, Orbit Server Phase 2a): one reconnecting `DeviceHandle` per server, identity and server list in `servers.json` (0600); server projects show in the sidebar with a cloud icon.
 
 ## Preparing for Future Remote Support
 
