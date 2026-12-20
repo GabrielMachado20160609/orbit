@@ -1,0 +1,36 @@
+[Unit]
+Description=Orbit Server — headless terminal and agent host (outbound via orbit-relay)
+Documentation=https://github.com/cpracideli/orbit/blob/main/docs/SERVER.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Usuario dedicado, NUNCA root e FORA do grupo docker (Coolify controla o Docker da maquina).
+User=orbit
+Group=orbit
+
+ExecStart=/usr/local/bin/orbit-server run --config /etc/orbit-server/config.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Diretorios gerenciados pelo systemd ($STATE_DIRECTORY e $RUNTIME_DIRECTORY)
+StateDirectory=orbit-server
+StateDirectoryMode=0700
+RuntimeDirectory=orbit-server
+RuntimeDirectoryMode=0700
+
+# Endurecimento minimo (ajuste ReadWritePaths= para as pastas dos seus projetos e logins de agentes)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/orbit/projects /home/orbit/.claude /home/orbit/.codex /home/orbit/.gemini /home/orbit/.config
+PrivateTmp=yes
+
+# Protecao de memoria para agentes nao derrubarem o Coolify na maquina Oracle Always Free (12 GB)
+MemoryHigh=5G
+MemoryMax=6G
+
+[Install]
+WantedBy=multi-user.target

@@ -75,4 +75,4 @@ Because `orbit-core` is completely decoupled from `orbit-pty` and `apps/orbit`, 
 
 1. **Event-driven state**: `OrbitEvent` already derives `Serialize` and `Deserialize`, so the same event stream can travel over local channels, SSH tunnels, QUIC, or WebSockets.
 2. **Swappable session transport**: `apps/orbit` interacts with sessions through command submission, interrupts, resize, and event draining. Introducing a `SessionTransport` trait allows `LocalPtySession` and a future `RemoteSession` (talking to an `orbit-daemon` on a remote host) to coexist side by side inside the same workspace UI.
-3. **Headless daemon reuse**: the future `orbit-server` binary reuses `orbit-core`, `orbit-pty` and `orbit-host` directly on a remote Linux/macOS/Windows server without pulling in any Iced or graphics dependencies.
+3. **Headless daemon reuse**: `apps/orbit-server` reuses `orbit-core`, `orbit-pty`, `orbit-term`, `orbit-host` and `orbit-remote-client` directly on a remote Linux server (`aarch64` / `x86_64`) with zero Iced or graphics dependencies. See [SERVER.md](SERVER.md).

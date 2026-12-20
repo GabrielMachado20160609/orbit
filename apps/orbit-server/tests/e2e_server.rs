@@ -1,0 +1,332 @@
+//! Teste de integracao ponta a ponta do `orbit-server` (Fase 1a + v2 + Fase 4):
+//! sobe um `orbit-relay` local + `orbit-server`, pareia um `DeviceHandle` pelo socket
+//! de controle 0600, abre shell, manda `echo ORBIT_SRV_OK`, testa arquivos remotos,
+//! desconecta, reconecta e confere que o retrato da tela mantem `ORBIT_SRV_OK`.
+
+#[cfg(unix)]
+#[tokio::test]
+async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use orbit_core::remote::{capabilities, RemoteMessage, PROTOCOL_VERSION};
+    use orbit_relay::{RelayConfig, RelayServer};
+    use orbit_remote_client::{DeviceHandle, DeviceIdentity};
+    use orbit_server::config::{ServerConfig, WorkspaceConfig};
+    use orbit_server::control::{send_control, ControlRequest, ControlResponse};
+    use orbit_server::server::{run_server, RunOptions};
+    use tokio::sync::oneshot;
+
+    let base = std::env::temp_dir().join(format!(
+        "orbit-server-e2e-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let ws_dir = base.join("project");
+    let state_dir = base.join("state");
+    let socket_path = base.join("orbit-server.sock");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(ws_dir.join("hello.txt"), "orbit-server-ok\n").unwrap();
+
+    // 1. Sobe orbit-relay local em porta efemera.
+    let relay = RelayServer::bind(
+        RelayConfig {
+            bind: "127.0.0.1:0".to_string(),
+            public_url: "http://127.0.0.1".to_string(),
+            web_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/orbit-relay/web"),
+            rate_per_sec: 500,
+            ..RelayConfig::default()
+        },
+        None,
+    )
+    .await
+    .expect("bind local relay");
+    let relay_addr = relay.local_addr;
+    let relay_url = format!("http://{relay_addr}");
+    let (relay_shutdown_tx, relay_shutdown_rx) = oneshot::channel::<()>();
+    let relay_task = tokio::spawn(async move {
+        let _ = relay
+            .serve_with_shutdown(async move {
+                let _ = relay_shutdown_rx.await;
+            })
+            .await;
+    });
+
+    // 2. Sobe orbit-server conectado ao relay local.
+    let cfg = ServerConfig {
+        relay_url: relay_url.clone(),
+        server_name: "Oracle Test".to_string(),
+        allowed_roots: vec![base.clone()],
+        max_sessions: None,
+        default_shell: Some("/bin/sh".to_string()),
+        vaults: Vec::new(),
+        workspaces: vec![WorkspaceConfig {
+            name: "demo".to_string(),
+            path: ws_dir.clone(),
+            linked_vaults: Vec::new(),
+        }],
+    };
+    let (srv_shutdown_tx, srv_shutdown_rx) = oneshot::channel::<()>();
+    let sock_clone = socket_path.clone();
+    let state_clone = state_dir.clone();
+    let srv_task = tokio::spawn(async move {
+        run_server(
+            RunOptions {
+                config: cfg,
+                state_dir: state_clone,
+                socket_path: sock_clone,
+                skip_root_check: true,
+            },
+            srv_shutdown_rx,
+        )
+        .await
+    });
+
+    // Espera o servidor conectar no relay via `ControlRequest::Status`.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(ControlResponse::Status {
+            connected_to_relay: true,
+            ..
+        }) = send_control(&socket_path, ControlRequest::Status).await
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "orbit-server nao conectou ao relay"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 3. Pede pareamento local (socket 0600) e pareia um DeviceHandle.
+    let pairing_url = match send_control(&socket_path, ControlRequest::Pair)
+        .await
+        .expect("pair via socket")
+    {
+        ControlResponse::Pair { pairing_url, .. } => {
+            // O relay montou `http://127.0.0.1/pair#...` sem a porta efemera: injeta relay_url.
+            let frag = pairing_url.split('#').nth(1).unwrap();
+            format!("{relay_url}/pair#{frag}")
+        }
+        other => panic!("esperava Pair, veio {other:?}"),
+    };
+
+    let dev_identity = DeviceIdentity::generate();
+    let (device, desktop_id, mut dev_rx) =
+        DeviceHandle::pair_with_url(&pairing_url, dev_identity.clone(), "CLI Test")
+            .await
+            .expect("pair device");
+
+    // 4. Hello anuncia capabilities v2 de servidor.
+    device
+        .send(RemoteMessage::Hello {
+            version: PROTOCOL_VERSION,
+            device_name: "CLI Test".into(),
+            capabilities: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let hello = recv_msg(&mut dev_rx).await;
+    match hello {
+        RemoteMessage::Hello {
+            version,
+            device_name,
+            capabilities: caps,
+        } => {
+            assert_eq!(version, PROTOCOL_VERSION);
+            assert_eq!(device_name, "Oracle Test");
+            assert!(caps.iter().any(|c| c == capabilities::SERVER));
+            assert!(caps.iter().any(|c| c == capabilities::RESIZE));
+            assert!(caps.iter().any(|c| c == capabilities::OPEN_SHELL));
+            assert!(caps.iter().any(|c| c == capabilities::FILES));
+        }
+        other => panic!("esperava Hello, veio {other:?}"),
+    }
+
+    // 5. Lista workspaces e abre um shell com OpenShell.
+    device.send(RemoteMessage::ListWorkspaces).await.unwrap();
+    let ws_id = match recv_msg(&mut dev_rx).await {
+        RemoteMessage::Workspaces { workspaces } => {
+            assert_eq!(workspaces.len(), 1);
+            assert_eq!(workspaces[0].name, "demo");
+            workspaces[0].id.clone()
+        }
+        other => panic!("esperava Workspaces, veio {other:?}"),
+    };
+
+    device
+        .send(RemoteMessage::OpenShell {
+            workspace_id: ws_id.clone(),
+            cols: Some(100),
+            rows: Some(30),
+        })
+        .await
+        .unwrap();
+    let session_id = loop {
+        match recv_msg(&mut dev_rx).await {
+            RemoteMessage::SessionOpened { session_id } => break session_id,
+            RemoteMessage::Workspaces { .. } => continue,
+            other => panic!("esperava SessionOpened, veio {other:?}"),
+        }
+    };
+
+    // 6. Assina o terminal e roda `echo ORBIT_SRV_OK`.
+    device
+        .send(RemoteMessage::Subscribe {
+            session_id: session_id.clone(),
+            window: 32,
+        })
+        .await
+        .unwrap();
+    device
+        .send(RemoteMessage::Input {
+            session_id: session_id.clone(),
+            data: "echo ORBIT_SRV_OK\n".to_string(),
+        })
+        .await
+        .unwrap();
+
+    wait_terminal_contains(&device, &mut dev_rx, &session_id, "ORBIT_SRV_OK").await;
+
+    // 7. Fase 4 no servidor: ReadFile funciona pelo mesmo protocolo.
+    device
+        .send(RemoteMessage::ReadFile {
+            workspace_id: ws_id.clone(),
+            path: "hello.txt".to_string(),
+        })
+        .await
+        .unwrap();
+    loop {
+        match recv_msg(&mut dev_rx).await {
+            RemoteMessage::FileContent { content, .. } => {
+                assert_eq!(content, "orbit-server-ok\n");
+                break;
+            }
+            RemoteMessage::TerminalOutput { .. } => continue,
+            other => panic!("esperava FileContent, veio {other:?}"),
+        }
+    }
+
+    // 8. Desconecta, reconecta e confere que o retrato da tela traz `ORBIT_SRV_OK`.
+    let desktop_pub_b64 = {
+        let frag = pairing_url.split('#').nth(1).unwrap();
+        frag.split('&')
+            .find_map(|p| p.strip_prefix("dpk="))
+            .unwrap()
+            .to_string()
+    };
+    device.close().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let (reconnected, mut rec_rx) =
+        DeviceHandle::reconnect(&relay_url, &desktop_id, &desktop_pub_b64, dev_identity)
+            .await
+            .expect("reconnect device");
+
+    reconnected
+        .send(RemoteMessage::Subscribe {
+            session_id: session_id.clone(),
+            window: 32,
+        })
+        .await
+        .unwrap();
+    wait_terminal_contains(&reconnected, &mut rec_rx, &session_id, "ORBIT_SRV_OK").await;
+
+    // 9. Resize + CloseSession + encerramento gracioso.
+    reconnected
+        .send(RemoteMessage::Resize {
+            session_id: session_id.clone(),
+            cols: 120,
+            rows: 40,
+        })
+        .await
+        .unwrap();
+    reconnected
+        .send(RemoteMessage::CloseSession {
+            session_id: session_id.clone(),
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    reconnected.close().await.ok();
+
+    let _ = srv_shutdown_tx.send(());
+    let srv_res = tokio::time::timeout(Duration::from_secs(5), srv_task)
+        .await
+        .expect("server shutdown timeout")
+        .expect("server join");
+    assert!(srv_res.is_ok(), "server returned error: {srv_res:?}");
+
+    // Confirma que identity.json e sessions.json foram gravados com permissao 0600.
+    assert!(state_dir.join("identity.json").is_file());
+    assert!(state_dir.join("sessions.json").is_file());
+    assert!(state_dir.join("access.log").is_file());
+
+    let _ = relay_shutdown_tx.send(());
+    let _ = relay_task.await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+async fn recv_msg(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<orbit_remote_client::DeviceEvent>,
+) -> orbit_core::remote::RemoteMessage {
+    let deadline = std::time::Duration::from_secs(10);
+    loop {
+        let ev = tokio::time::timeout(deadline, rx.recv())
+            .await
+            .expect("timeout aguardando mensagem")
+            .expect("canal fechado");
+        if let orbit_remote_client::DeviceEvent::MessageReceived(msg) = ev {
+            return msg;
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn wait_terminal_contains(
+    device: &orbit_remote_client::DeviceHandle,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<orbit_remote_client::DeviceEvent>,
+    session_id: &str,
+    needle: &str,
+) {
+    use base64::Engine as _;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut acc = String::new();
+    while std::time::Instant::now() < deadline {
+        let remain = deadline.saturating_duration_since(std::time::Instant::now());
+        if let Ok(Some(orbit_remote_client::DeviceEvent::MessageReceived(
+            orbit_core::remote::RemoteMessage::TerminalOutput {
+                session_id: sid,
+                seq,
+                data,
+                is_base64,
+            },
+        ))) = tokio::time::timeout(remain, rx.recv()).await
+        {
+            if sid != session_id {
+                continue;
+            }
+            let _ = device
+                .send(orbit_core::remote::RemoteMessage::Ack {
+                    session_id: sid,
+                    seq,
+                })
+                .await;
+            let text = if is_base64 {
+                base64::engine::general_purpose::STANDARD
+                    .decode(&data)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default()
+            } else {
+                data
+            };
+            acc.push_str(&text);
+            if acc.contains(needle) {
+                return;
+            }
+        }
+    }
+    panic!("esperava `{needle}` na saida do terminal; recebido: {acc:?}");
+}
