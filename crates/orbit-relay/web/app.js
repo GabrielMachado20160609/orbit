@@ -22,16 +22,21 @@ import { TerminalScreen } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
+  ORBIT_ACCENTS,
   addSnippet,
   clampTermFontSize,
   cleanDesktopName,
   connectionLabel,
   extractPairingUrl,
   flattenSessions,
+  formatBytes,
   groupByProject,
+  highlightCodeLine,
   layoutGraph,
+  normalizeAccent,
   normalizeSnippets,
   parseBlocks,
+  pathCrumbs,
   pickAutoDesktop,
   projectSummary,
   reconnectDelay,
@@ -87,8 +92,16 @@ const state = {
   termFontSize: loadTermFontSize(),
   termView: loadTermView(),
   theme: loadTheme(),
+  accent: loadAccent(),
   snippets: loadSnippets(),
   longPromptDraft: "",
+  projectTab: "sessions",
+  dirPath: "",
+  dirEntries: [],
+  dirTruncated: false,
+  dirLoading: false,
+  dirLoaded: false,
+  fileOpen: null,
   orchestratorRuns: [],
   orchestratorLoaded: false,
   runsExpanded: false,
@@ -114,6 +127,7 @@ const SESSION_VIEW_KEY = "orbit-remote:session-view";
 const TERM_FONT_KEY = "orbit-remote:term-font";
 const TERM_VIEW_KEY = "orbit-remote:term-view";
 const THEME_KEY = "orbit-remote:theme";
+const ACCENT_KEY = "orbit-remote:accent";
 const SNIPPETS_KEY = "orbit-remote:snippets";
 
 function loadSessionView() {
@@ -190,6 +204,26 @@ function applyTheme(mode) {
   }
 }
 
+function loadAccent() {
+  try {
+    return normalizeAccent(localStorage.getItem(ACCENT_KEY));
+  } catch {
+    return ORBIT_ACCENTS[0];
+  }
+}
+
+function applyAccent(hex) {
+  const next = normalizeAccent(hex);
+  state.accent = next;
+  document.documentElement.style.setProperty("--accent", next);
+  document.documentElement.style.setProperty("--accent-soft", `${next}24`);
+  try {
+    localStorage.setItem(ACCENT_KEY, next);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 function loadSnippets() {
   try {
     const raw = localStorage.getItem(SNIPPETS_KEY);
@@ -255,6 +289,7 @@ const icons = {
   expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/>',
 };
 
 function icon(name, cls = "") {
@@ -787,7 +822,32 @@ function handleRemoteMessage(message) {
     case "error":
       state.error = `${message.code}: ${message.message}`;
       clearStarting();
+      state.dirLoading = false;
+      if (state.fileOpen?.loading) state.fileOpen = null;
       render();
+      break;
+    case "dir_listing":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.dirPath = message.path ?? "";
+        state.dirEntries = Array.isArray(message.entries) ? message.entries : [];
+        state.dirTruncated = Boolean(message.truncated);
+        state.dirLoading = false;
+        state.dirLoaded = true;
+        if (state.screen === "project" && state.projectTab === "files") render();
+      }
+      break;
+    case "file_content":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.fileOpen = {
+          path: message.path ?? "",
+          content: message.content ?? "",
+          size: message.size ?? 0,
+          truncated: Boolean(message.truncated),
+          binary: Boolean(message.binary),
+          loading: false,
+        };
+        if (state.screen === "project" && state.projectTab === "files") render();
+      }
       break;
     case "orchestrator_runs": {
       const runs = Array.isArray(message.runs) ? message.runs : [];
@@ -1078,6 +1138,73 @@ function openStartedSession(sessionId) {
   subscribe(sessionId);
 }
 
+function requestDir(path = "") {
+  if (!state.projectId || !connected()) return;
+  state.error = "";
+  state.dirPath = path;
+  state.dirLoading = true;
+  state.fileOpen = null;
+  sendApp({ type: "list_dir", workspace_id: state.projectId, path });
+  render();
+}
+
+function requestFile(path) {
+  if (!state.projectId || !connected() || !path) return;
+  state.error = "";
+  state.fileOpen = { path, content: "", size: 0, truncated: false, binary: false, loading: true };
+  sendApp({ type: "read_file", workspace_id: state.projectId, path });
+  render();
+}
+
+function renderProjectFiles(projectName) {
+  if (state.fileOpen) {
+    const f = state.fileOpen;
+    const fileName = f.path.split("/").pop() || f.path;
+    let body;
+    if (f.loading) {
+      body = '<p class="empty-note">Carregando arquivo…</p>';
+    } else if (f.binary) {
+      body = `<p class="empty-note">Arquivo binário (${escapeHtml(formatBytes(f.size))}). Visualização disponível apenas para texto.</p>`;
+    } else {
+      const lines = f.content.replace(/\r\n?/g, "\n").split("\n");
+      body = `<div class="code-viewer"><div class="code-scroll" style="--term-size:${state.termFontSize}px">${lines.map((line, idx) => `<div class="code-line"><span class="code-ln">${idx + 1}</span><span class="code-txt">${highlightCodeLine(line, f.path)}</span></div>`).join("")}</div></div>`;
+    }
+    return `<section class="section">
+      <div class="crumb-bar">
+        <button class="crumb-btn" data-action="close-file" style="color:var(--accent)">← Arquivos</button>
+        <span>/</span>
+        <span class="crumb-btn cur">${escapeHtml(fileName)}</span>
+        ${!f.loading && !f.binary ? `<button class="icon-button" style="margin-left:auto;width:34px;height:34px" data-action="copy-file" aria-label="Copiar código">${icon("copy", "icon-xs")}</button>` : ""}
+      </div>
+      ${f.truncated ? `<p class="push-hint" style="margin:0 2px 10px">Exibindo os primeiros 256 KB de ${escapeHtml(formatBytes(f.size))}.</p>` : ""}
+      ${body}
+    </section>`;
+  }
+  const crumbs = pathCrumbs(state.dirPath);
+  const entries = state.dirEntries;
+  let body;
+  if (state.dirLoading && !state.dirLoaded) {
+    body = '<p class="empty-note">Carregando arquivos…</p>';
+  } else if (!entries.length) {
+    body = '<p class="empty-note">Pasta vazia ou desktop ainda sem suporte a arquivos remotos.</p>';
+  } else {
+    body = entries.map((entry) => `<button class="tree-row" ${entry.is_dir ? `data-open-dir="${escapeHtml(entry.path)}"` : `data-open-file="${escapeHtml(entry.path)}"`}>
+      ${icon(entry.is_dir ? "folder" : "file", "icon-sm")}
+      <span class="tree-name">${escapeHtml(entry.name)}</span>
+      ${entry.git_status ? '<span class="dot warn" aria-label="Modificado"></span>' : ""}
+      ${entry.is_dir ? "" : `<span class="tree-size">${escapeHtml(formatBytes(entry.size))}</span>`}
+    </button>`).join("");
+  }
+  return `<section class="section">
+    <div class="crumb-bar">
+      ${crumbs.map((c, idx) => `${idx > 0 ? "<span>/</span>" : ""}<button class="crumb-btn${idx === crumbs.length - 1 ? " cur" : ""}" data-open-dir="${escapeHtml(c.path)}">${escapeHtml(idx === 0 ? projectName : c.label)}</button>`).join("")}
+      <button class="icon-button" style="margin-left:auto;width:34px;height:34px" data-open-dir="${escapeHtml(state.dirPath)}" aria-label="Atualizar pasta">${icon("refresh", "icon-xs")}</button>
+    </div>
+    ${state.dirTruncated ? '<p class="push-hint" style="margin:0 2px 8px">Mostrando os primeiros 300 itens.</p>' : ""}
+    <div class="list-group">${body}</div>
+  </section>`;
+}
+
 function renderProject() {
   const project = groupByProject(state.workspaces, state.statuses, state.activity)
     .find((item) => item.id === state.projectId);
@@ -1087,18 +1214,23 @@ function renderProject() {
   const body = project?.rows.length
     ? project.rows.map((row) => renderSessionRow(row, { showFolder: false })).join("")
     : `<p class="empty-note">${workspace ? "Nenhum terminal aberto neste projeto." : "Este projeto foi fechado no computador."}</p>`;
+  const tabBtn = (id, label) => `<button class="seg-option${state.projectTab === id ? " active" : ""}" data-project-tab="${id}" aria-pressed="${state.projectTab === id}">${label}</button>`;
+  const content = state.projectTab === "files" && !readOnly()
+    ? renderProjectFiles(name)
+    : `${workspace ? renderStartActions(state.projectId) : ""}
+    <section class="section">
+      <p class="label">${project?.rows.length ? `Abertos (${project.rows.length})` : "Terminais"}</p>
+      <div class="list-group">${body}</div>
+    </section>`;
   return `<main class="page project-page">
     <header class="project-head">
       <button class="back-link" data-screen="home" aria-label="Voltar">${icon("back", "icon-sm")} Projetos</button>
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
+    ${!readOnly() && workspace ? `<div class="seg full" style="margin-bottom:18px" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
-    ${workspace ? renderStartActions(state.projectId) : ""}
-    <section class="section">
-      <p class="label">${project?.rows.length ? `Abertos (${project.rows.length})` : "Terminais"}</p>
-      <div class="list-group">${body}</div>
-    </section>
+    ${content}
   </main>
   ${renderNav("home")}`;
 }
@@ -1306,6 +1438,10 @@ function renderThemeControl() {
   return `<div class="setting-row"><span class="session-copy"><strong>Aparência</strong><small>Tema do app no celular</small></span><div class="seg" role="group" aria-label="Aparência">${opt("system", "Auto")}${opt("dark", "Escuro")}${opt("light", "Claro")}</div></div>`;
 }
 
+function renderAccentControl() {
+  return `<div class="setting-row"><span class="session-copy"><strong>Cor de destaque</strong><small>Mesma paleta do Orbit desktop</small></span><div class="swatches" role="group" aria-label="Cor de destaque">${ORBIT_ACCENTS.map((hex) => `<button class="swatch${state.accent === hex ? " active" : ""}" data-accent-set="${hex}" style="background:${hex}" aria-label="Cor ${hex}" aria-pressed="${state.accent === hex}"></button>`).join("")}</div></div>`;
+}
+
 function renderSettings() {
   return `<main class="page">
     <header class="page-head"><h1>Ajustes</h1></header>
@@ -1321,6 +1457,7 @@ function renderSettings() {
       <p class="label">Preferências</p>
       <div class="list-group">
         ${renderThemeControl()}
+        ${renderAccentControl()}
         ${renderPushControl()}
         <div class="setting-row">${icon("zap")}<span class="session-copy"><strong>Snippets rápidos</strong><small>${state.snippets.length} comandos salvos para o terminal</small></span><button class="text-button accent" data-open-sheet="snippets">Gerenciar</button></div>
         <div class="setting-row">${icon("refresh")}<span class="session-copy"><strong>Atualizar aplicativo</strong><small>Recarrega a versão mais recente do relay</small></span><button class="text-button accent" data-action="force-reload">Atualizar</button></div>
@@ -1992,9 +2129,56 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-project]").forEach((button) => {
     button.addEventListener("click", () => {
-      state.projectId = button.dataset.project;
+      const nextId = button.dataset.project;
+      if (state.projectId !== nextId) {
+        state.projectId = nextId;
+        state.projectTab = "sessions";
+        state.dirPath = "";
+        state.dirEntries = [];
+        state.dirLoaded = false;
+        state.dirLoading = false;
+        state.fileOpen = null;
+      }
       setScreen("project");
       window.scrollTo(0, 0);
+    });
+  });
+  app.querySelectorAll("[data-project-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const tab = button.dataset.projectTab;
+      state.projectTab = tab;
+      state.fileOpen = null;
+      if (tab === "files" && !state.dirLoaded) {
+        requestDir(state.dirPath);
+      } else {
+        render();
+      }
+    });
+  });
+  app.querySelectorAll("[data-open-dir]").forEach((button) => {
+    button.addEventListener("click", () => requestDir(button.dataset.openDir));
+  });
+  app.querySelectorAll("[data-open-file]").forEach((button) => {
+    button.addEventListener("click", () => requestFile(button.dataset.openFile));
+  });
+  app.querySelectorAll('[data-action="close-file"]').forEach((button) => {
+    button.addEventListener("click", () => { state.fileOpen = null; render(); });
+  });
+  app.querySelectorAll('[data-action="copy-file"]').forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (!state.fileOpen?.content) return;
+      try {
+        await navigator.clipboard.writeText(state.fileOpen.content);
+        showToast("Código copiado");
+      } catch {
+        setError("Não foi possível copiar o arquivo.");
+      }
+    });
+  });
+  app.querySelectorAll("[data-accent-set]").forEach((button) => {
+    button.addEventListener("click", () => {
+      applyAccent(button.dataset.accentSet);
+      render();
     });
   });
   app.querySelectorAll("[data-start-terminal]").forEach((button) => {
@@ -2089,6 +2273,7 @@ function decideApproval(id, approve) {
 
 async function start() {
   applyTheme(state.theme);
+  applyAccent(state.accent);
   document.fonts?.load?.('400 12px "JetBrains Mono"').catch(() => {});
   try {
     const savedIdentity = await dbGet("identity");

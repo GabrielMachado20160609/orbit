@@ -16664,6 +16664,74 @@ impl OrbitApp {
                     ),
                 }
             }
+            RemoteMessage::ListDir { workspace_id, path } => {
+                let Some(ws) = workspace_id
+                    .parse::<WorkspaceId>()
+                    .ok()
+                    .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
+                else {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND.to_string(),
+                            message: "The requested workspace does not exist.".to_string(),
+                        },
+                    );
+                };
+                match orbit_core::remote::list_workspace_dir(&ws.cwd, &path) {
+                    Ok((clean_path, entries, truncated)) => self.send_remote_message(
+                        device_id,
+                        RemoteMessage::DirListing {
+                            workspace_id,
+                            path: clean_path,
+                            entries,
+                            truncated,
+                        },
+                    ),
+                    Err(message) => self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
+                            message,
+                        },
+                    ),
+                }
+            }
+            RemoteMessage::ReadFile { workspace_id, path } => {
+                let Some(ws) = workspace_id
+                    .parse::<WorkspaceId>()
+                    .ok()
+                    .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
+                else {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND.to_string(),
+                            message: "The requested workspace does not exist.".to_string(),
+                        },
+                    );
+                };
+                match orbit_core::remote::read_workspace_file(&ws.cwd, &path) {
+                    Ok((clean_path, content, size, truncated, binary)) => self.send_remote_message(
+                        device_id,
+                        RemoteMessage::FileContent {
+                            workspace_id,
+                            path: clean_path,
+                            content,
+                            size,
+                            truncated,
+                            binary,
+                        },
+                    ),
+                    Err(message) => self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
+                            message,
+                        },
+                    ),
+                }
+            }
             RemoteMessage::ApprovalDecision { id, .. } => self.send_remote_message(
                 device_id,
                 RemoteMessage::Error {

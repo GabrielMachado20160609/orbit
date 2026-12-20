@@ -19,7 +19,9 @@
 //!    [`CreditWindow::on_ack`] advances `last_acked_seq` (ignoring stale or
 //!    out-of-range acks) and drains newly eligible chunks up to the window limit.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -277,8 +279,222 @@ pub enum RemoteMessage {
         #[serde(default)]
         runs: Vec<RemoteOrchestratorRun>,
     },
+    /// Request a directory listing inside a workspace (path relative to workspace root).
+    ListDir {
+        workspace_id: String,
+        #[serde(default)]
+        path: String,
+    },
+    /// Directory listing inside a workspace.
+    DirListing {
+        workspace_id: String,
+        path: String,
+        entries: Vec<RemoteDirEntry>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Request the text content of a file inside a workspace (path relative to workspace root).
+    ReadFile { workspace_id: String, path: String },
+    /// Content of a file inside a workspace (truncated to `MAX_REMOTE_FILE_BYTES`).
+    FileContent {
+        workspace_id: String,
+        path: String,
+        content: String,
+        size: u64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        binary: bool,
+    },
     /// Structured application-level error.
     Error { code: String, message: String },
+}
+
+/// One file or folder returned by [`RemoteMessage::DirListing`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDirEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_status: Option<String>,
+}
+
+/// Maximum number of entries returned in a single [`RemoteMessage::DirListing`].
+pub const MAX_REMOTE_DIR_ENTRIES: usize = 300;
+/// Maximum number of bytes read for a single [`RemoteMessage::FileContent`].
+pub const MAX_REMOTE_FILE_BYTES: usize = 256 * 1024;
+
+/// Normalizes a relative workspace path to forward slashes, rejecting absolute
+/// paths, `..` traversal, Windows drive prefixes, and NUL bytes.
+pub fn sanitize_relative_path(rel: &str) -> Result<String, String> {
+    let trimmed = rel.trim().replace('\\', "/");
+    if trimmed.contains('\0') {
+        return Err("Invalid path.".to_string());
+    }
+    if trimmed.starts_with('/')
+        || (trimmed.len() >= 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':')
+    {
+        return Err("Absolute paths are not allowed.".to_string());
+    }
+    let clean = trimmed.trim_start_matches("./").trim_end_matches('/');
+    if clean.is_empty() || clean == "." {
+        return Ok(String::new());
+    }
+    let mut parts = Vec::new();
+    for comp in Path::new(clean).components() {
+        match comp {
+            Component::Normal(s) => {
+                let text = s
+                    .to_str()
+                    .ok_or_else(|| "Path contains invalid UTF-8.".to_string())?;
+                if text.is_empty() {
+                    continue;
+                }
+                parts.push(text);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("Path escapes workspace root.".to_string());
+            }
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Resolves `rel` inside `root` after canonicalizing both paths, ensuring
+/// symlinks cannot escape the workspace root.
+pub fn resolve_workspace_path(root: &Path, rel: &str) -> Result<(String, PathBuf), String> {
+    let clean = sanitize_relative_path(rel)?;
+    let canon_root =
+        std::fs::canonicalize(root).map_err(|_| "Workspace folder is unavailable.".to_string())?;
+    let candidate = if clean.is_empty() {
+        canon_root.clone()
+    } else {
+        canon_root.join(&clean)
+    };
+    let canon_target =
+        std::fs::canonicalize(&candidate).map_err(|_| "Path does not exist.".to_string())?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err("Path escapes workspace root.".to_string());
+    }
+    Ok((clean, canon_target))
+}
+
+fn git_status_map(root: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(status) = crate::git::read_status(root) else {
+        return map;
+    };
+    for entry in &status.entries {
+        let code = if entry.is_conflicted() {
+            "U".to_string()
+        } else if entry.is_untracked() {
+            "?".to_string()
+        } else if let Some(k) = entry.worktree.or(entry.index) {
+            k.letter().to_string()
+        } else {
+            "M".to_string()
+        };
+        let norm = entry.path.replace('\\', "/");
+        map.insert(norm.clone(), code.clone());
+        // Mark ancestor folders with "M" so modified files bubble up in the tree.
+        let mut prefix = norm.as_str();
+        while let Some((parent, _)) = prefix.rsplit_once('/') {
+            map.entry(parent.to_string())
+                .or_insert_with(|| "M".to_string());
+            prefix = parent;
+        }
+    }
+    map
+}
+
+/// Lists one directory inside a workspace, sorted folders-first, ignoring `.git`.
+pub fn list_workspace_dir(
+    root: &Path,
+    rel: &str,
+) -> Result<(String, Vec<RemoteDirEntry>, bool), String> {
+    let (clean, dir) = resolve_workspace_path(root, rel)?;
+    if !dir.is_dir() {
+        return Err("Target path is not a directory.".to_string());
+    }
+    let git_map = git_status_map(root);
+    let read_dir =
+        std::fs::read_dir(&dir).map_err(|_| "Failed to read workspace directory.".to_string())?;
+    let mut entries = Vec::new();
+    for item in read_dir.flatten() {
+        let file_name = item.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if name == ".git" {
+            continue;
+        }
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        let entry_path = if clean.is_empty() {
+            name.to_string()
+        } else {
+            format!("{clean}/{name}")
+        };
+        let git_status = git_map.get(&entry_path).cloned();
+        entries.push(RemoteDirEntry {
+            name: name.to_string(),
+            path: entry_path,
+            is_dir,
+            size: if is_dir { 0 } else { meta.len() },
+            git_status,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
+    });
+    let truncated = entries.len() > MAX_REMOTE_DIR_ENTRIES;
+    if truncated {
+        entries.truncate(MAX_REMOTE_DIR_ENTRIES);
+    }
+    Ok((clean, entries, truncated))
+}
+
+/// Reads a text file inside a workspace up to [`MAX_REMOTE_FILE_BYTES`].
+/// Binary files (containing NUL bytes in the first 8 KiB) return `binary = true`
+/// with empty content.
+pub fn read_workspace_file(
+    root: &Path,
+    rel: &str,
+) -> Result<(String, String, u64, bool, bool), String> {
+    let (clean, target) = resolve_workspace_path(root, rel)?;
+    if clean.is_empty() || target.is_dir() {
+        return Err("Target path is not a file.".to_string());
+    }
+    let meta = std::fs::metadata(&target).map_err(|_| "Failed to inspect file.".to_string())?;
+    let size = meta.len();
+    let mut file = std::fs::File::open(&target).map_err(|_| "Failed to open file.".to_string())?;
+    let mut buf = Vec::with_capacity((size as usize).min(MAX_REMOTE_FILE_BYTES + 1));
+    file.by_ref()
+        .take((MAX_REMOTE_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| "Failed to read file.".to_string())?;
+    let truncated = buf.len() > MAX_REMOTE_FILE_BYTES;
+    if truncated {
+        buf.truncate(MAX_REMOTE_FILE_BYTES);
+    }
+    let probe = &buf[..buf.len().min(8192)];
+    if probe.contains(&0) {
+        return Ok((clean, String::new(), size, false, true));
+    }
+    let content = String::from_utf8_lossy(&buf).into_owned();
+    Ok((clean, content, size, truncated, false))
 }
 
 /// Chunk ready to be transmitted over the wire as [`RemoteMessage::TerminalOutput`].
@@ -845,5 +1061,70 @@ mod tests {
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].data, "q2");
         assert_eq!(drained[0].seq, 2);
+    }
+
+    #[test]
+    fn remote_files_roundtrip_and_path_traversal_blocked() {
+        let req = RemoteMessage::ListDir {
+            workspace_id: "ws-1".into(),
+            path: "src".into(),
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.contains("\"type\":\"list_dir\""));
+        assert_eq!(serde_json::from_str::<RemoteMessage>(&json).unwrap(), req);
+
+        assert!(sanitize_relative_path("../etc/passwd").is_err());
+        assert!(sanitize_relative_path("/etc/passwd").is_err());
+        assert!(sanitize_relative_path("a/../../b").is_err());
+        assert!(sanitize_relative_path("a\0b").is_err());
+        assert_eq!(
+            sanitize_relative_path("./src/lib.rs").unwrap(),
+            "src/lib.rs"
+        );
+        assert_eq!(sanitize_relative_path("").unwrap(), "");
+    }
+
+    #[test]
+    fn list_and_read_workspace_files_and_detect_binary() {
+        let base = std::env::temp_dir().join(format!("orbit-remote-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+        std::fs::write(base.join("README.md"), "# Orbit\nhello\n").unwrap();
+        std::fs::write(base.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(base.join("img.bin"), [0u8, 1, 2, 3, 0, 255]).unwrap();
+
+        let (rel, entries, truncated) = list_workspace_dir(&base, "").unwrap();
+        assert_eq!(rel, "");
+        assert!(!truncated);
+        // .git must be hidden; folders sorted before files.
+        assert!(!entries.iter().any(|e| e.name == ".git"));
+        assert!(entries[0].is_dir && entries[0].name == "src");
+
+        let (path, content, size, trunc, bin) = read_workspace_file(&base, "src/main.rs").unwrap();
+        assert_eq!(path, "src/main.rs");
+        assert_eq!(content, "fn main() {}\n");
+        assert_eq!(size, 13);
+        assert!(!trunc && !bin);
+
+        let (_, bin_content, _, _, is_bin) = read_workspace_file(&base, "img.bin").unwrap();
+        assert!(is_bin);
+        assert!(bin_content.is_empty());
+
+        assert!(read_workspace_file(&base, "src").is_err());
+        assert!(read_workspace_file(&base, "../outside").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = std::env::temp_dir()
+                .join(format!("orbit-remote-outside-{}.txt", std::process::id()));
+            std::fs::write(&outside, "secret").unwrap();
+            let link = base.join("escape.txt");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(read_workspace_file(&base, "escape.txt").is_err());
+            let _ = std::fs::remove_file(&outside);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

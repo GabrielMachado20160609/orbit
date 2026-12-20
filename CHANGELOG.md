@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Explorador e visualizador de arquivos no app mobile (espelho do Orbit desktop)**: novas mensagens opcionais no protocolo remoto (`list_dir`/`dir_listing` e `read_file`/`file_content`) com validacao de caminho por `canonicalize`, limite de 256 KiB e deteccao de binario; nova aba `Arquivos` dentro de cada projeto no celular com navegacao por pastas, breadcrumb, indicacao de arquivos modificados no Git, visualizador de codigo com destaque de sintaxe na paleta do desktop e seletor dos 6 acentos do Orbit em Ajustes.
+
 ### Changed
 - **Novo crate `orbit-host` (Orbit Server, Fase 0a)**: o ciclo de vida dos terminais e agentes (abrir shell, agente embutido ou personalizado, escrever, redimensionar, fechar e recolher a saida) saiu do `app.rs` para o `SessionHost`, sem Iced e sem tokio, junto com a montagem da pasta, shell, variaveis de ambiente, argumentos de resume e tamanho inicial de cada sessao. Nenhuma mudanca para quem usa o app; e a base do futuro `orbit-server`.
 

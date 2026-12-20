@@ -372,3 +372,104 @@ export function sessionProject(workspaces = [], sessionId = null) {
   }
   return null;
 }
+
+// Official Orbit desktop accents (DESIGN-MINIMAL.md §2.3).
+export const ORBIT_ACCENTS = [
+  "#7B93FF",
+  "#5EB1A6",
+  "#C58AF9",
+  "#E9965A",
+  "#E5717F",
+  "#9A9DA4",
+];
+
+export function normalizeAccent(value) {
+  const upper = String(value ?? "").trim().toUpperCase();
+  return ORBIT_ACCENTS.find((hex) => hex.toUpperCase() === upper) ?? ORBIT_ACCENTS[0];
+}
+
+export function formatBytes(bytes = 0) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function pathCrumbs(relPath = "") {
+  const parts = String(relPath).split("/").filter(Boolean);
+  const out = [{ label: "", path: "" }];
+  let acc = "";
+  for (const part of parts) {
+    acc = acc ? `${acc}/${part}` : part;
+    out.push({ label: part, path: acc });
+  }
+  return out;
+}
+
+const CODE_KEYWORDS = new Set([
+  "fn", "let", "mut", "pub", "struct", "enum", "impl", "trait", "for", "while", "loop",
+  "if", "else", "match", "return", "use", "mod", "const", "static", "async", "await",
+  "move", "ref", "type", "where", "true", "false", "self", "Self", "super", "crate",
+  "function", "var", "class", "import", "export", "from", "default", "new", "try",
+  "catch", "finally", "throw", "null", "undefined", "def", "None", "True", "False",
+  "in", "not", "and", "or", "with", "as", "pass", "break", "continue", "switch", "case",
+]);
+
+function escHtml(text) {
+  return String(text).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[ch]);
+}
+
+// Lightweight syntax highlighter matching DESIGN-MINIMAL.md palette (no external deps).
+export function highlightCodeLine(line = "", filePath = "") {
+  const raw = String(line);
+  const ext = (filePath.split(".").pop() || "").toLowerCase();
+  const hashComment = ["py", "sh", "bash", "zsh", "toml", "yaml", "yml", "rb", "ini"].includes(ext);
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i] === "/" && raw[i + 1] === "/") {
+      out += `<span class="syn-com">${escHtml(raw.slice(i))}</span>`;
+      break;
+    }
+    if (hashComment && raw[i] === "#") {
+      out += `<span class="syn-com">${escHtml(raw.slice(i))}</span>`;
+      break;
+    }
+    if (raw[i] === '"' || raw[i] === "'" || raw[i] === "`") {
+      const q = raw[i];
+      let j = i + 1;
+      while (j < raw.length && raw[j] !== q) {
+        if (raw[j] === "\\") j += 1;
+        j += 1;
+      }
+      j = Math.min(raw.length, j + 1);
+      out += `<span class="syn-str">${escHtml(raw.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(raw[i]) && (i === 0 || !/[A-Za-z0-9_]/.test(raw[i - 1]))) {
+      let j = i + 1;
+      while (j < raw.length && /[0-9a-fA-FxX._]/.test(raw[j])) j += 1;
+      out += `<span class="syn-num">${escHtml(raw.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(raw[i])) {
+      let j = i + 1;
+      while (j < raw.length && /[A-Za-z0-9_]/.test(raw[j])) j += 1;
+      const word = raw.slice(i, j);
+      if (CODE_KEYWORDS.has(word)) {
+        out += `<span class="syn-kw">${escHtml(word)}</span>`;
+      } else {
+        out += escHtml(word);
+      }
+      i = j;
+      continue;
+    }
+    out += escHtml(raw[i]);
+    i += 1;
+  }
+  return out;
+}

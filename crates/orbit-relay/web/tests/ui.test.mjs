@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   DEFAULT_SNIPPETS,
   KEY_SEQUENCES,
+  ORBIT_ACCENTS,
   RECONNECT_MAX_MS,
   TERM_FONT_DEFAULT,
   TERM_FONT_MAX,
@@ -15,10 +16,14 @@ import {
   extractPairingUrl,
   flattenSessions,
   folderName,
+  formatBytes,
   groupByProject,
+  highlightCodeLine,
   layoutGraph,
+  normalizeAccent,
   normalizeSnippets,
   parseBlocks,
+  pathCrumbs,
   pickAutoDesktop,
   projectSummary,
   reconnectDelay,
@@ -306,4 +311,23 @@ test("sessionProject locates owning workspace and extended key sequences exist",
   assert.equal(KEY_SEQUENCES.Enter, "\r");
   assert.equal(KEY_SEQUENCES.Sim, "y\r");
   assert.equal(KEY_SEQUENCES["Não"], "n\r");
+});
+
+test("accent palette, byte formatting, path crumbs and code highlight work safely", () => {
+  assert.equal(ORBIT_ACCENTS.length, 6);
+  assert.equal(normalizeAccent("#5eb1a6"), "#5EB1A6");
+  assert.equal(normalizeAccent("invalid"), ORBIT_ACCENTS[0]);
+  assert.equal(formatBytes(512), "512 B");
+  assert.equal(formatBytes(1536), "1.5 KB");
+  assert.equal(formatBytes(2 * 1024 * 1024), "2.0 MB");
+  assert.deepEqual(pathCrumbs("crates/orbit-relay/web"), [
+    { label: "", path: "" },
+    { label: "crates", path: "crates" },
+    { label: "orbit-relay", path: "crates/orbit-relay" },
+    { label: "web", path: "crates/orbit-relay/web" },
+  ]);
+  const highlighted = highlightCodeLine('fn main() { let x = "<a>"; // hi', "main.rs");
+  assert.match(highlighted, /class="syn-kw">fn</);
+  assert.match(highlighted, /class="syn-str">&quot;&lt;a&gt;&quot;</);
+  assert.match(highlighted, /class="syn-com">\/\/ hi</);
 });
