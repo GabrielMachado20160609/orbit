@@ -1,6 +1,6 @@
 # Orbit Architecture
 
-Orbit is structured as a Cargo workspace with three focused packages. The goal is to keep the initial implementation 100% local, fast, and native while preserving clean seams for future remote execution and agent orchestration.
+Orbit is structured as a Cargo workspace with focused packages (the core three below, plus `orbit-term`, `orbit-host`, `orbit-remote-client` and `orbit-relay`). The goal is to keep the initial implementation 100% local, fast, and native while preserving clean seams for future remote execution and agent orchestration.
 
 ## Crate Boundaries
 
@@ -10,6 +10,13 @@ Orbit is structured as a Cargo workspace with three focused packages. The goal i
 |  - Dark theme, sidebar, block list, command composer  |
 |  - Polls active PTY sessions and updates domain state |
 +--------------------------+----------------------------+
+                           |
+                           v
+              +---------------------------+
+              | crates/orbit-host         |
+              | - SessionHost (PTY owner) |
+              | - ShellSpec / AgentSpec   |
+              +-------------+-------------+
                            |
            +---------------+---------------+
            |                               |
@@ -41,11 +48,19 @@ Local execution engine built on `portable-pty` and `vte`:
 - **`LocalPtySession`**: opens a native PTY, spawns the shell in the session working directory, writes commands and interrupts (`Ctrl+C`), supports resizing, and runs a dedicated reader thread pushing parsed `PtyEvent`s over an `mpsc` channel.
 - **`Osc133Parser`**: wraps `vte::Parser` to decode OSC 133 semantic markers (`A` prompt start, `B` command start, `C` command executed, `D;exit_code` command finished) and strip raw ANSI CSI sequences into clean text chunks.
 
-### 3. `apps/orbit`
+### 3. `crates/orbit-host`
+
+Headless session lifecycle shared by the desktop app and the future `orbit-server` (Orbit Server, Phase 0a). Depends only on `orbit-core` and `orbit-pty`: **no Iced, no tokio** (`cargo tree -p orbit-host | grep -iE 'iced|tokio'` must stay empty).
+
+- **`SessionHost`**: owns `HashMap<SessionId, LocalPtySession>` plus the kind of each session (`HostedKind::Shell`, `Agent(AgentKind)`, `CustomAgent { id }`). Methods: `spawn_shell`, `spawn_agent`, `write`, `resize`, `close`, `close_all`, `contains`, `ids`, `get`, `kind` and `drain() -> Vec<(SessionId, Vec<PtyEvent>)>`.
+- **`ShellSpec` / `AgentSpec`**: everything needed to open a session (folder, shell, shell integration, environment, program and arguments, initial size and waker). Built by pure functions: `shell_spec`, `builtin_agent_spec` (resume arguments from `agent_resume::launch_args`, model/effort options, Claude defaults, status line, vaults and the agent folder in `PATH`) and `custom_agent_spec`.
+- The terminal emulator (`TerminalSession`) stays in `apps/orbit/src/terminal` because it still mixes the emulator with the Iced render cache; each `PtyEvent` is still handled by the app.
+
+### 4. `apps/orbit`
 
 Native desktop client built with **Iced 0.13**:
 
-- Owns the workspace/session list (`orbit-core`) and maps each session ID to a `LocalPtySession` (`orbit-pty`).
+- Owns the workspace/session list (`orbit-core`) and keeps the live PTYs in a `SessionHost` (`orbit-host`); `drain_all_ptys` iterates `host.drain()`.
 - Uses a lightweight periodic subscription (`40ms`) to drain non-blocking PTY events without stalling UI rendering.
 - Keeps UI styling isolated in `theme.rs` with zero emojis and clear status indicators.
 
@@ -57,4 +72,4 @@ Because `orbit-core` is completely decoupled from `orbit-pty` and `apps/orbit`, 
 
 1. **Event-driven state**: `OrbitEvent` already derives `Serialize` and `Deserialize`, so the same event stream can travel over local channels, SSH tunnels, QUIC, or WebSockets.
 2. **Swappable session transport**: `apps/orbit` interacts with sessions through command submission, interrupts, resize, and event draining. Introducing a `SessionTransport` trait allows `LocalPtySession` and a future `RemoteSession` (talking to an `orbit-daemon` on a remote host) to coexist side by side inside the same workspace UI.
-3. **Headless daemon reuse**: a future `orbit-daemon` binary can reuse `orbit-core` and `orbit-pty` directly on a remote Linux/macOS/Windows server without pulling in any Iced or graphics dependencies.
+3. **Headless daemon reuse**: the future `orbit-server` binary reuses `orbit-core`, `orbit-pty` and `orbit-host` directly on a remote Linux/macOS/Windows server without pulling in any Iced or graphics dependencies.

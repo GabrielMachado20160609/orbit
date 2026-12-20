@@ -5079,6 +5079,7 @@ dependencies = [
  "image 0.24.9",
  "open",
  "orbit-core",
+ "orbit-host",
  "orbit-pty",
  "orbit-remote-client",
  "orbit-term",
@@ -5118,6 +5119,14 @@ dependencies = [
  "toml 0.8.23",
  "uuid",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "orbit-host"
+version = "0.79.0"
+dependencies = [
+ "orbit-core",
+ "orbit-pty",
 ]
 
 [[package]]

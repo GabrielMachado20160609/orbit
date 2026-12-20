@@ -1,0 +1,12 @@
+[package]
+name = "orbit-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ciclo de vida dos terminais e agentes do Orbit, sem interface (base do Orbit Server)."
+
+# Sem Iced e sem tokio: este crate tambem roda no `orbit-server`, que nao tem janela.
+[dependencies]
+orbit-core.workspace = true
+orbit-pty.workspace = true

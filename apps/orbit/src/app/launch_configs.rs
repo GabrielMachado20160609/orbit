@@ -219,7 +219,7 @@ impl OrbitApp {
         }
         let (sid, _) =
             self.create_session_in_active_workspace_with_cwd(SessionKind::Shell, Some(cwd))?;
-        if let Some(pty) = self.ptys.get(&sid) {
+        if let Some(pty) = self.host.get(sid) {
             for command in pane.startup_commands() {
                 let _ = pty.send_command(command);
             }

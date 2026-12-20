@@ -58,7 +58,8 @@ use orbit_core::{
     VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE,
     MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
-use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
+use orbit_host::SessionHost;
+use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
 use crate::agent_flow;
@@ -1096,7 +1097,7 @@ pub struct OrbitApp {
     /// Abas usadas por ultimo (por workspace) e o alternador Ctrl+Tab.
     tab_mru: MruOrder,
     tab_switcher: TabSwitcher,
-    ptys: HashMap<SessionId, LocalPtySession>,
+    host: SessionHost,
     terminals: HashMap<SessionId, TerminalSession>,
     session_status: HashMap<SessionId, String>,
     /// Input queued for freshly started agents until their TUI is ready to read it.
@@ -1644,7 +1645,7 @@ impl OrbitApp {
             modifiers: keyboard::Modifiers::empty(),
             tab_mru: MruOrder::default(),
             tab_switcher: TabSwitcher::default(),
-            ptys: HashMap::new(),
+            host: SessionHost::new(),
             terminals: HashMap::new(),
             session_status: HashMap::new(),
             pending_agent_input: HashMap::new(),
@@ -3645,7 +3646,7 @@ impl OrbitApp {
                 }
             }
             Message::RemoteEnterDue(session_id) => {
-                if !self.ptys.contains_key(&session_id) {
+                if !self.host.contains(session_id) {
                     self.remote_input.forget(session_id);
                     return Task::none();
                 }
@@ -4728,7 +4729,7 @@ impl OrbitApp {
                 }
                 match action {
                     EndAction::SendInterrupt => {
-                        if let Some(pty) = self.ptys.get(&session_id) {
+                        if let Some(pty) = self.host.get(session_id) {
                             let _ = pty.send_interrupt();
                         }
                     }
@@ -7289,7 +7290,7 @@ impl OrbitApp {
                 let panes = tab
                     .session_ids()
                     .iter()
-                    .filter(|sid| self.ptys.contains_key(sid) && !self.is_agent_session(**sid))
+                    .filter(|sid| self.host.contains(**sid) && !self.is_agent_session(**sid))
                     .count();
                 let label = if panes > 1 {
                     trf("Transmitindo · {panes} painéis", &[("panes", &panes)])
@@ -7563,7 +7564,7 @@ impl OrbitApp {
                 return;
             }
         };
-        if !self.ptys.contains_key(&sid) {
+        if !self.host.contains(sid) {
             self.block_notice = Some(tr("O agente desta aba não está rodando").to_string());
             return;
         }
@@ -8099,7 +8100,7 @@ impl OrbitApp {
         let sid = self.active_session_id()?;
         let kind = self.session_ref(sid)?.agent_kind?;
         agent_voice::voice_kind(kind)?;
-        self.ptys.contains_key(&sid).then_some((sid, kind))
+        self.host.contains(sid).then_some((sid, kind))
     }
 
     fn claude_voice_mode(kind: AgentKind) -> agent_voice::ClaudeVoiceMode {
@@ -8153,7 +8154,7 @@ impl OrbitApp {
             Some(agent_voice::VoiceAction::HoldSpace) => {
                 self.voice_release();
                 self.write_to_pty(sid, b" ");
-                if let Some(pty) = self.ptys.get(&sid) {
+                if let Some(pty) = self.host.get(sid) {
                     let stop = Arc::new(AtomicBool::new(false));
                     agent_voice::spawn_hold_repeat(pty.writer(), Arc::clone(&stop));
                     self.voice_hold = Some((sid, stop));
@@ -8878,7 +8879,7 @@ impl OrbitApp {
 
     fn type_deep_link_text(&mut self, session_id: SessionId) {
         if let Some(text) = self.deep_link_typed.remove(&session_id) {
-            if let Some(pty) = self.ptys.get(&session_id) {
+            if let Some(pty) = self.host.get(session_id) {
                 let _ = pty.write_bytes(text.as_bytes());
             }
         }
@@ -10632,7 +10633,7 @@ impl OrbitApp {
         };
         let status_text = compact_status_text(&status_text_raw, compact_status);
         let is_online = active_session_id
-            .map(|id| self.ptys.contains_key(&id))
+            .map(|id| self.host.contains(id))
             .unwrap_or(false);
         let status_color = if let Some(agent_status) = active_agent_status {
             agent_status_color(agent_status, &tokens)
@@ -15373,12 +15374,12 @@ impl OrbitApp {
     /// PTYs vivos (shells e agentes) com o titulo da aba, na ordem de criacao da sessao.
     fn process_roots(&self) -> Vec<process_panel::RootSpec> {
         let mut roots: Vec<_> = self
-            .ptys
+            .host
             .iter()
             .filter_map(|(sid, pty)| {
                 let pid = pty.pid()?;
-                let session = self.session_ref(*sid)?;
-                Some((session.created_at, *sid, session.title.clone(), pid))
+                let session = self.session_ref(sid)?;
+                Some((session.created_at, sid, session.title.clone(), pid))
             })
             .collect();
         roots.sort_by_key(|(created, sid, _, _)| (*created, *sid));
@@ -16310,7 +16311,7 @@ impl OrbitApp {
         let Some(sid) = self.active_session_id() else {
             return Task::none();
         };
-        if self.is_agent_session(sid) || !self.ptys.contains_key(&sid) {
+        if self.is_agent_session(sid) || !self.host.contains(sid) {
             self.block_notice =
                 Some(tr("Só dá para compartilhar uma aba de terminal aberta.").to_string());
             return Task::none();
@@ -16383,7 +16384,7 @@ impl OrbitApp {
 
     /// Revoga convidados com prazo vencido ou cuja aba fechou.
     fn expire_remote_shares(&mut self) -> Task<Message> {
-        let alive: HashSet<String> = self.ptys.keys().map(|id| id.to_string()).collect();
+        let alive: HashSet<String> = self.host.ids().iter().map(|id| id.to_string()).collect();
         self.remote
             .expire_shares(|sid| alive.contains(sid))
             .map(Message::Remote)
@@ -16400,7 +16401,7 @@ impl OrbitApp {
             .session_id
             .parse::<SessionId>()
             .ok()
-            .filter(|id| self.ptys.contains_key(id));
+            .filter(|id| self.host.contains(*id));
         if grant.expires_at <= Utc::now() || session.is_none() {
             return self.expire_remote_shares();
         }
@@ -16473,8 +16474,7 @@ impl OrbitApp {
             }
             RemoteMessage::Subscribe { session_id, window } => {
                 let parsed = session_id.parse::<SessionId>().ok();
-                if parsed
-                    .is_some_and(|id| self.session_ref(id).is_some() && self.ptys.contains_key(&id))
+                if parsed.is_some_and(|id| self.session_ref(id).is_some() && self.host.contains(id))
                 {
                     let (snapshot, size) = parsed
                         .and_then(|id| self.terminals.get(&id))
@@ -16533,8 +16533,8 @@ impl OrbitApp {
                     );
                 }
                 let parsed = session_id.parse::<SessionId>().ok();
-                if let Some(id) = parsed
-                    .filter(|id| self.session_ref(*id).is_some() && self.ptys.contains_key(id))
+                if let Some(id) =
+                    parsed.filter(|id| self.session_ref(*id).is_some() && self.host.contains(*id))
                 {
                     let plan = self.remote_input.input(id, &data, Instant::now());
                     self.run_remote_input_plan(id, plan)
@@ -16700,7 +16700,7 @@ impl OrbitApp {
         self.session_display_modes
             .insert(session_id, self.default_display_mode);
         self.init_session_runtime(session_id, cwd);
-        if !self.ptys.contains_key(&session_id) {
+        if !self.host.contains(session_id) {
             self.session_display_modes.remove(&session_id);
             self.session_status.remove(&session_id);
             self.terminals.remove(&session_id);
@@ -16767,7 +16767,7 @@ impl OrbitApp {
         self.session_display_modes
             .insert(session_id, DisplayMode::Raw);
         self.init_agent_runtime(session_id, kind, binary_path, cwd, LaunchMode::New);
-        if !self.ptys.contains_key(&session_id) {
+        if !self.host.contains(session_id) {
             self.agent_trackers.remove(&session_id);
             self.notifier.forget(session_id);
             self.session_display_modes.remove(&session_id);
@@ -17068,7 +17068,7 @@ impl OrbitApp {
             self.block_notice = Some(tr("Os blocos valem só para abas de terminal.").to_string());
             return;
         }
-        let Some(pty) = self.ptys.get(&sid) else {
+        let Some(pty) = self.host.get(sid) else {
             return;
         };
         let mut line = orbit_pty::remote_integration_command(tr(
@@ -17298,7 +17298,7 @@ impl OrbitApp {
             }
             BlockAction::Rerun => self.rerun_block(session_id, block_id),
             BlockAction::Stop => {
-                if let Some(pty) = self.ptys.get(&session_id) {
+                if let Some(pty) = self.host.get(session_id) {
                     match pty.send_interrupt() {
                         Ok(()) => self.block_notice = Some(tr("Interrupção enviada").to_string()),
                         Err(err) => {
@@ -17488,7 +17488,7 @@ impl OrbitApp {
             term.clear_selection();
         }
 
-        if let Some(pty) = self.ptys.get(&session_id) {
+        if let Some(pty) = self.host.get(session_id) {
             if let Err(err) = pty.send_command(&cmd) {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
@@ -17559,7 +17559,7 @@ impl OrbitApp {
     fn send_to_active_shell(&mut self, text: &str, run: bool, notice: &str) {
         let active = self.active_session_id();
         let kind = active.and_then(|sid| self.session_ref(sid).map(|s| s.kind));
-        let has_pty = active.is_some_and(|sid| self.ptys.contains_key(&sid));
+        let has_pty = active.is_some_and(|sid| self.host.contains(sid));
         if needs_new_shell_tab(kind, has_pty) {
             let cwd = self.active_workspace().map(|w| w.cwd.clone());
             match cwd {
@@ -17574,7 +17574,7 @@ impl OrbitApp {
             term.scroll_to_bottom();
             term.clear_selection();
         }
-        let Some(pty) = self.ptys.get(&sid) else {
+        let Some(pty) = self.host.get(sid) else {
             return;
         };
         let result = if run {
@@ -17595,7 +17595,7 @@ impl OrbitApp {
     fn run_project_task(&mut self, name: &str, command: &str) {
         let active = self.active_session_id();
         let kind = active.and_then(|sid| self.session_ref(sid).map(|s| s.kind));
-        let has_pty = active.is_some_and(|sid| self.ptys.contains_key(&sid));
+        let has_pty = active.is_some_and(|sid| self.host.contains(sid));
         if needs_new_shell_tab(kind, has_pty) {
             let cwd = self.active_workspace().map(|w| w.cwd.clone());
             match cwd {
@@ -17610,7 +17610,7 @@ impl OrbitApp {
             term.scroll_to_bottom();
             term.clear_selection();
         }
-        if let Some(pty) = self.ptys.get(&sid) {
+        if let Some(pty) = self.host.get(sid) {
             if let Err(err) = pty.send_command(command) {
                 if let Some(term) = self.terminals.get_mut(&sid) {
                     let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
@@ -17816,7 +17816,7 @@ impl OrbitApp {
         let live = if session.kind == SessionKind::Shell
             && workspace_cwd.is_none_or(|ws| session.cwd == ws)
         {
-            self.ptys.get(&session.id).and_then(|pty| pty.child_cwd())
+            self.host.get(session.id).and_then(|pty| pty.child_cwd())
         } else {
             None
         };
@@ -18153,9 +18153,7 @@ impl OrbitApp {
     fn cleanup_sessions(&mut self, session_ids: &[SessionId]) {
         self.save_closed_session_history(session_ids);
         for &sid in session_ids {
-            if let Some(pty) = self.ptys.remove(&sid) {
-                pty.close();
-            }
+            self.host.close(sid);
             self.terminals.remove(&sid);
             self.composer.forget(sid);
             self.session_status.remove(&sid);
@@ -18180,7 +18178,7 @@ impl OrbitApp {
             if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
                 tracker.on_user_input();
             }
-            if let Some(pty) = self.ptys.get(&session_id) {
+            if let Some(pty) = self.host.get(session_id) {
                 let _ = pty.send_interrupt();
             }
         }
@@ -18256,7 +18254,7 @@ impl OrbitApp {
             active_tab_id,
             origin,
             &pane_sessions,
-            |sid| self.ptys.contains_key(&sid),
+            |sid| self.host.contains(sid),
             |sid| self.is_agent_session(sid),
         )
     }
@@ -18593,9 +18591,7 @@ impl OrbitApp {
             if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
                 tracker.on_resize(Utc::now());
             }
-            if let Some(pty) = self.ptys.get(&session_id) {
-                let _ = pty.resize(cols, rows);
-            }
+            let _ = self.host.resize(session_id, cols, rows);
         }
     }
 
@@ -18604,18 +18600,20 @@ impl OrbitApp {
         let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
         self.terminals.insert(session_id, term);
 
-        let config = ShellConfig::for_cwd_with_shell(cwd, self.config.normalized_default_shell())
-            .with_size(size.cols, size.rows)
-            .with_extra_env(orbit_core::env_profiles::session_env());
-        let waker = self.make_pty_waker();
+        let spec = orbit_host::shell_spec(
+            cwd,
+            self.config.normalized_default_shell(),
+            orbit_core::env_profiles::session_env(),
+            (size.cols, size.rows),
+        )
+        .with_waker(self.make_pty_waker());
 
-        match LocalPtySession::spawn_with_waker(config, Some(waker)) {
+        match self.host.spawn_shell(session_id, spec) {
             Ok(pty) => {
                 let shell = pty.shell_name().to_string();
                 self.session_shells.insert(session_id, shell.clone());
                 self.session_status
                     .insert(session_id, format!("Connected ({shell})"));
-                self.ptys.insert(session_id, pty);
             }
             Err(err) => {
                 self.session_status
@@ -18666,17 +18664,15 @@ impl OrbitApp {
         if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
             tracker.on_pty_write(bytes, Utc::now());
         }
-        if let Some(pty) = self.ptys.get(&session_id) {
-            if let Err(err) = pty.write_bytes(bytes) {
-                if let Some(term) = self.terminals.get_mut(&session_id) {
-                    let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
-                }
+        if let Some(Err(err)) = self.host.write(session_id, bytes) {
+            if let Some(term) = self.terminals.get_mut(&session_id) {
+                let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
             }
         }
     }
 
     fn drain_all_ptys(&mut self) -> Task<Message> {
-        let ids: Vec<SessionId> = self.ptys.keys().copied().collect();
+        let drained = self.host.drain();
         let mut exited_sessions = Vec::new();
         let mut finished_commands: Vec<(SessionId, String, StdDuration, Option<i32>)> = Vec::new();
         let mut terminal_notifications: Vec<(SessionId, Option<String>, String)> = Vec::new();
@@ -18688,17 +18684,7 @@ impl OrbitApp {
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
 
-        for session_id in ids {
-            let events = if let Some(pty) = self.ptys.get(&session_id) {
-                pty.drain_events()
-            } else {
-                Vec::new()
-            };
-
-            if events.is_empty() {
-                continue;
-            }
-
+        for (session_id, events) in drained {
             let mut raw_bytes = Vec::new();
             let mut raw_chunks: Vec<(DateTime<Utc>, Vec<u8>)> = Vec::new();
             let mut term_writebacks: Vec<Vec<u8>> = Vec::new();
@@ -18890,9 +18876,7 @@ impl OrbitApp {
         // Shell panes close automatically on exit; agent sessions stay open with Exited status.
         for id in exited_sessions {
             if self.is_agent_session(id) {
-                if let Some(pty) = self.ptys.remove(&id) {
-                    pty.close();
-                }
+                self.host.close(id);
                 if let Some(tracker) = self.agent_trackers.get_mut(&id) {
                     tracker.on_exit();
                 }
@@ -19067,17 +19051,18 @@ impl OrbitApp {
             .and_then(|a| Some((a.resolve()?, a.program_and_args()?.1)));
         let failure = match (&agent, launch) {
             (Some(agent), Some((path, args))) => {
-                let config = ShellConfig::for_agent_with_args(
-                    path.to_string_lossy().into_owned(),
+                let spec = orbit_host::custom_agent_spec(
+                    &agent.id,
+                    path,
                     args,
                     cwd,
+                    orbit_core::env_profiles::session_env(),
+                    (size.cols, size.rows),
                 )
-                .with_size(size.cols, size.rows)
-                .with_extra_env(orbit_core::env_profiles::session_env());
-                match LocalPtySession::spawn_with_waker(config, Some(self.make_pty_waker())) {
-                    Ok(pty) => {
+                .with_waker(self.make_pty_waker());
+                match self.host.spawn_agent(session_id, spec) {
+                    Ok(_) => {
                         self.session_shells.insert(session_id, agent.name.clone());
-                        self.ptys.insert(session_id, pty);
                         None
                     }
                     Err(err) => Some(trf(
@@ -19319,62 +19304,46 @@ impl OrbitApp {
         self.agent_launched_at.insert(session_id, now);
         let mut tracker = AgentStateMachine::new(kind, now);
 
-        let program_str = binary_path.to_string_lossy().into_owned();
-        let mut args = agent_resume::launch_args(kind, session_id, mode);
-        if let Some(session) = self.session_ref(session_id) {
-            args.extend(orbit_core::agent_options::option_args(
-                kind,
-                &session.agent_options,
-            ));
-            if kind == AgentKind::Claude {
-                args.extend(orbit_core::agent_options::claude_default_args(
-                    &self.config.claude_defaults,
-                    &session.agent_options,
-                ));
-            }
-        }
+        let mut status_line_args = Vec::new();
         if kind == AgentKind::Claude {
-            args.extend(self.claude_status_line_args(session_id, &cwd));
+            status_line_args.extend(self.claude_status_line_args(session_id, &cwd));
             let billing = agent_costs::detect_billing(claude_env_lookup);
             self.session_billing.insert(session_id, billing);
         }
         if kind == AgentKind::Agy {
-            args.extend(self.agy_status_line_args(session_id));
+            status_line_args.extend(self.agy_status_line_args(session_id));
             self.session_billing.insert(session_id, Billing::Unknown);
         }
         let vaults = self.active_linked_vaults();
-        if !vaults.is_empty() {
-            let context = self.active_vault_context(None, 2000);
-            args.extend(agent_resume::vault_launch_args(
-                kind,
-                &vaults,
-                context.as_deref(),
-                mode,
-            ));
-        }
-        // Agente achado fora do PATH (app aberto pelo menu do sistema no Linux): a pasta dele
-        // entra no PATH da sessao, para o CLI achar o `node` instalado junto (npm, nvm).
-        let agent_path = binary_path
-            .parent()
-            .filter(|_| !cfg!(windows))
-            .and_then(|dir| {
-                let current = std::env::var("PATH").ok();
-                orbit_core::path_with_agent_dir(current.as_deref(), dir, false)
-            });
-        let config = ShellConfig::for_agent_with_args(program_str, args, cwd)
-            .with_size(size.cols, size.rows)
-            .with_extra_env(orbit_core::env_profiles::session_env())
-            .with_extra_env(agent_resume::vault_env(&vaults))
-            .with_extra_env(agent_path.map(|path| ("PATH".to_string(), path)));
-        let waker = self.make_pty_waker();
+        let vault_context = if vaults.is_empty() {
+            None
+        } else {
+            self.active_vault_context(None, 2000)
+        };
+        let current_path = std::env::var("PATH").ok();
+        let spec = orbit_host::builtin_agent_spec(orbit_host::BuiltinAgentLaunch {
+            session_id,
+            kind,
+            mode,
+            binary_path,
+            cwd,
+            options: self.session_ref(session_id).map(|s| &s.agent_options),
+            claude_defaults: &self.config.claude_defaults,
+            status_line_args,
+            vaults: &vaults,
+            vault_context: vault_context.as_deref(),
+            session_env: orbit_core::env_profiles::session_env(),
+            current_path: current_path.as_deref(),
+            size: (size.cols, size.rows),
+        })
+        .with_waker(self.make_pty_waker());
 
-        match LocalPtySession::spawn_with_waker(config, Some(waker)) {
-            Ok(pty) => {
+        match self.host.spawn_agent(session_id, spec) {
+            Ok(_) => {
                 self.session_shells
                     .insert(session_id, kind.tab_title().to_string());
                 self.session_status
                     .insert(session_id, tracker.status().description().to_string());
-                self.ptys.insert(session_id, pty);
             }
             Err(err) => {
                 tracker.on_exit();
@@ -19430,9 +19399,7 @@ impl OrbitApp {
         }) else {
             return;
         };
-        if let Some(pty) = self.ptys.remove(&session_id) {
-            pty.close();
-        }
+        self.host.close(session_id);
         self.terminals.remove(&session_id);
         self.agent_trackers.remove(&session_id);
         self.restore_agent_runtime(session_id, Some(kind), cwd);
@@ -19570,7 +19537,7 @@ impl OrbitApp {
             .collect::<Vec<_>>();
         for session_id in ready {
             if let Some((bytes, _)) = self.pending_agent_input.remove(&session_id) {
-                if self.ptys.contains_key(&session_id) {
+                if self.host.contains(session_id) {
                     self.write_to_pty(session_id, &bytes);
                 }
             }
@@ -19884,7 +19851,7 @@ impl OrbitApp {
 
     /// O que ainda roda na sessão: agente vivo ou bloco de comando sem fim.
     fn session_activity(&self, session_id: SessionId) -> Option<close_guard::Activity> {
-        if !self.ptys.contains_key(&session_id) {
+        if !self.host.contains(session_id) {
             return None;
         }
         if self
@@ -20089,9 +20056,7 @@ impl OrbitApp {
         self.persist_config();
         self.persist_state();
         self.save_scrollbacks_now();
-        for pty in self.ptys.values() {
-            pty.close();
-        }
+        self.host.close_all();
         for (_, mut manager) in self.lsp.drain() {
             manager.shutdown();
         }
@@ -22786,7 +22751,7 @@ impl OrbitApp {
         let Some((fixed, at)) = self.pending_corrections.remove(&sid) else {
             return;
         };
-        if at.elapsed() > StdDuration::from_secs(3) || !self.ptys.contains_key(&sid) {
+        if at.elapsed() > StdDuration::from_secs(3) || !self.host.contains(sid) {
             return;
         }
         self.write_to_pty(sid, fixed.as_bytes());
@@ -22967,9 +22932,7 @@ async fn pick_background_image_file(start_dir: Option<PathBuf>) -> Option<PathBu
 impl Drop for OrbitApp {
     fn drop(&mut self) {
         self.persist_state();
-        for pty in self.ptys.values() {
-            pty.close();
-        }
+        self.host.close_all();
         self.native_browser.shutdown();
     }
 }

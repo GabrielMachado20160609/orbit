@@ -25,6 +25,7 @@ ignore.workspace = true
 open.workspace = true
 qrcode = { version = "0.14", default-features = false }
 orbit-core.workspace = true
+orbit-host.workspace = true
 orbit-pty.workspace = true
 orbit-remote-client = { workspace = true, features = ["client"] }
 orbit-term.workspace = true

@@ -31,7 +31,9 @@ de agente, grafo do Orquestrador e Web Push/VAPID. O que falta está em
   com janela de crédito, `Input`, aprovações, `StartAgent`, `Error`).
 - **App (`apps/orbit/src/remote.rs` e `remote_settings.rs`)**: configuração,
   reconexão automática, pareamento por QR, revogação e indicador na barra de status;
-  o app encaminha os pedidos remotos para workspaces, PTYs e agentes.
+  o app encaminha os pedidos remotos para workspaces, PTYs e agentes. Os PTYs vivos
+  ficam no `SessionHost` de `crates/orbit-host` (sem Iced nem tokio), base do futuro
+  `orbit-server`.
 - **PWA (`crates/orbit-relay/web`)**: UI mobile responsiva, pareamento por URL/código,
   reconexão automática, terminal, aprovações e novo agente; identidade e desktops
   pareados ficam no IndexedDB.
