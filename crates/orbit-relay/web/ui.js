@@ -602,3 +602,84 @@ export function renderNoteMarkdown(markdown = "") {
   }
   return out.join("");
 }
+
+// Wide-screen desktop PWA layout (Orbit Server Phase 1c).
+export const WIDE_BREAKPOINT = 900;
+export const REMOTE_COLS_MIN = 20;
+export const REMOTE_COLS_MAX = 500;
+export const REMOTE_ROWS_MIN = 5;
+export const REMOTE_ROWS_MAX = 200;
+
+export function isWideViewport(width = 0) {
+  return Number(width) >= WIDE_BREAKPOINT;
+}
+
+export function hasCapability(capabilities = [], name = "") {
+  return Array.isArray(capabilities) && capabilities.includes(name);
+}
+
+export function clampRemoteSize(cols = 80, rows = 24) {
+  const c = Math.round(Number(cols) || 80);
+  const r = Math.round(Number(rows) || 24);
+  return {
+    cols: Math.max(REMOTE_COLS_MIN, Math.min(REMOTE_COLS_MAX, c)),
+    rows: Math.max(REMOTE_ROWS_MIN, Math.min(REMOTE_ROWS_MAX, r)),
+  };
+}
+
+export function computeTerminalSize(widthPx = 0, heightPx = 0, { cellWidth = 8.4, cellHeight = 19 } = {}) {
+  const w = Math.max(0, Number(widthPx) || 0);
+  const h = Math.max(0, Number(heightPx) || 0);
+  const cols = Math.floor(w / Math.max(4, cellWidth));
+  const rows = Math.floor(h / Math.max(10, cellHeight));
+  return clampRemoteSize(cols, rows);
+}
+
+export function orbitXtermTheme(accent = ORBIT_ACCENTS[0], light = false) {
+  if (light) {
+    return {
+      background: "#F9F9F8",
+      foreground: "#1C1D20",
+      cursor: accent,
+      selectionBackground: "rgba(91, 108, 224, 0.22)",
+      black: "#1C1D20",
+      red: "#D1434B",
+      green: "#2E8B57",
+      yellow: "#B7791F",
+      blue: "#4F67E8",
+      magenta: "#8E4EC6",
+      cyan: "#2D8A80",
+      white: "#6E717A",
+      brightBlack: "#8E929B",
+      brightRed: "#E0525A",
+      brightGreen: "#3AA368",
+      brightYellow: "#D69E2E",
+      brightBlue: "#7B93FF",
+      brightMagenta: "#A970D8",
+      brightCyan: "#43A89C",
+      brightWhite: "#1C1D20",
+    };
+  }
+  return {
+    background: "#111214",
+    foreground: "#F0F1F4",
+    cursor: accent,
+    selectionBackground: "rgba(123, 147, 255, 0.25)",
+    black: "#18191C",
+    red: "#EB6C78",
+    green: "#72C686",
+    yellow: "#E6AD55",
+    blue: "#7B93FF",
+    magenta: "#C58AF9",
+    cyan: "#5EB1A6",
+    white: "#D4D7DE",
+    brightBlack: "#636773",
+    brightRed: "#F28B94",
+    brightGreen: "#8ED8A0",
+    brightYellow: "#F0C37A",
+    brightBlue: "#9BB0FF",
+    brightMagenta: "#D7A9FF",
+    brightCyan: "#7DC9BF",
+    brightWhite: "#F8F9FB",
+  };
+}

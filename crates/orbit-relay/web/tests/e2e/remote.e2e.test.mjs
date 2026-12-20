@@ -113,6 +113,7 @@ class MockRelay {
     this.received = [];
     this.pushFrames = [];
     this.orchestratorRuns = null;
+    this.capabilities = null;
     this.peer = null;
     this.session = null;
     this.deviceEphPublic = null;
@@ -149,6 +150,8 @@ class MockRelay {
       const contentTypes = {
         ".html": "text/html; charset=utf-8",
         ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
         ".svg": "image/svg+xml",
         ".png": "image/png",
         ".woff2": "font/woff2",
@@ -235,6 +238,24 @@ class MockRelay {
       assert.equal(message.to, desktopId);
       const remote = this.session.decryptMessage(message.ciphertext);
       this.received.push(remote);
+      if (remote.type === "hello" && this.capabilities) {
+        this.sendRemote({ type: "hello", version: 2, device_name: "orbit-server", capabilities: this.capabilities });
+      }
+      if (remote.type === "open_shell") {
+        this.sendRemote({
+          type: "workspaces",
+          workspaces: [{
+            id: remote.workspace_id,
+            name: "orbit",
+            path: "/workspace/orbit",
+            sessions: [
+              { id: "session-1", title: "Terminal · bash", kind: "shell", status: "idle" },
+              { id: "session-3", title: "Shell 3", kind: "shell", status: "idle" },
+            ],
+          }],
+        });
+        this.sendRemote({ type: "session_opened", session_id: "session-3" });
+      }
       if (remote.type === "list_workspaces") {
         this.sendRemote({
           type: "workspaces",
@@ -703,6 +724,122 @@ test("phone lists Orchestrator runs and draws the subtask graph", { timeout: 600
     const idle = count();
     await new Promise((resolveWait) => setTimeout(resolveWait, 5600));
     assert.equal(count(), idle, "polling must stop outside Início/graph");
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("wide screen PWA shows sidebar, tabs and an interactive xterm for a server host", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["server", "resize", "open_shell", "close_session", "create_workspace", "agent_permissions", "access_log"];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR ?? "/home/node/orbit-night/shots";
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Conectar", exact: true }).click();
+    await page.locator('[data-layout="wide"]').waitFor();
+    const hello = await relay.waitForMessage("hello");
+    assert.equal(hello.version, 2);
+    await page.locator(".ds-badge").waitFor();
+    await page.locator('.ds-ws-row [data-wide-ws="workspace-1"]').waitFor();
+    // Server capabilities show the close and create-project buttons.
+    assert.ok(await page.locator('[data-open-sheet="create-workspace"]').count());
+
+    await page.locator('.ds-sess-row [data-session="session-1"]').click();
+    await relay.waitForMessage("subscribe", (message) => message.session_id === "session-1");
+    await page.locator("#xterm-host .xterm").waitFor();
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\u001b[32mserver$\u001b[0m ready\r\n" });
+    await page.locator("#xterm-host .xterm-rows").getByText("server$ ready").waitFor();
+    const resize = await relay.waitForMessage("resize", (message) => message.session_id === "session-1");
+    assert.ok(resize.cols >= 20 && resize.cols <= 500);
+    assert.ok(resize.rows >= 5 && resize.rows <= 200);
+
+    await page.locator("#xterm-host .xterm").click();
+    await page.keyboard.type("ls");
+    const typed = await relay.waitForMessage("input", (message) => message.data === "s");
+    assert.equal(typed.session_id, "session-1");
+    await page.screenshot({ path: join(shots, "f1c-wide-terminal.png") });
+
+    // Alt+T opens a new shell with the current xterm size.
+    await page.keyboard.press("Alt+t");
+    const open = await relay.waitForMessage("open_shell");
+    assert.equal(open.workspace_id, "workspace-1");
+    assert.ok(open.cols >= 20 && open.rows >= 5);
+    await relay.waitForMessage("subscribe", (message) => message.session_id === "session-3");
+    await page.locator('.ds-tab.active [data-session="session-3"]').waitFor();
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator('.ds-tab [data-close-session="session-3"]').click();
+    const close = await relay.waitForMessage("close_session");
+    assert.equal(close.session_id, "session-3");
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("wide screen without server capabilities hides v2-only controls", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Conectar", exact: true }).click();
+    await page.locator('[data-layout="wide"]').waitFor();
+    await page.locator('.ds-ws-row [data-wide-ws="workspace-1"]').waitFor();
+    assert.equal(await page.locator(".ds-badge").count(), 0);
+    assert.equal(await page.locator("[data-close-session]").count(), 0);
+    assert.equal(await page.locator('[data-open-sheet="create-workspace"]').count(), 0);
+    // Desktop hosts (v1) still get a new tab through start_terminal.
+    await page.locator('.ds-ws-row [data-start-terminal="workspace-1"]').click();
+    await relay.waitForMessage("start_terminal");
+    assert.equal(relay.received.filter((message) => message.type === "resize").length, 0);
   } finally {
     await browser.close();
     await relay.close();

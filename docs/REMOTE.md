@@ -359,6 +359,12 @@ chave continua no fragmento (`#`), que nunca vai ao relay.
 - Só existe uma oferta de pareamento por vez: pedir um link cancela um QR
   aberto, e o contrário também.
 
+### Tela larga (desktop no navegador)
+
+A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.
+
+A trava local (Ajustes) é só uma proteção de conveniência deste navegador: a identidade continua no IndexedDB e quem controla o relay controla o código do PWA (ver `docs/SERVER.md`).
+
 ### Arquivos
 
 `remote.json` no diretório de configuração do Orbit (o mesmo de `config.toml`):

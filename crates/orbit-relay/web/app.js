@@ -24,8 +24,10 @@ import {
   KEY_SEQUENCES,
   ORBIT_ACCENTS,
   addSnippet,
+  clampRemoteSize,
   clampTermFontSize,
   cleanDesktopName,
+  computeTerminalSize,
   connectionLabel,
   extractPairingUrl,
   flattenSessions,
@@ -35,10 +37,13 @@ import {
   gitGraphRowSvg,
   gitStatusTone,
   groupByProject,
+  hasCapability,
   highlightCodeLine,
+  isWideViewport,
   layoutGraph,
   normalizeAccent,
   normalizeSnippets,
+  orbitXtermTheme,
   parseBlocks,
   pathCrumbs,
   pickAutoDesktop,
@@ -137,6 +142,16 @@ const state = {
   orchSending: false,
   usageData: null,
   usageLoading: false,
+  hostCapabilities: [],
+  hostVersion: 1,
+  wideMode: typeof window !== "undefined" ? isWideViewport(window.innerWidth) : false,
+  widePanel: "terminal",
+  accessLog: [],
+  accessLogLoading: false,
+  agentSkipPermissions: false,
+  lockConfig: null,
+  locked: false,
+  lockError: "",
   orchestratorRuns: [],
   orchestratorLoaded: false,
   runsExpanded: false,
@@ -534,8 +549,10 @@ async function connectPairing(pairing) {
     });
     await saveDesktop();
     activateSocket(ws);
+    state.hostCapabilities = [];
+    state.hostVersion = 1;
     setScreen("home");
-    sendApp({ type: "hello", version: 1, device_name: "Orbit Web" });
+    sendApp({ type: "hello", version: 2, device_name: "Orbit Web" });
     sendApp({ type: "list_workspaces" });
   } catch (error) {
     setError(error.message || "Falha ao parear com o desktop.");
@@ -585,9 +602,11 @@ async function reconnectDesktop(desktop, { background = false } = {}) {
     state.reconnectAttempt = 0;
     state.reconnecting = false;
     state.revoked = false;
+    state.hostCapabilities = [];
+    state.hostVersion = 1;
     dbPut({ key: "last-desktop", value: desktop.id }).catch(() => {});
     if (state.screen === "pairing" || (state.screen === "settings" && !background)) setScreen("home");
-    sendApp({ type: "hello", version: 1, device_name: "Orbit Web" });
+    sendApp({ type: "hello", version: 2, device_name: "Orbit Web" });
     sendApp({ type: "list_workspaces" });
     // Back on the terminal after a drop: subscribe again to the same session.
     if (state.screen === "terminal" && state.activeSession) subscribe(state.activeSession);
@@ -833,8 +852,19 @@ function activateSocket(socket) {
 
 function handleRemoteMessage(message) {
   switch (message.type) {
+    case "hello":
+      state.hostVersion = Number(message.version) || 1;
+      state.hostCapabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
+      if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
+        state.desktop.name = message.device_name;
+      }
+      render();
+      break;
     case "workspaces": {
       state.workspaces = message.workspaces ?? [];
+      if (!state.projectId && state.workspaces.length) {
+        state.projectId = String(state.workspaces[0].id);
+      }
       // Link de compartilhamento: abre direto a única aba que o desktop mostra.
       const shared = readOnly() ? state.workspaces.flatMap((workspace) => workspace.sessions ?? []) : [];
       if (shared.length === 1 && state.screen === "home") {
@@ -857,7 +887,13 @@ function handleRemoteMessage(message) {
       render();
       break;
     case "session_started":
+    case "session_opened":
       if (state.starting) openStartedSession(message.session_id);
+      break;
+    case "access_log_result":
+      state.accessLog = Array.isArray(message.entries) ? message.entries : [];
+      state.accessLogLoading = false;
+      if (state.sheet === "access-log") render();
       break;
     case "error":
       state.error = `${message.code}: ${message.message}`;
@@ -1082,8 +1118,142 @@ function appendTerminal(data) {
     }
   }
   state.term.feed(text);
+  writeXterm(state.activeSession, text);
   queueTerminalRender();
   return true;
+}
+
+const xtermCtrl = {
+  modPromise: null,
+  term: null,
+  fit: null,
+  el: null,
+  sessionId: null,
+  pending: "",
+  observer: null,
+  resizeTimer: null,
+  lastSize: null,
+};
+
+function loadXtermModules() {
+  xtermCtrl.modPromise ??= Promise.all([
+    import("./vendor/xterm.mjs"),
+    import("./vendor/addon-fit.mjs"),
+  ]).then(([x, f]) => ({ Terminal: x.Terminal, FitAddon: f.FitAddon }));
+  return xtermCtrl.modPromise;
+}
+
+function disposeXterm() {
+  if (xtermCtrl.resizeTimer) clearTimeout(xtermCtrl.resizeTimer);
+  xtermCtrl.resizeTimer = null;
+  xtermCtrl.observer?.disconnect();
+  xtermCtrl.observer = null;
+  xtermCtrl.term?.dispose();
+  xtermCtrl.term = null;
+  xtermCtrl.fit = null;
+  xtermCtrl.el = null;
+  xtermCtrl.sessionId = null;
+  xtermCtrl.pending = "";
+  xtermCtrl.lastSize = null;
+}
+
+// Raw stream of the active session (escape sequences included), so a freshly
+// mounted xterm replays colors and cursor moves instead of plain text.
+function writeXterm(sessionId, text) {
+  if (!sessionId || sessionId !== state.activeSession) return;
+  xtermCtrl.pending += text;
+  if (xtermCtrl.pending.length > 512 * 1024) {
+    xtermCtrl.pending = xtermCtrl.pending.slice(-256 * 1024);
+  }
+  if (xtermCtrl.term && xtermCtrl.sessionId === sessionId) xtermCtrl.term.write(text);
+}
+
+function sendXtermResize(cols, rows) {
+  if (!state.activeSession || !connected() || readOnly()) return;
+  if (!hasCapability(state.hostCapabilities, "resize")) return;
+  const clamped = clampRemoteSize(cols, rows);
+  if (xtermCtrl.lastSize && xtermCtrl.lastSize.cols === clamped.cols && xtermCtrl.lastSize.rows === clamped.rows) {
+    return;
+  }
+  xtermCtrl.lastSize = clamped;
+  sendApp({ type: "resize", session_id: state.activeSession, cols: clamped.cols, rows: clamped.rows });
+}
+
+function scheduleXtermFit() {
+  if (xtermCtrl.resizeTimer) clearTimeout(xtermCtrl.resizeTimer);
+  xtermCtrl.resizeTimer = setTimeout(() => {
+    xtermCtrl.resizeTimer = null;
+    if (!xtermCtrl.term || !xtermCtrl.fit || !xtermCtrl.el?.isConnected) return;
+    try {
+      xtermCtrl.fit.fit();
+      sendXtermResize(xtermCtrl.term.cols, xtermCtrl.term.rows);
+    } catch {
+      // Ignore layout races when hidden.
+    }
+  }, 100);
+}
+
+function isLightUi() {
+  if (state.theme === "light") return true;
+  if (state.theme === "dark") return false;
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: light)").matches;
+}
+
+function mountXtermIntoHost() {
+  const host = $("#xterm-host");
+  if (!host || !state.activeSession) return;
+  if (xtermCtrl.term && xtermCtrl.sessionId === state.activeSession && xtermCtrl.el) {
+    host.appendChild(xtermCtrl.el);
+    xtermCtrl.term.options.theme = orbitXtermTheme(state.accent, isLightUi());
+    xtermCtrl.term.options.fontSize = state.termFontSize;
+    scheduleXtermFit();
+    return;
+  }
+  const targetSession = state.activeSession;
+  const initialBuffer = xtermCtrl.sessionId === targetSession ? xtermCtrl.pending : "";
+  disposeXterm();
+  xtermCtrl.sessionId = targetSession;
+  xtermCtrl.pending = initialBuffer;
+  const container = document.createElement("div");
+  container.style.width = "100%";
+  container.style.height = "100%";
+  host.appendChild(container);
+  xtermCtrl.el = container;
+  loadXtermModules().then(({ Terminal, FitAddon }) => {
+    if (xtermCtrl.sessionId !== targetSession || !container.isConnected) return;
+    const term = new Terminal({
+      fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
+      fontSize: state.termFontSize,
+      lineHeight: 1.35,
+      cursorBlink: true,
+      scrollback: 5000,
+      theme: orbitXtermTheme(state.accent, isLightUi()),
+      disableStdin: readOnly(),
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(container);
+    xtermCtrl.term = term;
+    xtermCtrl.fit = fit;
+    term.onData((data) => {
+      if (readOnly() || !connected() || state.activeSession !== targetSession) return;
+      sendApp({ type: "input", session_id: targetSession, data });
+    });
+    if (xtermCtrl.pending) term.write(xtermCtrl.pending);
+    try {
+      fit.fit();
+      sendXtermResize(term.cols, term.rows);
+    } catch {
+      // Ignore initial measure errors.
+    }
+    if (typeof ResizeObserver !== "undefined") {
+      xtermCtrl.observer = new ResizeObserver(() => scheduleXtermFit());
+      xtermCtrl.observer.observe(host);
+    }
+    term.focus();
+  }).catch((err) => {
+    console.warn("xterm load failed", err);
+  });
 }
 
 function renderTerminalBody() {
@@ -1135,13 +1305,48 @@ function resetTerminal() {
 
 function subscribe(sessionId) {
   state.returnScreen = state.screen === "project" ? "project" : "home";
+  const owner = sessionProject(state.workspaces, sessionId);
+  if (owner) state.projectId = owner.id;
+  if (state.activeSession !== sessionId) {
+    disposeXterm();
+    xtermCtrl.sessionId = sessionId;
+  } else {
+    // Resubscribe (reconnect): the host replays a fresh snapshot.
+    xtermCtrl.term?.reset();
+  }
+  xtermCtrl.pending = "";
   state.activeSession = sessionId;
+  state.widePanel = "terminal";
   state.lastAck = 0;
   resetTerminal();
   state.outputBuffer.clear();
   state.activity.set(sessionId, Date.now());
   setScreen("terminal");
   sendApp({ type: "subscribe", session_id: sessionId, window: 32 });
+}
+
+function openNewShell(workspaceId) {
+  if (!workspaceId || !connected()) return;
+  if (hasCapability(state.hostCapabilities, "open_shell")) {
+    const size = xtermCtrl.term
+      ? clampRemoteSize(xtermCtrl.term.cols, xtermCtrl.term.rows)
+      : computeTerminalSize(Math.max(640, (typeof window !== "undefined" ? window.innerWidth : 900) - 300), Math.max(400, (typeof window !== "undefined" ? window.innerHeight : 700) - 100));
+    startSession("terminal", { type: "open_shell", workspace_id: workspaceId, cols: size.cols, rows: size.rows });
+  } else {
+    startSession("terminal", { type: "start_terminal", workspace_id: workspaceId });
+  }
+}
+
+function closeRemoteSession(sessionId) {
+  if (!sessionId || !connected() || !hasCapability(state.hostCapabilities, "close_session")) return;
+  if (typeof window !== "undefined" && !window.confirm("Encerrar esta sessão no servidor?")) return;
+  sendApp({ type: "close_session", session_id: sessionId });
+  if (state.activeSession === sessionId) {
+    disposeXterm();
+    state.activeSession = null;
+    if (!state.wideMode) setScreen("project");
+  }
+  render();
 }
 
 function renderBrand() {
@@ -1866,15 +2071,19 @@ function renderHome() {
         <button class="button compact approve" data-review="${escapeHtml(items[0].id)}">Revisar</button>
       </div>
     </section>` : "";
+  const isServer = hasCapability(state.hostCapabilities, "server");
+  const canCreateWs = hasCapability(state.hostCapabilities, "create_workspace");
   return `<main class="page">
     <header class="page-head">
       <h1>Orbit</h1>
       <div class="head-actions">
         ${renderHostPill()}
+        ${canCreateWs && !readOnly() ? `<button class="circle-btn" data-open-sheet="create-workspace" aria-label="Novo projeto no servidor">${icon("folder", "icon-sm")}</button>` : ""}
         ${readOnly() || !state.workspaces.length ? "" : `<button class="circle-btn" data-open-sheet="quick-new" aria-label="Abrir novo terminal ou agente">${icon("plus", "icon-sm")}</button>`}
         <button class="circle-btn" data-action="refresh" aria-label="Atualizar lista">${icon("refresh", "icon-sm")}</button>
       </div>
     </header>
+    ${isServer ? '<p class="push-hint" style="margin:-12px 2px 14px">Conectado ao Orbit Server</p>' : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${attention}
     ${renderSessionsSection(rows)}
@@ -2067,6 +2276,8 @@ function renderSettings() {
         ${renderAccentControl()}
         ${renderPushControl()}
         <div class="setting-row">${icon("zap")}<span class="session-copy"><strong>Snippets rápidos</strong><small>${state.snippets.length} comandos salvos para o terminal</small></span><button class="text-button accent" data-open-sheet="snippets">Gerenciar</button></div>
+        <div class="setting-row">${icon("lock")}<span class="session-copy"><strong>Trava local do navegador</strong><small>${state.lockConfig ? `Ativa (${state.lockConfig.mode === "webauthn" ? "Passkey / biometria" : "Senha local"})` : "Desligada · protege este navegador"}</small></span>${state.lockConfig ? `<button class="text-button" data-action="lock-now">Bloquear</button><button class="text-button danger" data-action="lock-clear">Remover</button>` : `<button class="text-button accent" data-open-sheet="lock-setup">Configurar</button>`}</div>
+        ${hasCapability(state.hostCapabilities, "access_log") ? `<div class="setting-row">${icon("note")}<span class="session-copy"><strong>Log de acessos do servidor</strong><small>Pareamentos, conexões e sessões</small></span><button class="text-button accent" data-action="open-access-log">Ver</button></div>` : ""}
         <div class="setting-row">${icon("refresh")}<span class="session-copy"><strong>Atualizar aplicativo</strong><small>Recarrega a versão mais recente do relay</small></span><button class="text-button accent" data-action="force-reload">Atualizar</button></div>
       </div>
     </section>
@@ -2143,6 +2354,8 @@ function renderNewAgent() {
   const workspaceOptions = state.workspaces.map((workspace) =>
     `<option value="${escapeHtml(workspace.id)}" ${String(workspace.id) === selected ? "selected" : ""}>${escapeHtml(workspace.name)}</option>`).join("");
   const starting = state.starting?.kind === "agent";
+  const canPerms = hasCapability(state.hostCapabilities, "agent_permissions") || hasCapability(state.hostCapabilities, "server");
+  const permOpt = (skip, label) => `<button type="button" class="seg-option${state.agentSkipPermissions === skip ? " active" : ""}" data-agent-skip="${skip ? "1" : "0"}" aria-pressed="${state.agentSkipPermissions === skip}">${label}</button>`;
   return `<main class="page">
     <header class="page-head">
       <h1>Agentes</h1>
@@ -2152,11 +2365,130 @@ function renderNewAgent() {
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
       <label>Projeto<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
       <label>Provedor<select class="field" id="agent-provider"><option value="">Automático</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="agy">Antigravity</option></select></label>
+      ${canPerms ? `<label>Permissões no servidor<div class="seg full" role="group" aria-label="Modo de permissões">${permOpt(false, "Pedir permissão")}${permOpt(true, "Pular permissões")}</div></label>` : ""}
       <label>O que você quer fazer? (opcional)<textarea class="field prompt-field" id="agent-prompt" placeholder="Descreva a tarefa, ou deixe em branco para só abrir o agente…"></textarea></label>
       <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? "Iniciando…" : "Iniciar agente"}</button>
     </form>
   </main>
   ${renderNav("new-agent")}`;
+}
+
+function renderWideShell() {
+  const isServer = hasCapability(state.hostCapabilities, "server");
+  const canClose = hasCapability(state.hostCapabilities, "close_session");
+  const canCreateWs = hasCapability(state.hostCapabilities, "create_workspace");
+  const activeWs = state.workspaces.find((w) => String(w.id) === String(state.projectId)) ?? state.workspaces[0] ?? null;
+  if (activeWs && !state.projectId) state.projectId = String(activeWs.id);
+  const wsSessions = activeWs?.sessions ?? [];
+  const sidebarWorkspaces = state.workspaces.length
+    ? state.workspaces.map((ws) => {
+      const wsId = String(ws.id);
+      const isCurWs = activeWs && String(activeWs.id) === wsId;
+      const sessions = (ws.sessions ?? []).map((s) => {
+        const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+        const cur = s.id === state.activeSession;
+        return `<div class="ds-sess-row${cur ? " active" : ""}">
+          <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}">
+            ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? s.status) === "running")}
+            <span class="ds-sess-label">${escapeHtml(s.title)}</span>
+          </button>
+          ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="Fechar ${escapeHtml(s.title)}">${icon("x", "icon-xs")}</button>` : ""}
+        </div>`;
+      }).join("");
+      return `<div class="ds-ws-block">
+        <div class="ds-ws-row${isCurWs ? " active" : ""}">
+          <button class="ds-ws-name" data-wide-ws="${escapeHtml(wsId)}" data-project="${escapeHtml(wsId)}">${escapeHtml(ws.name)}</button>
+          <button class="ds-ws-act" data-start-terminal="${escapeHtml(wsId)}" title="Novo terminal (Alt+T)" aria-label="Novo terminal em ${escapeHtml(ws.name)}">${icon("plus", "icon-xs")}</button>
+          <button class="ds-ws-act" data-start-agent="${escapeHtml(wsId)}" title="Novo agente" aria-label="Novo agente em ${escapeHtml(ws.name)}">${icon("bot", "icon-xs")}</button>
+        </div>
+        ${sessions}
+      </div>`;
+    }).join("")
+    : '<p class="empty-note">Nenhum projeto aberto.</p>';
+
+  const tabs = wsSessions.map((s) => {
+    const cur = s.id === state.activeSession && state.widePanel === "terminal";
+    const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+    return `<div class="ds-tab${cur ? " active" : ""}">
+      <button style="display:inline-flex;align-items:center;gap:7px;min-width:0;flex:1" data-session="${escapeHtml(s.id)}">
+        <span class="dot ${st.tone === "muted" ? "" : st.tone}"></span>
+        <span class="ds-tab-title">${escapeHtml(s.title)}</span>
+      </button>
+      ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="Fechar aba">${icon("x", "icon-xs")}</button>` : ""}
+    </div>`;
+  }).join("");
+
+  const panelBtn = (id, label) => `<button class="seg-option${state.widePanel === id ? " active" : ""}" data-wide-panel="${id}" aria-pressed="${state.widePanel === id}">${label}</button>`;
+  let mainBody;
+  if (state.widePanel === "files" && activeWs) {
+    mainBody = `<div class="ds-panel-scroll">${renderProjectFiles(activeWs.name)}</div>`;
+  } else if (state.widePanel === "git" && activeWs) {
+    mainBody = `<div class="ds-panel-scroll">${renderProjectGit()}</div>`;
+  } else if (state.widePanel === "graph" && activeWs) {
+    mainBody = `<div class="ds-panel-scroll">${renderProjectGraph()}</div>`;
+  } else if (state.widePanel === "notes" && activeWs) {
+    mainBody = `<div class="ds-panel-scroll">${renderProjectNotes()}</div>`;
+  } else if (state.activeSession) {
+    mainBody = `<div class="ds-xterm-wrap" id="xterm-host" aria-label="Terminal interativo"></div>`;
+  } else {
+    mainBody = `<div class="ds-empty">
+      <p>${activeWs ? `Selecione um terminal ou abra um novo em ${escapeHtml(activeWs.name)}.` : "Conecte um servidor ou desktop Orbit."}</p>
+      ${activeWs ? `<div style="display:flex;gap:8px"><button class="button primary" data-start-terminal="${escapeHtml(String(activeWs.id))}">${icon("terminal", "icon-sm")} Novo terminal</button><button class="button subtle" data-start-agent="${escapeHtml(String(activeWs.id))}">${icon("bot", "icon-sm")} Novo agente</button></div>` : ""}
+      <p class="push-hint">Atalhos: Alt+T nova aba · Alt+W fechar · Alt+[ / Alt+] trocar · Alt+K paleta</p>
+    </div>`;
+  }
+
+  return `<div class="desktop-shell" data-layout="wide">
+    <aside class="ds-sidebar" aria-label="Projetos e sessões">
+      <div class="ds-head">
+        <h1>Orbit ${isServer ? '<span class="ds-badge">Server</span>' : ""}</h1>
+        ${renderHostPill()}
+      </div>
+      <div class="ds-scroll">
+        <div>
+          <div class="ds-group-head">
+            <span>Projetos</span>
+            ${canCreateWs ? `<button class="ds-ws-act" data-open-sheet="create-workspace" title="Novo projeto" aria-label="Novo projeto">${icon("plus", "icon-xs")}</button>` : ""}
+          </div>
+          ${sidebarWorkspaces}
+        </div>
+      </div>
+      <div class="ds-foot">
+        <button data-screen="new-agent" title="Agentes">${icon("bot", "icon-xs")} Agentes</button>
+        <button data-screen="usage" title="Uso e cotas">${icon("chart", "icon-xs")} Uso</button>
+        <button data-screen="settings" title="Ajustes">${icon("sliders", "icon-xs")} Ajustes</button>
+      </div>
+    </aside>
+    <section class="ds-main">
+      <header class="ds-topbar">
+        <div class="ds-tabs" role="tablist">
+          ${tabs}
+          ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="Novo terminal (Alt+T)" aria-label="Novo terminal">${icon("plus", "icon-xs")}</button>` : ""}
+        </div>
+        ${activeWs ? `<div class="seg" role="group" aria-label="Painel">${panelBtn("terminal", "Terminal")}${panelBtn("files", "Arquivos")}${panelBtn("git", "Git")}${panelBtn("graph", "Grafo")}${panelBtn("notes", "Notas")}</div>` : ""}
+        <button class="ds-ws-act" data-open-sheet="palette" title="Paleta (Alt+K)" aria-label="Paleta rápida">${icon("zap", "icon-xs")}</button>
+        <button class="ds-ws-act" data-action="refresh" title="Atualizar" aria-label="Atualizar">${icon("refresh", "icon-xs")}</button>
+      </header>
+      ${state.error ? `<p class="notice" style="margin:10px 14px 0" role="alert">${escapeHtml(state.error)}</p>` : ""}
+      <div class="ds-body">${mainBody}</div>
+    </section>
+  </div>`;
+}
+
+function renderLockScreen() {
+  const mode = state.lockConfig?.mode ?? "password";
+  return `<section class="lock-screen" id="lock-screen">
+    ${renderBrand()}
+    <h1>Orbit bloqueado</h1>
+    <p>Confirme sua identidade local antes de abrir o servidor.</p>
+    ${state.lockError ? `<p class="notice" role="alert">${escapeHtml(state.lockError)}</p>` : ""}
+    ${mode === "webauthn"
+      ? `<button class="button primary large wide" id="lock-webauthn-btn">${icon("lock", "icon-sm")} Desbloquear com Passkey</button>`
+      : `<form class="lock-form" id="lock-unlock-form">
+          <input id="lock-pass-input" class="field" type="password" autocomplete="current-password" placeholder="Senha local" required>
+          <button type="submit" class="button primary large wide">Desbloquear</button>
+        </form>`}
+  </section>`;
 }
 
 function renderNav(active) {
@@ -2188,6 +2520,7 @@ function renderSheet() {
           <button class="sheet-row" role="menuitem" data-screen="home"><strong>Voltar ao início</strong>${icon("home", "icon-sm")}</button>
         </div>
         ${readOnly() ? "" : `<button class="button danger-soft wide" role="menuitem" data-action="send-interrupt">Interromper processo (Ctrl+C)</button>`}
+        ${!readOnly() && hasCapability(state.hostCapabilities, "close_session") && state.activeSession ? `<button class="button danger-soft wide" role="menuitem" data-close-session="${escapeHtml(state.activeSession)}">Fechar terminal no servidor</button>` : ""}
       </div>
     </div></div>`;
   }
@@ -2290,6 +2623,56 @@ function renderSheet() {
       ${body}
     </div></div>`;
   }
+  if (state.sheet === "create-workspace") {
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Novo projeto no servidor">
+      <div class="sheet-grabber"></div>
+      <div class="sheet-head"><h3>Novo projeto no servidor</h3></div>
+      <form class="sheet-stack" id="create-ws-form">
+        <input class="field" id="create-ws-name" maxlength="80" placeholder="Nome do projeto (ex.: api)" required>
+        <input class="field mono" id="create-ws-path" placeholder="Caminho dentro de allowed_roots (ex.: /home/orbit/projects/api)" required>
+        <div class="decision-actions">
+          <button type="button" class="button subtle" data-action="sheet-close">Cancelar</button>
+          <button type="submit" class="button primary">Criar</button>
+        </div>
+      </form>
+    </div></div>`;
+  }
+  if (state.sheet === "access-log") {
+    const body = state.accessLogLoading && !state.accessLog.length
+      ? '<p class="empty-note">Carregando log de acessos…</p>'
+      : state.accessLog.length
+        ? `<pre class="note-pre" style="max-height:55dvh;margin:0">${escapeHtml(state.accessLog.join("\n"))}</pre>`
+        : '<p class="empty-note">Nenhum registro ainda.</p>';
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Log de acessos">
+      <div class="sheet-grabber"></div>
+      <div class="sheet-head"><h3>Log de acessos</h3><button class="text-button accent" data-action="open-access-log" style="min-height:32px">Atualizar</button></div>
+      ${body}
+    </div></div>`;
+  }
+  if (state.sheet === "palette") {
+    const rows = flattenSessions(state.workspaces, state.statuses, state.activity);
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Paleta rápida">
+      <div class="sheet-grabber"></div>
+      <div class="sheet-head"><h3>Ir para sessão</h3></div>
+      <div class="list-group">
+        ${rows.length ? rows.map((r) => `<button class="sheet-row" data-session="${escapeHtml(r.id)}"><strong class="mono">${escapeHtml(r.title)}</strong><small>${escapeHtml(r.folder || r.info.label)}</small></button>`).join("") : '<p class="empty-note">Nenhuma sessão aberta.</p>'}
+      </div>
+    </div></div>`;
+  }
+  if (state.sheet === "lock-setup") {
+    const hasPasskey = typeof window !== "undefined" && Boolean(window.PublicKeyCredential && navigator.credentials?.create);
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Configurar trava local">
+      <div class="sheet-grabber"></div>
+      <div class="sheet-head"><h3>Trava local do navegador</h3></div>
+      <div class="sheet-stack">
+        ${hasPasskey ? `<button class="button subtle wide" data-action="lock-register-webauthn">${icon("lock", "icon-sm")} Usar Passkey / Biometria</button>` : ""}
+        <form class="sheet-stack" id="lock-setup-form">
+          <input class="field" id="lock-setup-pass" type="password" minlength="4" placeholder="Definir senha local (mín. 4 caracteres)" required>
+          <button type="submit" class="button primary wide">Ativar trava com senha</button>
+        </form>
+      </div>
+    </div></div>`;
+  }
   if (state.sheet === "long-prompt") {
     return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Mensagem longa">
       <div class="sheet-grabber"></div>
@@ -2318,9 +2701,17 @@ function renderApprovals() {
 }
 
 function render() {
+  if (state.locked && state.lockConfig) {
+    app.innerHTML = renderLockScreen();
+    bindLockEvents();
+    return;
+  }
+  const useWide = state.wideMode && !readOnly() && state.desktop && (state.screen === "home" || state.screen === "project" || state.screen === "terminal");
   let content;
   if (state.screen === "pairing") {
     content = renderPairing();
+  } else if (useWide) {
+    content = renderWideShell();
   } else if (state.screen === "terminal") {
     content = renderTerminal();
   } else if (state.screen === "new-agent") {
@@ -2409,6 +2800,7 @@ function render() {
   restoreInput("#note-new-body", noteNewBodyDraft);
 
   attachScan();
+  mountXtermIntoHost();
   const output = $("#terminal-output");
   if (output) {
     if (prevTermScroll?.away) {
@@ -3062,7 +3454,94 @@ function bindEvents() {
     });
   });
   app.querySelectorAll("[data-start-terminal]").forEach((button) => {
-    button.addEventListener("click", () => startSession("terminal", { type: "start_terminal", workspace_id: button.dataset.startTerminal }));
+    button.addEventListener("click", () => openNewShell(button.dataset.startTerminal));
+  });
+  app.querySelectorAll("[data-close-session]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeRemoteSession(button.dataset.closeSession);
+    });
+  });
+  app.querySelectorAll("[data-wide-ws]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const nextId = button.dataset.wideWs;
+      if (state.projectId !== nextId) {
+        state.projectId = nextId;
+        state.dirLoaded = false;
+        state.gitStatus = null;
+        state.gitLogLoaded = false;
+        state.notesLoaded = false;
+      }
+      render();
+    });
+  });
+  app.querySelectorAll("[data-wide-panel]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const panel = button.dataset.widePanel;
+      state.widePanel = panel;
+      state.projectTab = panel === "terminal" ? "sessions" : panel;
+      if (panel === "files" && !state.dirLoaded) requestDir(state.dirPath);
+      else if (panel === "git") {
+        if (!state.gitStatus) requestGitStatus();
+        if (!state.gitLogLoaded) requestGitLog();
+        render();
+      } else if (panel === "graph") {
+        requestOrchestratorState();
+        render();
+      } else if (panel === "notes" && !state.notesLoaded) requestNotes();
+      else render();
+    });
+  });
+  app.querySelectorAll("[data-agent-skip]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.agentSkipPermissions = button.dataset.agentSkip === "1";
+      render();
+    });
+  });
+  $("#create-ws-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = ($("#create-ws-name")?.value ?? "").trim();
+    const path = ($("#create-ws-path")?.value ?? "").trim();
+    if (!name || !path || !connected()) return;
+    state.sheet = null;
+    sendApp({ type: "create_workspace", name, path });
+    render();
+    showToast("Criando workspace…");
+  });
+  app.querySelectorAll('[data-action="open-access-log"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!connected()) return;
+      state.accessLogLoading = true;
+      state.sheet = "access-log";
+      sendApp({ type: "access_log", limit: 100 });
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="lock-now"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.lockConfig) return;
+      state.locked = true;
+      state.lockError = "";
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="lock-clear"]').forEach((button) => {
+    button.addEventListener("click", async () => {
+      await dbDelete("lock");
+      state.lockConfig = null;
+      state.locked = false;
+      render();
+      showToast("Trava local removida");
+    });
+  });
+  app.querySelectorAll('[data-action="lock-register-webauthn"]').forEach((button) => {
+    button.addEventListener("click", () => registerWebAuthnLock());
+  });
+  $("#lock-setup-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const pass = $("#lock-setup-pass")?.value ?? "";
+    if (pass.length < 4) return;
+    setupPasswordLock(pass);
   });
   app.querySelectorAll("[data-start-agent]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -3145,8 +3624,109 @@ function bindEvents() {
     if (!workspaceId) return;
     const provider = $("#agent-provider").value || null;
     state.agentWorkspace = workspaceId;
-    startSession("agent", { type: "start_agent", workspace_id: workspaceId, prompt, ...(provider ? { provider } : {}) });
+    startSession("agent", {
+      type: "start_agent",
+      workspace_id: workspaceId,
+      prompt,
+      ...(provider ? { provider } : {}),
+      ...(state.agentSkipPermissions ? { skip_permissions: true } : {}),
+    });
   });
+}
+
+async function deriveLockHash(password, saltBytes) {
+  const keyMat = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: saltBytes, iterations: 150000, hash: "SHA-256" }, keyMat, 256);
+  return encodeBase64(new Uint8Array(bits), true);
+}
+
+async function setupPasswordLock(password) {
+  try {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const hash = await deriveLockHash(password, salt);
+    state.lockConfig = { mode: "password", salt: encodeBase64(salt, true), hash };
+    await dbPut({ key: "lock", value: state.lockConfig });
+    state.sheet = null;
+    render();
+    showToast("Trava local ativada");
+  } catch (err) {
+    setError(`Falha ao configurar trava: ${err.message}`);
+  }
+}
+
+async function registerWebAuthnLock() {
+  try {
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const userId = crypto.getRandomValues(new Uint8Array(16));
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge,
+        rp: { name: "Orbit Remoto" },
+        user: { id: userId, name: "orbit-local", displayName: "Orbit Local" },
+        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+        authenticatorSelection: { userVerification: "required" },
+        timeout: 60000,
+      },
+    });
+    if (!cred?.rawId) throw new Error("Credencial cancelada.");
+    state.lockConfig = { mode: "webauthn", credId: encodeBase64(new Uint8Array(cred.rawId), true) };
+    await dbPut({ key: "lock", value: state.lockConfig });
+    state.sheet = null;
+    render();
+    showToast("Trava Passkey ativada");
+  } catch (err) {
+    setError(`Falha ao registrar Passkey: ${err.message}`);
+  }
+}
+
+function bindLockEvents() {
+  $("#lock-unlock-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const pass = $("#lock-pass-input")?.value ?? "";
+    try {
+      const hash = await deriveLockHash(pass, decodeBase64(state.lockConfig.salt));
+      if (hash !== state.lockConfig.hash) {
+        state.lockError = "Senha incorreta.";
+        render();
+        return;
+      }
+      state.locked = false;
+      state.lockError = "";
+      await resumeAfterUnlock();
+    } catch {
+      state.lockError = "Falha ao verificar senha.";
+      render();
+    }
+  });
+  $("#lock-webauthn-btn")?.addEventListener("click", async () => {
+    try {
+      await navigator.credentials.get({
+        publicKey: {
+          challenge: crypto.getRandomValues(new Uint8Array(32)),
+          allowCredentials: [{ type: "public-key", id: decodeBase64(state.lockConfig.credId) }],
+          userVerification: "required",
+          timeout: 60000,
+        },
+      });
+      state.locked = false;
+      state.lockError = "";
+      await resumeAfterUnlock();
+    } catch {
+      state.lockError = "Verificação Passkey cancelada ou falhou.";
+      render();
+    }
+  });
+}
+
+async function resumeAfterUnlock() {
+  render();
+  if (!state.socket && state.identity) {
+    const auto = pickAutoDesktop(state.desktops, (await dbGet("last-desktop"))?.value);
+    if (auto) {
+      state.desktop = auto;
+      await reconnectDesktop(auto);
+    }
+  }
 }
 
 function decideApproval(id, approve) {
@@ -3162,6 +3742,11 @@ async function start() {
   try {
     const savedIdentity = await dbGet("identity");
     state.identity = savedIdentity?.value ?? null;
+    const savedLock = await dbGet("lock");
+    if (savedLock?.value) {
+      state.lockConfig = savedLock.value;
+      state.locked = true;
+    }
     await refreshDesktops();
     state.pushEnabled = Boolean((await dbGet("push"))?.value?.enabled) && pushPermission() === "granted";
     let initialPairUrl = "";
@@ -3179,6 +3764,7 @@ async function start() {
       state.pasteValue = initialPairUrl;
     }
     render();
+    if (state.locked) return;
     // Open straight on the computer used last (not when a pairing link was opened).
     const auto = initialPairUrl ? null : pickAutoDesktop(state.desktops, (await dbGet("last-desktop"))?.value);
     if (auto && state.identity) {
@@ -3208,6 +3794,47 @@ window.addEventListener("online", () => {
   reconnectSoon();
   checkSwUpdate();
 });
+window.addEventListener("resize", () => {
+  const nextWide = isWideViewport(window.innerWidth);
+  if (nextWide !== state.wideMode) {
+    state.wideMode = nextWide;
+    if (!nextWide) disposeXterm();
+    render();
+  } else if (nextWide) {
+    scheduleXtermFit();
+  }
+});
+// Non-conflicting browser shortcuts for wide-screen mode (Alt+T / Alt+W / Alt+[ / Alt+] / Alt+K).
+// Capture phase: xterm.js stops propagation of keys it handles.
+window.addEventListener("keydown", (event) => {
+  if (!state.wideMode || !event.altKey || event.ctrlKey || event.metaKey || state.locked || readOnly()) return;
+  // event.code, because Option+letter on macOS changes event.key (e.g. "†").
+  const key = ({ KeyT: "t", KeyW: "w", KeyK: "k", BracketLeft: "[", BracketRight: "]" })[event.code] ?? event.key.toLowerCase();
+  if (key === "t" && state.projectId) {
+    event.preventDefault();
+    event.stopPropagation();
+    openNewShell(state.projectId);
+  } else if (key === "w" && state.activeSession && hasCapability(state.hostCapabilities, "close_session")) {
+    event.preventDefault();
+    event.stopPropagation();
+    closeRemoteSession(state.activeSession);
+  } else if (key === "k") {
+    event.preventDefault();
+    event.stopPropagation();
+    state.sheet = state.sheet === "palette" ? null : "palette";
+    render();
+  } else if (key === "]" || key === "[") {
+    const ws = state.workspaces.find((w) => String(w.id) === String(state.projectId));
+    const sessions = ws?.sessions ?? [];
+    if (sessions.length > 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      const idx = sessions.findIndex((s) => s.id === state.activeSession);
+      const next = (idx + (key === "]" ? 1 : -1) + sessions.length) % sessions.length;
+      subscribe(sessions[next].id);
+    }
+  }
+}, true);
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   const hadController = Boolean(navigator.serviceWorker.controller);
