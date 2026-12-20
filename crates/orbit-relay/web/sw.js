@@ -1,4 +1,4 @@
-const CACHE = "orbit-remote-shell-v16";
+const CACHE = "orbit-remote-shell-v17";
 const SHELL = [
   "./",
   "./index.html",

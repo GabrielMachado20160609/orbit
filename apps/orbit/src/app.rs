@@ -16855,6 +16855,114 @@ impl OrbitApp {
                     )
                 })
             }
+            RemoteMessage::ListNotes { workspace_id } => {
+                let Some(vaults) = self.remote_workspace_vaults(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    vec![orbit_core::remote::list_vault_notes(&vaults, workspace_id)]
+                })
+            }
+            RemoteMessage::ReadNote {
+                workspace_id,
+                path,
+                vault_index,
+            } => {
+                let Some(vaults) = self.remote_workspace_vaults(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    vec![orbit_core::remote::read_vault_note(
+                        &vaults,
+                        workspace_id,
+                        vault_index,
+                        &path,
+                    )]
+                })
+            }
+            RemoteMessage::SaveNote {
+                workspace_id,
+                path,
+                content,
+                vault_index,
+                create,
+            } => {
+                let Some(vaults) = self.remote_workspace_vaults(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    orbit_core::remote::save_vault_note(
+                        &vaults,
+                        workspace_id,
+                        vault_index,
+                        &path,
+                        &content,
+                        create,
+                    )
+                })
+            }
+            RemoteMessage::GetOrchestratorState => {
+                let msg = self.remote_orchestrator_state_message();
+                self.send_remote_message(device_id, msg)
+            }
+            RemoteMessage::SendOrchestratorTask {
+                workspace_id,
+                message,
+            } => {
+                let trimmed = message.trim();
+                if trimmed.is_empty() || trimmed.len() > 8192 {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
+                            message: "A tarefa precisa ter entre 1 e 8192 bytes.".to_string(),
+                        },
+                    );
+                }
+                if self.orchestrator.phase == crate::orchestrator_ui::Phase::Review {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
+                            message: "Orquestrador aguardando revisão de plano no desktop."
+                                .to_string(),
+                        },
+                    );
+                }
+                if self.orchestrator.is_active() {
+                    self.orchestrator.enqueue(trimmed);
+                } else {
+                    let ws_info = workspace_id
+                        .parse::<WorkspaceId>()
+                        .ok()
+                        .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
+                        .map(|w| (w.cwd.clone(), w.name.clone(), w.linked_vaults.clone()));
+                    if let Some((cwd, ws_name, linked)) = ws_info {
+                        self.start_orchestrator_run_with_target(
+                            trimmed.to_string(),
+                            None,
+                            cwd,
+                            ws_name,
+                            linked,
+                        );
+                    } else {
+                        self.start_orchestrator_run(trimmed.to_string(), None);
+                    }
+                }
+                let state_msg = self.remote_orchestrator_state_message();
+                let runs_msg = crate::remote::orchestrator_runs_message(
+                    &orbit_core::orchestrator_history::load_runs(),
+                    crate::remote::orchestrator_runs_limit(None),
+                );
+                Task::batch([
+                    self.send_remote_message(device_id.clone(), state_msg),
+                    self.send_remote_message(device_id, runs_msg),
+                ])
+            }
+            RemoteMessage::GetAgentUsage => {
+                let msg = orbit_core::remote::agent_usage_message(&self.usage_history, Utc::now());
+                self.send_remote_message(device_id, msg)
+            }
             RemoteMessage::ApprovalDecision { id, .. } => self.send_remote_message(
                 device_id,
                 RemoteMessage::Error {
@@ -16878,6 +16986,37 @@ impl OrbitApp {
             .ok()
             .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
             .map(|w| w.cwd.clone())
+    }
+
+    fn remote_workspace_vaults(&self, workspace_id: &str) -> Option<Vec<PathBuf>> {
+        let ws = workspace_id
+            .parse::<WorkspaceId>()
+            .ok()
+            .and_then(|id| self.workspaces.iter().find(|w| w.id == id))?;
+        if !ws.linked_vaults.is_empty() {
+            Some(ws.linked_vaults.clone())
+        } else {
+            Some(self.config.vaults.clone())
+        }
+    }
+
+    fn remote_orchestrator_state_message(&self) -> RemoteMessage {
+        let phase = match &self.orchestrator.phase {
+            crate::orchestrator_ui::Phase::Idle => "idle",
+            crate::orchestrator_ui::Phase::Planning => "planning",
+            crate::orchestrator_ui::Phase::Review => "review",
+            crate::orchestrator_ui::Phase::Running => "running",
+            crate::orchestrator_ui::Phase::Finished => "finished",
+            crate::orchestrator_ui::Phase::Stopped => "stopped",
+            crate::orchestrator_ui::Phase::Error(_) => "error",
+        }
+        .to_string();
+        RemoteMessage::OrchestratorStateUpdate {
+            active: self.orchestrator.is_active(),
+            phase,
+            task: self.orchestrator.task.clone(),
+            queued: self.orchestrator.queued.clone(),
+        }
     }
 
     fn send_workspace_not_found(&self, device_id: String) -> Task<Message> {
@@ -20970,15 +21109,31 @@ impl OrbitApp {
 
     /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila).
     fn start_orchestrator_run(&mut self, task: String, planner_task: Option<String>) {
-        let providers = orchestrator_providers(&self.detected_agents);
-        let active =
-            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
-                .cloned();
         let cwd = self
             .active_workspace()
             .map(|w| w.cwd.clone())
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        let name = self
+            .active_workspace()
+            .map(|w| w.name.clone())
+            .unwrap_or_default();
+        let vaults = self.active_linked_vaults();
+        self.start_orchestrator_run_with_target(task, planner_task, cwd, name, vaults);
+    }
+
+    fn start_orchestrator_run_with_target(
+        &mut self,
+        task: String,
+        planner_task: Option<String>,
+        cwd: PathBuf,
+        workspace_name: String,
+        vaults: Vec<PathBuf>,
+    ) {
+        let providers = orchestrator_providers(&self.detected_agents);
+        let active =
+            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
+                .cloned();
         if let Some(mut cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
             if self.config.orchestrator_mode == OrchestratorMode::Manual {
                 let profile = self
@@ -20995,13 +21150,8 @@ impl OrbitApp {
                     .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
                 cfg = cfg.with_advisor(settings, &providers);
             }
-            let vaults = self.active_linked_vaults();
             if !vaults.is_empty() {
-                let name = self
-                    .active_workspace()
-                    .map(|w| w.name.clone())
-                    .unwrap_or_default();
-                let context = build_ai_vault_context(&vaults, &name, Some(&task), 6000);
+                let context = build_ai_vault_context(&vaults, &workspace_name, Some(&task), 6000);
                 cfg = cfg.with_vault_context(context, vaults);
             }
             match planner_task {

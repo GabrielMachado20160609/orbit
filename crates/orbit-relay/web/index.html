@@ -435,6 +435,52 @@
     .git-ref.tag { color: var(--warn); }
     .git-commit-detail-body { margin: 8px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); font-size: 13px; color: var(--fg-2); white-space: pre-wrap; }
 
+    /* Project ActivityItem bar (5 compact tabs matching desktop) */
+    .activity-bar { display: flex; gap: 4px; padding: 3px; border-radius: 11px; background: var(--surface); border: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; scrollbar-width: none; }
+    .activity-bar::-webkit-scrollbar { display: none; }
+    .activity-bar .seg-option { flex: 1 0 auto; min-height: 34px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
+
+    /* Notes viewer & editor */
+    .note-card { padding: 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+    .note-h1 { margin: 0 0 10px; font-size: 19px; font-weight: 700; letter-spacing: -.02em; color: var(--fg); }
+    .note-h2 { margin: 14px 0 8px; font-size: 15.5px; font-weight: 650; color: var(--fg); }
+    .note-h3 { margin: 12px 0 6px; font-size: 14px; font-weight: 600; color: var(--fg-2); }
+    .note-p { margin: 0 0 10px; font-size: 14px; line-height: 1.6; color: var(--fg-2); overflow-wrap: anywhere; }
+    .note-list { margin: 0 0 10px; padding-left: 18px; color: var(--fg-2); font-size: 14px; line-height: 1.55; }
+    .note-list li { margin-bottom: 4px; }
+    .note-task { list-style: none; margin-left: -18px; display: flex; gap: 8px; align-items: baseline; }
+    .note-task.done { color: var(--fg-3); text-decoration: line-through; }
+    .note-chk { color: var(--accent); font: 600 12px var(--font-mono); flex: none; }
+    .note-code { padding: 1px 5px; border-radius: 5px; background: var(--raised); font: 400 12.5px var(--font-mono); color: var(--fg); }
+    .note-pre { margin: 8px 0 12px; padding: 10px 12px; border-radius: 9px; background: var(--chrome); border: 1px solid var(--line); overflow-x: auto; font: 400 12.5px/1.55 var(--font-mono); color: var(--fg-2); }
+    .note-wiki { padding: 1px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 500; }
+    .note-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+    .note-tag { padding: 1px 6px; border-radius: 5px; background: var(--raised); color: var(--fg-3); font-size: 11px; }
+
+    /* Orchestrator inline queue & status */
+    .orch-live-box { padding: 12px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+    .orch-live-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: var(--fg); }
+    .orch-queue-list { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+    .orch-queue-item { font-size: 12.5px; color: var(--fg-2); display: flex; gap: 8px; align-items: baseline; }
+    .orch-queue-num { color: var(--accent); font: 600 11.5px var(--font-mono); flex: none; }
+
+    /* Usage & Quotas screen */
+    .quota-card { padding: 14px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; }
+    .quota-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .quota-head strong { font-size: 15px; font-weight: 650; }
+    .quota-head small { font-size: 12px; color: var(--fg-3); }
+    .quota-meter { display: flex; flex-direction: column; gap: 5px; }
+    .quota-meter-row { display: flex; align-items: baseline; justify-content: space-between; font-size: 12.5px; color: var(--fg-2); }
+    .quota-meter-row strong { font: 600 13px var(--font-mono); color: var(--fg); }
+    .quota-track { height: 6px; border-radius: 999px; background: var(--raised); overflow: hidden; }
+    .quota-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 240ms ease; }
+    .quota-fill.warn { background: var(--warn); }
+    .quota-fill.err { background: var(--err); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 18px; }
+    .kpi-tile { padding: 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+    .kpi-tile small { font-size: 11.5px; color: var(--fg-3); }
+    .kpi-tile strong { font: 650 17px var(--font-mono); color: var(--fg); }
+
     .jump-bottom { position: absolute; right: 16px; bottom: calc(var(--safe-bottom) + 114px); z-index: 6; width: 40px; height: 40px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line-2); color: var(--fg); box-shadow: var(--shadow-toast); display: grid; place-items: center; }
 
     .term-dock { flex: none; padding: 8px 12px calc(var(--safe-bottom) + 10px); border-top: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(18px); }

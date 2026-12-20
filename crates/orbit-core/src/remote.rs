@@ -434,6 +434,86 @@ pub enum RemoteMessage {
         #[serde(default, skip_serializing_if = "is_false")]
         secret_warning: bool,
     },
+    /// Request notes from the workspace's linked Obsidian vaults (or global vaults).
+    ListNotes { workspace_id: String },
+    /// List of Markdown notes available for a workspace.
+    NotesList {
+        workspace_id: String,
+        #[serde(default)]
+        vault_name: String,
+        #[serde(default)]
+        notes: Vec<RemoteNoteSummary>,
+    },
+    /// Request the Markdown content of one note inside a vault.
+    ReadNote {
+        workspace_id: String,
+        path: String,
+        #[serde(default)]
+        vault_index: usize,
+    },
+    /// Markdown content of a note.
+    NoteContent {
+        workspace_id: String,
+        path: String,
+        #[serde(default)]
+        vault_index: usize,
+        title: String,
+        content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Save an existing note or create a new note inside the vault.
+    SaveNote {
+        workspace_id: String,
+        path: String,
+        content: String,
+        #[serde(default)]
+        vault_index: usize,
+        #[serde(default, skip_serializing_if = "is_false")]
+        create: bool,
+    },
+    /// Confirmation after saving or creating a note.
+    NoteSaved {
+        workspace_id: String,
+        path: String,
+        #[serde(default)]
+        vault_index: usize,
+    },
+    /// Request current live Orchestrator state and queued follow-up messages.
+    GetOrchestratorState,
+    /// Start a new Orchestrator run or enqueue a follow-up message if active.
+    SendOrchestratorTask {
+        workspace_id: String,
+        message: String,
+    },
+    /// Current live Orchestrator state and queued messages.
+    OrchestratorStateUpdate {
+        active: bool,
+        phase: String,
+        #[serde(default)]
+        task: String,
+        #[serde(default)]
+        queued: Vec<String>,
+    },
+    /// Request agent quota & usage summary (Claude, Antigravity, recent sessions).
+    GetAgentUsage,
+    /// Agent quota & usage summary matching desktop "Custos e uso".
+    AgentUsageResult {
+        #[serde(default)]
+        providers: Vec<RemoteProviderUsage>,
+        #[serde(default)]
+        today_cents: u64,
+        #[serde(default)]
+        week_cents: u64,
+        #[serde(default)]
+        month_cents: u64,
+        #[serde(default)]
+        total_sessions: usize,
+        #[serde(default)]
+        recent: Vec<RemoteUsageSession>,
+    },
     /// Structured application-level error.
     Error { code: String, message: String },
 }
@@ -1365,6 +1445,327 @@ pub fn git_workspace_checkout(
     }
 }
 
+/// One note item in [`RemoteMessage::NotesList`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteNoteSummary {
+    pub path: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub vault_index: usize,
+}
+
+/// Quota and cost summary for one agent provider in [`RemoteMessage::AgentUsageResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteProviderUsage {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_reset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_day_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_day_reset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
+    #[serde(default)]
+    pub sessions: usize,
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub week_cents: u64,
+}
+
+/// One recent session row in [`RemoteMessage::AgentUsageResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteUsageSession {
+    pub agent: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub cost_cents: u64,
+    pub updated_at: String,
+}
+
+/// Maximum number of notes listed in [`RemoteMessage::NotesList`].
+pub const MAX_REMOTE_NOTES: usize = 200;
+
+/// Scans `vaults` and builds a [`RemoteMessage::NotesList`].
+pub fn list_vault_notes(vaults: &[PathBuf], workspace_id: String) -> RemoteMessage {
+    if vaults.is_empty() {
+        return RemoteMessage::NotesList {
+            workspace_id,
+            vault_name: String::new(),
+            notes: Vec::new(),
+        };
+    }
+    let index = crate::notes::VaultIndex::scan(vaults);
+    let vault_name = vaults
+        .first()
+        .and_then(|v| v.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("Vault")
+        .to_string();
+    let mut notes: Vec<RemoteNoteSummary> = index
+        .notes()
+        .iter()
+        .map(|n| RemoteNoteSummary {
+            path: n.relative_path.clone(),
+            title: n.title.clone(),
+            tags: n.tags.clone(),
+            vault_index: n.vault_index,
+        })
+        .collect();
+    notes.sort_by(|a, b| {
+        a.title
+            .to_ascii_lowercase()
+            .cmp(&b.title.to_ascii_lowercase())
+    });
+    notes.truncate(MAX_REMOTE_NOTES);
+    RemoteMessage::NotesList {
+        workspace_id,
+        vault_name,
+        notes,
+    }
+}
+
+/// Reads one Markdown note from `vaults[vault_index]` with path canonicalization.
+pub fn read_vault_note(
+    vaults: &[PathBuf],
+    workspace_id: String,
+    vault_index: usize,
+    rel_path: &str,
+) -> RemoteMessage {
+    let Some(vault_root) = vaults.get(vault_index) else {
+        return RemoteMessage::Error {
+            code: error_codes::INVALID_PAYLOAD.to_string(),
+            message: "Nenhum vault de notas configurado.".to_string(),
+        };
+    };
+    match read_workspace_file(vault_root, rel_path) {
+        Ok((clean, content, _size, truncated, binary)) => {
+            if binary {
+                return RemoteMessage::Error {
+                    code: error_codes::INVALID_PAYLOAD.to_string(),
+                    message: "Arquivo binário não pode ser aberto como nota.".to_string(),
+                };
+            }
+            let title = content
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("# ").map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    Path::new(&clean)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&clean)
+                        .to_string()
+                });
+            RemoteMessage::NoteContent {
+                workspace_id,
+                path: clean,
+                vault_index,
+                title,
+                content,
+                tags: Vec::new(),
+                truncated,
+            }
+        }
+        Err(message) => RemoteMessage::Error {
+            code: error_codes::INVALID_PAYLOAD.to_string(),
+            message,
+        },
+    }
+}
+
+/// Saves an existing note or creates a new Markdown note inside `vaults[vault_index]`.
+pub fn save_vault_note(
+    vaults: &[PathBuf],
+    workspace_id: String,
+    vault_index: usize,
+    rel_path: &str,
+    content: &str,
+    create: bool,
+) -> Vec<RemoteMessage> {
+    let Some(vault_root) = vaults.get(vault_index) else {
+        return vec![RemoteMessage::Error {
+            code: error_codes::INVALID_PAYLOAD.to_string(),
+            message: "Nenhum vault de notas configurado.".to_string(),
+        }];
+    };
+    if content.len() > MAX_REMOTE_FILE_BYTES {
+        return vec![RemoteMessage::Error {
+            code: error_codes::INVALID_PAYLOAD.to_string(),
+            message: "Nota excede o limite de 256 KiB.".to_string(),
+        }];
+    }
+    let saved_rel = if create {
+        match crate::notes::create_note_in_vault(vault_root, rel_path, None) {
+            Ok(full_path) => {
+                let Ok(canon_root) = std::fs::canonicalize(vault_root) else {
+                    return vec![RemoteMessage::Error {
+                        code: error_codes::INTERNAL_ERROR.to_string(),
+                        message: "Vault indisponível.".to_string(),
+                    }];
+                };
+                if !full_path.starts_with(&canon_root) {
+                    return vec![RemoteMessage::Error {
+                        code: error_codes::INVALID_PAYLOAD.to_string(),
+                        message: "Caminho fora do vault.".to_string(),
+                    }];
+                }
+                if !content.trim().is_empty() {
+                    if let Err(e) = crate::storage::atomic_write(&full_path, content.as_bytes()) {
+                        return vec![RemoteMessage::Error {
+                            code: error_codes::INTERNAL_ERROR.to_string(),
+                            message: e.to_string(),
+                        }];
+                    }
+                }
+                full_path
+                    .strip_prefix(&canon_root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| rel_path.to_string())
+            }
+            Err(e) => {
+                return vec![RemoteMessage::Error {
+                    code: error_codes::INVALID_PAYLOAD.to_string(),
+                    message: e.to_string(),
+                }];
+            }
+        }
+    } else {
+        let (clean, target) = match resolve_workspace_path(vault_root, rel_path) {
+            Ok(pair) if !pair.0.is_empty() && !pair.1.is_dir() => pair,
+            Ok(_) => {
+                return vec![RemoteMessage::Error {
+                    code: error_codes::INVALID_PAYLOAD.to_string(),
+                    message: "Caminho de nota inválido.".to_string(),
+                }];
+            }
+            Err(message) => {
+                return vec![RemoteMessage::Error {
+                    code: error_codes::INVALID_PAYLOAD.to_string(),
+                    message,
+                }];
+            }
+        };
+        if let Err(e) = crate::storage::atomic_write(&target, content.as_bytes()) {
+            return vec![RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            }];
+        }
+        clean
+    };
+
+    vec![
+        RemoteMessage::NoteSaved {
+            workspace_id: workspace_id.clone(),
+            path: saved_rel.clone(),
+            vault_index,
+        },
+        list_vault_notes(vaults, workspace_id.clone()),
+        read_vault_note(vaults, workspace_id, vault_index, &saved_rel),
+    ]
+}
+
+fn usd_to_cents(usd: f64) -> u64 {
+    if !usd.is_finite() || usd <= 0.0 {
+        return 0;
+    }
+    (usd * 100.0).round() as u64
+}
+
+fn pct_to_u8(pct: f64) -> u8 {
+    if !pct.is_finite() {
+        return 0;
+    }
+    pct.round().clamp(0.0, 100.0) as u8
+}
+
+/// Builds [`RemoteMessage::AgentUsageResult`] from desktop's [`crate::agent_costs::UsageHistory`].
+pub fn agent_usage_message(
+    history: &crate::agent_costs::UsageHistory,
+    now: chrono::DateTime<chrono::Utc>,
+) -> RemoteMessage {
+    use crate::agent::AgentKind;
+    use crate::agent_costs::LimitsSnapshot;
+
+    let day_ago = now - chrono::Duration::hours(24);
+    let week_ago = now - chrono::Duration::days(7);
+    let month_ago = now - chrono::Duration::days(30);
+
+    let today = history.totals(Some(day_ago), |_| true);
+    let week = history.totals(Some(week_ago), |_| true);
+    let month = history.totals(Some(month_ago), |_| true);
+
+    let build_provider = |id: &str, name: &str, kind: AgentKind| -> RemoteProviderUsage {
+        let snap = history.limits_for(kind);
+        let five = snap.and_then(|s| LimitsSnapshot::current(s.limits.five_hour.as_ref(), now));
+        let seven = snap.and_then(|s| LimitsSnapshot::current(s.limits.seven_day.as_ref(), now));
+        let mut sessions = 0usize;
+        let mut tokens = 0u64;
+        for r in &history.records {
+            if r.agent == kind && r.updated_at >= week_ago {
+                sessions += 1;
+                tokens = tokens.saturating_add(r.tokens.total());
+            }
+        }
+        let pweek = history.totals(Some(week_ago), |r| r.agent == kind);
+        RemoteProviderUsage {
+            id: id.to_string(),
+            name: name.to_string(),
+            five_hour_pct: five.map(|w| pct_to_u8(w.used_percent)),
+            five_hour_reset: five.and_then(|w| w.resets_at.map(|t| t.to_rfc3339())),
+            seven_day_pct: seven.map(|w| pct_to_u8(w.used_percent)),
+            seven_day_reset: seven.and_then(|w| w.resets_at.map(|t| t.to_rfc3339())),
+            observed_at: snap.map(|s| s.observed_at.to_rfc3339()),
+            sessions,
+            tokens,
+            week_cents: usd_to_cents(pweek.usd),
+        }
+    };
+
+    let providers = vec![
+        build_provider("claude", "Claude Code", AgentKind::Claude),
+        build_provider("agy", "Antigravity", AgentKind::Agy),
+    ];
+
+    let recent = history
+        .recent(12)
+        .into_iter()
+        .map(|r| RemoteUsageSession {
+            agent: match r.agent {
+                AgentKind::Agy => "Antigravity".to_string(),
+                AgentKind::Codex => "Codex".to_string(),
+                AgentKind::Gemini => "Gemini".to_string(),
+                _ => "Claude".to_string(),
+            },
+            project: r.project.clone(),
+            model: r.model.clone(),
+            tokens: r.tokens.total(),
+            cost_cents: r.cost().map(|(c, _)| usd_to_cents(c)).unwrap_or(0),
+            updated_at: r.updated_at.to_rfc3339(),
+        })
+        .collect();
+
+    RemoteMessage::AgentUsageResult {
+        providers,
+        today_cents: usd_to_cents(today.usd),
+        week_cents: usd_to_cents(week.usd),
+        month_cents: usd_to_cents(month.usd),
+        total_sessions: history.records.len(),
+        recent,
+    }
+}
+
 /// Chunk ready to be transmitted over the wire as [`RemoteMessage::TerminalOutput`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequencedChunk {
@@ -2164,6 +2565,109 @@ mod tests {
                 branch: "main".into(),
                 is_remote: false,
             },
+        ] {
+            let s = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<RemoteMessage>(&s).unwrap(), msg);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remote_notes_orchestrator_queue_and_agent_usage() {
+        let base = std::env::temp_dir().join(format!("orbit-remote-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let vaults = vec![base.clone()];
+
+        // Empty vault lists cleanly.
+        let RemoteMessage::NotesList { notes, .. } = list_vault_notes(&vaults, "ws-1".into())
+        else {
+            panic!("expected NotesList");
+        };
+        assert!(notes.is_empty());
+
+        // Create and save note.
+        let created = save_vault_note(
+            &vaults,
+            "ws-1".into(),
+            0,
+            "Arquitetura",
+            "# Arquitetura\n\nResumo inicial.\n",
+            true,
+        );
+        assert!(matches!(
+            created.first(),
+            Some(RemoteMessage::NoteSaved { path, .. }) if path == "Arquitetura.md"
+        ));
+
+        // Read back note.
+        let RemoteMessage::NoteContent {
+            title,
+            content,
+            path,
+            ..
+        } = read_vault_note(&vaults, "ws-1".into(), 0, "Arquitetura.md")
+        else {
+            panic!("expected NoteContent");
+        };
+        assert_eq!(path, "Arquitetura.md");
+        assert_eq!(title, "Arquitetura");
+        assert!(content.contains("Resumo inicial."));
+
+        // Traversal is rejected.
+        assert!(matches!(
+            read_vault_note(&vaults, "ws-1".into(), 0, "../escape.md"),
+            RemoteMessage::Error { .. }
+        ));
+        let bad_create = save_vault_note(&vaults, "ws-1".into(), 0, "../evil", "x", true);
+        assert!(matches!(
+            bad_create.first(),
+            Some(RemoteMessage::Error { .. })
+        ));
+
+        // Agent usage snapshot.
+        let now = chrono::Utc::now();
+        let history = crate::agent_costs::UsageHistory {
+            limits: Some(crate::agent_costs::LimitsSnapshot {
+                limits: crate::agent_costs::RateLimits {
+                    five_hour: Some(crate::agent_costs::LimitWindow {
+                        used_percent: 42.4,
+                        resets_at: Some(now + chrono::Duration::hours(2)),
+                    }),
+                    seven_day: Some(crate::agent_costs::LimitWindow {
+                        used_percent: 18.0,
+                        resets_at: Some(now + chrono::Duration::days(3)),
+                    }),
+                    spend: None,
+                },
+                observed_at: now,
+            }),
+            ..Default::default()
+        };
+        let RemoteMessage::AgentUsageResult { providers, .. } = agent_usage_message(&history, now)
+        else {
+            panic!("expected AgentUsageResult");
+        };
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0].id, "claude");
+        assert_eq!(providers[0].five_hour_pct, Some(42));
+        assert_eq!(providers[0].seven_day_pct, Some(18));
+
+        // Orchestrator queue message roundtrip.
+        for msg in [
+            RemoteMessage::GetOrchestratorState,
+            RemoteMessage::SendOrchestratorTask {
+                workspace_id: "ws-1".into(),
+                message: "Adicionar testes".into(),
+            },
+            RemoteMessage::OrchestratorStateUpdate {
+                active: true,
+                phase: "running".into(),
+                task: "Refatorar".into(),
+                queued: vec!["Adicionar testes".into()],
+            },
+            RemoteMessage::GetAgentUsage,
         ] {
             let s = serde_json::to_string(&msg).unwrap();
             assert_eq!(serde_json::from_str::<RemoteMessage>(&s).unwrap(), msg);

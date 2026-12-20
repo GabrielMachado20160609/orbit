@@ -30,6 +30,8 @@ import {
   extractPairingUrl,
   flattenSessions,
   formatBytes,
+  formatCompactCount,
+  formatUsdCents,
   gitGraphRowSvg,
   gitStatusTone,
   groupByProject,
@@ -44,6 +46,7 @@ import {
   reconnectDelay,
   relativeTime,
   removeSnippet,
+  renderNoteMarkdown,
   runProgress,
   runStatusInfo,
   safetyLine,
@@ -117,6 +120,23 @@ const state = {
   gitCommitDraft: "",
   gitSecretWarning: "",
   gitBusyOp: "",
+  notesList: [],
+  notesVaultName: "",
+  notesLoading: false,
+  notesLoaded: false,
+  notesSearch: "",
+  noteOpen: null,
+  noteEditing: false,
+  noteEditDraft: "",
+  noteCreating: false,
+  noteNewTitle: "",
+  noteNewBody: "",
+  noteSaving: false,
+  orchLive: null,
+  orchTaskDraft: "",
+  orchSending: false,
+  usageData: null,
+  usageLoading: false,
   orchestratorRuns: [],
   orchestratorLoaded: false,
   runsExpanded: false,
@@ -308,6 +328,8 @@ const icons = {
   branch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  chart: '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
+  note: '<path d="M4 4h16v16H4z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="12" y2="17"/>',
 };
 
 function icon(name, cls = "") {
@@ -847,6 +869,11 @@ function handleRemoteMessage(message) {
       state.gitBusyOp = "";
       if (state.gitDiff?.loading) state.gitDiff = null;
       if (state.gitCommitDetail?.loading) state.gitCommitDetail = null;
+      state.notesLoading = false;
+      state.noteSaving = false;
+      state.orchSending = false;
+      state.usageLoading = false;
+      if (state.noteOpen?.loading) state.noteOpen = null;
       render();
       break;
     case "dir_listing":
@@ -940,12 +967,68 @@ function handleRemoteMessage(message) {
         render();
       }
       break;
+    case "notes_list":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.notesVaultName = message.vault_name ?? "";
+        state.notesList = Array.isArray(message.notes) ? message.notes : [];
+        state.notesLoading = false;
+        state.notesLoaded = true;
+        if (state.screen === "project" && state.projectTab === "notes") render();
+      }
+      break;
+    case "note_content":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.noteOpen = {
+          path: message.path ?? "",
+          vaultIndex: message.vault_index ?? 0,
+          title: message.title ?? "",
+          content: message.content ?? "",
+          tags: Array.isArray(message.tags) ? message.tags : [],
+          truncated: Boolean(message.truncated),
+          loading: false,
+        };
+        state.noteEditing = false;
+        state.noteCreating = false;
+        state.noteSaving = false;
+        if (state.screen === "project" && state.projectTab === "notes") render();
+      }
+      break;
+    case "note_saved":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.noteSaving = false;
+        state.noteEditing = false;
+        state.noteCreating = false;
+        state.noteNewTitle = "";
+        state.noteNewBody = "";
+        showToast("Nota salva");
+        render();
+      }
+      break;
+    case "orchestrator_state_update":
+      state.orchLive = {
+        active: Boolean(message.active),
+        phase: message.phase ?? "idle",
+        task: message.task ?? "",
+        queued: Array.isArray(message.queued) ? message.queued : [],
+      };
+      if (state.orchSending) {
+        state.orchSending = false;
+        state.orchTaskDraft = "";
+        showToast(message.queued?.length ? "Mensagem adicionada à fila" : "Orquestrador iniciado");
+      }
+      if (state.screen === "project" && state.projectTab === "graph") render();
+      break;
+    case "agent_usage_result":
+      state.usageData = message;
+      state.usageLoading = false;
+      if (state.screen === "usage") render();
+      break;
     case "orchestrator_runs": {
       const runs = Array.isArray(message.runs) ? message.runs : [];
       const changed = !state.orchestratorLoaded || JSON.stringify(runs) !== JSON.stringify(state.orchestratorRuns);
       state.orchestratorRuns = runs;
       state.orchestratorLoaded = true;
-      if (changed && (state.screen === "home" || state.screen === "graph")) render();
+      if (changed && (state.screen === "home" || state.screen === "graph" || (state.screen === "project" && state.projectTab === "graph"))) render();
       break;
     }
     case "pong":
@@ -1293,6 +1376,210 @@ function requestGitRefs() {
   render();
 }
 
+function requestNotes() {
+  if (!state.projectId || !connected()) return;
+  state.error = "";
+  state.notesLoading = true;
+  sendApp({ type: "list_notes", workspace_id: state.projectId });
+  render();
+}
+
+function requestOpenNote(path, vaultIndex = 0) {
+  if (!state.projectId || !connected() || !path) return;
+  state.error = "";
+  state.noteCreating = false;
+  state.noteEditing = false;
+  state.noteOpen = { path, vaultIndex, title: path, content: "", tags: [], truncated: false, loading: true };
+  sendApp({ type: "read_note", workspace_id: state.projectId, path, vault_index: vaultIndex });
+  render();
+}
+
+function requestOrchestratorState() {
+  if (!connected()) return;
+  sendApp({ type: "get_orchestrator_state" });
+  sendApp({ type: "list_orchestrator_runs", limit: 20 });
+}
+
+function requestUsage() {
+  if (!connected()) return;
+  state.error = "";
+  state.usageLoading = true;
+  sendApp({ type: "get_agent_usage" });
+  render();
+}
+
+function renderProjectGraph() {
+  const live = state.orchLive;
+  const active = Boolean(live?.active);
+  const phaseMap = {
+    idle: "Pronto",
+    planning: "Planejando…",
+    review: "Aguardando revisão",
+    running: "Executando…",
+    finished: "Concluído",
+    stopped: "Parado",
+    error: "Erro",
+  };
+  const phaseLabel = phaseMap[live?.phase] ?? "Pronto";
+  const queued = live?.queued ?? [];
+  const queueHtml = queued.length
+    ? `<div class="orch-queue-list">
+        <p class="label" style="font-size:11.5px">Na fila (${queued.length})</p>
+        ${queued.map((q, i) => `<div class="orch-queue-item"><span class="orch-queue-num">#${i + 1}</span><span>${escapeHtml(q)}</span></div>`).join("")}
+      </div>`
+    : "";
+  const liveBox = `<div class="orch-live-box">
+    <div class="orch-live-head">
+      <span style="display:inline-flex;align-items:center;gap:8px">${renderLeadDot(active ? "accent" : "", active)}<span>${escapeHtml(phaseLabel)}</span></span>
+      <button type="button" class="icon-button" style="width:32px;height:32px" data-action="orch-refresh" aria-label="Atualizar orquestrador">${icon("refresh", "icon-xs")}</button>
+    </div>
+    ${active && live?.task ? `<p class="note-p" style="margin:0;font-size:13px">${escapeHtml(live.task)}</p>` : ""}
+    <form class="git-commit-row" id="orch-task-form">
+      <input id="orch-task-input" class="field" placeholder="${active ? "Enfileirar próxima mensagem…" : "Nova tarefa para o Orquestrador…"}" value="${escapeHtml(state.orchTaskDraft)}" autocomplete="off">
+      <button type="submit" class="button primary" ${state.orchSending || !connected() ? "disabled" : ""}>${active ? "Fila" : "Rodar"}</button>
+    </form>
+    ${queueHtml}
+  </div>`;
+  const runs = state.orchestratorRuns;
+  const list = runs.length
+    ? runs.slice(0, 10).map(renderRunRow).join("")
+    : '<p class="empty-note">Nenhuma execução do Orquestrador ainda.</p>';
+  return `${liveBox}<section class="section"><p class="label">Execuções recentes</p><div class="list-group">${list}</div></section>`;
+}
+
+function renderProjectNotes() {
+  if (state.noteCreating) {
+    return `<section class="section">
+      <div class="diff-head">
+        <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">← Notas</button>
+        <span class="crumb-btn cur">Nova nota</span>
+      </div>
+      <form class="sheet-stack" id="note-create-form">
+        <input id="note-new-title" class="field" placeholder="Nome da nota (ex.: Arquitetura)" value="${escapeHtml(state.noteNewTitle)}" required>
+        <textarea id="note-new-body" class="field prompt-field mono" rows="10" placeholder="# Título&#10;&#10;Escreva em Markdown…">${escapeHtml(state.noteNewBody)}</textarea>
+        <button type="submit" class="button primary wide" ${state.noteSaving || !connected() ? "disabled" : ""}>${state.noteSaving ? "Salvando…" : "Criar nota"}</button>
+      </form>
+    </section>`;
+  }
+  if (state.noteOpen) {
+    const note = state.noteOpen;
+    if (note.loading) {
+      return '<section class="section"><div class="list-group"><p class="empty-note">Carregando nota…</p></div></section>';
+    }
+    if (state.noteEditing) {
+      return `<section class="section">
+        <div class="diff-head">
+          <button class="crumb-btn" data-action="note-edit-cancel" style="color:var(--accent)">Cancelar</button>
+          <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(note.title)}</span>
+        </div>
+        <form class="sheet-stack" id="note-edit-form">
+          <textarea id="note-edit-text" class="field prompt-field mono" rows="14">${escapeHtml(state.noteEditDraft)}</textarea>
+          <button type="submit" class="button primary wide" ${state.noteSaving || !connected() ? "disabled" : ""}>${state.noteSaving ? "Salvando…" : "Salvar alterações"}</button>
+        </form>
+      </section>`;
+    }
+    return `<section class="section">
+      <div class="diff-head">
+        <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">← Notas</button>
+        <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(note.title)}</span>
+        <button class="text-button accent" style="margin-left:auto;min-height:32px;padding:0 8px" data-action="note-edit-start">Editar</button>
+      </div>
+      ${note.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Nota truncada em 256 KB.</p>' : ""}
+      <article class="note-card">${renderNoteMarkdown(note.content)}</article>
+    </section>`;
+  }
+  const hasVault = Boolean(state.notesVaultName);
+  const query = state.notesSearch.trim().toLowerCase();
+  const filtered = query
+    ? state.notesList.filter((n) => n.title.toLowerCase().includes(query) || n.path.toLowerCase().includes(query) || (n.tags ?? []).some((t) => t.toLowerCase().includes(query)))
+    : state.notesList;
+  let body;
+  if (state.notesLoading && !state.notesLoaded) {
+    body = '<p class="empty-note">Carregando notas do vault…</p>';
+  } else if (!hasVault && !state.notesList.length) {
+    body = '<p class="empty-note">Nenhum vault de notas configurado no desktop para este projeto.</p>';
+  } else if (!filtered.length) {
+    body = '<p class="empty-note">Nenhuma nota encontrada.</p>';
+  } else {
+    body = filtered.map((n) => `<button class="tree-row" data-open-note="${escapeHtml(n.path)}" data-note-vault="${n.vault_index ?? 0}">
+      ${icon("note", "icon-sm")}
+      <span class="git-path-wrap">
+        <span class="git-path-name" style="font-family:var(--font-ui)">${escapeHtml(n.title)}</span>
+        <span class="git-path-dir">${escapeHtml(n.path)}</span>
+        ${n.tags?.length ? `<span class="note-tags">${n.tags.slice(0, 3).map((t) => `<span class="note-tag">#${escapeHtml(t)}</span>`).join("")}</span>` : ""}
+      </span>
+      <span class="saved-chevron">${icon("back", "icon-sm")}</span>
+    </button>`).join("");
+  }
+  return `<section class="section">
+    <div class="git-commit-row" style="margin-bottom:12px">
+      <input id="note-search" class="field" placeholder="${hasVault ? `Buscar em ${state.notesVaultName}…` : "Buscar notas…"}" value="${escapeHtml(state.notesSearch)}" autocomplete="off">
+      ${hasVault ? `<button class="button primary" data-action="note-new-open" ${!connected() ? "disabled" : ""}>+ Nota</button>` : ""}
+      <button class="icon-button" style="width:40px;height:40px" data-action="notes-refresh" aria-label="Atualizar notas">${icon("refresh", "icon-xs")}</button>
+    </div>
+    <div class="list-group">${body}</div>
+  </section>`;
+}
+
+function renderUsage() {
+  const data = state.usageData;
+  const meter = (label, pct, resetIso) => {
+    if (pct == null) return "";
+    const cls = pct >= 90 ? "err" : pct >= 80 ? "warn" : "";
+    const reset = resetIso ? relativeTime(Date.parse(resetIso)) : "";
+    return `<div class="quota-meter">
+      <div class="quota-meter-row"><span>${escapeHtml(label)}${reset ? ` · reinicia ${escapeHtml(reset)}` : ""}</span><strong>${pct}%</strong></div>
+      <div class="quota-track"><div class="quota-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>
+    </div>`;
+  };
+  let content;
+  if (state.usageLoading && !data) {
+    content = '<div class="list-group"><p class="empty-note">Carregando cotas e uso…</p></div>';
+  } else if (!data) {
+    content = '<div class="list-group"><p class="empty-note">Sem dados de uso ou desktop ainda sem suporte a cotas remotas.</p></div>';
+  } else {
+    const kpis = `<div class="kpi-grid">
+      <div class="kpi-tile"><small>Hoje</small><strong>${escapeHtml(formatUsdCents(data.today_cents))}</strong></div>
+      <div class="kpi-tile"><small>7 dias</small><strong>${escapeHtml(formatUsdCents(data.week_cents))}</strong></div>
+      <div class="kpi-tile"><small>30 dias</small><strong>${escapeHtml(formatUsdCents(data.month_cents))}</strong></div>
+    </div>`;
+    const cards = (data.providers ?? []).map((p) => {
+      const meters = meter("Janela de 5h", p.five_hour_pct, p.five_hour_reset)
+        + meter("Semana (7d)", p.seven_day_pct, p.seven_day_reset);
+      const obs = p.observed_at ? `Atualizado ${relativeTime(Date.parse(p.observed_at))}` : "Sem leitura de cota ainda";
+      return `<div class="quota-card">
+        <div class="quota-head"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
+        ${meters || '<p class="empty-note" style="padding:4px 0">Abra uma sessão deste agente no desktop para capturar a cota.</p>'}
+        <div class="quota-meter-row" style="padding-top:6px;border-top:1px solid var(--line)">
+          <span>${p.sessions} sess${p.sessions === 1 ? "ão" : "ões"} (7d) · ${escapeHtml(formatCompactCount(p.tokens))} tokens</span>
+          <strong>${escapeHtml(formatUsdCents(p.week_cents))}</strong>
+        </div>
+      </div>`;
+    }).join("");
+    const recent = (data.recent ?? []).length
+      ? `<section class="section"><p class="label">Sessões recentes</p><div class="list-group">${data.recent.map((r) => {
+        const when = r.updated_at ? relativeTime(Date.parse(r.updated_at)) : "";
+        return `<div class="setting-row">
+          <span class="session-copy"><strong>${escapeHtml(r.project || r.agent)}</strong><small>${escapeHtml(r.agent)}${r.model ? ` · ${escapeHtml(r.model)}` : ""} · ${escapeHtml(formatCompactCount(r.tokens))} tok${when ? ` · ${escapeHtml(when)}` : ""}</small></span>
+          <strong class="mono" style="font-size:13px">${escapeHtml(formatUsdCents(r.cost_cents))}</strong>
+        </div>`;
+      }).join("")}</div></section>`
+      : "";
+    content = `${kpis}<section class="section"><p class="label">Cotas dos agentes</p><div class="sheet-stack">${cards}</div></section>${recent}`;
+  }
+  return `<main class="page">
+    <header class="page-head">
+      <h1>Uso e cotas</h1>
+      <div class="head-actions">
+        <button class="circle-btn" data-action="usage-refresh" aria-label="Atualizar uso">${icon("refresh", "icon-sm")}</button>
+      </div>
+    </header>
+    ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
+    ${content}
+  </main>
+  ${renderNav("usage")}`;
+}
+
 function splitPathParts(rel) {
   const idx = rel.lastIndexOf("/");
   if (idx < 0) return { name: rel, dir: "" };
@@ -1531,6 +1818,10 @@ function renderProject() {
     content = renderProjectFiles(name);
   } else if (state.projectTab === "git" && !readOnly()) {
     content = renderProjectGit();
+  } else if (state.projectTab === "graph" && !readOnly()) {
+    content = renderProjectGraph();
+  } else if (state.projectTab === "notes" && !readOnly()) {
+    content = renderProjectNotes();
   } else {
     content = `${workspace ? renderStartActions(state.projectId) : ""}
     <section class="section">
@@ -1544,7 +1835,7 @@ function renderProject() {
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
-    ${!readOnly() && workspace ? `<div class="seg full" style="margin-bottom:18px" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}${tabBtn("git", "Git")}</div>` : ""}
+    ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}${tabBtn("git", "Git")}${tabBtn("graph", "Grafo")}${tabBtn("notes", "Notas")}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
   </main>
@@ -1872,7 +2163,7 @@ function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
   const item = (screen, name, label, dot = false) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="Navegação principal"><div>
-    ${item("home", "home", "Início", hasAttention)}${readOnly() ? "" : item("new-agent", "bot", "Agentes")}${item("settings", "sliders", "Ajustes")}
+    ${item("home", "home", "Início", hasAttention)}${readOnly() ? "" : item("new-agent", "bot", "Agentes")}${readOnly() ? "" : item("usage", "chart", "Uso")}${item("settings", "sliders", "Ajustes")}
   </div></nav>`;
 }
 
@@ -2034,6 +2325,8 @@ function render() {
     content = renderTerminal();
   } else if (state.screen === "new-agent") {
     content = renderNewAgent();
+  } else if (state.screen === "usage") {
+    content = renderUsage();
   } else if (state.screen === "settings") {
     content = renderSettings();
   } else if (state.screen === "graph") {
@@ -2070,8 +2363,17 @@ function render() {
   const agentDraft = captureInput("#agent-prompt");
   const longDraft = captureInput("#long-prompt-text");
   const gitCommitDraft = captureInput("#git-commit-msg");
+  const orchDraft = captureInput("#orch-task-input");
+  const noteSearchDraft = captureInput("#note-search");
+  const noteEditDraft = captureInput("#note-edit-text");
+  const noteNewTitleDraft = captureInput("#note-new-title");
+  const noteNewBodyDraft = captureInput("#note-new-body");
   if (longDraft) state.longPromptDraft = longDraft.value;
   if (gitCommitDraft) state.gitCommitDraft = gitCommitDraft.value;
+  if (orchDraft) state.orchTaskDraft = orchDraft.value;
+  if (noteEditDraft) state.noteEditDraft = noteEditDraft.value;
+  if (noteNewTitleDraft) state.noteNewTitle = noteNewTitleDraft.value;
+  if (noteNewBodyDraft) state.noteNewBody = noteNewBodyDraft.value;
 
   app.innerHTML = content + sheetOverlay + approvalOverlay;
   bindEvents();
@@ -2100,6 +2402,11 @@ function render() {
   restoreInput("#agent-prompt", agentDraft);
   restoreInput("#long-prompt-text", longDraft);
   restoreInput("#git-commit-msg", gitCommitDraft);
+  restoreInput("#orch-task-input", orchDraft);
+  restoreInput("#note-search", noteSearchDraft);
+  restoreInput("#note-edit-text", noteEditDraft);
+  restoreInput("#note-new-title", noteNewTitleDraft);
+  restoreInput("#note-new-body", noteNewBodyDraft);
 
   attachScan();
   const output = $("#terminal-output");
@@ -2494,6 +2801,14 @@ function bindEvents() {
         state.gitCommitDraft = "";
         state.gitSecretWarning = "";
         state.gitBusyOp = "";
+        state.notesList = [];
+        state.notesVaultName = "";
+        state.notesLoading = false;
+        state.notesLoaded = false;
+        state.notesSearch = "";
+        state.noteOpen = null;
+        state.noteEditing = false;
+        state.noteCreating = false;
       }
       setScreen("project");
       window.scrollTo(0, 0);
@@ -2506,16 +2821,110 @@ function bindEvents() {
       state.fileOpen = null;
       state.gitDiff = null;
       state.gitCommitDetail = null;
+      state.noteOpen = null;
+      state.noteEditing = false;
+      state.noteCreating = false;
       if (tab === "files" && !state.dirLoaded) {
         requestDir(state.dirPath);
       } else if (tab === "git") {
         if (!state.gitStatus) requestGitStatus();
         else render();
         if (!state.gitLogLoaded) requestGitLog();
+      } else if (tab === "graph") {
+        requestOrchestratorState();
+        render();
+      } else if (tab === "notes") {
+        if (!state.notesLoaded) requestNotes();
+        else render();
       } else {
         render();
       }
     });
+  });
+  app.querySelectorAll('[data-action="orch-refresh"]').forEach((button) => {
+    button.addEventListener("click", () => requestOrchestratorState());
+  });
+  $("#orch-task-input")?.addEventListener("input", (event) => {
+    state.orchTaskDraft = event.target.value;
+  });
+  $("#orch-task-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const message = ($("#orch-task-input")?.value ?? "").trim();
+    if (!message || !state.projectId || !connected()) return;
+    state.error = "";
+    state.orchSending = true;
+    sendApp({ type: "send_orchestrator_task", workspace_id: state.projectId, message });
+    render();
+  });
+  app.querySelectorAll('[data-action="notes-refresh"]').forEach((button) => {
+    button.addEventListener("click", () => requestNotes());
+  });
+  $("#note-search")?.addEventListener("input", (event) => {
+    state.notesSearch = event.target.value;
+    render();
+  });
+  app.querySelectorAll("[data-open-note]").forEach((button) => {
+    button.addEventListener("click", () => requestOpenNote(button.dataset.openNote, Number(button.dataset.noteVault) || 0));
+  });
+  app.querySelectorAll('[data-action="note-close"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      state.noteOpen = null;
+      state.noteEditing = false;
+      state.noteCreating = false;
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="note-new-open"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      state.noteCreating = true;
+      state.noteOpen = null;
+      state.noteNewTitle = "";
+      state.noteNewBody = "";
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="note-edit-start"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.noteOpen) return;
+      state.noteEditDraft = state.noteOpen.content;
+      state.noteEditing = true;
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="note-edit-cancel"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      state.noteEditing = false;
+      render();
+    });
+  });
+  $("#note-create-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const path = ($("#note-new-title")?.value ?? "").trim();
+    const content = $("#note-new-body")?.value ?? "";
+    if (!path || !state.projectId || !connected()) return;
+    state.error = "";
+    state.noteSaving = true;
+    sendApp({ type: "save_note", workspace_id: state.projectId, path, content, vault_index: 0, create: true });
+    render();
+  });
+  $("#note-edit-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!state.noteOpen || !state.projectId || !connected()) return;
+    const content = $("#note-edit-text")?.value ?? "";
+    state.error = "";
+    state.noteSaving = true;
+    sendApp({
+      type: "save_note",
+      workspace_id: state.projectId,
+      path: state.noteOpen.path,
+      content,
+      vault_index: state.noteOpen.vaultIndex ?? 0,
+      create: false,
+    });
+    render();
+  });
+  app.querySelectorAll('[data-action="usage-refresh"]').forEach((button) => {
+    button.addEventListener("click", () => requestUsage());
   });
   app.querySelectorAll("[data-git-subtab]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -2672,7 +3081,11 @@ function bindEvents() {
     button.addEventListener("click", () => subscribe(button.dataset.session));
   });
   app.querySelectorAll("[data-screen]").forEach((button) => {
-    button.addEventListener("click", () => setScreen(button.dataset.screen));
+    button.addEventListener("click", () => {
+      const target = button.dataset.screen;
+      setScreen(target);
+      if (target === "usage") requestUsage();
+    });
   });
   app.querySelectorAll("[data-run]").forEach((button) => {
     button.addEventListener("click", () => {

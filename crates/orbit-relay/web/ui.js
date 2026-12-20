@@ -519,3 +519,86 @@ export function gitGraphRowSvg(commit = {}, { rowHeight = 46, laneStep = 14, pad
     : `<circle cx="${nx}" cy="${mid}" r="3.6" fill="${nodeColor}"/>`;
   return `<svg class="git-graph-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${paths}${node}</svg>`;
 }
+
+export function formatUsdCents(cents = 0) {
+  const n = Math.max(0, Number(cents) || 0) / 100;
+  return `$${n.toFixed(2).replace(".", ",")}`;
+}
+
+export function formatCompactCount(value = 0) {
+  const n = Math.max(0, Number(value) || 0);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(".", ",")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n < 10_000 ? 1 : 0).replace(".", ",")}k`;
+  return String(Math.round(n));
+}
+
+function inlineMd(escaped) {
+  return escaped
+    .replace(/`([^`]+)`/g, '<code class="note-code">$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
+}
+
+// Minimal, XSS-safe Markdown renderer for vault notes on mobile.
+export function renderNoteMarkdown(markdown = "") {
+  const lines = String(markdown).replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let inCode = false;
+  let codeBuf = [];
+  let inList = false;
+  const closeList = () => {
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+  };
+  for (const raw of lines) {
+    if (raw.trim().startsWith("```")) {
+      closeList();
+      if (inCode) {
+        out.push(`<pre class="note-pre">${escHtml(codeBuf.join("\n"))}</pre>`);
+        codeBuf = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeBuf.push(raw);
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      closeList();
+      continue;
+    }
+    const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      closeList();
+      const lvl = heading[1].length;
+      out.push(`<h${lvl + 1} class="note-h${lvl}">${inlineMd(escHtml(heading[2]))}</h${lvl + 1}>`);
+      continue;
+    }
+    const task = trimmed.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
+    if (task) {
+      if (!inList) { out.push('<ul class="note-list">'); inList = true; }
+      const checked = task[1].toLowerCase() === "x";
+      out.push(`<li class="note-task${checked ? " done" : ""}"><span class="note-chk">${checked ? "✓" : "○"}</span><span>${inlineMd(escHtml(task[2]))}</span></li>`);
+      continue;
+    }
+    const bullet = trimmed.match(/^[-*]\s+(.+)$/);
+    if (bullet) {
+      if (!inList) { out.push('<ul class="note-list">'); inList = true; }
+      out.push(`<li>${inlineMd(escHtml(bullet[1]))}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p class="note-p">${inlineMd(escHtml(trimmed))}</p>`);
+  }
+  closeList();
+  if (inCode && codeBuf.length) {
+    out.push(`<pre class="note-pre">${escHtml(codeBuf.join("\n"))}</pre>`);
+  }
+  return out.join("");
+}

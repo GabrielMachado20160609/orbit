@@ -17,6 +17,8 @@ import {
   flattenSessions,
   folderName,
   formatBytes,
+  formatCompactCount,
+  formatUsdCents,
   gitGraphRowSvg,
   gitLaneColor,
   gitStatusTone,
@@ -32,6 +34,7 @@ import {
   reconnectDelay,
   relativeTime,
   removeSnippet,
+  renderNoteMarkdown,
   runProgress,
   runStatusInfo,
   safetyLine,
@@ -366,4 +369,20 @@ test("git helpers map lane colors, status tones, and branch graph SVGs", () => {
     edges: [],
   }, { maxLanes: 2 });
   assert.match(mergeSvg, /r="4\.2"/);
+});
+
+test("usage formatters and note markdown renderer escape HTML and render wikilinks", () => {
+  assert.equal(formatUsdCents(0), "$0,00");
+  assert.equal(formatUsdCents(1245), "$12,45");
+  assert.equal(formatCompactCount(850), "850");
+  assert.equal(formatCompactCount(4500), "4,5k");
+  assert.equal(formatCompactCount(2_500_000), "2,5M");
+
+  const html = renderNoteMarkdown("# Título\n\n- [x] Feito\n- Ver [[Orbit|App]] e `<script>`\n```rs\nlet a = 1;\n```");
+  assert.match(html, /<h2 class="note-h1">Título<\/h2>/);
+  assert.match(html, /class="note-task done"/);
+  assert.match(html, /<span class="note-wiki">App<\/span>/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /<pre class="note-pre">let a = 1;<\/pre>/);
 });
