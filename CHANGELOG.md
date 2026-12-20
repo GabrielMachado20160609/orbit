@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.81.1] - 2026-12-20
+
 ### Fixed
 
-- Linux: when Orbit is installed from a system package (`/usr/bin/orbit`) or its folder is not writable, the updater no longer downloads first; it copies `sudo dnf upgrade --refresh orbit` (if the dnf repo is present) or opens the release page, and a failed install no longer leaves the button stuck on "Restart to update".
+- Linux: when Orbit is installed from a system package (`/usr/bin/orbit`) or its folder is not writable, the updater no longer downloads first; it copies `sudo dnf upgrade --refresh orbit` (if the dnf repo is present) or opens the release page, and a failed install no longer leaves the button stuck on "Restart to update". Detection is cached once per process and restricted to Linux so macOS is unaffected.
 
 ## [0.81.0] - 2026-12-20
 
