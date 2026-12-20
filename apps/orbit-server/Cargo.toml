@@ -1,0 +1,32 @@
+[package]
+name = "orbit-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Servidor Linux sem janela do Orbit: mantem terminais e agentes 24h acessiveis pelo relay cifrado."
+
+[[bin]]
+name = "orbit-server"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+directories.workspace = true
+orbit-core.workspace = true
+orbit-host.workspace = true
+orbit-pty.workspace = true
+orbit-remote-client = { workspace = true, features = ["client"] }
+orbit-term.workspace = true
+qrcode = { version = "0.14", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid.workspace = true
+
+[dev-dependencies]
+base64 = "0.22"
+orbit-relay = { path = "../../crates/orbit-relay" }

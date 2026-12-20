@@ -5187,6 +5187,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-server"
+version = "0.80.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "directories",
+ "orbit-core",
+ "orbit-host",
+ "orbit-pty",
+ "orbit-relay",
+ "orbit-remote-client",
+ "orbit-term",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "orbit-term"
 version = "0.80.0"
 dependencies = [

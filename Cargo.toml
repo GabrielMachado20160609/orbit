@@ -8,6 +8,7 @@ members = [
     "crates/orbit-remote-client",
     "crates/orbit-relay",
     "apps/orbit",
+    "apps/orbit-server",
 ]
 # Patched third-party crates (see vendor/README.md); not part of the workspace.
 exclude = ["vendor"]
