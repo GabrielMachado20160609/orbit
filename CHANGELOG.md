@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Atualizacao automatica do PWA no iOS (relay web)**: o `orbit-relay` passa a enviar `Cache-Control: no-cache` para `sw.js`, `index.html` e scripts do app, o Service Worker (`v13`) usa network-first para os arquivos do app com recarga sem cache no `install`, e o `app.js` verifica atualizacoes ao voltar ao primeiro plano e recarrega automaticamente no `controllerchange`.
+
 ## [0.78.0] - 2026-12-19
 
 ### Added

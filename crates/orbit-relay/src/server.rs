@@ -4,8 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
-use axum::response::IntoResponse;
+use axum::extract::{Request, State};
+use axum::http::header::{HeaderValue, CACHE_CONTROL};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
@@ -38,6 +40,28 @@ struct HealthResponse {
     protocol_version: u32,
 }
 
+/// Paths belonging to the mutable PWA shell that browsers (especially iOS Safari
+/// standalone PWAs) must always revalidate so updates take effect immediately.
+fn should_revalidate_static(path: &str) -> bool {
+    if path == "/" || path == "/index.html" || path == "/sw.js" || path == "/manifest.webmanifest" {
+        return true;
+    }
+    if path.starts_with("/vendor/") || path.starts_with("/fonts/") {
+        return false;
+    }
+    path.ends_with(".js") || path.ends_with(".css") || path.ends_with(".html")
+}
+
+async fn pwa_cache_control(req: Request, next: Next) -> Response {
+    let revalidate = should_revalidate_static(req.uri().path());
+    let mut resp = next.run(req).await;
+    if revalidate && !resp.headers().contains_key(CACHE_CONTROL) {
+        resp.headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    resp
+}
+
 /// Builds the Axum [`Router`] for the Orbit Relay.
 pub fn build_router(state: Arc<RelayState>) -> Router {
     let web_dir = state.config.web_dir.clone();
@@ -50,6 +74,7 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
         .route("/ws/desktop", get(ws_desktop_upgrade))
         .route("/ws/device", get(ws_device_upgrade))
         .fallback_service(static_service)
+        .layer(middleware::from_fn(pwa_cache_control))
         .with_state(state)
 }
 
@@ -892,4 +917,79 @@ async fn send_device_err_and_close(socket: &mut WebSocket, code: &str, message: 
     )
     .await;
     let _ = socket.close().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn revalidation_targets_only_mutable_pwa_shell() {
+        assert!(should_revalidate_static("/"));
+        assert!(should_revalidate_static("/index.html"));
+        assert!(should_revalidate_static("/sw.js"));
+        assert!(should_revalidate_static("/app.js"));
+        assert!(should_revalidate_static("/ui.js"));
+        assert!(should_revalidate_static("/manifest.webmanifest"));
+        assert!(!should_revalidate_static("/vendor/noble-crypto.js"));
+        assert!(!should_revalidate_static(
+            "/fonts/inter-latin-wght-normal.woff2"
+        ));
+        assert!(!should_revalidate_static("/icon.svg"));
+        assert!(!should_revalidate_static("/healthz"));
+    }
+
+    #[tokio::test]
+    async fn pwa_shell_serves_no_cache_header() {
+        let config = RelayConfig {
+            bind: "127.0.0.1:0".into(),
+            web_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web"),
+            ..RelayConfig::default()
+        };
+        let server = RelayServer::bind(config, None).await.expect("bind relay");
+        let addr = server.local_addr;
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            let _ = server
+                .serve_with_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+
+        let client = reqwest::Client::new();
+        for path in [
+            "/",
+            "/index.html",
+            "/sw.js",
+            "/app.js",
+            "/manifest.webmanifest",
+        ] {
+            let resp = client
+                .get(format!("http://{addr}{path}"))
+                .send()
+                .await
+                .expect("http get");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK, "path {path}");
+            assert_eq!(
+                resp.headers()
+                    .get(reqwest::header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache"),
+                "expected no-cache on {path}"
+            );
+        }
+
+        let icon = client
+            .get(format!("http://{addr}/icon.svg"))
+            .send()
+            .await
+            .expect("get icon");
+        assert_eq!(icon.status(), reqwest::StatusCode::OK);
+        assert!(icon.headers().get(reqwest::header::CACHE_CONTROL).is_none());
+
+        let _ = tx.send(());
+        let _ = handle.await;
+    }
 }

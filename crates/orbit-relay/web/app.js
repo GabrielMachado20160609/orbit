@@ -1612,16 +1612,40 @@ async function start() {
   }
 }
 
+let swRegistration = null;
+
+function checkSwUpdate() {
+  swRegistration?.update().catch(() => {});
+}
+
 document.addEventListener("visibilitychange", () => {
   syncOrchestratorPolling();
-  if (document.visibilityState === "visible") reconnectSoon();
+  if (document.visibilityState === "visible") {
+    reconnectSoon();
+    checkSwUpdate();
+  }
 });
-window.addEventListener("online", () => reconnectSoon());
+window.addEventListener("online", () => {
+  reconnectSoon();
+  checkSwUpdate();
+});
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
-  navigator.serviceWorker.register("./sw.js").catch((error) => {
-    console.error("Service worker registration failed", error);
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloadingForSw = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloadingForSw) return;
+    reloadingForSw = true;
+    window.location.reload();
   });
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" })
+    .then((registration) => {
+      swRegistration = registration;
+      registration.update().catch(() => {});
+    })
+    .catch((error) => {
+      console.error("Service worker registration failed", error);
+    });
 }
 
 start();

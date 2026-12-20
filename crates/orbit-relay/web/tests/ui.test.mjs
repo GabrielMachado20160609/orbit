@@ -242,3 +242,19 @@ test("cleanDesktopName trims, collapses spaces and caps the length", () => {
   assert.equal(cleanDesktopName(undefined), null);
   assert.equal(cleanDesktopName("x".repeat(60)).length, 40);
 });
+
+test("PWA service worker and registration force fresh updates on iOS", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const sw = await readFile(new URL("../sw.js", import.meta.url), "utf8");
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+
+  assert.match(sw, /cache:\s*"reload"/, "install should bypass HTTP cache");
+  assert.match(sw, /skipWaiting\(\)/, "install should activate immediately");
+  assert.match(sw, /clients\.claim\(\)/, "activate should claim open clients");
+  assert.match(sw, /isAppShellAsset/, "fetch should distinguish mutable app shell assets");
+  assert.match(sw, /url\.pathname === "\/sw\.js"/, "sw.js should never be served from SW cache");
+
+  assert.match(app, /updateViaCache:\s*"none"/, "register should bypass HTTP cache for sw.js");
+  assert.match(app, /addEventListener\("controllerchange"/, "app should reload when new SW takes control");
+  assert.match(app, /checkSwUpdate\(\)/, "app should check for SW updates on foreground/online");
+});

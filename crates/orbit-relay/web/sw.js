@@ -1,4 +1,4 @@
-const CACHE = "orbit-remote-shell-v12";
+const CACHE = "orbit-remote-shell-v13";
 const SHELL = [
   "./",
   "./index.html",
@@ -17,18 +17,34 @@ const SHELL = [
   "./fonts/jetbrains-mono-latin-wght-normal.woff2",
 ];
 
+function isAppShellAsset(pathname) {
+  if (pathname === "/" || pathname.endsWith("/index.html") || pathname.endsWith("/manifest.webmanifest")) {
+    return true;
+  }
+  if (pathname.includes("/vendor/") || pathname.includes("/fonts/")) {
+    return false;
+  }
+  return pathname.endsWith(".js") || pathname.endsWith(".css") || pathname.endsWith(".html");
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
-  self.skipWaiting();
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((cache) => cache.addAll(SHELL.map((url) => new Request(url, { cache: "reload" }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => Promise.all(
-      keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)),
-    )),
+    caches
+      .keys()
+      .then((keys) => Promise.all(
+        keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)),
+      ))
+      .then(() => self.clients.claim()),
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
@@ -39,9 +55,34 @@ self.addEventListener("fetch", (event) => {
     || url.origin !== self.location.origin
     || url.pathname === "/ws"
     || url.pathname.startsWith("/ws/")
+    || url.pathname === "/sw.js"
   ) return;
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("./index.html")));
+    event.respondWith(
+      fetch(new Request(request.url, { cache: "no-cache" }))
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put("./index.html", copy)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(() => caches.match("./index.html")),
+    );
+    return;
+  }
+  if (isAppShellAsset(url.pathname)) {
+    event.respondWith(
+      fetch(new Request(request.url, { cache: "no-cache" }))
+        .then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(() => caches.match(request)),
+    );
     return;
   }
   event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
