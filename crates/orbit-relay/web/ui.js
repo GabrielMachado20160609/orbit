@@ -115,6 +115,11 @@ export const KEY_SEQUENCES = {
   Esc: "\x1b",
   Tab: "\t",
   "Ctrl C": "\x03",
+  "Ctrl L": "\x0c",
+  "Ctrl D": "\x04",
+  Enter: "\r",
+  Sim: "y\r",
+  "Não": "n\r",
   "↑": "\x1b[A",
   "↓": "\x1b[B",
 };
@@ -293,4 +298,77 @@ export function cleanDesktopName(value) {
   const name = String(value ?? "").replace(/\s+/g, " ").trim();
   if (!name) return null;
   return Array.from(name).slice(0, MAX_DESKTOP_NAME).join("").trim();
+}
+
+export const TERM_FONT_MIN = 10;
+export const TERM_FONT_MAX = 18;
+export const TERM_FONT_DEFAULT = 13;
+
+export function clampTermFontSize(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return TERM_FONT_DEFAULT;
+  return Math.max(TERM_FONT_MIN, Math.min(TERM_FONT_MAX, n));
+}
+
+export function themeMode(value) {
+  return value === "dark" || value === "light" ? value : "system";
+}
+
+export function terminalViewMode(value) {
+  return value === "screen" ? "screen" : "blocks";
+}
+
+export const DEFAULT_SNIPPETS = [
+  { label: "Git status", command: "git status -sb" },
+  { label: "Git diff", command: "git diff --stat" },
+  { label: "Status do agente", command: "/status" },
+  { label: "Compactar contexto", command: "/compact" },
+  { label: "Limpar terminal", command: "clear" },
+];
+
+export const MAX_SNIPPETS = 24;
+
+export function normalizeSnippets(list) {
+  if (!Array.isArray(list)) return DEFAULT_SNIPPETS.map((item) => ({ ...item }));
+  const cleaned = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const command = String(item.command ?? "").trim();
+    if (!command) continue;
+    const label = String(item.label ?? "").replace(/\s+/g, " ").trim() || truncate(command, 28);
+    cleaned.push({ label: truncate(label, 40), command: command.slice(0, 500) });
+    if (cleaned.length >= MAX_SNIPPETS) break;
+  }
+  return cleaned;
+}
+
+export function addSnippet(list, label, command) {
+  const cmd = String(command ?? "").trim();
+  if (!cmd) return normalizeSnippets(list);
+  const name = String(label ?? "").replace(/\s+/g, " ").trim() || truncate(cmd, 28);
+  const base = normalizeSnippets(list);
+  return [{ label: truncate(name, 40), command: cmd.slice(0, 500) }, ...base].slice(0, MAX_SNIPPETS);
+}
+
+export function removeSnippet(list, index) {
+  const base = normalizeSnippets(list);
+  if (!Number.isInteger(index) || index < 0 || index >= base.length) return base;
+  return [...base.slice(0, index), ...base.slice(index + 1)];
+}
+
+// Finds the workspace that owns a given session id (for the terminal tab switcher).
+export function sessionProject(workspaces = [], sessionId = null) {
+  if (!sessionId) return null;
+  for (const workspace of workspaces) {
+    const sessions = workspace.sessions ?? [];
+    if (sessions.some((item) => item.id === sessionId)) {
+      return {
+        id: String(workspace.id ?? ""),
+        name: workspace.name || folderName(workspace.path) || "Projeto",
+        path: workspace.path ?? "",
+        sessions,
+      };
+    }
+  }
+  return null;
 }

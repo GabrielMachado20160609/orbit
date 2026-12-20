@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **App remoto mobile redesenhado e com novos controles**: visual mais limpo com listas agrupadas estilo iOS, tema selecionavel (Auto/Escuro/Claro) e anel orbital nas sessoes ativas. Novas funcoes de controle no celular: troca rapida de computador e inicio rapido (`+`) no topo, seletor de abas no cabecalho do terminal, menu do terminal com alternador Blocos/Tela inteira, zoom de fonte (`A-/A+`), copiar saida e `Ctrl+C`, snippets rapidos editaveis de 1 toque, editor de mensagem longa multi-linha, teclas `Enter`/`y`/`n`, auto-scroll inteligente com botao descer, preservacao do texto digitado durante saida ao vivo e botao de atualizar app nos Ajustes.
+
 ### Fixed
-- **Atualizacao automatica do PWA no iOS (relay web)**: o `orbit-relay` passa a enviar `Cache-Control: no-cache` para `sw.js`, `index.html` e scripts do app, o Service Worker (`v13`) usa network-first para os arquivos do app com recarga sem cache no `install`, e o `app.js` verifica atualizacoes ao voltar ao primeiro plano e recarrega automaticamente no `controllerchange`.
+- **Atualizacao automatica do PWA no iOS (relay web)**: o `orbit-relay` passa a enviar `Cache-Control: no-cache` para `sw.js`, `index.html` e scripts do app, o Service Worker (`v14`) usa network-first para os arquivos do app com recarga sem cache no `install`, e o `app.js` verifica atualizacoes ao voltar ao primeiro plano e recarrega automaticamente no `controllerchange`.
 
 ## [0.78.0] - 2026-12-19
 

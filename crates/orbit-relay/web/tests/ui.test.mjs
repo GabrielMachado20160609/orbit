@@ -2,25 +2,37 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DEFAULT_SNIPPETS,
+  KEY_SEQUENCES,
   RECONNECT_MAX_MS,
+  TERM_FONT_DEFAULT,
+  TERM_FONT_MAX,
+  TERM_FONT_MIN,
+  addSnippet,
+  clampTermFontSize,
+  cleanDesktopName,
   connectionLabel,
   extractPairingUrl,
   flattenSessions,
   folderName,
   groupByProject,
   layoutGraph,
+  normalizeSnippets,
   parseBlocks,
   pickAutoDesktop,
   projectSummary,
   reconnectDelay,
-  safetyLine,
-  sessionViewMode,
-  cleanDesktopName,
   relativeTime,
+  removeSnippet,
   runProgress,
   runStatusInfo,
+  safetyLine,
+  sessionProject,
+  sessionViewMode,
   statusInfo,
   subtaskStateInfo,
+  terminalViewMode,
+  themeMode,
   tierLabel,
   truncate,
 } from "../ui.js";
@@ -257,4 +269,41 @@ test("PWA service worker and registration force fresh updates on iOS", async () 
   assert.match(app, /updateViaCache:\s*"none"/, "register should bypass HTTP cache for sw.js");
   assert.match(app, /addEventListener\("controllerchange"/, "app should reload when new SW takes control");
   assert.match(app, /checkSwUpdate\(\)/, "app should check for SW updates on foreground/online");
+});
+
+test("terminal font size, theme and view mode normalize safely", () => {
+  assert.equal(clampTermFontSize(undefined), TERM_FONT_DEFAULT);
+  assert.equal(clampTermFontSize(4), TERM_FONT_MIN);
+  assert.equal(clampTermFontSize(99), TERM_FONT_MAX);
+  assert.equal(clampTermFontSize("15"), 15);
+  assert.equal(themeMode("dark"), "dark");
+  assert.equal(themeMode("light"), "light");
+  assert.equal(themeMode("auto"), "system");
+  assert.equal(terminalViewMode("screen"), "screen");
+  assert.equal(terminalViewMode("other"), "blocks");
+});
+
+test("snippets normalize defaults, add and remove cleanly", () => {
+  const defaults = normalizeSnippets(null);
+  assert.equal(defaults.length, DEFAULT_SNIPPETS.length);
+  const added = addSnippet(defaults, "  Testes  ", "cargo test");
+  assert.equal(added[0].label, "Testes");
+  assert.equal(added[0].command, "cargo test");
+  assert.equal(added.length, defaults.length + 1);
+  const removed = removeSnippet(added, 0);
+  assert.deepEqual(removed, defaults);
+  assert.equal(addSnippet(defaults, "Vazio", "   ").length, defaults.length);
+});
+
+test("sessionProject locates owning workspace and extended key sequences exist", () => {
+  const workspaces = [
+    { id: "w1", name: "orbit", path: "/repo/orbit", sessions: [{ id: "s1", title: "claude" }, { id: "s2", title: "Shell 1" }] },
+  ];
+  const owner = sessionProject(workspaces, "s2");
+  assert.equal(owner.id, "w1");
+  assert.equal(owner.sessions.length, 2);
+  assert.equal(sessionProject(workspaces, "missing"), null);
+  assert.equal(KEY_SEQUENCES.Enter, "\r");
+  assert.equal(KEY_SEQUENCES.Sim, "y\r");
+  assert.equal(KEY_SEQUENCES["Não"], "n\r");
 });
