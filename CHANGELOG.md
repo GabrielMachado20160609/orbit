@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-19
+
 ### Changed
 - **App remoto mobile redesenhado e com novos controles**: visual mais limpo com listas agrupadas estilo iOS, tema selecionavel (Auto/Escuro/Claro) e anel orbital nas sessoes ativas. Novas funcoes de controle no celular: troca rapida de computador e inicio rapido (`+`) no topo, seletor de abas no cabecalho do terminal, menu do terminal com alternador Blocos/Tela inteira, zoom de fonte (`A-/A+`), copiar saida e `Ctrl+C`, snippets rapidos editaveis de 1 toque, editor de mensagem longa multi-linha, teclas `Enter`/`y`/`n`, auto-scroll inteligente com botao descer, preservacao do texto digitado durante saida ao vivo e botao de atualizar app nos Ajustes.
 
