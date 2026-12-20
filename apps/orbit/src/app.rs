@@ -3677,6 +3677,19 @@ impl OrbitApp {
                         )),
                     ]);
                 }
+                // Pacote do sistema (.rpm/.deb) ou pasta sem permissao: nao baixa nada.
+                if crate::update_install::linux_needs_package_manager() {
+                    self.update_phase = UpdatePhase::Idle;
+                    if std::path::Path::new(crate::update_install::DNF_REPO_FILE).exists() {
+                        return Task::batch([
+                            iced::clipboard::write(crate::update_install::dnf_upgrade_command()),
+                            self.flash_update_notice(tr(
+                                "Instalado por pacote: feche o Orbit e rode o comando dnf copiado num terminal",
+                            )),
+                        ]);
+                    }
+                    return self.update(Message::UpdateOpenRelease);
+                }
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
                     (UpdatePhase::Ready(_), _) => {
@@ -3690,7 +3703,12 @@ impl OrbitApp {
                                 }
                                 return iced::exit();
                             }
-                            Err(err) => return self.flash_update_notice(&err),
+                            Err(err) => {
+                                // Nunca deixa o botao preso em "Reiniciar para atualizar".
+                                self.update_phase = UpdatePhase::Idle;
+                                self.update_download = None;
+                                return self.flash_update_notice(&err);
+                            }
                         }
                     }
                     (UpdatePhase::Idle, Some(info)) => {
@@ -7549,6 +7567,10 @@ impl OrbitApp {
             let label = match &self.update_phase {
                 UpdatePhase::Idle if crate::update_install::installed_by_winget() => trf(
                     "Atualização v{version} disponível no winget",
+                    &[("version", version)],
+                ),
+                UpdatePhase::Idle if crate::update_install::linux_needs_package_manager() => trf(
+                    "Atualização v{version} disponível no pacote",
                     &[("version", version)],
                 ),
                 UpdatePhase::Idle => {

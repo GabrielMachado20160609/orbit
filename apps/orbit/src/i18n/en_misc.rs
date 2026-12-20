@@ -83,6 +83,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Installed with winget: close Orbit and run the copied command in a terminal",
     ),
     (
+        "Instalado por pacote: feche o Orbit e rode o comando dnf copiado num terminal",
+        "Installed from a package: close Orbit and run the copied dnf command in a terminal",
+    ),
+    (
         "Arquivo baixado pequeno demais para ser o Orbit",
         "Downloaded file is too small to be Orbit",
     ),

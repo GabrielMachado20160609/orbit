@@ -43,6 +43,34 @@ pub fn installed_by_winget() -> bool {
             .unwrap_or(false)
 }
 
+/// Arquivo de repositorio que o pacote .rpm instala para o dnf.
+pub const DNF_REPO_FILE: &str = "/etc/yum.repos.d/orbit.repo";
+
+/// Comando que atualiza uma instalacao feita pelo dnf.
+pub fn dnf_upgrade_command() -> String {
+    "sudo dnf upgrade --refresh orbit".to_string()
+}
+
+/// Binario instalado por pacote do sistema (`/usr/...`), gerenciado por dnf/apt.
+pub fn is_system_package_path(path: &Path) -> bool {
+    path.starts_with("/usr/")
+}
+
+/// No Linux, o Orbit nao consegue trocar o proprio executavel: ele esta num pacote
+/// do sistema ou a pasta nao aceita escrita. Vale antes de baixar a atualizacao.
+#[cfg(unix)]
+pub fn linux_needs_package_manager() -> bool {
+    let Ok(target) = linux_target() else {
+        return false;
+    };
+    is_system_package_path(&target) || check_dir_writable(&target).is_err()
+}
+
+#[cfg(not(unix))]
+pub fn linux_needs_package_manager() -> bool {
+    false
+}
+
 /// Chave publica GPG usada para assinar os releases (fingerprint ABAF67223F22E2EAF7543702F2D581D8563F8510).
 const RELEASE_KEY: &str = include_str!("release_key.asc");
 /// Limite para os arquivos pequenos de verificacao (SHA256SUMS e assinatura).
@@ -622,6 +650,26 @@ mod tests {
     fn elf_header_detection() {
         assert!(looks_like_elf(b"\x7fELF\x02"));
         assert!(!looks_like_elf(b"MZ"));
+    }
+
+    #[test]
+    fn system_package_paths_and_dnf_command() {
+        assert!(is_system_package_path(Path::new("/usr/bin/orbit")));
+        assert!(!is_system_package_path(Path::new(
+            "/home/ana/.local/bin/orbit"
+        )));
+        assert!(!is_system_package_path(Path::new("/usrx/orbit")));
+        assert_eq!(dnf_upgrade_command(), "sudo dnf upgrade --refresh orbit");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writable_dir_check_accepts_open_and_rejects_missing_dir() {
+        let dir = std::env::temp_dir().join(format!("orbit-wr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(check_dir_writable(&dir.join("orbit")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(check_dir_writable(&dir.join("orbit")).is_err());
     }
 
     #[test]

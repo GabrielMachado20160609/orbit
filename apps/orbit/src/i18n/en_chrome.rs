@@ -21,6 +21,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Agente", "Agent"),
     ("Atualização v{version} disponível", "Update v{version} available"),
     ("Atualização v{version} disponível no winget", "Update v{version} available in winget"),
+    ("Atualização v{version} disponível no pacote", "Update v{version} available in the package"),
     ("Baixando atualização {pct}%", "Downloading update {pct}%"),
     ("Reiniciar para atualizar", "Restart to update"),
     ("1 aguardando", "1 waiting"),
