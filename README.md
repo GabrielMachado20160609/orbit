@@ -89,7 +89,7 @@ sudo dnf install ./orbit-linux-x86_64.rpm
 chmod +x orbit-linux-x86_64.AppImage && ./orbit-linux-x86_64.AppImage
 ```
 
-All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) page, together with the `orbit-relay` server for Orbit Remote.
+All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) page, together with the `orbit-relay` server and the headless 24/7 `orbit-server` daemon (`x86_64` and `arm64`) for Orbit Remote.
 
 On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget install --id cpracideli.Orbit --exact`) once the package is accepted in winget-pkgs; see [packaging/winget](packaging/winget/README.md). On Fedora, an optional signed `dnf` repository configuration is in [packaging/orbit.repo](packaging/orbit.repo). Every release publishes `SHA256SUMS` and a detached GPG signature `SHA256SUMS.asc` verifiable with the public key in [docs/release-key.asc](docs/release-key.asc) (fingerprint `ABAF6722 3F22E2EA F7543702 F2D581D8 563F8510`).
 
@@ -273,15 +273,17 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 </details>
 
-### Orbit Remote
+### Orbit Remote & Orbit Server
 
-Pair your phone with a QR code and keep working away from the desk: follow terminals, answer and approve agents, browse project files, review Git diffs and the branch graph, edit Obsidian notes, queue orchestrator tasks, check agent usage/quotas, start a new terminal or agent in any project, and get push notifications. Traffic is end-to-end encrypted (X25519, ChaCha20-Poly1305) and you host the relay yourself. You can also share one tab by link, read-only, for up to 8 hours. See [docs/REMOTE.md](docs/REMOTE.md).
+Pair your phone or another computer with a QR code or link and keep working away from the desk: follow terminals, answer and approve agents, browse project files, review Git diffs and the branch graph, edit Obsidian notes, queue orchestrator tasks, check agent usage/quotas, start a new terminal or agent in any project, and get push notifications. On wide screens (`>= 900px`), the web app expands into a desktop layout with a sidebar, tabs, and an interactive `xterm.js` terminal. Run `orbit-server` on a Linux machine to keep terminals and agents running 24/7 with no open TCP ports, and connect the Orbit desktop app to one or more servers as native remote tabs. Traffic is end-to-end encrypted (X25519, ChaCha20-Poly1305) and you host the relay yourself. You can also share one tab by link, read-only, for up to 8 hours. See [docs/REMOTE.md](docs/REMOTE.md) and [docs/SERVER.md](docs/SERVER.md).
 
 <details>
-<summary><b>Orbit Remote: every detail</b></summary>
+<summary><b>Orbit Remote & Orbit Server: every detail</b></summary>
 
-- Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
-- Installable mobile web app served by `orbit-relay`: clean mobile UI mirroring the desktop workspace with grouped lists, Auto/Dark/Light theme selector, the 6 Orbit accent colors in Settings, active-session orbital ring, QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, quick host switcher and quick-start (`+`) in the header, terminal tab switcher, terminal menu (Blocks/Full screen toggle, `A-`/`A+` font zoom, copy output, `Ctrl+C`), touch keys (`Enter`/`y`/`n`), editable one-tap snippets, multiline long-message composer, smart auto-scroll with jump-to-bottom button, draft preservation during live output, approvals, agent start, 5 tabs per project (`Sessions · Files · Git · Graph · Notes`) with a syntax-highlighted file explorer/viewer, full Git client (stage/unstage, colored line-by-line diffs, commit with secret guard, fetch/pull/push, SVG branch graph, commit details, and branch/stash/tag checkout), orchestrator graph and message queue, Obsidian vault notes (list, read, save), a dedicated Usage/Quotas screen (Claude Code and Antigravity 5h/7d quotas and costs), Web Push notifications, and automatic PWA updates (with `no-cache` headers, network-first Service Worker, and a manual update button in Settings). See [docs/REMOTE.md](docs/REMOTE.md).
+- Follow and control sessions from a phone or browser through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305; protocol v2 with capability negotiation and full v1 backwards compatibility). Hosts only make outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
+- Installable web app served by `orbit-relay`: clean mobile UI mirroring the desktop workspace with grouped lists, Auto/Dark/Light theme selector, the 6 Orbit accent colors in Settings, active-session orbital ring, QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, quick host switcher and quick-start (`+`) in the header, terminal tab switcher, terminal menu (Blocks/Full screen toggle, `A-`/`A+` font zoom, copy output, `Ctrl+C`), touch keys (`Enter`/`y`/`n`), editable one-tap snippets, multiline long-message composer, smart auto-scroll with jump-to-bottom button, draft preservation during live output, approvals, agent start, 5 tabs per project (`Sessions · Files · Git · Graph · Notes`) with a syntax-highlighted file explorer/viewer, full Git client (stage/unstage, colored line-by-line diffs, commit with secret guard, fetch/pull/push, SVG branch graph, commit details, and branch/stash/tag checkout), orchestrator graph and message queue, Obsidian vault notes (list, read, save), a dedicated Usage/Quotas screen (Claude Code and Antigravity 5h/7d quotas and costs), Web Push notifications, and automatic PWA updates (with `no-cache` headers, network-first Service Worker, and a manual update button in Settings). On screens `>= 900px`, switches to a desktop layout with a projects/sessions sidebar, tabs, interactive `xterm.js` terminal (colors, cursor, automatic fit `Resize`), capability-gated actions (close session, create workspace, agent skip-permissions, access log), keyboard shortcuts (`Alt+T`, `Alt+W`, `Alt+[`, `Alt+]`, `Alt+K`), and an optional local browser lock (PBKDF2 password or Passkey). See [docs/REMOTE.md](docs/REMOTE.md).
+- Headless 24/7 server (`orbit-server`, Linux `x86_64` and `arm64`): keeps terminals and agents (Claude Code, Codex, Antigravity, Gemini) alive continuously behind `orbit-relay` without exposing any TCP port; provides `run`, `pair` (Unicode QR + URL via `0600` Unix socket), `devices`, `revoke`, `status`, and `log`, refuses to run as root (`UID 0`), enforces `0600` identity permissions, persists sessions and scrollbacks every 30s and on `SIGTERM`, serves protocol v2 plus remote Files, Git, and Notes, and ships with a hardened systemd unit (`packaging/orbit-server.service`), an optional `Dockerfile`, and an Oracle Cloud guide in [docs/SERVER.md](docs/SERVER.md).
+- Desktop as a client for multiple `orbit-server` hosts: Settings > Remote > Servers pairs the desktop with one or more servers via `orbit-server pair` links (saved in `servers.json` with `0600` permissions) with automatic reconnection; remote projects appear in the sidebar with a cloud icon, server name, and status, and open as regular desktop terminal tabs (full colors/cursor/keyboard, automatic `Resize`, `+` to open a remote shell, and "Close on server").
 - Share one tab by link, read only: Command Palette > "Share this tab by link (read-only)" copies a one-time pairing link (same end-to-end encryption) that opens the mobile web app on just that tab. The guest can watch but not type, cannot see other tabs or agents, and loses access after 8 hours, when the tab closes, or with "Stop sharing this tab". Needs Orbit Remote connected. See [docs/REMOTE.md](docs/REMOTE.md#compartilhar-uma-aba-por-link).
 
 </details>
@@ -314,7 +316,7 @@ Shortcuts can be changed in Settings > Shortcuts, which warns about conflicts.
 - **Window opacity**: not available on Windows (the graphics backend only offers opaque windows there); on Linux it needs a window compositor.
 - **Font ligatures**: Iced 0.13 splits text at Unicode line-break opportunities before shaping, so `=>`, `<=`, `>=`, `==`, and `===` join, but `!=`, `->`, and `|>` stay separate.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
-- **Orbit Remote**: relay state (pairings, push subscriptions) is held in memory only. See [docs/REMOTE.md](docs/REMOTE.md).
+- **Orbit Remote & Server**: relay state (pairings, push subscriptions) is held in memory only; in desktop tabs connected to an `orbit-server`, local file links, the file explorer, and local block actions are disabled with a short notice. See [docs/REMOTE.md](docs/REMOTE.md) and [docs/SERVER.md](docs/SERVER.md).
 
 </details>
 
@@ -333,13 +335,14 @@ orbit/
 │   └── icons/                  # Logo, Windows .ico, and window icons
 ├── crates/
 │   ├── orbit-core/             # Domain model, Git and history, themes, links, notes, orchestrator, LSP client, storage
-│   ├── orbit-host/             # Headless PTY/session lifecycle manager (SessionHost, shell/agent specs)
+│   ├── orbit-host/             # Headless PTY/session lifecycle manager (SessionHost) and pure remote protocol state
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
-│   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol, desktop/device clients
-│   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile web app (+ Dockerfile)
+│   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
+│   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)
 ├── apps/
-│   └── orbit/                  # Native Iced desktop app (WebView2/WebKitGTK browser feature, on by default)
+│   ├── orbit/                  # Native Iced desktop app (WebView2/WebKitGTK browser feature, on by default)
+│   └── orbit-server/           # Headless 24/7 Linux server binary (orbit-server) (+ Dockerfile)
 ├── docs/
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
@@ -348,8 +351,9 @@ orbit/
 │   ├── images/                 # Screenshots used in this README and the docs
 │   ├── release-key.asc         # Public GPG key for verifying releases
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
+│   ├── SERVER.md               # Orbit Server: headless 24/7 setup, systemd, Oracle Cloud guide
 │   └── THEMES.md               # TOML theme format and hot-reload guide
-├── packaging/                  # Linux AppImage, dnf repository, and winget manifest scripts
+├── packaging/                  # Linux AppImage, dnf repository, orbit-server.service, and winget manifest scripts
 ├── vendor/iced_graphics/       # Patched iced_graphics 0.13 (software renderer fix, via [patch.crates-io])
 └── .github/workflows/          # CI (format, Clippy, tests, builds, releases) and winget
 ```
@@ -401,13 +405,14 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crate boundaries and design
 - [docs/REMOTE.md](docs/REMOTE.md): Orbit Remote security model, relay deployment, pairing
+- [docs/SERVER.md](docs/SERVER.md): Orbit Server headless 24/7 setup, systemd unit, and Oracle Cloud guide
 - [docs/THEMES.md](docs/THEMES.md): custom theme specification
 - [CHANGELOG.md](CHANGELOG.md): full release notes
 - [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md): code signing analysis and checklist
 - [docs/release-key.asc](docs/release-key.asc): public GPG key for verifying releases
 - [packaging/winget](packaging/winget/README.md): winget package `cpracideli.Orbit`
 - [PRIVACY.md](PRIVACY.md): full privacy policy (local storage, optional E2EE relay/Web Push, retention, and controls)
-- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (`.exe`) and Linux (binary, `.deb`, `.rpm`, `.AppImage`)
+- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (`.exe`), Linux (binary, `.deb`, `.rpm`, `.AppImage`), `orbit-relay`, and `orbit-server` (`x86_64`, `arm64`)
 
 ## License
 
@@ -431,7 +436,7 @@ This program will not transfer any information to other networked systems unless
 Orbit collects no telemetry, analytics, or crash reports. Network requests only occur for:
 
 - **Update checks** against GitHub Releases (can be disabled with `ORBIT_NO_UPDATE_CHECK=1`).
-- **Orbit Remote** only when explicitly paired by the user with a self-hosted relay (end-to-end encrypted).
+- **Orbit Remote & Server** only when explicitly paired by the user with a self-hosted relay or `orbit-server` (end-to-end encrypted).
 - **Link previews** only when explicitly triggered by the user (`Shift+click`).
 - **Azure DevOps sprint panel** only when explicitly opened by the user with a configured organization/project and PAT (never written to disk).
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.81.0] - 2026-12-20
+
 ### Added
 - **Orbit Server (Fase 2b — abas remotas)**: as sessões dos projetos do servidor aparecem na barra lateral e abrem como abas no desktop, com o mesmo terminal (cores, cursor, teclado): retrato da tela ao abrir, entrada por `Input`, saída em ordem com `Ack`, `Resize` automático quando o servidor anuncia a capability e reassinatura ao reconectar. O `+` do projeto abre um shell novo no servidor (`OpenShell`), *Encerrar no servidor* fecha a sessão lá (`close_session`). Escrita e redimensionamento passam pelo trait `SessionTransport` (PTY local ou servidor); links de arquivo, explorador e ações de bloco locais ficam desativados nas abas remotas com aviso curto.
 - **Orbit Server (Fase 2a — desktop como cliente)**: Configurações › Remoto ganha o cartão *Servidores*: cole o link de `orbit-server pair` para parear o desktop com um ou vários servidores ao mesmo tempo. A identidade do desktop e os servidores ficam em `servers.json` (0600, permissões apertadas de volta se estiverem abertas); cada servidor reconecta sozinho e seus projetos aparecem na barra lateral com ícone de nuvem, nome do servidor e status.
