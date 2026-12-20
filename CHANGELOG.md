@@ -7,13 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-19
+
 ### Added
 - **Notas, fila do Orquestrador e Uso/Cotas no app mobile**: novas mensagens opcionais no protocolo remoto (`list_notes`/`read_note`/`save_note` com validação de caminho no vault, `get_orchestrator_state`/`send_orchestrator_task` integrado à fila de mensagens do Orquestrador, e `get_agent_usage` expondo cotas de 5h/7d do Claude Code e Antigravity + totais de custo); os projetos no celular agora espelham as 5 abas do desktop (`Sessões · Arquivos · Git · Grafo · Notas`) e a navegação ganha a tela `Uso`.
 - **Git completo e grafo de branches no app mobile**: novas mensagens opcionais no protocolo remoto (`git_status`, `git_diff`, `git_log`, `git_commit_files`, `git_stage`, `git_commit`, `git_sync`, `git_refs` e `git_checkout`) executadas em background no desktop com deteccao de segredos antes do commit; nova aba `Git` dentro de cada projeto no celular com Alteracoes (preparar/tirar do stage, diff colorido linha a linha, commit com alerta de segredo, Fetch/Pull/Push), Historico com grafo SVG de branches igual ao desktop, detalhe de commits e painel de Branches/Stashes/Tags com troca de branch.
 - **Explorador e visualizador de arquivos no app mobile (espelho do Orbit desktop)**: novas mensagens opcionais no protocolo remoto (`list_dir`/`dir_listing` e `read_file`/`file_content`) com validacao de caminho por `canonicalize`, limite de 256 KiB e deteccao de binario; nova aba `Arquivos` dentro de cada projeto no celular com navegacao por pastas, breadcrumb, indicacao de arquivos modificados no Git, visualizador de codigo com destaque de sintaxe na paleta do desktop e seletor dos 6 acentos do Orbit em Ajustes.
+- **Fila de mensagens no Orquestrador**: permite enviar novas mensagens enquanto o Orquestrador está em execução; cada mensagem entra na fila exibida na interface e é processada automaticamente ao final da execução atual.
 
 ### Changed
 - **Novo crate `orbit-host` (Orbit Server, Fase 0a)**: o ciclo de vida dos terminais e agentes (abrir shell, agente embutido ou personalizado, escrever, redimensionar, fechar e recolher a saida) saiu do `app.rs` para o `SessionHost`, sem Iced e sem tokio, junto com a montagem da pasta, shell, variaveis de ambiente, argumentos de resume e tamanho inicial de cada sessao. Nenhuma mudanca para quem usa o app; e a base do futuro `orbit-server`.
+
+### Fixed
+- **Atualizacao automatica no Windows**: corrige a substituicao do executavel ao substituir `timeout` (que falhava sem console) por espera com `ping`, normalizar caminhos com prefixo verbatim (`\\?\`), limpar `.old` antes de mover, verificar permissao de escrita antes de encerrar o app, iniciar o atualizador via `ComSpec` com `CREATE_NO_WINDOW` e stdio nulo, e registrar falhas em `%TEMP%\orbit-update.log`.
 
 ## [0.79.0] - 2026-12-19
 
