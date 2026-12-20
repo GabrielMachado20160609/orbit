@@ -58,6 +58,8 @@ mod process_panel;
 mod remote;
 mod remote_input;
 mod remote_settings;
+mod servers;
+mod servers_settings;
 mod settings_ui;
 mod shortcut_settings;
 mod shortcuts;

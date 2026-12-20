@@ -77,6 +77,8 @@ pub enum Icon {
     GitPullRequest,
     /// Submodulo: caixa.
     Package,
+    /// Projeto de um Orbit Server (remoto).
+    Cloud,
 }
 
 /// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
@@ -157,6 +159,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::History,
     Icon::GitPullRequest,
     Icon::Package,
+    Icon::Cloud,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -1206,6 +1209,21 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&arrow, stroke);
             }
+            Icon::Cloud => {
+                // Base reta e tres bojos, como a nuvem do Lucide.
+                let cloud = Path::new(|b| {
+                    b.move_to(p(4.6, 12.6));
+                    b.line_to(p(11.8, 12.6));
+                    b.bezier_curve_to(p(13.6, 12.6), p(14.8, 11.3), p(14.8, 9.8));
+                    b.bezier_curve_to(p(14.8, 8.3), p(13.7, 7.1), p(12.2, 7.0));
+                    b.bezier_curve_to(p(11.6, 4.9), p(9.9, 3.5), p(7.9, 3.5));
+                    b.bezier_curve_to(p(5.6, 3.5), p(3.8, 5.3), p(3.7, 7.5));
+                    b.bezier_curve_to(p(2.3, 7.9), p(1.3, 9.1), p(1.3, 10.4));
+                    b.bezier_curve_to(p(1.3, 11.6), p(2.6, 12.6), p(4.6, 12.6));
+                    b.close();
+                });
+                frame.stroke(&cloud, stroke);
+            }
             Icon::Package => {
                 let outline = Path::new(|b| {
                     b.move_to(p(8.0, 1.8));
@@ -1467,7 +1485,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 66);
+        assert_eq!(ALL_ICONS.len(), 67);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

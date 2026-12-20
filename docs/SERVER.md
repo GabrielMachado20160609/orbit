@@ -119,6 +119,21 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50
 ```
 
+## Usar o servidor no app desktop
+
+No Orbit desktop, abra **Configurações › Remoto › Servidores**, cole o link gerado por
+`orbit-server pair` e clique em **Adicionar**. O desktop pareia como mais um aparelho
+(aparece em `orbit-server devices` como `Orbit Desktop`) e pode ficar ligado a vários
+servidores ao mesmo tempo.
+
+- A identidade do desktop e a lista de servidores ficam em `servers.json`, na pasta de
+  configuração do Orbit, com permissão `0600` (o app aperta de volta se encontrar o
+  arquivo legível por outros).
+- Cada servidor reconecta sozinho (1, 2, 4… até 30 s). Se o servidor revogar o desktop
+  (`orbit-server revoke`), o app para de tentar e mostra *Acesso revogado*.
+- Os projetos do servidor aparecem na barra lateral com ícone de nuvem e o nome do
+  servidor.
+
 ## Cópia de segurança (backup)
 
 Guarde com segurança (fora da máquina, criptografado):

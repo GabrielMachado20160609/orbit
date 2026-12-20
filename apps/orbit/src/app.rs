@@ -960,6 +960,8 @@ pub enum Message {
 
     // Orbit Remote (see remote.rs / remote_settings.rs)
     Remote(RemoteMsg),
+    /// Orbit Server client: paired servers (see servers.rs / servers_settings.rs).
+    Servers(crate::servers::ServersMsg),
     About(crate::about_settings::Msg),
 }
 
@@ -1223,6 +1225,8 @@ pub struct OrbitApp {
     azure_project_input: String,
     pty_wakeup_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
     remote: RemoteState,
+    /// Orbit Servers this desktop is paired with (as a client), see `servers.rs`.
+    servers: crate::servers::ServersState,
     /// Cursor position of each shell session at its last scrollback save.
     scrollback_saved: HashMap<SessionId, (i64, usize)>,
     /// Sessões que tocaram o sino fora de vista; a aba mostra um sino até ser vista.
@@ -1369,6 +1373,7 @@ impl OrbitApp {
         crate::i18n::apply_preference(config.language);
         crate::shortcuts::set_overrides(&config.keybindings);
         let mut remote = RemoteState::load(storage.config_dir());
+        let servers = crate::servers::ServersState::load(storage.config_dir());
         let usage_history = UsageHistory::load(&agent_costs::history_path(storage.config_dir()));
         // JSON de linhas de status de abas que sumiram há mais de um mês.
         agent_costs::prune_status_files(
@@ -1743,6 +1748,7 @@ impl OrbitApp {
             azure_project_input: String::new(),
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
             remote,
+            servers,
             scrollback_saved: HashMap::new(),
             bell_marks: HashSet::new(),
             closed_tabs: closed_tabs::ClosedStack::default(),
@@ -2080,6 +2086,7 @@ impl OrbitApp {
             );
         }
         subs.push(self.remote.subscription().map(Message::Remote));
+        subs.push(self.servers.subscription().map(Message::Servers));
         subs.push(
             iced::time::every(StdDuration::from_secs(60)).map(|_| Message::CompactIdleScrollback),
         );
@@ -3108,6 +3115,10 @@ impl OrbitApp {
                     return self.update(Message::ExecuteCommand(Command::CheckForUpdates));
                 }
             },
+            Message::Servers(msg) => {
+                let (task, _inbound) = self.servers.update(msg);
+                return task.map(Message::Servers);
+            }
             Message::Remote(msg) => {
                 if matches!(msg, RemoteMsg::OpenSettings) {
                     self.settings_open = true;
@@ -6810,6 +6821,10 @@ impl OrbitApp {
         ]
         .spacing(6);
 
+        if let Some(servers) = self.view_sidebar_servers() {
+            workspace_section = workspace_section.push(servers);
+        }
+
         let content = column![
             header,
             horizontal_rule(1).style(theme::subtle_rule),
@@ -6830,6 +6845,81 @@ impl OrbitApp {
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
+    }
+
+    /// Projects of the paired Orbit Servers: cloud icon, project and server name,
+    /// connection dot. `None` when no server is paired.
+    fn view_sidebar_servers(&self) -> Option<Element<'_, Message>> {
+        let servers = self.servers.servers();
+        if servers.is_empty() {
+            return None;
+        }
+        let tokens = self.active_tokens;
+        let mut col = column![row![
+            text(tr("SERVIDORES"))
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            horizontal_space(),
+            button(icons::icon(Icon::Settings, 12.0, tokens.text_muted))
+                .padding([3, 4])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::Remote(RemoteMsg::OpenSettings)),
+        ]
+        .align_y(Alignment::Center)]
+        .spacing(4);
+        for server in servers {
+            let runtime = self.servers.runtime(&server.id);
+            let dot_color = crate::servers_settings::server_status_color(runtime, tokens);
+            let projects = runtime.map(|r| r.workspaces.as_slice()).unwrap_or(&[]);
+            if projects.is_empty() {
+                col = col.push(
+                    container(
+                        row![
+                            icons::icon(Icon::Cloud, 14.0, tokens.text_muted),
+                            text(server.name.as_str())
+                                .size(13)
+                                .font(tokens.font_regular())
+                                .color(tokens.text_secondary),
+                            horizontal_space(),
+                            status_dot(dot_color, 6.0),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([7, 10]),
+                );
+                continue;
+            }
+            for ws in projects {
+                col = col.push(
+                    container(
+                        row![
+                            icons::icon(Icon::Cloud, 14.0, tokens.text_muted),
+                            text(ws.name.as_str())
+                                .size(13)
+                                .font(tokens.font_regular())
+                                .color(tokens.text_secondary)
+                                .wrapping(Wrapping::None),
+                            text(server.name.as_str())
+                                .size(11)
+                                .font(tokens.font_regular())
+                                .color(tokens.text_muted)
+                                .wrapping(Wrapping::None),
+                            horizontal_space(),
+                            container(ui_text(format!("{}", ws.sessions.len()), tokens).size(10))
+                                .padding([1, 6])
+                                .style(theme::count_pill(false)),
+                            status_dot(dot_color, 6.0),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([7, 10]),
+                );
+            }
+        }
+        Some(col.into())
     }
 
     /// A shell code block of a note, with buttons to run it or type it at the prompt.
@@ -14120,12 +14210,21 @@ impl OrbitApp {
                 tokens,
             )
             .map(Message::About),
-            SettingsSection::Remote => column![container(
-                crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::settings_section_card)]
+            SettingsSection::Remote => column![
+                container(
+                    crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
+                )
+                .padding(12)
+                .width(Length::Fill)
+                .style(theme::settings_section_card),
+                container(
+                    crate::servers_settings::view_section(&self.servers, tokens)
+                        .map(Message::Servers)
+                )
+                .padding(12)
+                .width(Length::Fill)
+                .style(theme::settings_section_card),
+            ]
             .spacing(10)
             .into(),
         };
