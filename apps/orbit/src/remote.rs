@@ -625,6 +625,29 @@ impl RemoteState {
         )
     }
 
+    /// Runs a blocking handler on a background thread and sends every resulting
+    /// [`RemoteMessage`] in order to `device_id`, keeping the UI responsive.
+    pub fn run_and_send_tasks<F>(&self, device_id: String, work: F) -> Task<RemoteMsg>
+    where
+        F: FnOnce() -> Vec<RemoteMessage> + Send + 'static,
+    {
+        let Some(handle) = self.handle.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let messages = crate::git_panel::run_blocking(work)
+                    .await
+                    .unwrap_or_default();
+                for msg in messages {
+                    handle.0.send(&device_id, msg).await.map_err(short_error)?;
+                }
+                Ok(())
+            },
+            RemoteMsg::Sent,
+        )
+    }
+
     pub fn can_pair(&self) -> bool {
         self.handle.is_some()
             && self.status == ConnectionStatus::Connected

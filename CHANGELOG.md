@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Git completo e grafo de branches no app mobile**: novas mensagens opcionais no protocolo remoto (`git_status`, `git_diff`, `git_log`, `git_commit_files`, `git_stage`, `git_commit`, `git_sync`, `git_refs` e `git_checkout`) executadas em background no desktop com deteccao de segredos antes do commit; nova aba `Git` dentro de cada projeto no celular com Alteracoes (preparar/tirar do stage, diff colorido linha a linha, commit com alerta de segredo, Fetch/Pull/Push), Historico com grafo SVG de branches igual ao desktop, detalhe de commits e painel de Branches/Stashes/Tags com troca de branch.
 - **Explorador e visualizador de arquivos no app mobile (espelho do Orbit desktop)**: novas mensagens opcionais no protocolo remoto (`list_dir`/`dir_listing` e `read_file`/`file_content`) com validacao de caminho por `canonicalize`, limite de 256 KiB e deteccao de binario; nova aba `Arquivos` dentro de cada projeto no celular com navegacao por pastas, breadcrumb, indicacao de arquivos modificados no Git, visualizador de codigo com destaque de sintaxe na paleta do desktop e seletor dos 6 acentos do Orbit em Ajustes.
 
 ### Changed

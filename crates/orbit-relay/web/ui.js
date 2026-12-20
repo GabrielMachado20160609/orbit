@@ -473,3 +473,49 @@ export function highlightCodeLine(line = "", filePath = "") {
   }
   return out;
 }
+
+export const GIT_LANE_COLORS = ORBIT_ACCENTS;
+
+export function gitLaneColor(index = 0) {
+  const n = Math.abs(Math.trunc(Number(index) || 0));
+  return GIT_LANE_COLORS[n % GIT_LANE_COLORS.length];
+}
+
+export function gitStatusTone(code = "M") {
+  const c = String(code).trim().toUpperCase();
+  if (c === "A" || c === "?") return "ok";
+  if (c === "D" || c === "U") return "err";
+  return "warn";
+}
+
+// Builds the inline SVG for one commit row's branch graph (matches Orbit desktop graph.rs).
+export function gitGraphRowSvg(commit = {}, { rowHeight = 46, laneStep = 14, pad = 9, maxLanes = 1 } = {}) {
+  const cols = Math.max(1, Number(maxLanes) || Number(commit.width) || 1);
+  const w = pad * 2 + Math.max(0, cols - 1) * laneStep;
+  const h = rowHeight;
+  const mid = h / 2;
+  const cx = (lane) => pad + lane * laneStep;
+  const edges = Array.isArray(commit.edges) ? commit.edges : [];
+  const paths = edges.map((edge) => {
+    const color = gitLaneColor(edge.color);
+    const x1 = cx(edge.from);
+    const x2 = cx(edge.to);
+    if (edge.half === "top") {
+      const d = x1 === x2
+        ? `M${x1} 0 L${x2} ${mid}`
+        : `M${x1} 0 C${x1} ${mid * 0.55} ${x2} ${mid * 0.45} ${x2} ${mid}`;
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round"/>`;
+    }
+    const d = x1 === x2
+      ? `M${x1} ${mid} L${x2} ${h}`
+      : `M${x1} ${mid} C${x1} ${mid + mid * 0.55} ${x2} ${mid + mid * 0.45} ${x2} ${h}`;
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round"/>`;
+  }).join("");
+  const nx = cx(Number(commit.lane) || 0);
+  const nodeColor = gitLaneColor(commit.color);
+  const isMerge = Array.isArray(commit.parents) && commit.parents.length > 1;
+  const node = isMerge
+    ? `<circle cx="${nx}" cy="${mid}" r="4.2" fill="var(--surface)" stroke="${nodeColor}" stroke-width="2"/>`
+    : `<circle cx="${nx}" cy="${mid}" r="3.6" fill="${nodeColor}"/>`;
+  return `<svg class="git-graph-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${paths}${node}</svg>`;
+}

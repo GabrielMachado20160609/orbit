@@ -30,6 +30,8 @@ import {
   extractPairingUrl,
   flattenSessions,
   formatBytes,
+  gitGraphRowSvg,
+  gitStatusTone,
   groupByProject,
   highlightCodeLine,
   layoutGraph,
@@ -102,6 +104,19 @@ const state = {
   dirLoading: false,
   dirLoaded: false,
   fileOpen: null,
+  gitSubtab: "changes",
+  gitStatus: null,
+  gitLoading: false,
+  gitLog: [],
+  gitMaxLanes: 1,
+  gitLogLoaded: false,
+  gitDiff: null,
+  gitCommitDetail: null,
+  gitRefs: null,
+  gitRefsLoading: false,
+  gitCommitDraft: "",
+  gitSecretWarning: "",
+  gitBusyOp: "",
   orchestratorRuns: [],
   orchestratorLoaded: false,
   runsExpanded: false,
@@ -290,6 +305,9 @@ const icons = {
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/>',
+  branch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
 };
 
 function icon(name, cls = "") {
@@ -824,6 +842,11 @@ function handleRemoteMessage(message) {
       clearStarting();
       state.dirLoading = false;
       if (state.fileOpen?.loading) state.fileOpen = null;
+      state.gitLoading = false;
+      state.gitRefsLoading = false;
+      state.gitBusyOp = "";
+      if (state.gitDiff?.loading) state.gitDiff = null;
+      if (state.gitCommitDetail?.loading) state.gitCommitDetail = null;
       render();
       break;
     case "dir_listing":
@@ -847,6 +870,74 @@ function handleRemoteMessage(message) {
           loading: false,
         };
         if (state.screen === "project" && state.projectTab === "files") render();
+      }
+      break;
+    case "git_status_result":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.gitStatus = message;
+        state.gitLoading = false;
+        if (state.screen === "project" && state.projectTab === "git") render();
+      }
+      break;
+    case "git_diff_result":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.gitDiff = {
+          path: message.path ?? "",
+          side: message.side ?? "unstaged",
+          commitOid: message.commit_oid ?? null,
+          lines: Array.isArray(message.lines) ? message.lines : [],
+          additions: message.additions ?? 0,
+          deletions: message.deletions ?? 0,
+          truncated: Boolean(message.truncated),
+          binary: Boolean(message.binary),
+          loading: false,
+        };
+        if (state.screen === "project" && state.projectTab === "git") render();
+      }
+      break;
+    case "git_log_result":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.gitLog = Array.isArray(message.commits) ? message.commits : [];
+        state.gitMaxLanes = Math.max(1, Number(message.max_lanes) || 1);
+        state.gitLogLoaded = true;
+        if (state.screen === "project" && state.projectTab === "git") render();
+      }
+      break;
+    case "git_commit_files_result":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.gitCommitDetail = {
+          oid: message.oid ?? "",
+          subject: message.subject ?? "",
+          body: message.body ?? "",
+          author: message.author ?? "",
+          time: message.time ?? 0,
+          files: Array.isArray(message.files) ? message.files : [],
+          loading: false,
+        };
+        if (state.screen === "project" && state.projectTab === "git") render();
+      }
+      break;
+    case "git_refs_result":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.gitRefs = message;
+        state.gitRefsLoading = false;
+        if (state.sheet === "git-refs" || (state.screen === "project" && state.projectTab === "git")) render();
+      }
+      break;
+    case "git_op_result":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.gitBusyOp = "";
+        if (message.ok) {
+          state.gitSecretWarning = "";
+          if (message.op === "commit") state.gitCommitDraft = "";
+          if (message.op === "checkout") state.sheet = null;
+          showToast(message.message || "Concluído");
+        } else if (message.secret_warning) {
+          state.gitSecretWarning = message.message || "Possível segredo detectado nas alterações preparadas.";
+        } else {
+          state.error = message.message || "Operação Git falhou.";
+        }
+        render();
       }
       break;
     case "orchestrator_runs": {
@@ -1156,6 +1247,226 @@ function requestFile(path) {
   render();
 }
 
+function requestGitStatus() {
+  if (!state.projectId || !connected()) return;
+  state.error = "";
+  state.gitLoading = true;
+  sendApp({ type: "git_status", workspace_id: state.projectId });
+  render();
+}
+
+function requestGitLog() {
+  if (!state.projectId || !connected()) return;
+  state.error = "";
+  sendApp({ type: "git_log", workspace_id: state.projectId, limit: 40 });
+}
+
+function requestGitDiff({ path, side = "unstaged", origPath = null, commitOid = null }) {
+  if (!state.projectId || !connected() || !path) return;
+  state.error = "";
+  state.gitDiff = { path, side, commitOid, lines: [], additions: 0, deletions: 0, truncated: false, binary: false, loading: true };
+  sendApp({
+    type: "git_diff",
+    workspace_id: state.projectId,
+    path,
+    side,
+    ...(origPath ? { orig_path: origPath } : {}),
+    ...(commitOid ? { commit_oid: commitOid } : {}),
+  });
+  render();
+}
+
+function requestGitCommitFiles(oid) {
+  if (!state.projectId || !connected() || !oid) return;
+  state.error = "";
+  state.gitCommitDetail = { oid, subject: "", body: "", author: "", time: 0, files: [], loading: true };
+  sendApp({ type: "git_commit_files", workspace_id: state.projectId, oid });
+  render();
+}
+
+function requestGitRefs() {
+  if (!state.projectId || !connected()) return;
+  state.error = "";
+  state.gitRefsLoading = true;
+  state.sheet = "git-refs";
+  sendApp({ type: "git_refs", workspace_id: state.projectId });
+  render();
+}
+
+function splitPathParts(rel) {
+  const idx = rel.lastIndexOf("/");
+  if (idx < 0) return { name: rel, dir: "" };
+  return { name: rel.slice(idx + 1), dir: rel.slice(0, idx) };
+}
+
+function renderGitDiffView(diff) {
+  const fileName = diff.path.split("/").pop() || diff.path;
+  let body;
+  if (diff.loading) {
+    body = '<p class="empty-note">Carregando diff…</p>';
+  } else if (diff.binary) {
+    body = '<p class="empty-note">Arquivo binário — diff indisponível.</p>';
+  } else if (!diff.lines.length) {
+    body = '<p class="empty-note">Nenhuma diferença encontrada.</p>';
+  } else {
+    body = `<div class="code-viewer"><div class="code-scroll" style="--term-size:${state.termFontSize}px">${diff.lines.map((l) => {
+      const sign = l.kind === "added" ? "+" : l.kind === "removed" ? "-" : l.kind === "context" ? " " : "";
+      const ln = l.kind === "added" ? (l.new_no ?? "") : l.kind === "removed" ? (l.old_no ?? "") : (l.new_no ?? l.old_no ?? "");
+      return `<div class="diff-line ${escapeHtml(l.kind)}"><span class="diff-ln">${ln}</span><span class="diff-sign">${sign}</span><span class="diff-txt">${escapeHtml(l.text)}</span></div>`;
+    }).join("")}</div></div>`;
+  }
+  return `<section class="section">
+    <div class="diff-head">
+      <button class="crumb-btn" data-action="git-close-diff" style="color:var(--accent)">← Voltar</button>
+      <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(fileName)}</span>
+      <span class="diff-stats"><span class="add">+${diff.additions}</span><span class="del">-${diff.deletions}</span></span>
+    </div>
+    ${diff.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Diff truncado nas primeiras 800 linhas.</p>' : ""}
+    ${body}
+  </section>`;
+}
+
+function renderGitChangeGroup(title, items, side, { stageAction = null, bulkAction = null } = {}) {
+  if (!items.length) return "";
+  const bulk = bulkAction
+    ? `<button class="text-button accent" style="min-height:28px;padding:0 6px;font-size:12.5px" data-git-stage-all="${bulkAction === "stage" ? "1" : "0"}">${bulkAction === "stage" ? "Preparar tudo" : "Tirar tudo"}</button>`
+    : "";
+  const rows = items.map((item) => {
+    const { name, dir } = splitPathParts(item.path);
+    const tone = gitStatusTone(item.status);
+    const btn = stageAction
+      ? `<button class="git-stage-btn" data-git-stage="${escapeHtml(item.path)}" data-stage-flag="${stageAction === "stage" ? "1" : "0"}" aria-label="${stageAction === "stage" ? "Preparar" : "Tirar do stage"} ${escapeHtml(item.path)}">${stageAction === "stage" ? "+" : "−"}</button>`
+      : "";
+    return `<div class="git-file-row">
+      <button class="git-file-btn" data-git-diff="${escapeHtml(item.path)}" data-diff-side="${escapeHtml(side)}" ${item.orig_path ? `data-diff-orig="${escapeHtml(item.orig_path)}"` : ""}>
+        <span class="git-code ${tone}">${escapeHtml(item.status)}</span>
+        <span class="git-path-wrap"><span class="git-path-name">${escapeHtml(name)}</span>${dir ? `<span class="git-path-dir">${escapeHtml(dir)}</span>` : ""}</span>
+      </button>
+      ${btn}
+    </div>`;
+  }).join("");
+  return `<section class="section">
+    <div class="section-head"><p class="label">${escapeHtml(title)} (${items.length})</p>${bulk}</div>
+    <div class="list-group">${rows}</div>
+  </section>`;
+}
+
+function renderGitCommitDetail(detail) {
+  let body;
+  if (detail.loading) {
+    body = '<p class="empty-note">Carregando commit…</p>';
+  } else {
+    const rows = detail.files.length
+      ? detail.files.map((item) => {
+        const { name, dir } = splitPathParts(item.path);
+        const tone = gitStatusTone(item.status);
+        return `<div class="git-file-row">
+          <button class="git-file-btn" data-git-diff="${escapeHtml(item.path)}" data-diff-side="commit" data-diff-oid="${escapeHtml(detail.oid)}" ${item.orig_path ? `data-diff-orig="${escapeHtml(item.orig_path)}"` : ""}>
+            <span class="git-code ${tone}">${escapeHtml(item.status)}</span>
+            <span class="git-path-wrap"><span class="git-path-name">${escapeHtml(name)}</span>${dir ? `<span class="git-path-dir">${escapeHtml(dir)}</span>` : ""}</span>
+          </button>
+        </div>`;
+      }).join("")
+      : '<p class="empty-note">Nenhum arquivo alterado neste commit.</p>';
+    const when = detail.time ? relativeTime(detail.time * 1000) : "";
+    body = `
+      <div class="git-commit-detail-body">
+        <strong style="display:block;color:var(--fg);font-size:14.5px;margin-bottom:4px">${escapeHtml(detail.subject)}</strong>
+        <small style="color:var(--fg-3)">${escapeHtml(detail.oid.slice(0, 7))} · ${escapeHtml(detail.author)}${when ? ` · ${escapeHtml(when)}` : ""}</small>
+        ${detail.body ? `<div style="margin-top:8px">${escapeHtml(detail.body)}</div>` : ""}
+      </div>
+      <p class="label" style="margin:0 4px 8px">Arquivos (${detail.files.length})</p>
+      <div class="list-group">${rows}</div>`;
+  }
+  return `<section class="section">
+    <div class="diff-head">
+      <button class="crumb-btn" data-action="git-close-commit" style="color:var(--accent)">← Histórico</button>
+      <span class="crumb-btn cur mono">${escapeHtml(detail.oid.slice(0, 7))}</span>
+    </div>
+    ${body}
+  </section>`;
+}
+
+function renderProjectGit() {
+  if (state.gitDiff) return renderGitDiffView(state.gitDiff);
+  if (state.gitCommitDetail) return renderGitCommitDetail(state.gitCommitDetail);
+  if (state.gitLoading && !state.gitStatus) {
+    return '<section class="section"><div class="list-group"><p class="empty-note">Carregando status do Git…</p></div></section>';
+  }
+  if (!state.gitStatus) {
+    return '<section class="section"><div class="list-group"><p class="empty-note">Sem dados do Git ou desktop ainda sem suporte a Git remoto.</p></div></section>';
+  }
+  if (!state.gitStatus.is_repo) {
+    return '<section class="section"><div class="list-group"><p class="empty-note">Esta pasta não é um repositório Git.</p></div></section>';
+  }
+  const st = state.gitStatus;
+  const ab = [st.ahead ? `↑${st.ahead}` : "", st.behind ? `↓${st.behind}` : ""].filter(Boolean).join(" ");
+  const busy = Boolean(state.gitBusyOp) || !connected();
+  const bar = `<div class="git-bar">
+    <button class="git-branch-pill" data-action="git-refs" aria-label="Branches e refs">
+      ${icon("branch", "icon-xs")}
+      <span>${escapeHtml(st.branch || "HEAD")}</span>
+      ${ab ? `<span class="git-ab">${escapeHtml(ab)}</span>` : ""}
+    </button>
+    <button class="git-act" data-git-sync="fetch" ${busy ? "disabled" : ""}>${state.gitBusyOp === "fetch" ? "Buscando…" : "Fetch"}</button>
+    <button class="git-act" data-git-sync="pull" ${busy ? "disabled" : ""}>${icon("download", "icon-xs")} ${state.gitBusyOp === "pull" ? "Puxando…" : "Pull"}</button>
+    <button class="git-act" data-git-sync="push" ${busy ? "disabled" : ""}>${icon("upload", "icon-xs")} ${state.gitBusyOp === "push" ? "Enviando…" : "Push"}</button>
+    <button class="git-act" data-action="git-refresh" aria-label="Atualizar Git">${icon("refresh", "icon-xs")}</button>
+  </div>`;
+  const subBtn = (id, label) => `<button class="seg-option${state.gitSubtab === id ? " active" : ""}" data-git-subtab="${id}" aria-pressed="${state.gitSubtab === id}">${label}</button>`;
+  const totalChanges = st.staged.length + st.unstaged.length + st.untracked.length + st.conflicted.length;
+  const subtabs = `<div class="seg full" style="margin-bottom:14px" role="group" aria-label="Visão Git">${subBtn("changes", totalChanges ? `Alterações (${totalChanges})` : "Alterações")}${subBtn("history", "Histórico")}</div>`;
+
+  if (state.gitSubtab === "history") {
+    const commits = state.gitLog;
+    let body;
+    if (!state.gitLogLoaded) {
+      body = '<p class="empty-note">Carregando histórico e grafo…</p>';
+    } else if (!commits.length) {
+      body = '<p class="empty-note">Nenhum commit neste repositório.</p>';
+    } else {
+      body = commits.map((c) => {
+        const svg = gitGraphRowSvg(c, { maxLanes: Math.min(state.gitMaxLanes, 6) });
+        const refs = (c.refs ?? []).slice(0, 2).map((r) => `<span class="git-ref ${r.is_head ? "head" : r.kind === "tag" ? "tag" : ""}">${escapeHtml(r.name)}</span>`).join("");
+        const when = c.time ? relativeTime(c.time * 1000) : "";
+        return `<button class="git-commit-item" data-git-commit-open="${escapeHtml(c.oid)}">
+          ${svg}
+          <span class="git-commit-body">
+            <span class="git-commit-top">${refs}<span class="git-commit-subj">${escapeHtml(c.subject)}</span></span>
+            <span class="git-commit-meta"><span class="mono">${escapeHtml(c.short)}</span><span>·</span><span>${escapeHtml(c.author)}</span>${when ? `<span>·</span><span>${escapeHtml(when)}</span>` : ""}</span>
+          </span>
+        </button>`;
+      }).join("");
+    }
+    return `${bar}${subtabs}<div class="list-group">${body}</div>`;
+  }
+
+  const secretWarn = state.gitSecretWarning ? `
+    <div class="git-secret-warn" role="alert">
+      <span>${escapeHtml(state.gitSecretWarning)}</span>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="button compact subtle" data-action="git-secret-dismiss">Cancelar</button>
+        <button type="button" class="button compact danger-soft" data-action="git-commit-force">Comitar mesmo assim</button>
+      </div>
+    </div>` : "";
+  const commitBox = `<form class="git-commit-box" id="git-commit-form">
+    <div class="git-commit-row">
+      <input id="git-commit-msg" class="field" placeholder="${st.staged.length ? `Mensagem do commit (${st.staged.length} preparado${st.staged.length === 1 ? "" : "s"})…` : "Prepare alterações (+) para comitar…"}" value="${escapeHtml(state.gitCommitDraft)}" autocomplete="off">
+      <button type="submit" class="button primary" ${busy || !st.staged.length ? "disabled" : ""}>${state.gitBusyOp === "commit" ? "…" : "Commit"}</button>
+    </div>
+    ${secretWarn}
+  </form>`;
+  const lists = totalChanges
+    ? [
+      renderGitChangeGroup("Conflitos", st.conflicted, "unstaged"),
+      renderGitChangeGroup("Preparadas", st.staged, "staged", { stageAction: "unstage", bulkAction: "unstage" }),
+      renderGitChangeGroup("Alteradas", st.unstaged, "unstaged", { stageAction: "stage", bulkAction: "stage" }),
+      renderGitChangeGroup("Não rastreadas", st.untracked, "untracked", { stageAction: "stage" }),
+    ].join("")
+    : '<div class="list-group"><p class="empty-note">Árvore de trabalho limpa. Nenhuma alteração pendente.</p></div>';
+  return `${bar}${subtabs}${commitBox}${lists}`;
+}
+
 function renderProjectFiles(projectName) {
   if (state.fileOpen) {
     const f = state.fileOpen;
@@ -1215,20 +1526,25 @@ function renderProject() {
     ? project.rows.map((row) => renderSessionRow(row, { showFolder: false })).join("")
     : `<p class="empty-note">${workspace ? "Nenhum terminal aberto neste projeto." : "Este projeto foi fechado no computador."}</p>`;
   const tabBtn = (id, label) => `<button class="seg-option${state.projectTab === id ? " active" : ""}" data-project-tab="${id}" aria-pressed="${state.projectTab === id}">${label}</button>`;
-  const content = state.projectTab === "files" && !readOnly()
-    ? renderProjectFiles(name)
-    : `${workspace ? renderStartActions(state.projectId) : ""}
+  let content;
+  if (state.projectTab === "files" && !readOnly()) {
+    content = renderProjectFiles(name);
+  } else if (state.projectTab === "git" && !readOnly()) {
+    content = renderProjectGit();
+  } else {
+    content = `${workspace ? renderStartActions(state.projectId) : ""}
     <section class="section">
       <p class="label">${project?.rows.length ? `Abertos (${project.rows.length})` : "Terminais"}</p>
       <div class="list-group">${body}</div>
     </section>`;
+  }
   return `<main class="page project-page">
     <header class="project-head">
       <button class="back-link" data-screen="home" aria-label="Voltar">${icon("back", "icon-sm")} Projetos</button>
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
-    ${!readOnly() && workspace ? `<div class="seg full" style="margin-bottom:18px" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}</div>` : ""}
+    ${!readOnly() && workspace ? `<div class="seg full" style="margin-bottom:18px" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}${tabBtn("git", "Git")}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
   </main>
@@ -1658,6 +1974,31 @@ function renderSheet() {
       </div>
     </div></div>`;
   }
+  if (state.sheet === "git-refs") {
+    const refs = state.gitRefs;
+    const renderBranch = (b, isRemote) => {
+      const ab = [b.ahead ? `↑${b.ahead}` : "", b.behind ? `↓${b.behind}` : ""].filter(Boolean).join(" ");
+      return `<button class="sheet-row" data-git-checkout="${escapeHtml(b.name)}" data-git-remote="${isRemote ? "1" : "0"}">
+        <span style="min-width:0;flex:1"><strong class="mono">${escapeHtml(b.name)}</strong>${ab ? `<small>${escapeHtml(ab)}</small>` : ""}</span>
+        ${b.is_head ? `<span style="color:var(--accent)">${icon("check", "icon-sm")}</span>` : ""}
+      </button>`;
+    };
+    const body = state.gitRefsLoading && !refs
+      ? '<div class="list-group"><p class="empty-note">Carregando branches e stashes…</p></div>'
+      : !refs
+        ? '<div class="list-group"><p class="empty-note">Nenhuma referência carregada.</p></div>'
+        : `<div class="sheet-stack">
+          ${refs.locals?.length ? `<div><p class="label" style="margin:0 4px 6px">Branches locais (${refs.locals.length})</p><div class="list-group">${refs.locals.map((b) => renderBranch(b, false)).join("")}</div></div>` : ""}
+          ${refs.remotes?.length ? `<div><p class="label" style="margin:0 4px 6px">Remotas (${refs.remotes.length})</p><div class="list-group">${refs.remotes.slice(0, 25).map((b) => renderBranch(b, true)).join("")}</div></div>` : ""}
+          ${refs.stashes?.length ? `<div><p class="label" style="margin:0 4px 6px">Stashes (${refs.stashes.length})</p><div class="list-group">${refs.stashes.map((s) => `<div class="sheet-row"><span style="min-width:0;flex:1"><strong class="mono">${escapeHtml(s.selector)}</strong><small>${escapeHtml(s.title)}</small></span></div>`).join("")}</div></div>` : ""}
+          ${refs.tags?.length ? `<div><p class="label" style="margin:0 4px 6px">Tags (${refs.tags.length})</p><div class="list-group">${refs.tags.slice(0, 20).map((t) => `<div class="sheet-row"><strong class="mono">${escapeHtml(t)}</strong></div>`).join("")}</div></div>` : ""}
+        </div>`;
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Branches e refs">
+      <div class="sheet-grabber"></div>
+      <div class="sheet-head"><h3>Branches e refs</h3></div>
+      ${body}
+    </div></div>`;
+  }
   if (state.sheet === "long-prompt") {
     return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Mensagem longa">
       <div class="sheet-grabber"></div>
@@ -1728,7 +2069,9 @@ function render() {
   const termDraft = captureInput("#terminal-input");
   const agentDraft = captureInput("#agent-prompt");
   const longDraft = captureInput("#long-prompt-text");
+  const gitCommitDraft = captureInput("#git-commit-msg");
   if (longDraft) state.longPromptDraft = longDraft.value;
+  if (gitCommitDraft) state.gitCommitDraft = gitCommitDraft.value;
 
   app.innerHTML = content + sheetOverlay + approvalOverlay;
   bindEvents();
@@ -1756,6 +2099,7 @@ function render() {
   restoreInput("#terminal-input", termDraft);
   restoreInput("#agent-prompt", agentDraft);
   restoreInput("#long-prompt-text", longDraft);
+  restoreInput("#git-commit-msg", gitCommitDraft);
 
   attachScan();
   const output = $("#terminal-output");
@@ -2138,6 +2482,18 @@ function bindEvents() {
         state.dirLoaded = false;
         state.dirLoading = false;
         state.fileOpen = null;
+        state.gitSubtab = "changes";
+        state.gitStatus = null;
+        state.gitLoading = false;
+        state.gitLog = [];
+        state.gitMaxLanes = 1;
+        state.gitLogLoaded = false;
+        state.gitDiff = null;
+        state.gitCommitDetail = null;
+        state.gitRefs = null;
+        state.gitCommitDraft = "";
+        state.gitSecretWarning = "";
+        state.gitBusyOp = "";
       }
       setScreen("project");
       window.scrollTo(0, 0);
@@ -2148,11 +2504,126 @@ function bindEvents() {
       const tab = button.dataset.projectTab;
       state.projectTab = tab;
       state.fileOpen = null;
+      state.gitDiff = null;
+      state.gitCommitDetail = null;
       if (tab === "files" && !state.dirLoaded) {
         requestDir(state.dirPath);
+      } else if (tab === "git") {
+        if (!state.gitStatus) requestGitStatus();
+        else render();
+        if (!state.gitLogLoaded) requestGitLog();
       } else {
         render();
       }
+    });
+  });
+  app.querySelectorAll("[data-git-subtab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.gitSubtab = button.dataset.gitSubtab;
+      state.gitDiff = null;
+      state.gitCommitDetail = null;
+      if (state.gitSubtab === "history" && !state.gitLogLoaded) requestGitLog();
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="git-refresh"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      requestGitStatus();
+      requestGitLog();
+    });
+  });
+  app.querySelectorAll('[data-action="git-refs"]').forEach((button) => {
+    button.addEventListener("click", () => requestGitRefs());
+  });
+  app.querySelectorAll('[data-action="git-close-diff"]').forEach((button) => {
+    button.addEventListener("click", () => { state.gitDiff = null; render(); });
+  });
+  app.querySelectorAll('[data-action="git-close-commit"]').forEach((button) => {
+    button.addEventListener("click", () => { state.gitCommitDetail = null; render(); });
+  });
+  app.querySelectorAll("[data-git-diff]").forEach((button) => {
+    button.addEventListener("click", () => requestGitDiff({
+      path: button.dataset.gitDiff,
+      side: button.dataset.diffSide || "unstaged",
+      origPath: button.dataset.diffOrig || null,
+      commitOid: button.dataset.diffOid || null,
+    }));
+  });
+  app.querySelectorAll("[data-git-commit-open]").forEach((button) => {
+    button.addEventListener("click", () => requestGitCommitFiles(button.dataset.gitCommitOpen));
+  });
+  app.querySelectorAll("[data-git-stage]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.projectId || !connected()) return;
+      state.gitSecretWarning = "";
+      sendApp({
+        type: "git_stage",
+        workspace_id: state.projectId,
+        path: button.dataset.gitStage,
+        stage: button.dataset.stageFlag === "1",
+      });
+    });
+  });
+  app.querySelectorAll("[data-git-stage-all]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.projectId || !connected()) return;
+      state.gitSecretWarning = "";
+      sendApp({
+        type: "git_stage",
+        workspace_id: state.projectId,
+        stage: button.dataset.gitStageAll === "1",
+      });
+    });
+  });
+  app.querySelectorAll("[data-git-sync]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.projectId || !connected()) return;
+      const op = button.dataset.gitSync;
+      state.error = "";
+      state.gitBusyOp = op;
+      sendApp({ type: "git_sync", workspace_id: state.projectId, op });
+      render();
+    });
+  });
+  app.querySelectorAll("[data-git-checkout]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.projectId || !connected()) return;
+      state.error = "";
+      state.gitBusyOp = "checkout";
+      sendApp({
+        type: "git_checkout",
+        workspace_id: state.projectId,
+        branch: button.dataset.gitCheckout,
+        is_remote: button.dataset.gitRemote === "1",
+      });
+      render();
+    });
+  });
+  $("#git-commit-msg")?.addEventListener("input", (event) => {
+    state.gitCommitDraft = event.target.value;
+  });
+  $("#git-commit-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const message = ($("#git-commit-msg")?.value ?? "").trim();
+    if (!message || !state.projectId || !connected()) return;
+    state.error = "";
+    state.gitSecretWarning = "";
+    state.gitBusyOp = "commit";
+    sendApp({ type: "git_commit", workspace_id: state.projectId, message });
+    render();
+  });
+  app.querySelectorAll('[data-action="git-secret-dismiss"]').forEach((button) => {
+    button.addEventListener("click", () => { state.gitSecretWarning = ""; render(); });
+  });
+  app.querySelectorAll('[data-action="git-commit-force"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      const message = (state.gitCommitDraft || "").trim();
+      if (!message || !state.projectId || !connected()) return;
+      state.error = "";
+      state.gitSecretWarning = "";
+      state.gitBusyOp = "commit";
+      sendApp({ type: "git_commit", workspace_id: state.projectId, message, force_with_secrets: true });
+      render();
     });
   });
   app.querySelectorAll("[data-open-dir]").forEach((button) => {

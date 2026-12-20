@@ -17,6 +17,9 @@ import {
   flattenSessions,
   folderName,
   formatBytes,
+  gitGraphRowSvg,
+  gitLaneColor,
+  gitStatusTone,
   groupByProject,
   highlightCodeLine,
   layoutGraph,
@@ -330,4 +333,37 @@ test("accent palette, byte formatting, path crumbs and code highlight work safel
   assert.match(highlighted, /class="syn-kw">fn</);
   assert.match(highlighted, /class="syn-str">&quot;&lt;a&gt;&quot;</);
   assert.match(highlighted, /class="syn-com">\/\/ hi</);
+});
+
+test("git helpers map lane colors, status tones, and branch graph SVGs", () => {
+  assert.equal(gitLaneColor(0), ORBIT_ACCENTS[0]);
+  assert.equal(gitLaneColor(ORBIT_ACCENTS.length + 1), ORBIT_ACCENTS[1]);
+  assert.equal(gitStatusTone("A"), "ok");
+  assert.equal(gitStatusTone("?"), "ok");
+  assert.equal(gitStatusTone("D"), "err");
+  assert.equal(gitStatusTone("U"), "err");
+  assert.equal(gitStatusTone("M"), "warn");
+
+  const regularSvg = gitGraphRowSvg({
+    lane: 0,
+    color: 0,
+    width: 2,
+    parents: ["abc1234"],
+    edges: [
+      { half: "top", from: 0, to: 0, color: 0 },
+      { half: "bottom", from: 0, to: 1, color: 1 },
+    ],
+  }, { maxLanes: 2 });
+  assert.match(regularSvg, /<svg /);
+  assert.match(regularSvg, /r="3\.6"/);
+  assert.match(regularSvg, /C9 /);
+
+  const mergeSvg = gitGraphRowSvg({
+    lane: 0,
+    color: 0,
+    width: 2,
+    parents: ["p1", "p2"],
+    edges: [],
+  }, { maxLanes: 2 });
+  assert.match(mergeSvg, /r="4\.2"/);
 });

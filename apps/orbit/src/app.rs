@@ -16732,6 +16732,129 @@ impl OrbitApp {
                     ),
                 }
             }
+            RemoteMessage::GitStatus { workspace_id } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    vec![orbit_core::remote::git_workspace_status(&cwd, workspace_id)]
+                })
+            }
+            RemoteMessage::GitDiff {
+                workspace_id,
+                path,
+                side,
+                orig_path,
+                commit_oid,
+            } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    vec![orbit_core::remote::git_workspace_diff(
+                        &cwd,
+                        workspace_id,
+                        &path,
+                        &side,
+                        orig_path.as_deref(),
+                        commit_oid.as_deref(),
+                    )]
+                })
+            }
+            RemoteMessage::GitLog {
+                workspace_id,
+                limit,
+            } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    vec![orbit_core::remote::git_workspace_log(
+                        &cwd,
+                        workspace_id,
+                        limit,
+                    )]
+                })
+            }
+            RemoteMessage::GitCommitFiles { workspace_id, oid } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    vec![orbit_core::remote::git_workspace_commit_files(
+                        &cwd,
+                        workspace_id,
+                        &oid,
+                    )]
+                })
+            }
+            RemoteMessage::GitStage {
+                workspace_id,
+                path,
+                stage,
+            } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    orbit_core::remote::git_workspace_stage(
+                        &cwd,
+                        workspace_id,
+                        path.as_deref(),
+                        stage,
+                    )
+                })
+            }
+            RemoteMessage::GitCommit {
+                workspace_id,
+                message,
+                force_with_secrets,
+            } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    orbit_core::remote::git_workspace_commit(
+                        &cwd,
+                        workspace_id,
+                        &message,
+                        force_with_secrets,
+                    )
+                })
+            }
+            RemoteMessage::GitSync { workspace_id, op } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    orbit_core::remote::git_workspace_sync(&cwd, workspace_id, &op)
+                })
+            }
+            RemoteMessage::GitRefs { workspace_id } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    vec![orbit_core::remote::git_workspace_refs(&cwd, workspace_id)]
+                })
+            }
+            RemoteMessage::GitCheckout {
+                workspace_id,
+                branch,
+                is_remote,
+            } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                self.run_remote_background(device_id, move || {
+                    orbit_core::remote::git_workspace_checkout(
+                        &cwd,
+                        workspace_id,
+                        &branch,
+                        is_remote,
+                    )
+                })
+            }
             RemoteMessage::ApprovalDecision { id, .. } => self.send_remote_message(
                 device_id,
                 RemoteMessage::Error {
@@ -16746,6 +16869,33 @@ impl OrbitApp {
     fn send_remote_message(&self, device_id: String, message: RemoteMessage) -> Task<Message> {
         self.remote
             .send_task(device_id, message)
+            .map(Message::Remote)
+    }
+
+    fn remote_workspace_cwd(&self, workspace_id: &str) -> Option<PathBuf> {
+        workspace_id
+            .parse::<WorkspaceId>()
+            .ok()
+            .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
+            .map(|w| w.cwd.clone())
+    }
+
+    fn send_workspace_not_found(&self, device_id: String) -> Task<Message> {
+        self.send_remote_message(
+            device_id,
+            RemoteMessage::Error {
+                code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND.to_string(),
+                message: "The requested workspace does not exist.".to_string(),
+            },
+        )
+    }
+
+    fn run_remote_background<F>(&self, device_id: String, work: F) -> Task<Message>
+    where
+        F: FnOnce() -> Vec<RemoteMessage> + Send + 'static,
+    {
+        self.remote
+            .run_and_send_tasks(device_id, work)
             .map(Message::Remote)
     }
 

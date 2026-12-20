@@ -306,6 +306,134 @@ pub enum RemoteMessage {
         #[serde(default, skip_serializing_if = "is_false")]
         binary: bool,
     },
+    /// Request git status (branch, ahead/behind, staged/unstaged/untracked/conflicted) for a workspace.
+    GitStatus { workspace_id: String },
+    /// Git status snapshot for a workspace.
+    GitStatusResult {
+        workspace_id: String,
+        is_repo: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upstream: Option<String>,
+        #[serde(default)]
+        ahead: u32,
+        #[serde(default)]
+        behind: u32,
+        #[serde(default)]
+        staged: Vec<RemoteGitChange>,
+        #[serde(default)]
+        unstaged: Vec<RemoteGitChange>,
+        #[serde(default)]
+        untracked: Vec<RemoteGitChange>,
+        #[serde(default)]
+        conflicted: Vec<RemoteGitChange>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Request unified diff for a working-tree file or a commit file.
+    GitDiff {
+        workspace_id: String,
+        path: String,
+        /// `"staged"`, `"unstaged"`, `"untracked"`, or `"commit"`.
+        #[serde(default)]
+        side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orig_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit_oid: Option<String>,
+    },
+    /// Unified diff lines for one file.
+    GitDiffResult {
+        workspace_id: String,
+        path: String,
+        side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit_oid: Option<String>,
+        lines: Vec<RemoteDiffLine>,
+        #[serde(default)]
+        additions: u32,
+        #[serde(default)]
+        deletions: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        binary: bool,
+    },
+    /// Request git history log with branch graph layout.
+    GitLog {
+        workspace_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Git history commits with precomputed graph lanes and edges.
+    GitLogResult {
+        workspace_id: String,
+        commits: Vec<RemoteGitCommit>,
+        #[serde(default)]
+        max_lanes: usize,
+    },
+    /// Request details and changed files of a specific commit.
+    GitCommitFiles { workspace_id: String, oid: String },
+    /// Details and changed files of a specific commit.
+    GitCommitFilesResult {
+        workspace_id: String,
+        oid: String,
+        subject: String,
+        #[serde(default)]
+        body: String,
+        author: String,
+        time: i64,
+        files: Vec<RemoteGitChange>,
+    },
+    /// Stage or unstage one file (or all files when `path` is `None`).
+    GitStage {
+        workspace_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        stage: bool,
+    },
+    /// Create a git commit from staged changes.
+    GitCommit {
+        workspace_id: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        force_with_secrets: bool,
+    },
+    /// Run a remote sync operation (`"fetch"`, `"pull"`, or `"push"`).
+    GitSync { workspace_id: String, op: String },
+    /// Request branches, tags, and stashes for a workspace.
+    GitRefs { workspace_id: String },
+    /// Branches, tags, and stashes for a workspace.
+    GitRefsResult {
+        workspace_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head_branch: Option<String>,
+        #[serde(default)]
+        locals: Vec<RemoteBranchRef>,
+        #[serde(default)]
+        remotes: Vec<RemoteBranchRef>,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        stashes: Vec<RemoteStashEntry>,
+    },
+    /// Switch to a local or remote branch.
+    GitCheckout {
+        workspace_id: String,
+        branch: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        is_remote: bool,
+    },
+    /// Result of a git mutation (`stage`, `commit`, `fetch`, `pull`, `push`, `checkout`).
+    GitOpResult {
+        workspace_id: String,
+        op: String,
+        ok: bool,
+        message: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        secret_warning: bool,
+    },
     /// Structured application-level error.
     Error { code: String, message: String },
 }
@@ -495,6 +623,746 @@ pub fn read_workspace_file(
     }
     let content = String::from_utf8_lossy(&buf).into_owned();
     Ok((clean, content, size, truncated, false))
+}
+
+/// One changed file in [`RemoteMessage::GitStatusResult`] or [`RemoteMessage::GitCommitFilesResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteGitChange {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_path: Option<String>,
+    /// Single-letter status code (`M`, `A`, `D`, `R`, `U`, `?`).
+    pub status: String,
+}
+
+/// One line in [`RemoteMessage::GitDiffResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDiffLine {
+    /// `"meta"`, `"hunk"`, `"context"`, `"added"`, `"removed"`, or `"no_newline"`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_no: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_no: Option<u32>,
+    pub text: String,
+}
+
+/// Ref badge attached to a commit in [`RemoteMessage::GitLogResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteGitRefLabel {
+    pub name: String,
+    /// `"local"`, `"remote"`, or `"tag"`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_head: bool,
+}
+
+/// One line segment in a commit's branch graph row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteGraphEdge {
+    /// `"top"` or `"bottom"`.
+    pub half: String,
+    pub from: usize,
+    pub to: usize,
+    pub color: usize,
+}
+
+/// One commit row with precomputed graph lanes in [`RemoteMessage::GitLogResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteGitCommit {
+    pub oid: String,
+    pub short: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<RemoteGitRefLabel>,
+    pub lane: usize,
+    pub color: usize,
+    pub width: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<RemoteGraphEdge>,
+}
+
+/// Branch entry in [`RemoteMessage::GitRefsResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteBranchRef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_head: bool,
+}
+
+/// Stash entry in [`RemoteMessage::GitRefsResult`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteStashEntry {
+    pub selector: String,
+    pub title: String,
+    pub time: i64,
+}
+
+/// Maximum number of diff lines sent in a single [`RemoteMessage::GitDiffResult`].
+pub const MAX_REMOTE_DIFF_LINES: usize = 800;
+/// Maximum number of commits returned in a single [`RemoteMessage::GitLogResult`].
+pub const MAX_REMOTE_GIT_LOG: usize = 100;
+/// Maximum number of changed files per section in [`RemoteMessage::GitStatusResult`].
+pub const MAX_REMOTE_GIT_STATUS: usize = 250;
+
+fn git_root_or_err(cwd: &Path) -> Result<PathBuf, crate::git::GitError> {
+    crate::git::discover_root(cwd)
+}
+
+/// Reads git status for a workspace into a [`RemoteMessage::GitStatusResult`].
+pub fn git_workspace_status(cwd: &Path, workspace_id: String) -> RemoteMessage {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(crate::git::GitError::NotARepository) => {
+            return RemoteMessage::GitStatusResult {
+                workspace_id,
+                is_repo: false,
+                branch: None,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                staged: Vec::new(),
+                unstaged: Vec::new(),
+                untracked: Vec::new(),
+                conflicted: Vec::new(),
+                truncated: false,
+            };
+        }
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let status = match crate::git::read_status(&root) {
+        Ok(s) => s,
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let mut truncated = status.truncated;
+    let map_change = |e: &crate::git::StatusEntry, code: char| RemoteGitChange {
+        path: e.path.clone(),
+        orig_path: e.orig_path.clone(),
+        status: code.to_string(),
+    };
+    let mut collect_capped = |iter: Vec<RemoteGitChange>| -> Vec<RemoteGitChange> {
+        if iter.len() > MAX_REMOTE_GIT_STATUS {
+            truncated = true;
+            iter.into_iter().take(MAX_REMOTE_GIT_STATUS).collect()
+        } else {
+            iter
+        }
+    };
+    let staged = collect_capped(
+        status
+            .staged()
+            .map(|e| map_change(e, e.index.map(|k| k.letter()).unwrap_or('M')))
+            .collect(),
+    );
+    let unstaged = collect_capped(
+        status
+            .unstaged()
+            .map(|e| map_change(e, e.worktree.map(|k| k.letter()).unwrap_or('M')))
+            .collect(),
+    );
+    let untracked = collect_capped(status.untracked().map(|e| map_change(e, '?')).collect());
+    let conflicted = collect_capped(status.conflicted().map(|e| map_change(e, 'U')).collect());
+    let branch = Some(status.branch.display_name());
+    RemoteMessage::GitStatusResult {
+        workspace_id,
+        is_repo: true,
+        branch,
+        upstream: status.branch.upstream,
+        ahead: status.branch.ahead,
+        behind: status.branch.behind,
+        staged,
+        unstaged,
+        untracked,
+        conflicted,
+        truncated,
+    }
+}
+
+/// Reads unified diff for a working-tree change or a commit file.
+pub fn git_workspace_diff(
+    cwd: &Path,
+    workspace_id: String,
+    path: &str,
+    side: &str,
+    orig_path: Option<&str>,
+    commit_oid: Option<&str>,
+) -> RemoteMessage {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let clean_path = match sanitize_relative_path(path) {
+        Ok(p) if !p.is_empty() => p,
+        Ok(_) => {
+            return RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message: "File path is required.".to_string(),
+            };
+        }
+        Err(msg) => {
+            return RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message: msg,
+            };
+        }
+    };
+    let clean_orig = match orig_path {
+        Some(o) if !o.trim().is_empty() => match sanitize_relative_path(o) {
+            Ok(p) if !p.is_empty() => Some(p),
+            _ => None,
+        },
+        _ => None,
+    };
+    let diff = if let Some(oid) = commit_oid.filter(|o| !o.trim().is_empty()) {
+        match crate::git_history::read_commit(&root, oid).and_then(|detail| {
+            crate::git_history::commit_file_diff(&root, &detail, &clean_path, clean_orig.as_deref())
+        }) {
+            Ok(d) => d,
+            Err(e) => {
+                return RemoteMessage::Error {
+                    code: error_codes::INVALID_PAYLOAD.to_string(),
+                    message: e.to_string(),
+                };
+            }
+        }
+    } else {
+        let diff_side = match side {
+            "staged" => crate::git::DiffSide::Staged,
+            "untracked" => crate::git::DiffSide::Untracked,
+            _ => crate::git::DiffSide::Unstaged,
+        };
+        match crate::git::read_diff(&root, &clean_path, clean_orig.as_deref(), diff_side) {
+            Ok(d) => d,
+            Err(e) => {
+                return RemoteMessage::Error {
+                    code: error_codes::INVALID_PAYLOAD.to_string(),
+                    message: e.to_string(),
+                };
+            }
+        }
+    };
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    for l in &diff.lines {
+        match l.kind {
+            crate::git::DiffLineKind::Added => additions = additions.saturating_add(1),
+            crate::git::DiffLineKind::Removed => deletions = deletions.saturating_add(1),
+            _ => {}
+        }
+    }
+    let truncated = diff.truncated || diff.lines.len() > MAX_REMOTE_DIFF_LINES;
+    let lines = diff
+        .lines
+        .into_iter()
+        .take(MAX_REMOTE_DIFF_LINES)
+        .map(|l| RemoteDiffLine {
+            kind: match l.kind {
+                crate::git::DiffLineKind::Meta => "meta",
+                crate::git::DiffLineKind::Hunk => "hunk",
+                crate::git::DiffLineKind::Context => "context",
+                crate::git::DiffLineKind::Added => "added",
+                crate::git::DiffLineKind::Removed => "removed",
+                crate::git::DiffLineKind::NoNewline => "no_newline",
+            }
+            .to_string(),
+            old_no: l.old_no,
+            new_no: l.new_no,
+            text: l.text,
+        })
+        .collect();
+    RemoteMessage::GitDiffResult {
+        workspace_id,
+        path: clean_path,
+        side: if commit_oid.is_some() {
+            "commit".to_string()
+        } else {
+            side.to_string()
+        },
+        commit_oid: commit_oid.map(str::to_string),
+        lines,
+        additions,
+        deletions,
+        truncated,
+        binary: diff.binary,
+    }
+}
+
+/// Reads git commit history + branch graph for a workspace.
+pub fn git_workspace_log(cwd: &Path, workspace_id: String, limit: Option<u32>) -> RemoteMessage {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(crate::git::GitError::NotARepository) => {
+            return RemoteMessage::GitLogResult {
+                workspace_id,
+                commits: Vec::new(),
+                max_lanes: 0,
+            };
+        }
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let cap = limit
+        .map(|l| l as usize)
+        .unwrap_or(40)
+        .clamp(1, MAX_REMOTE_GIT_LOG);
+    let commits = match crate::git_history::read_log(&root, 0, cap) {
+        Ok(c) => c,
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let labels_map = crate::git_history::read_refs(&root)
+        .map(|r| r.labels_by_oid())
+        .unwrap_or_default();
+    let rows = crate::git_history::build_graph(&commits);
+    let mut max_lanes = 0usize;
+    let out = commits
+        .into_iter()
+        .zip(rows)
+        .map(|(c, row)| {
+            max_lanes = max_lanes.max(row.width);
+            let refs = labels_map
+                .get(&c.oid)
+                .map(|list| {
+                    list.iter()
+                        .map(|r| RemoteGitRefLabel {
+                            name: r.name.clone(),
+                            kind: match r.kind {
+                                crate::git_history::RefKind::Local => "local",
+                                crate::git_history::RefKind::Remote => "remote",
+                                crate::git_history::RefKind::Tag => "tag",
+                            }
+                            .to_string(),
+                            is_head: r.is_head,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let edges = row
+                .edges
+                .into_iter()
+                .map(|e| RemoteGraphEdge {
+                    half: match e.half {
+                        crate::git_history::Half::Top => "top",
+                        crate::git_history::Half::Bottom => "bottom",
+                    }
+                    .to_string(),
+                    from: e.from,
+                    to: e.to,
+                    color: e.color,
+                })
+                .collect();
+            let short = c.short().to_string();
+            RemoteGitCommit {
+                oid: c.oid,
+                short,
+                subject: c.subject,
+                author: c.author,
+                time: c.time,
+                parents: c.parents,
+                refs,
+                lane: row.lane,
+                color: row.color,
+                width: row.width,
+                edges,
+            }
+        })
+        .collect();
+    RemoteMessage::GitLogResult {
+        workspace_id,
+        commits: out,
+        max_lanes,
+    }
+}
+
+/// Reads commit details and its changed files.
+pub fn git_workspace_commit_files(cwd: &Path, workspace_id: String, oid: &str) -> RemoteMessage {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let detail = match crate::git_history::read_commit(&root, oid) {
+        Ok(d) => d,
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let scope = match crate::git_history::commit_files(&root, &detail) {
+        Ok(s) => s,
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let files = scope
+        .files
+        .into_iter()
+        .take(MAX_REMOTE_GIT_STATUS)
+        .map(|f| RemoteGitChange {
+            path: f.path,
+            orig_path: f.orig_path,
+            status: f.kind.letter().to_string(),
+        })
+        .collect();
+    RemoteMessage::GitCommitFilesResult {
+        workspace_id,
+        oid: detail.oid,
+        subject: detail.subject,
+        body: detail.body,
+        author: detail.author,
+        time: detail.author_time,
+        files,
+    }
+}
+
+/// Stages or unstages one path (or all changes when `path` is `None`) and returns
+/// the operation result plus an updated status snapshot.
+pub fn git_workspace_stage(
+    cwd: &Path,
+    workspace_id: String,
+    path: Option<&str>,
+    stage: bool,
+) -> Vec<RemoteMessage> {
+    let op = if stage { "stage" } else { "unstage" }.to_string();
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(e) => {
+            return vec![RemoteMessage::GitOpResult {
+                workspace_id,
+                op,
+                ok: false,
+                message: e.to_string(),
+                secret_warning: false,
+            }];
+        }
+    };
+    let status = crate::git::read_status(&root).ok();
+    let has_head = status
+        .as_ref()
+        .map(|s| s.branch.oid.is_some())
+        .unwrap_or(true);
+    let res = match (path, stage) {
+        (Some(p), true) => match sanitize_relative_path(p) {
+            Ok(clean) if !clean.is_empty() => crate::git::stage(&root, &[clean]),
+            Ok(_) => Err(crate::git::GitError::Failed("Invalid path.".into())),
+            Err(m) => Err(crate::git::GitError::Failed(m)),
+        },
+        (Some(p), false) => match sanitize_relative_path(p) {
+            Ok(clean) if !clean.is_empty() => crate::git::unstage(&root, &[clean], has_head),
+            Ok(_) => Err(crate::git::GitError::Failed("Invalid path.".into())),
+            Err(m) => Err(crate::git::GitError::Failed(m)),
+        },
+        (None, true) => {
+            let paths: Vec<String> = status
+                .as_ref()
+                .map(|s| {
+                    s.entries
+                        .iter()
+                        .filter(|e| e.is_unstaged() || e.is_untracked())
+                        .map(|e| e.path.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if paths.is_empty() {
+                Ok(())
+            } else {
+                crate::git::stage(&root, &paths)
+            }
+        }
+        (None, false) => crate::git::unstage_all(&root, has_head),
+    };
+    match res {
+        Ok(()) => vec![git_workspace_status(&root, workspace_id)],
+        Err(e) => vec![
+            RemoteMessage::GitOpResult {
+                workspace_id: workspace_id.clone(),
+                op,
+                ok: false,
+                message: e.to_string(),
+                secret_warning: false,
+            },
+            git_workspace_status(&root, workspace_id),
+        ],
+    }
+}
+
+/// Commits staged changes (checking for accidental secrets unless `force_with_secrets` is set).
+pub fn git_workspace_commit(
+    cwd: &Path,
+    workspace_id: String,
+    message: &str,
+    force_with_secrets: bool,
+) -> Vec<RemoteMessage> {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(e) => {
+            return vec![RemoteMessage::GitOpResult {
+                workspace_id,
+                op: "commit".to_string(),
+                ok: false,
+                message: e.to_string(),
+                secret_warning: false,
+            }];
+        }
+    };
+    if !force_with_secrets {
+        if let Ok(secrets) = crate::git::staged_secrets(&root) {
+            if let Some(first) = secrets.first() {
+                let extra = if secrets.len() > 1 {
+                    format!(" (+{})", secrets.len() - 1)
+                } else {
+                    String::new()
+                };
+                return vec![RemoteMessage::GitOpResult {
+                    workspace_id,
+                    op: "commit".to_string(),
+                    ok: false,
+                    message: format!("Possível segredo em {}:{}{}", first.path, first.line, extra),
+                    secret_warning: true,
+                }];
+            }
+        }
+    }
+    match crate::git::commit(&root, message) {
+        Ok(short) => vec![
+            RemoteMessage::GitOpResult {
+                workspace_id: workspace_id.clone(),
+                op: "commit".to_string(),
+                ok: true,
+                message: format!("Commit {short} criado"),
+                secret_warning: false,
+            },
+            git_workspace_status(&root, workspace_id.clone()),
+            git_workspace_log(&root, workspace_id, Some(40)),
+        ],
+        Err(e) => vec![RemoteMessage::GitOpResult {
+            workspace_id,
+            op: "commit".to_string(),
+            ok: false,
+            message: e.to_string(),
+            secret_warning: false,
+        }],
+    }
+}
+
+/// Executes `fetch`, `pull`, or `push` and returns the operation result plus refreshed status.
+pub fn git_workspace_sync(cwd: &Path, workspace_id: String, op: &str) -> Vec<RemoteMessage> {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(e) => {
+            return vec![RemoteMessage::GitOpResult {
+                workspace_id,
+                op: op.to_string(),
+                ok: false,
+                message: e.to_string(),
+                secret_warning: false,
+            }];
+        }
+    };
+    let result = match op {
+        "fetch" => crate::git_history::fetch_all(&root).map(|()| "Fetch concluído".to_string()),
+        "pull" => crate::git_history::pull(&root, false).map(|()| "Pull concluído".to_string()),
+        "push" => match crate::git_history::read_refs(&root) {
+            Ok(refs) => {
+                let Some(head) = refs.head_ref() else {
+                    return vec![RemoteMessage::GitOpResult {
+                        workspace_id,
+                        op: "push".to_string(),
+                        ok: false,
+                        message: "HEAD destacado: selecione uma branch antes de enviar."
+                            .to_string(),
+                        secret_warning: false,
+                    }];
+                };
+                let remote = refs.default_remote();
+                crate::git_history::push(&root, &head.name, head.upstream.is_some(), remote, false)
+                    .map(|()| format!("Push de {} concluído", head.name))
+            }
+            Err(e) => Err(e),
+        },
+        _ => {
+            return vec![RemoteMessage::GitOpResult {
+                workspace_id,
+                op: op.to_string(),
+                ok: false,
+                message: format!("Operação inválida: {op}"),
+                secret_warning: false,
+            }];
+        }
+    };
+    match result {
+        Ok(message) => vec![
+            RemoteMessage::GitOpResult {
+                workspace_id: workspace_id.clone(),
+                op: op.to_string(),
+                ok: true,
+                message,
+                secret_warning: false,
+            },
+            git_workspace_status(&root, workspace_id.clone()),
+            git_workspace_log(&root, workspace_id, Some(40)),
+        ],
+        Err(e) => vec![
+            RemoteMessage::GitOpResult {
+                workspace_id: workspace_id.clone(),
+                op: op.to_string(),
+                ok: false,
+                message: e.to_string(),
+                secret_warning: false,
+            },
+            git_workspace_status(&root, workspace_id),
+        ],
+    }
+}
+
+/// Lists local/remote branches, tags, and stashes for a workspace.
+pub fn git_workspace_refs(cwd: &Path, workspace_id: String) -> RemoteMessage {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(crate::git::GitError::NotARepository) => {
+            return RemoteMessage::GitRefsResult {
+                workspace_id,
+                head_branch: None,
+                locals: Vec::new(),
+                remotes: Vec::new(),
+                tags: Vec::new(),
+                stashes: Vec::new(),
+            };
+        }
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let refs = match crate::git_history::read_refs(&root) {
+        Ok(r) => r,
+        Err(e) => {
+            return RemoteMessage::Error {
+                code: error_codes::INTERNAL_ERROR.to_string(),
+                message: e.to_string(),
+            };
+        }
+    };
+    let stashes = crate::git_history::read_stashes(&root)
+        .unwrap_or_default()
+        .into_iter()
+        .take(50)
+        .map(|s| RemoteStashEntry {
+            title: s.title().to_string(),
+            selector: s.selector,
+            time: s.time,
+        })
+        .collect();
+    let map_branch = |b: crate::git_history::BranchRef| RemoteBranchRef {
+        name: b.name,
+        upstream: b.upstream,
+        ahead: b.ahead,
+        behind: b.behind,
+        is_head: b.is_head,
+    };
+    RemoteMessage::GitRefsResult {
+        workspace_id,
+        head_branch: refs.head_branch,
+        locals: refs.locals.into_iter().take(100).map(map_branch).collect(),
+        remotes: refs.remotes.into_iter().take(100).map(map_branch).collect(),
+        tags: refs.tags.into_iter().take(100).map(|t| t.name).collect(),
+        stashes,
+    }
+}
+
+/// Switches to a local or remote branch and refreshes status + log + refs.
+pub fn git_workspace_checkout(
+    cwd: &Path,
+    workspace_id: String,
+    branch: &str,
+    is_remote: bool,
+) -> Vec<RemoteMessage> {
+    let root = match git_root_or_err(cwd) {
+        Ok(r) => r,
+        Err(e) => {
+            return vec![RemoteMessage::GitOpResult {
+                workspace_id,
+                op: "checkout".to_string(),
+                ok: false,
+                message: e.to_string(),
+                secret_warning: false,
+            }];
+        }
+    };
+    let res = if is_remote {
+        let local_short = branch.split_once('/').map(|(_, b)| b).unwrap_or(branch);
+        let local_exists = crate::git_history::read_refs(&root)
+            .map(|r| r.locals.iter().any(|b| b.name == local_short))
+            .unwrap_or(false);
+        crate::git_history::checkout_remote(&root, branch, local_exists)
+    } else {
+        crate::git::switch_branch(&root, branch).map(|()| branch.to_string())
+    };
+    match res {
+        Ok(switched) => vec![
+            RemoteMessage::GitOpResult {
+                workspace_id: workspace_id.clone(),
+                op: "checkout".to_string(),
+                ok: true,
+                message: format!("Branch atual: {switched}"),
+                secret_warning: false,
+            },
+            git_workspace_status(&root, workspace_id.clone()),
+            git_workspace_log(&root, workspace_id.clone(), Some(40)),
+            git_workspace_refs(&root, workspace_id),
+        ],
+        Err(e) => vec![RemoteMessage::GitOpResult {
+            workspace_id,
+            op: "checkout".to_string(),
+            ok: false,
+            message: e.to_string(),
+            secret_warning: false,
+        }],
+    }
 }
 
 /// Chunk ready to be transmitted over the wire as [`RemoteMessage::TerminalOutput`].
@@ -1123,6 +1991,182 @@ mod tests {
             std::os::unix::fs::symlink(&outside, &link).unwrap();
             assert!(read_workspace_file(&base, "escape.txt").is_err());
             let _ = std::fs::remove_file(&outside);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remote_git_status_diff_stage_commit_log_and_refs() {
+        let base = std::env::temp_dir().join(format!("orbit-remote-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // Non-repo returns is_repo: false cleanly.
+        let non_repo = git_workspace_status(&base, "ws-1".into());
+        assert!(matches!(
+            non_repo,
+            RemoteMessage::GitStatusResult { is_repo: false, .. }
+        ));
+
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&base)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.name", "Orbit Test"]);
+        run_git(&["config", "user.email", "orbit@example.com"]);
+        std::fs::write(base.join("README.md"), "# Orbit\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "chore: initial commit"]);
+
+        // Modify README + add untracked file.
+        std::fs::write(base.join("README.md"), "# Orbit\nv2\n").unwrap();
+        std::fs::write(base.join("notes.txt"), "hello\n").unwrap();
+
+        let RemoteMessage::GitStatusResult {
+            is_repo,
+            branch,
+            unstaged,
+            untracked,
+            staged,
+            ..
+        } = git_workspace_status(&base, "ws-1".into())
+        else {
+            panic!("expected GitStatusResult");
+        };
+        assert!(is_repo);
+        assert_eq!(branch.as_deref(), Some("main"));
+        assert_eq!(unstaged.len(), 1);
+        assert_eq!(unstaged[0].path, "README.md");
+        assert_eq!(untracked.len(), 1);
+        assert_eq!(untracked[0].path, "notes.txt");
+        assert!(staged.is_empty());
+
+        // Diff unstaged README.
+        let RemoteMessage::GitDiffResult {
+            additions, lines, ..
+        } = git_workspace_diff(&base, "ws-1".into(), "README.md", "unstaged", None, None)
+        else {
+            panic!("expected GitDiffResult");
+        };
+        assert_eq!(additions, 1);
+        assert!(lines.iter().any(|l| l.kind == "added" && l.text == "v2"));
+
+        // Stage README and commit.
+        let stage_msgs = git_workspace_stage(&base, "ws-1".into(), Some("README.md"), true);
+        assert!(matches!(
+            stage_msgs.last(),
+            Some(RemoteMessage::GitStatusResult { staged, .. }) if staged.len() == 1
+        ));
+
+        let commit_msgs = git_workspace_commit(&base, "ws-1".into(), "docs: update readme", false);
+        assert!(matches!(
+            commit_msgs.first(),
+            Some(RemoteMessage::GitOpResult { ok: true, .. })
+        ));
+
+        // Secret detection blocks commit unless forced.
+        std::fs::write(
+            base.join("secret.txt"),
+            "token = ghp_1234567890abcdefghijklmnopqrstuvwxyz1234\n",
+        )
+        .unwrap();
+        let _ = git_workspace_stage(&base, "ws-1".into(), Some("secret.txt"), true);
+        let blocked = git_workspace_commit(&base, "ws-1".into(), "oops", false);
+        assert!(matches!(
+            blocked.first(),
+            Some(RemoteMessage::GitOpResult {
+                ok: false,
+                secret_warning: true,
+                ..
+            })
+        ));
+        let _ = git_workspace_stage(&base, "ws-1".into(), Some("secret.txt"), false);
+
+        // Log + branch graph.
+        let RemoteMessage::GitLogResult {
+            commits, max_lanes, ..
+        } = git_workspace_log(&base, "ws-1".into(), Some(10))
+        else {
+            panic!("expected GitLogResult");
+        };
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].subject, "docs: update readme");
+        assert!(max_lanes >= 1);
+        assert!(commits[0]
+            .refs
+            .iter()
+            .any(|r| r.name == "main" && r.is_head));
+
+        // Commit files + commit diff.
+        let head_oid = commits[0].oid.clone();
+        let RemoteMessage::GitCommitFilesResult { files, .. } =
+            git_workspace_commit_files(&base, "ws-1".into(), &head_oid)
+        else {
+            panic!("expected GitCommitFilesResult");
+        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "README.md");
+
+        let cdiff = git_workspace_diff(
+            &base,
+            "ws-1".into(),
+            "README.md",
+            "commit",
+            None,
+            Some(&head_oid),
+        );
+        assert!(matches!(
+            cdiff,
+            RemoteMessage::GitDiffResult { additions: 1, .. }
+        ));
+
+        // Refs + branch checkout.
+        run_git(&["branch", "feat/demo"]);
+        let RemoteMessage::GitRefsResult {
+            head_branch,
+            locals,
+            ..
+        } = git_workspace_refs(&base, "ws-1".into())
+        else {
+            panic!("expected GitRefsResult");
+        };
+        assert_eq!(head_branch.as_deref(), Some("main"));
+        assert!(locals.iter().any(|b| b.name == "feat/demo"));
+
+        let switched = git_workspace_checkout(&base, "ws-1".into(), "feat/demo", false);
+        assert!(matches!(
+            switched.first(),
+            Some(RemoteMessage::GitOpResult { ok: true, .. })
+        ));
+
+        // Round-trip serialization of new variants.
+        for msg in [
+            RemoteMessage::GitStatus {
+                workspace_id: "ws-1".into(),
+            },
+            RemoteMessage::GitSync {
+                workspace_id: "ws-1".into(),
+                op: "fetch".into(),
+            },
+            RemoteMessage::GitCheckout {
+                workspace_id: "ws-1".into(),
+                branch: "main".into(),
+                is_remote: false,
+            },
+        ] {
+            let s = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<RemoteMessage>(&s).unwrap(), msg);
         }
 
         let _ = std::fs::remove_dir_all(&base);

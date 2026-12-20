@@ -377,6 +377,64 @@
     .swatch { width: 24px; height: 24px; border-radius: 50%; position: relative; flex: none; }
     .swatch.active::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid var(--fg); }
 
+    /* Git view & Branch Graph (DESIGN-MINIMAL.md §4.6) */
+    .git-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+    .git-bar::-webkit-scrollbar { display: none; }
+    .git-branch-pill { min-height: 34px; padding: 0 11px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--fg); font: 500 12.5px var(--font-mono); display: inline-flex; align-items: center; gap: 6px; flex: none; }
+    .git-branch-pill:active { background: var(--raised); }
+    .git-ab { color: var(--accent); font-size: 11.5px; }
+    .git-act { min-height: 34px; padding: 0 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--fg-2); font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px; flex: none; }
+    .git-act:active { background: var(--raised); color: var(--fg); }
+    .git-act:disabled { opacity: .45; }
+    .git-commit-box { padding: 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+    .git-commit-row { display: flex; gap: 8px; align-items: center; }
+    .git-commit-row .field { min-height: 40px; padding: 8px 12px; border-radius: 9px; font-size: 14px; }
+    .git-commit-row .button { min-height: 40px; padding: 0 14px; border-radius: 9px; flex: none; }
+    .git-secret-warn { padding: 10px 12px; border-radius: 9px; background: var(--warn-soft); color: var(--warn-fg); font-size: 12.5px; display: flex; flex-direction: column; gap: 8px; }
+    .git-file-row { width: 100%; min-height: 48px; padding: 6px 10px 6px 12px; display: flex; align-items: center; gap: 8px; position: relative; }
+    .git-file-row + .git-file-row::before { content: ""; position: absolute; left: 38px; right: 0; top: 0; height: 1px; background: var(--line); }
+    .git-file-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; text-align: left; min-height: 36px; }
+    .git-code { width: 18px; flex: none; font: 600 12px var(--font-mono); text-align: center; }
+    .git-code.ok { color: var(--ok); }
+    .git-code.warn { color: var(--warn); }
+    .git-code.err { color: var(--err); }
+    .git-path-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .git-path-name { font: 500 13.5px var(--font-mono); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .git-path-dir { font: 400 11.5px var(--font-mono); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .git-stage-btn { width: 34px; height: 34px; flex: none; border-radius: 8px; color: var(--fg-2); background: var(--raised); border: 1px solid var(--line); font: 600 16px var(--font-mono); display: grid; place-items: center; }
+    .git-stage-btn:active { background: var(--sel); color: var(--fg); }
+
+    .diff-head { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+    .diff-stats { margin-left: auto; font: 500 12px var(--font-mono); display: inline-flex; gap: 6px; flex: none; }
+    .diff-stats .add { color: var(--ok); }
+    .diff-stats .del { color: var(--err); }
+    .diff-line { display: flex; min-width: max-content; padding-right: 14px; font: 400 var(--term-size)/1.6 var(--font-mono); }
+    .diff-line.added { background: rgba(114, 198, 134, .14); }
+    .diff-line.removed { background: rgba(235, 108, 120, .15); }
+    .diff-line.hunk { background: var(--accent-soft); color: var(--accent); }
+    .diff-line.meta { color: var(--fg-3); }
+    .diff-ln { width: 36px; flex: none; text-align: right; padding-right: 8px; color: var(--fg-4); user-select: none; }
+    .diff-sign { width: 14px; flex: none; text-align: center; user-select: none; }
+    .diff-line.added .diff-sign { color: var(--ok); }
+    .diff-line.removed .diff-sign { color: var(--err); }
+    .diff-txt { white-space: pre; color: var(--fg); }
+    .diff-line.hunk .diff-txt { color: var(--accent); }
+    .diff-line.meta .diff-txt { color: var(--fg-3); }
+
+    .git-commit-item { width: 100%; min-height: 46px; padding: 0 12px 0 6px; display: flex; align-items: stretch; gap: 8px; text-align: left; position: relative; }
+    .git-commit-item + .git-commit-item::before { content: ""; position: absolute; left: 40px; right: 0; top: 0; height: 1px; background: var(--line); }
+    .git-commit-item:active { background: var(--hover); }
+    .git-graph-svg { flex: none; display: block; align-self: stretch; }
+    .git-commit-body { flex: 1; min-width: 0; padding: 7px 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+    .git-commit-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .git-commit-subj { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .git-commit-meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg-3); overflow: hidden; }
+    .git-commit-meta .mono { color: var(--fg-3); flex: none; }
+    .git-ref { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 5px; font: 500 10.5px var(--font-mono); background: var(--raised); border: 1px solid var(--line); color: var(--fg-2); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
+    .git-ref.head { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+    .git-ref.tag { color: var(--warn); }
+    .git-commit-detail-body { margin: 8px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); font-size: 13px; color: var(--fg-2); white-space: pre-wrap; }
+
     .jump-bottom { position: absolute; right: 16px; bottom: calc(var(--safe-bottom) + 114px); z-index: 6; width: 40px; height: 40px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line-2); color: var(--fg); box-shadow: var(--shadow-toast); display: grid; place-items: center; }
 
     .term-dock { flex: none; padding: 8px 12px calc(var(--safe-bottom) + 10px); border-top: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(18px); }
