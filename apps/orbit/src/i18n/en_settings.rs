@@ -454,4 +454,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Link de pareamento do servidor", "Server pairing link"),
     ("Pareando…", "Pairing…"),
     ("SERVIDORES", "SERVERS"),
+    ("Encerrar no servidor", "End on server"),
+    ("A sessão terminou no servidor.", "The session ended on the server."),
+    ("Sem conexão com o servidor. Reconectando…", "No connection to the server. Reconnecting…"),
+    ("Sessão no servidor: links de arquivos, explorador e ações de bloco locais ficam desativados.", "Server session: local file links, explorer and block actions are off."),
+    ("Servidor {name}: {message}", "Server {name}: {message}"),
 ];
