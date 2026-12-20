@@ -56,19 +56,48 @@ pub fn is_system_package_path(path: &Path) -> bool {
     path.starts_with("/usr/")
 }
 
-/// No Linux, o Orbit nao consegue trocar o proprio executavel: ele esta num pacote
-/// do sistema ou a pasta nao aceita escrita. Vale antes de baixar a atualizacao.
-#[cfg(unix)]
-pub fn linux_needs_package_manager() -> bool {
-    let Ok(target) = linux_target() else {
-        return false;
-    };
-    is_system_package_path(&target) || check_dir_writable(&target).is_err()
+/// O executavel `target` nao pode ser trocado pelo proprio Orbit: esta num pacote
+/// do sistema ou a pasta nao aceita escrita.
+pub fn needs_package_manager_for(target: &Path) -> bool {
+    is_system_package_path(target) || check_dir_writable(target).is_err()
 }
 
-#[cfg(not(unix))]
+/// No Linux, o Orbit nao consegue trocar o proprio executavel (pacote do sistema ou
+/// pasta sem escrita). Calculado uma vez por execucao: o teste de escrita cria um
+/// arquivo na pasta e nao pode rodar a cada redesenho da interface.
+#[cfg(target_os = "linux")]
+pub fn linux_needs_package_manager() -> bool {
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        linux_target()
+            .map(|target| needs_package_manager_for(&target))
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn linux_needs_package_manager() -> bool {
     false
+}
+
+/// O que fazer ao clicar em atualizar quando o Orbit veio de um pacote do sistema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageUpdate {
+    /// Fluxo normal: baixar e trocar o executavel.
+    Download,
+    /// Copiar o comando do dnf (repositorio do Orbit configurado).
+    CopyDnfCommand,
+    /// Abrir a pagina da release, sem baixar.
+    OpenRelease,
+}
+
+/// Decide o fluxo da atualizacao antes de qualquer download.
+pub fn package_update_plan(needs_package_manager: bool, dnf_repo_present: bool) -> PackageUpdate {
+    match (needs_package_manager, dnf_repo_present) {
+        (false, _) => PackageUpdate::Download,
+        (true, true) => PackageUpdate::CopyDnfCommand,
+        (true, false) => PackageUpdate::OpenRelease,
+    }
 }
 
 /// Chave publica GPG usada para assinar os releases (fingerprint ABAF67223F22E2EAF7543702F2D581D8563F8510).
@@ -668,8 +697,34 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbit-wr-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(check_dir_writable(&dir.join("orbit")).is_ok());
+        assert!(!needs_package_manager_for(&dir.join("orbit")));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(check_dir_writable(&dir.join("orbit")).is_err());
+        assert!(needs_package_manager_for(&dir.join("orbit")));
+    }
+
+    #[test]
+    fn system_package_path_needs_package_manager() {
+        // /usr/bin/orbit vem de .rpm/.deb: nunca troca o binario por conta propria,
+        // mesmo que a pasta aceite escrita (ex.: rodando como root).
+        assert!(needs_package_manager_for(Path::new("/usr/bin/orbit")));
+    }
+
+    #[test]
+    fn package_update_plan_prefers_dnf_then_release_page() {
+        assert_eq!(package_update_plan(false, true), PackageUpdate::Download);
+        assert_eq!(package_update_plan(false, false), PackageUpdate::Download);
+        assert_eq!(
+            package_update_plan(true, true),
+            PackageUpdate::CopyDnfCommand
+        );
+        assert_eq!(package_update_plan(true, false), PackageUpdate::OpenRelease);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn package_manager_detection_is_stable_between_calls() {
+        assert_eq!(linux_needs_package_manager(), linux_needs_package_manager());
     }
 
     #[test]

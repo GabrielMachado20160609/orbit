@@ -468,6 +468,19 @@ enum UpdatePhase {
     Ready(PathBuf),
 }
 
+/// Volta a atualizacao ao estado inicial depois de um erro de instalacao, para o
+/// botao nunca ficar preso em "Reiniciar para atualizar".
+fn reset_update_after_error(
+    phase: &mut UpdatePhase,
+    download: &mut Option<crate::update_check::DownloadInfo>,
+) {
+    if let UpdatePhase::Ready(path) = phase {
+        let _ = std::fs::remove_file(path);
+    }
+    *phase = UpdatePhase::Idle;
+    *download = None;
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     SelectWorkspace(WorkspaceId),
@@ -3678,9 +3691,14 @@ impl OrbitApp {
                     ]);
                 }
                 // Pacote do sistema (.rpm/.deb) ou pasta sem permissao: nao baixa nada.
-                if crate::update_install::linux_needs_package_manager() {
-                    self.update_phase = UpdatePhase::Idle;
-                    if std::path::Path::new(crate::update_install::DNF_REPO_FILE).exists() {
+                use crate::update_install::{package_update_plan, PackageUpdate};
+                match package_update_plan(
+                    crate::update_install::linux_needs_package_manager(),
+                    std::path::Path::new(crate::update_install::DNF_REPO_FILE).exists(),
+                ) {
+                    PackageUpdate::Download => {}
+                    PackageUpdate::CopyDnfCommand => {
+                        reset_update_after_error(&mut self.update_phase, &mut self.update_download);
                         return Task::batch([
                             iced::clipboard::write(crate::update_install::dnf_upgrade_command()),
                             self.flash_update_notice(tr(
@@ -3688,7 +3706,10 @@ impl OrbitApp {
                             )),
                         ]);
                     }
-                    return self.update(Message::UpdateOpenRelease);
+                    PackageUpdate::OpenRelease => {
+                        reset_update_after_error(&mut self.update_phase, &mut self.update_download);
+                        return self.update(Message::UpdateOpenRelease);
+                    }
                 }
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
@@ -3704,9 +3725,10 @@ impl OrbitApp {
                                 return iced::exit();
                             }
                             Err(err) => {
-                                // Nunca deixa o botao preso em "Reiniciar para atualizar".
-                                self.update_phase = UpdatePhase::Idle;
-                                self.update_download = None;
+                                reset_update_after_error(
+                                    &mut self.update_phase,
+                                    &mut self.update_download,
+                                );
                                 return self.flash_update_notice(&err);
                             }
                         }
@@ -25871,6 +25893,21 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn install_error_resets_update_phase_from_ready() {
+        let file = std::env::temp_dir().join(format!("orbit-upd-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let mut phase = UpdatePhase::Ready(file.clone());
+        let mut download = None;
+        reset_update_after_error(&mut phase, &mut download);
+        assert_eq!(phase, UpdatePhase::Idle);
+        assert!(download.is_none());
+        assert!(!file.exists());
+        let mut phase = UpdatePhase::Idle;
+        reset_update_after_error(&mut phase, &mut download);
+        assert_eq!(phase, UpdatePhase::Idle);
+    }
+
     #[test]
     fn a_config_error_notice_goes_away_once_the_file_is_valid_again() {
         use super::config_reload_notice;
