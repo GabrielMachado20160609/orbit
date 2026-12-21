@@ -286,6 +286,72 @@ pub fn begin_native_resize(_handle: WindowHandle<'_>, _edge: ResizeEdge) -> bool
     false
 }
 
+/// Alpha do DWM para a opacidade pedida: `None` quando a janela deve voltar a ser opaca
+/// (sem o estilo de janela em camadas, que tem custo de composicao).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn layered_window_alpha(opacity: f32) -> Option<u8> {
+    if !opacity.is_finite() || opacity >= 1.0 {
+        return None;
+    }
+    Some((opacity.max(0.0) * 255.0).round() as u8)
+}
+
+/// Opacidade da janela inteira no Windows. O wgpu do Iced 0.13 so cria superficie opaca
+/// ali, entao em vez do canal alfa por pixel (Linux e macOS) a janela vira uma janela em
+/// camadas (`WS_EX_LAYERED`) e o DWM aplica a mesma opacidade a tudo, texto incluso.
+/// Vale na hora, sem recriar a janela. Devolve `false` se a janela nao for Win32.
+#[cfg(windows)]
+pub fn set_window_alpha(handle: WindowHandle<'_>, opacity: f32) -> bool {
+    use iced::window::raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+        GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, WS_EX_LAYERED,
+    };
+
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    let layered = WS_EX_LAYERED as isize;
+    // SAFETY: chamadas Win32 simples na janela criada por esta thread (o loop de eventos).
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let ok = match layered_window_alpha(opacity) {
+            Some(alpha) => {
+                if style & layered == 0 {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layered);
+                }
+                SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA) != 0
+            }
+            None => {
+                if style & layered != 0 {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !layered);
+                }
+                true
+            }
+        };
+        // O DWM so recompõe a janela com o novo estilo depois de um aviso de moldura.
+        SetWindowPos(
+            hwnd,
+            0 as HWND,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        ok
+    }
+}
+
+/// Fora do Windows a opacidade usa o canal alfa da superficie (`window::Settings::transparent`).
+#[cfg(not(windows))]
+pub fn set_window_alpha(_handle: WindowHandle<'_>, _opacity: f32) -> bool {
+    false
+}
+
 /// Canvas overlay that rounds the content panel's outer corners and draws its ring.
 #[derive(Debug, Clone, Copy)]
 pub struct PanelFrame {
@@ -350,6 +416,16 @@ mod tests {
     use super::*;
 
     const MIN: Size = MIN_WINDOW_SIZE;
+
+    #[test]
+    fn layered_alpha_drops_the_layer_when_opaque() {
+        assert_eq!(layered_window_alpha(1.0), None);
+        assert_eq!(layered_window_alpha(1.5), None);
+        assert_eq!(layered_window_alpha(f32::NAN), None);
+        assert_eq!(layered_window_alpha(0.8), Some(204));
+        assert_eq!(layered_window_alpha(0.5), Some(128));
+        assert_eq!(layered_window_alpha(-1.0), Some(0));
+    }
 
     #[test]
     fn east_and_south_grow_without_moving() {

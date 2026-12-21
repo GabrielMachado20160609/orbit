@@ -1049,6 +1049,8 @@ pub struct OrbitApp {
     background_image: BackgroundImageState,
     /// A janela principal foi criada transparente (opacidade abaixo de 100% ao abrir).
     window_transparent: bool,
+    /// Windows: opacidade ja aplicada pelo DWM em cada janela (principal e destacadas).
+    window_alpha_applied: HashMap<window::Id, f32>,
     appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
@@ -1336,9 +1338,22 @@ fn hover_focus_allowed(
 
 /// Escala de fonte do painel focado com o modo foco ligado.
 const FOCUS_ZOOM_SCALE: f32 = 1.2;
-/// A janela transparente depende do driver grafico. No Windows o wgpu do Iced 0.13 so
-/// oferece superficie opaca, e a janela ficaria apenas mais escura.
-const WINDOW_OPACITY_SUPPORTED: bool = !cfg!(windows);
+/// Como a opacidade da janela chega a tela em cada sistema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowOpacityMode {
+    /// Linux e macOS: a janela nasce com canal alfa e so os fundos ficam translucidos; o
+    /// texto continua opaco. Mudar de opaca para translucida pede reiniciar o Orbit.
+    PerPixel,
+    /// Windows: o wgpu do Iced 0.13 so oferece superficie opaca ali, entao o DWM aplica a
+    /// mesma opacidade a janela inteira (janela em camadas), texto incluso. Vale na hora.
+    WholeWindow,
+}
+
+const WINDOW_OPACITY_MODE: WindowOpacityMode = if cfg!(windows) {
+    WindowOpacityMode::WholeWindow
+} else {
+    WindowOpacityMode::PerPixel
+};
 
 /// Aparencia com zoom do modo foco: fonte maior (respeitando o teto da
 /// configuracao) e metricas de celula recalculadas, sem tocar na aparencia
@@ -1436,7 +1451,8 @@ impl OrbitApp {
         let initial_theme = theme_catalog.resolve_or_default(config.theme.resolved_id(os_dark));
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
-        let window_transparent = WINDOW_OPACITY_SUPPORTED && config.window_opacity < 1.0;
+        let window_transparent =
+            WINDOW_OPACITY_MODE == WindowOpacityMode::PerPixel && config.window_opacity < 1.0;
         let active_tokens =
             ThemeTokens::from_resolved(&apply_accent(initial_theme, config.accent.as_deref()))
                 .with_window_opacity(if window_transparent {
@@ -1626,6 +1642,7 @@ impl OrbitApp {
             theme_editor,
             background_image: BackgroundImageState::new(),
             window_transparent,
+            window_alpha_applied: HashMap::new(),
             appearance,
             workspaces,
             active_workspace: active_workspace_id,
@@ -1892,24 +1909,19 @@ impl OrbitApp {
         density: DensityMetrics,
     ) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        if !WINDOW_OPACITY_SUPPORTED {
-            return settings_ui::settings_row(
-                tr("Opacidade da janela"),
-                tr("Ainda não funciona no Windows: a biblioteca gráfica só desenha janelas opacas."),
-                ui_text(tr("Indisponível"), tokens)
-                    .size(12)
-                    .color(tokens.text_muted)
-                    .into(),
-                narrow,
-                density,
-                tokens,
-            );
-        }
         let pct = self.config.window_opacity * 100.0;
-        let hint = if self.config.window_opacity < 1.0 && !self.window_transparent {
-            tr("Reinicie o Orbit para a janela ficar transparente.")
-        } else {
-            tr("Deixa a área de trabalho aparecer atrás do Orbit. No Linux, precisa de um compositor de janelas.")
+        let hint = match WINDOW_OPACITY_MODE {
+            WindowOpacityMode::WholeWindow => tr(
+                "Deixa a área de trabalho aparecer atrás do Orbit. No Windows, o texto também fica translúcido.",
+            ),
+            WindowOpacityMode::PerPixel
+                if self.config.window_opacity < 1.0 && !self.window_transparent =>
+            {
+                tr("Reinicie o Orbit para a janela ficar transparente.")
+            }
+            WindowOpacityMode::PerPixel => tr(
+                "Deixa a área de trabalho aparecer atrás do Orbit. No Linux, precisa de um compositor de janelas.",
+            ),
         };
         let control = column![
             row![
@@ -1933,6 +1945,40 @@ impl OrbitApp {
             density,
             tokens,
         )
+    }
+
+    /// Windows: leva a opacidade configurada as janelas que ainda nao a receberam (a
+    /// principal assim que existe, as destacadas ao abrir). Fora do Windows nao faz nada.
+    pub fn sync_window_alpha(&mut self) -> Task<Message> {
+        if WINDOW_OPACITY_MODE != WindowOpacityMode::WholeWindow {
+            return Task::none();
+        }
+        let target = self.config.window_opacity;
+        let windows: Vec<window::Id> = self
+            .main_window_id
+            .into_iter()
+            .chain(self.detached.ids())
+            .collect();
+        self.window_alpha_applied
+            .retain(|id, _| windows.contains(id));
+        let mut tasks = Vec::new();
+        for id in windows {
+            if self.window_alpha_applied.get(&id) == Some(&target) {
+                continue;
+            }
+            self.window_alpha_applied.insert(id, target);
+            tasks.push(
+                window::run_with_handle(id, move |handle| {
+                    window_chrome::set_window_alpha(handle, target)
+                })
+                .map(|_| Message::Noop),
+            );
+        }
+        if tasks.is_empty() {
+            Task::none()
+        } else {
+            Task::batch(tasks)
+        }
     }
 
     /// Opacidade aplicada agora: so vale quando a janela foi criada transparente.

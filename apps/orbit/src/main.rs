@@ -135,7 +135,7 @@ fn main() -> iced::Result {
     let update = |app: &mut OrbitApp, message| {
         let task = app.update(message);
         // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
-        let task = iced::Task::batch([task, app.flush_remote_tabs()]);
+        let task = iced::Task::batch([task, app.flush_remote_tabs(), app.sync_window_alpha()]);
         app.sync_embedded_browser();
         app.track_tab_mru();
         task

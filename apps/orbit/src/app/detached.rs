@@ -51,6 +51,11 @@ impl DetachedWindows {
         ));
     }
 
+    /// Janelas destacadas abertas, na ordem em que foram abertas.
+    pub fn ids(&self) -> impl Iterator<Item = window::Id> + '_ {
+        self.windows.iter().map(|(id, _)| *id)
+    }
+
     pub fn get(&self, id: window::Id) -> Option<&DetachedWindow> {
         self.windows.iter().find(|(w, _)| *w == id).map(|(_, d)| d)
     }
