@@ -2,24 +2,9 @@ name: tmp windows terminal perf
 on:
   push:
     branches: ["tmp/win-terminal-perf*"]
+permissions: {contents: read, actions: read}
 jobs:
-  build-windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release
-          save-if: false
-      - run: cargo build --release --package orbit --features browser
-      - uses: actions/upload-artifact@v6
-        with:
-          name: exe
-          path: target/release/orbit.exe
   drive:
-    needs: build-windows
     runs-on: windows-latest
     timeout-minutes: 15
     strategy:
@@ -34,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
-        with: {name: exe, path: exe}
+        with: {name: exe, path: exe, run-id: 51091956869, github-token: "${{ github.token }}"}
       - shell: bash
         run: |
           export ${{ matrix.k }}=${{ matrix.v }}

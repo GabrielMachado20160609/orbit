@@ -64,12 +64,28 @@ print("windows", found, "poll", p.poll())
 hwnd = ctypes.c_void_p(found[0])
 time.sleep(8)
 r = (ctypes.c_long * 4)(); u.GetWindowRect(hwnd, r)
-u.SetForegroundWindow(hwnd)
 def click(x, y):
     u.SetCursorPos(x, y); time.sleep(.1); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0)
+def title(h):
+    b = ctypes.create_unicode_buffer(200); u.GetWindowTextW(ctypes.c_void_p(h), b, 200); return b.value
+u.GetForegroundWindow.restype = ctypes.c_void_p
+for tent in range(10):
+    fg = u.GetForegroundWindow()
+    print("foreground", fg, repr(title(fg)) if fg else None)
+    if fg in found: break
+    if fg: u.ShowWindow(ctypes.c_void_p(fg), 6)
+    key(0x12); u.SetForegroundWindow(hwnd); time.sleep(1)
 click((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)
 time.sleep(1)
+print("foreground", u.GetForegroundWindow(), "rect", list(r))
 shot("inicio.png")
+import base64
+def dump(name):
+    ps = ("Add-Type -A System.Drawing;$i=[Drawing.Image]::FromFile('%s');$b=New-Object Drawing.Bitmap $i,([int]($i.Width*.7)),([int]($i.Height*.7));$b.Save('%s',[Drawing.Imaging.ImageFormat]::Jpeg)" % (os.path.join(out, name), os.path.join(out, name + ".jpg")))
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps])
+    d = base64.b64encode(open(os.path.join(out, name + ".jpg"), "rb").read()).decode()
+    for i in range(0, len(d), 4000): print("IMG", name, d[i:i+4000])
+dump("inicio.png")
 mark("parado"); time.sleep(4)
 mark("comandos curtos")
 for i in range(6 if quick else 20):
@@ -79,7 +95,7 @@ shot("comandos.png")
 mark("saida pesada")
 typ("1..20000 | % { \"linha $_ com algum texto para ocupar a tela\" }"); key(0x0D)
 time.sleep(9 if quick else 20)
-shot("pesada.png")
+shot("pesada.png"); dump("pesada.png")
 mark("digitacao depois")
 for i in range(2 if quick else 6):
     typ("dir c:/windows"); [key(8) or time.sleep(.03) for _ in range(14)]
