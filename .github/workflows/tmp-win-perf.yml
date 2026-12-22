@@ -12,18 +12,15 @@ jobs:
       matrix:
         include:
           - {n: normal, k: A, v: "1"}
-          - {n: tinyskia, k: ICED_BACKEND, v: tiny-skia}
-          - {n: wgpu, k: ICED_BACKEND, v: wgpu}
-          - {n: novsync, k: ICED_PRESENT_MODE, v: no_vsync}
-          - {n: mailbox, k: ICED_PRESENT_MODE, v: mailbox}
+          - {n: normalb, k: A, v: "1"}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
-        with: {name: exe, path: exe, run-id: 51091956869, github-token: "${{ github.token }}"}
+        with: {name: exe, path: exe, run-id: 51093590028, github-token: "${{ github.token }}"}
       - shell: bash
         run: |
           export ${{ matrix.k }}=${{ matrix.v }}
           python tmp-perf/drive.py exe/orbit.exe out/uso uso quick
       - shell: bash
-        if: matrix.n == 'normal'
+        if: always()
         run: python tmp-perf/drive.py exe/orbit.exe out/cheio cheio

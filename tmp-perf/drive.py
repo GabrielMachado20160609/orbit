@@ -100,6 +100,14 @@ mark("digitacao depois")
 for i in range(2 if quick else 6):
     typ("dir c:/windows"); [key(8) or time.sleep(.03) for _ in range(14)]
 time.sleep(2.5)
+c = os.path.join(cfg, "config.toml")
+txt = open(c, encoding="utf8").read()
+import re
+txt2 = re.sub(r"(?m)^font_size = .*$", "font_size = 24.0", txt)
+print("config changed", txt != txt2)
+open(c, "w", encoding="utf8").write(txt2)
+time.sleep(2.5)
+shot("fonte.png"); dump("fonte.png")
 mark("fim")
 u.PostMessageW(hwnd, 0x10, 0, 0); time.sleep(4)
 print("exit", p.poll()); p.poll() is None and p.kill()
