@@ -52,10 +52,12 @@ env = dict(os.environ, ORBIT_CONFIG_DIR=cfg, ORBIT_PERF=log)
 p = subprocess.Popen([exe], env=env, stderr=open(os.path.join(out, "stderr.txt"), "w"))
 found = []
 CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+def title(h):
+    b = ctypes.create_unicode_buffer(200); u.GetWindowTextW(ctypes.c_void_p(h), b, 200); return b.value
 def each(h, _):
     pid = ctypes.c_ulong()
     u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
-    if pid.value == p.pid and u.IsWindowVisible(ctypes.c_void_p(h)): found.append(h)
+    if pid.value == p.pid and title(h).startswith('Orbit'): found.append(h)
     return True
 for _ in range(60):
     time.sleep(1); found.clear(); u.EnumWindows(CB(each), 0)
@@ -66,12 +68,10 @@ time.sleep(8)
 r = (ctypes.c_long * 4)(); u.GetWindowRect(hwnd, r)
 def click(x, y):
     u.SetCursorPos(x, y); time.sleep(.1); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0)
-def title(h):
-    b = ctypes.create_unicode_buffer(200); u.GetWindowTextW(ctypes.c_void_p(h), b, 200); return b.value
 u.GetForegroundWindow.restype = ctypes.c_void_p
 for tent in range(10):
     fg = u.GetForegroundWindow()
-    print("foreground", fg, repr(title(fg)) if fg else None)
+    print("foreground", fg, ascii(title(fg)) if fg else None)
     if fg in found: break
     if fg: u.ShowWindow(ctypes.c_void_p(fg), 6)
     key(0x12); u.SetForegroundWindow(hwnd); time.sleep(1)
