@@ -5,8 +5,9 @@
 
 use crate::i18n::trf;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -110,12 +111,20 @@ impl ReloadTrigger {
     }
 }
 
+/// Which watched file an event is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Watched {
+    Config,
+    Themes,
+}
+
+type Waker = Box<dyn Fn() + Send + Sync>;
+
 /// `notify`-backed watcher for `config.toml` and `themes/`.
 pub struct ConfigWatcher {
     _watcher: Option<RecommendedWatcher>,
-    rx: Receiver<notify::Result<notify::Event>>,
-    config_path: PathBuf,
-    themes_dir: PathBuf,
+    rx: Receiver<(Watched, Instant)>,
+    waker: Arc<OnceLock<Waker>>,
     config_debounce: Debouncer,
     themes_debounce: Debouncer,
 }
@@ -124,8 +133,32 @@ impl ConfigWatcher {
     /// Start watching. Failure to attach (unsupported FS, missing dir) leaves an inert watcher.
     pub fn new(config_dir: &Path, themes_dir: &Path) -> Self {
         let (tx, rx) = channel();
-        let watcher = notify::recommended_watcher(move |res| {
-            let _ = tx.send(res);
+        let waker: Arc<OnceLock<Waker>> = Arc::default();
+        let on_change = Arc::clone(&waker);
+        let config_path = config_dir.join(CONFIG_FILE_NAME);
+        let themes = themes_dir.to_path_buf();
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(event) = res else { return };
+            if event.kind.is_access() {
+                return;
+            }
+            // The folder also holds state.json, written after every command: only the
+            // files that matter here may wake the app.
+            let mut relevant = false;
+            for path in &event.paths {
+                let what = if path == &config_path {
+                    Watched::Config
+                } else if path.starts_with(&themes) {
+                    Watched::Themes
+                } else {
+                    continue;
+                };
+                relevant = true;
+                let _ = tx.send((what, Instant::now()));
+            }
+            if let Some(wake) = on_change.get().filter(|_| relevant) {
+                wake();
+            }
         })
         .ok()
         .and_then(|mut w| {
@@ -136,8 +169,7 @@ impl ConfigWatcher {
         Self {
             _watcher: watcher,
             rx,
-            config_path: config_dir.join(CONFIG_FILE_NAME),
-            themes_dir: themes_dir.to_path_buf(),
+            waker,
             config_debounce: Debouncer::default(),
             themes_debounce: Debouncer::default(),
         }
@@ -147,23 +179,23 @@ impl ConfigWatcher {
         self._watcher.is_some()
     }
 
+    /// Call `wake` (from the watcher's thread) whenever a watched file changes, so nobody has
+    /// to poll on a timer. The reload is due [`RELOAD_DEBOUNCE`] later. Only the first call
+    /// counts.
+    pub fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.waker.set(Box::new(wake));
+    }
+
     /// Drain pending events and report what is due for reload (debounced).
     pub fn poll(&mut self) -> ReloadTrigger {
         self.poll_at(Instant::now())
     }
 
     pub fn poll_at(&mut self, now: Instant) -> ReloadTrigger {
-        while let Ok(res) = self.rx.try_recv() {
-            let Ok(event) = res else { continue };
-            if event.kind.is_access() {
-                continue;
-            }
-            for path in &event.paths {
-                if path == &self.config_path {
-                    self.config_debounce.note_event(now);
-                } else if path.starts_with(&self.themes_dir) {
-                    self.themes_debounce.note_event(now);
-                }
+        while let Ok((what, at)) = self.rx.try_recv() {
+            match what {
+                Watched::Config => self.config_debounce.note_event(at),
+                Watched::Themes => self.themes_debounce.note_event(at),
             }
         }
         ReloadTrigger {
@@ -233,10 +265,18 @@ mod tests {
         if !w.is_active() {
             return;
         }
+        let (woken_tx, woken) = channel();
+        w.set_waker(move || {
+            let _ = woken_tx.send(());
+        });
+        std::fs::write(dir.join("state.json"), "{}").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(woken.try_recv().is_err(), "state.json must not wake");
+
         std::fs::write(dir.join(CONFIG_FILE_NAME), "font_size = 15\n").unwrap();
         std::fs::write(themes.join("x.toml"), "a = 1\n").unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        let _ = w.poll_at(Instant::now());
+        assert!(woken.try_recv().is_ok(), "config.toml must wake");
         let trig = w.poll_at(Instant::now() + Duration::from_millis(400));
         assert!(trig.config && trig.themes, "{trig:?}");
         let _ = std::fs::remove_dir_all(&dir);

@@ -630,6 +630,8 @@ pub enum Message {
     ReloadThemesNow,
     ThemeWatchTick,
     ConfigWatchTick,
+    /// O aviso de mudança em `config.toml` e `themes/` está pronto para ser ligado.
+    ConfigWatchReady(mpsc::UnboundedSender<()>),
     /// Confere se o arquivo da aba ativa mudou fora do Orbit (agente, Git, outro editor).
     EditorDiskTick,
     /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
@@ -1033,6 +1035,8 @@ enum DirtyCloseAction {
 
 pub struct OrbitApp {
     storage: OrbitStorage,
+    /// Grava estado e custos sem prender a interface.
+    saver: orbit_core::background_save::BackgroundSaver,
     config: AppConfig,
     theme_catalog: ThemeCatalog,
     theme_watcher: ThemeWatcher,
@@ -1629,6 +1633,7 @@ impl OrbitApp {
 
         let mut app = Self {
             storage,
+            saver: Default::default(),
             config,
             theme_catalog,
             theme_watcher,
@@ -2066,8 +2071,8 @@ impl OrbitApp {
         let theme_watch_sub =
             iced::time::every(StdDuration::from_millis(1000)).map(|_| Message::ThemeWatchTick);
 
-        let config_watch_sub =
-            iced::time::every(StdDuration::from_millis(200)).map(|_| Message::ConfigWatchTick);
+        // Sem relógio: cada mensagem redesenha a janela inteira, então só avisa quando muda.
+        let config_watch_sub = Subscription::run(config_watch_stream);
 
         let mut subs = vec![pty_sub, event_sub, theme_watch_sub, config_watch_sub];
         if self.active_file_id().is_some() {
@@ -3193,8 +3198,13 @@ impl OrbitApp {
                 if trigger.config {
                     self.reload_config_from_disk();
                 }
-                self.prune_floating_panel();
-                return self.prune_detached_windows();
+            }
+            Message::ConfigWatchReady(tx) => {
+                // Confere uma vez o que mudou antes de o aviso estar ligado.
+                let _ = tx.unbounded_send(());
+                self.config_watcher.set_waker(move || {
+                    let _ = tx.unbounded_send(());
+                });
             }
             Message::ThemeEditor(editor_msg) => {
                 return self.handle_theme_editor_message(editor_msg);
@@ -8130,9 +8140,11 @@ impl OrbitApp {
     }
 
     fn save_usage_history(&self) {
-        let _ = self
-            .usage_history
-            .save(&agent_costs::history_path(self.storage.config_dir()));
+        let history = self.usage_history.clone();
+        let path = agent_costs::history_path(self.storage.config_dir());
+        self.saver.save(&path.clone(), move || {
+            let _ = history.save(&path);
+        });
     }
 
     /// Custo ou limites da aba do Claude (ou do Antigravity) em foco, na barra de status.
@@ -17535,9 +17547,14 @@ impl OrbitApp {
         let _ = self.storage.save_scrollbacks(&changed, &keep);
     }
 
+    /// Guarda abas e blocos em `state.json`. Roda ao fim de cada comando, então só a cópia
+    /// fica aqui: montar o JSON e esperar o disco é com a thread de gravação.
     fn persist_state(&self) {
         let snapshot = self.build_persisted_state();
-        let _ = self.storage.save_state(&snapshot);
+        let storage = self.storage.clone();
+        self.saver.save(&self.storage.state_path(), move || {
+            let _ = storage.save_state(&snapshot);
+        });
     }
 
     fn build_persisted_state(&self) -> PersistedState {
@@ -19102,6 +19119,13 @@ impl OrbitApp {
         self.clear_seen_bells();
     }
 
+    /// Fecha o que ficou sem dono (janela destacada ou painel flutuante de uma aba que não
+    /// existe mais). Barato: roda depois de cada mensagem.
+    pub fn prune_orphans(&mut self) -> Task<Message> {
+        self.prune_floating_panel();
+        self.prune_detached_windows()
+    }
+
     /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
     /// (menos durante o alternador, para a lista nao mudar enquanto se escolhe).
     pub fn track_tab_mru(&mut self) {
@@ -19428,6 +19452,7 @@ impl OrbitApp {
         let mut prompt_ready: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
+        let active_session = self.active_session_id();
 
         for (session_id, events) in drained {
             let mut raw_bytes = Vec::new();
@@ -19437,6 +19462,9 @@ impl OrbitApp {
             for ev in events {
                 match ev {
                     PtyEvent::Output(chunk, at) => {
+                        if active_session == Some(session_id) {
+                            crate::terminal::perf::record_output(at);
+                        }
                         raw_bytes.extend_from_slice(&chunk);
                         raw_chunks.push((DateTime::<Utc>::from(at), chunk));
                     }
@@ -20801,6 +20829,7 @@ impl OrbitApp {
         self.persist_config();
         self.persist_state();
         self.save_scrollbacks_now();
+        self.saver.flush();
         self.host.close_all();
         for (_, mut manager) in self.lsp.drain() {
             manager.shutdown();
@@ -25572,6 +25601,21 @@ fn pty_wakeup_stream() -> impl Stream<Item = Message> {
         while rx.next().await.is_some() {
             while rx.try_recv().is_ok() {}
             let _ = output.send(Message::PollPty).await;
+        }
+    })
+}
+
+/// Avisa que `config.toml` ou `themes/` mudou, depois que as gravações sossegam.
+fn config_watch_stream() -> impl Stream<Item = Message> {
+    iced::stream::channel(4, |mut output| async move {
+        let (tx, mut rx) = mpsc::unbounded::<()>();
+        let _ = output.send(Message::ConfigWatchReady(tx)).await;
+        while rx.next().await.is_some() {
+            while rx.try_recv().is_ok() {}
+            // Uma mudança durante a espera deixa outro aviso na fila: a volta seguinte cuida.
+            let quiet = orbit_core::config_reload::RELOAD_DEBOUNCE + StdDuration::from_millis(50);
+            tokio::time::sleep(quiet).await;
+            let _ = output.send(Message::ConfigWatchTick).await;
         }
     })
 }

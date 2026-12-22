@@ -121,6 +121,10 @@ pub(crate) fn main_window_settings(transparent: bool) -> window::Settings {
     }
 }
 
+fn timed_view(app: &OrbitApp, window: window::Id) -> iced::Element<'_, app::Message> {
+    terminal::perf::time_view(|| app.view(window))
+}
+
 fn main() -> iced::Result {
     // `orbit orbit://...` (Raycast, Alfred, atalhos): entrega ao Orbit aberto e sai.
     if let Some(link) = deep_link::from_args(std::env::args()) {
@@ -133,14 +137,21 @@ fn main() -> iced::Result {
     // Depois de cada mensagem, o WebView embutido (janela nativa filha) acompanha a tela:
     // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
     let update = |app: &mut OrbitApp, message| {
-        let task = app.update(message);
-        // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
-        let task = iced::Task::batch([task, app.flush_remote_tabs(), app.sync_window_alpha()]);
-        app.sync_embedded_browser();
-        app.track_tab_mru();
-        task
+        terminal::perf::time_update(message, |message| {
+            let task = app.update(message);
+            // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
+            let task = iced::Task::batch([
+                task,
+                app.flush_remote_tabs(),
+                app.sync_window_alpha(),
+                app.prune_orphans(),
+            ]);
+            app.sync_embedded_browser();
+            app.track_tab_mru();
+            task
+        })
     };
-    iced::daemon(OrbitApp::title, update, OrbitApp::view)
+    iced::daemon(OrbitApp::title, update, timed_view)
         .theme(OrbitApp::theme)
         .style(OrbitApp::window_style)
         .subscription(OrbitApp::subscription)
