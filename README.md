@@ -7,7 +7,7 @@
 **The native terminal for working with AI agents.**
 
 Command blocks, splits, an editor, Git, and a live view of what your agents are doing, all in one fast Rust app.<br>
-No Electron, no web server, no telemetry.
+No Electron, no telemetry.
 
 [![CI](https://github.com/cpracideli/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/cpracideli/orbit/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/cpracideli/orbit?label=release&color=5b8def)](https://github.com/cpracideli/orbit/releases/latest)
@@ -32,7 +32,7 @@ No Electron, no web server, no telemetry.
 <td width="33%" valign="top">
 
 ### Native and fast
-100% Rust on **Iced 0.13**, **`alacritty_terminal`** and **`portable-pty`**. No Electron, no Tauri, no local HTTP server.
+100% Rust on **Iced 0.13**, **`alacritty_terminal`** and **`portable-pty`**. No Electron, no Tauri.
 
 </td>
 <td width="33%" valign="top">
@@ -107,6 +107,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 <img src="docs/images/readme/agent-flow.png" alt="Run flow of a Claude Code request: the request, a group of nine tools, a subagent with its own steps and the reply, laid out left to right" width="100%">
 
+- **Claude can drive Orbit**: turn on the local API and MCP server, off by default, and Claude Code, Claude Desktop or your own scripts open terminals, run commands, read the output and use Git, notes and the rest of the app. See [docs/API.md](docs/API.md).
 - **Agent launcher** (`Ctrl+Shift+A`) for Claude Code, Codex, Gemini and Antigravity, with an optional git worktree per agent.
 - **Waiting cards**: when an agent needs you, a card in the corner says so and opens the tab in one click.
 - **Live run flow** (`Ctrl+Shift+L`) for Claude tabs: the request, its tools, subagents and reply as a tree you can zoom, filter and open step by step, read live from the local transcript.
@@ -340,12 +341,14 @@ orbit/
 │   ├── orbit-host/             # Headless PTY/session lifecycle manager (SessionHost) and pure remote protocol state
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
+│   ├── orbit-api/              # Local HTTP API and MCP server (`orbit mcp`) for programs outside Orbit
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)
 ├── apps/
 │   ├── orbit/                  # Native Iced desktop app (WebView2/WebKitGTK browser feature, on by default)
 │   └── orbit-server/           # Headless 24/7 Linux server binary (orbit-server) (+ Dockerfile)
 ├── docs/
+│   ├── API.md                  # Local API and MCP: setup, tools, security
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
 │   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
@@ -406,6 +409,7 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 ## Documentation and releases
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crate boundaries and design
+- [docs/API.md](docs/API.md): local API and MCP server, how to connect Claude Code and Claude Desktop
 - [docs/REMOTE.md](docs/REMOTE.md): Orbit Remote security model, relay deployment, pairing
 - [docs/SERVER.md](docs/SERVER.md): Orbit Server headless 24/7 setup, systemd unit, and Oracle Cloud guide
 - [docs/THEMES.md](docs/THEMES.md): custom theme specification

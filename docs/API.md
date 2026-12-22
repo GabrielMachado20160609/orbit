@@ -96,6 +96,8 @@ Optional headers: `X-Orbit-Client` (name shown in the activity list) and `X-Orbi
 
 With Full control, a program that runs as your user can type commands in your terminals. Such a program can already run commands by itself, so this gives it no new power, but it does mean the assistant you connect acts with your permissions. Its own approval prompts still apply.
 
+What a connected assistant reads (terminal output, files, notes) goes to that assistant's provider, as anything you paste into it does. Orbit itself sends nothing anywhere.
+
 ## What is left out
 
 | Not available | Why |
