@@ -12,7 +12,6 @@ jobs:
       matrix:
         include:
           - {n: normal, k: A, v: "1"}
-          - {n: normalb, k: A, v: "1"}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -21,6 +20,3 @@ jobs:
         run: |
           export ${{ matrix.k }}=${{ matrix.v }}
           python tmp-perf/drive.py exe/orbit.exe out/uso uso quick
-      - shell: bash
-        if: always()
-        run: python tmp-perf/drive.py exe/orbit.exe out/cheio cheio
