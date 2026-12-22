@@ -29,6 +29,7 @@ mod diagnostics;
 mod docker_panel;
 mod drop_paths;
 mod editor;
+mod elevation;
 mod env_secrets;
 mod explorer;
 mod external_editor;
@@ -126,8 +127,18 @@ fn timed_view(app: &OrbitApp, window: window::Id) -> iced::Element<'_, app::Mess
 }
 
 fn main() -> iced::Result {
+    // `orbit mcp`: o Claude (ou outro cliente MCP) abre este processo para falar com o Orbit
+    // aberto. Não cria janela.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(result) = app::run_mcp_from_args(&args) {
+        if let Err(err) = result {
+            eprintln!("orbit mcp: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     // `orbit orbit://...` (Raycast, Alfred, atalhos): entrega ao Orbit aberto e sai.
-    if let Some(link) = deep_link::from_args(std::env::args()) {
+    if let Some(link) = deep_link::from_args(args) {
         let config_dir = orbit_core::resolve_config_dir();
         if deep_link::forward_to_running(&config_dir, &link) {
             return Ok(());

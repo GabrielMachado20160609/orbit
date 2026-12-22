@@ -5078,6 +5078,7 @@ dependencies = [
  "ignore",
  "image 0.24.9",
  "open",
+ "orbit-api",
  "orbit-core",
  "orbit-host",
  "orbit-pty",
@@ -5105,6 +5106,16 @@ dependencies = [
  "windows-sys 0.52.0",
  "winresource",
  "wry",
+]
+
+[[package]]
+name = "orbit-api"
+version = "0.83.0"
+dependencies = [
+ "orbit-core",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

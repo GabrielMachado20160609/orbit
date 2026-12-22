@@ -7,6 +7,7 @@ members = [
     "crates/orbit-host",
     "crates/orbit-remote-client",
     "crates/orbit-relay",
+    "crates/orbit-api",
     "apps/orbit",
     "apps/orbit-server",
 ]
@@ -20,6 +21,7 @@ license = "MIT"
 repository = "https://github.com/cpracideli/orbit"
 
 [workspace.dependencies]
+orbit-api = { path = "crates/orbit-api" }
 orbit-core = { path = "crates/orbit-core" }
 orbit-pty = { path = "crates/orbit-pty" }
 orbit-term = { path = "crates/orbit-term" }

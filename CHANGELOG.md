@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **API local e servidor MCP**: Claude Code, Claude Desktop e outros programas do computador passam a operar o Orbit: criar, organizar e fechar grupos e terminais, rodar comandos e receber saida e codigo de saida, digitar, esperar um comando ou agente terminar, abrir agentes, ler arquivos, usar Git, notas, busca, Orquestrador e os comandos da paleta. Vem desligada; ligue em *Configuracoes > Remoto > API local e MCP*, em so leitura ou controle total, e copie dali a configuracao do Claude. So escuta no proprio computador, exige um codigo que muda a cada abertura, recusa paginas da web, nao digita senhas e mascara os segredos do cofre. O comando `orbit mcp` e o servidor MCP; scripts podem usar a API HTTP direto. Detalhes em [docs/API.md](docs/API.md).
+
 ## [0.83.0] - 2026-12-22
 
 ### Added

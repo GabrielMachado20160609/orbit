@@ -673,6 +673,30 @@ impl TabManager {
         Some(new_pane)
     }
 
+    /// Põe `new_session` ao lado do painel de `beside`, na aba em que ele estiver, e
+    /// seleciona essa aba. `false` se `beside` não está em nenhuma.
+    pub fn split_session(
+        &mut self,
+        beside: SessionId,
+        axis: pane_grid::Axis,
+        new_session: SessionId,
+    ) -> bool {
+        self.focus_session(beside) && self.split_focused(axis, new_session).is_some()
+    }
+
+    /// Leva a aba para a posição `index` (a última, se passar do fim); a selecionada continua
+    /// a mesma.
+    pub fn move_tab(&mut self, tab_id: TabId, index: usize) -> bool {
+        let Some(from) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        let selected = self.active_tab().map(|t| t.id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(index.min(self.tabs.len()), tab);
+        self.active_index = selected.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        true
+    }
+
     pub fn focus_pane(&mut self, pane: pane_grid::Pane) -> Option<SessionId> {
         self.active_tab_mut()?.focus_pane(pane)
     }
@@ -1229,6 +1253,26 @@ mod tests {
         assert_eq!(flat, vec![vec![shell], vec![a], vec![b], vec![c]]);
         assert_eq!(mgr.active_session(), Some(a));
         assert_eq!(mgr.split_active_into_tabs(|_| String::new()), 0);
+    }
+
+    #[test]
+    fn splits_beside_a_session_and_moves_tabs_keeping_the_selected_one() {
+        let ids: Vec<SessionId> = (0..4).map(|_| SessionId::new_v4()).collect();
+        let (mut tabs, first) = TabManager::with_initial_tab(ids[0], "a");
+        let second = tabs.open_tab(ids[1], "b");
+        let third = tabs.open_tab(ids[2], "c");
+        assert!(tabs.split_session(ids[0], pane_grid::Axis::Vertical, ids[3]));
+        assert_eq!(tabs.active_tab().unwrap().id, first);
+        assert_eq!(tabs.active_tab().unwrap().pane_count(), 2);
+        assert!(!tabs.split_session(SessionId::new_v4(), pane_grid::Axis::Vertical, ids[3]));
+
+        tabs.select_tab(second);
+        assert!(tabs.move_tab(first, 99));
+        let order: Vec<TabId> = tabs.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(order, vec![second, third, first]);
+        assert_eq!(tabs.active_tab().unwrap().id, second);
+        assert!(tabs.move_tab(third, 0));
+        assert_eq!(tabs.active_index(), Some(1));
     }
 
     #[test]

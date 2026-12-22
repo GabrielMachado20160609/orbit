@@ -458,20 +458,25 @@ impl TerminalSession {
             return false;
         }
         let line = self.emulator.cursor_abs_line();
+        let text = self.cursor_line_text();
+        self.credential_prompt.observe(line, &text, now)
+    }
+
+    /// Texto da linha do cursor, inteira mesmo quando quebrou por largura.
+    fn cursor_line_text(&self) -> String {
+        let line = self.emulator.cursor_abs_line();
         let own = self
             .emulator
             .extract_lines_text(line, 0, line + 1)
             .unwrap_or_default();
-        let text = if own.trim().is_empty() {
-            String::new()
-        } else {
-            // Junta a linha anterior quando o prompt quebrou por largura (soft wrap).
-            self.emulator
-                .extract_lines_text(line - 1, 0, line + 1)
-                .map(|t| t.rsplit('\n').next().unwrap_or_default().to_string())
-                .unwrap_or(own)
-        };
-        self.credential_prompt.observe(line, &text, now)
+        if own.trim().is_empty() {
+            return String::new();
+        }
+        // Junta a linha anterior quando o prompt quebrou por largura (soft wrap).
+        self.emulator
+            .extract_lines_text(line - 1, 0, line + 1)
+            .map(|t| t.rsplit('\n').next().unwrap_or_default().to_string())
+            .unwrap_or(own)
     }
 
     /// O usuario digitou nesta sessao: o pedido ativo deixa de aguardar.
@@ -1034,6 +1039,32 @@ impl TerminalSession {
         let width = cursor_col - start.1;
         let trailing = width.saturating_sub(typed.chars().count());
         Some(format!("{typed}{}", " ".repeat(trailing)))
+    }
+
+    /// What was typed at the prompt up to the cursor; a shell prediction drawn after it does
+    /// not count. `None` when no prompt waits for input.
+    pub fn typed_before_cursor(&self) -> Option<String> {
+        if self.is_alt_screen() || self.has_running_block() {
+            return None;
+        }
+        let start = self.blocks.prompt_input_start()?;
+        Some(self.emulator.extract_inline_range(
+            start.0,
+            start.1,
+            self.emulator.cursor_abs_line(),
+            self.emulator.cursor_column(),
+        ))
+    }
+
+    /// The cursor line asks for a password or passphrase, whether or not someone already
+    /// started typing it.
+    pub fn at_password_prompt(&self) -> bool {
+        use orbit_core::credential_prompt::{detect_credential_prompt, CredentialPromptKind};
+        !self.is_alt_screen()
+            && matches!(
+                detect_credential_prompt(&self.cursor_line_text()),
+                Some(CredentialPromptKind::Password | CredentialPromptKind::Passphrase)
+            )
     }
 
     pub fn ghost_suggestion(&self) -> Option<&str> {

@@ -1439,6 +1439,11 @@ impl CommandPalette {
         }
     }
 
+    /// Todos os comandos disponíveis agora, sem filtro.
+    pub fn commands(&self) -> &[CommandDescriptor] {
+        &self.commands
+    }
+
     /// Esconde da paleta os comandos dos painéis desligados em Configurações.
     pub fn set_panels(&mut self, panels: orbit_core::PanelVisibility) {
         if self.panels != panels {

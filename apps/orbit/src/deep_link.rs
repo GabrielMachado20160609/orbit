@@ -283,7 +283,7 @@ pub fn set_registered(on: bool) -> Result<(), String> {
 }
 
 /// Caminho que o sistema deve abrir: o AppImage quando for o caso, senão o executável.
-fn current_launcher() -> Result<PathBuf, String> {
+pub fn current_launcher() -> Result<PathBuf, String> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(appimage));
     }
