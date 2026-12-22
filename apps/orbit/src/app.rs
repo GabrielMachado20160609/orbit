@@ -19428,6 +19428,7 @@ impl OrbitApp {
         let mut prompt_ready: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
+        let active_session = self.active_session_id();
 
         for (session_id, events) in drained {
             let mut raw_bytes = Vec::new();
@@ -19437,6 +19438,9 @@ impl OrbitApp {
             for ev in events {
                 match ev {
                     PtyEvent::Output(chunk, at) => {
+                        if active_session == Some(session_id) {
+                            crate::terminal::perf::record_output(at);
+                        }
                         raw_bytes.extend_from_slice(&chunk);
                         raw_chunks.push((DateTime::<Utc>::from(at), chunk));
                     }
