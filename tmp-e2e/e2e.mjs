@@ -38,6 +38,7 @@ await step('terminal', async () => {
 await step('input', async () => {
   let r = await call('send_input', { terminal: t, text: 'echo digitado', enter: true }); ok('send_input', r.sent, r);
   r = await call('wait_for', { terminal: t, until: 'text', text: 'digitado', timeout_seconds: 10 }); ok('wait_for text', r.met === true, r);
+  await new Promise(r => setTimeout(r, 1000)); await call('wait_for', { terminal: t, until: 'command_end', timeout_seconds: 10 });
   r = await call('run_command', { terminal: t, command: win ? '$x = Read-Host "Continue? [y/N]"; echo "resp $x"' : 'read -p "Continue? [y/N] " x; echo "resp $x"', timeout_seconds: 20 }); ok('question reported', r.status === 'waiting_for_input' || r.status === 'running', r); console.log('     question status:', r.status, r.asks_for);
   await call('send_input', { terminal: t, text: 'y', enter: true }); r = await call('wait_for', { terminal: t, until: 'command_end', timeout_seconds: 10 }); ok('answered question', /resp y/.test(r.raw), r);
   if (!win) {
