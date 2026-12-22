@@ -3216,8 +3216,8 @@ impl OrbitApp {
                 if trigger.themes {
                     self.reload_themes_from_disk();
                 }
-                if trigger.config {
-                    self.reload_config_from_disk();
+                if trigger.config && self.reload_config_from_disk() {
+                    return self.spawn_background_decode_task();
                 }
             }
             Message::ConfigWatchReady(tx) => {
@@ -16171,12 +16171,13 @@ impl OrbitApp {
     }
 
     /// Re-read `config.toml` after an external edit. Invalid files keep the running config and
-    /// show a notice with the offending line.
-    fn reload_config_from_disk(&mut self) {
+    /// show a notice with the offending line. Returns `true` when the background image must be
+    /// decoded again, so the caller can start that decode task.
+    fn reload_config_from_disk(&mut self) -> bool {
         use orbit_core::config_reload::{evaluate_reload, ReloadOutcome};
         let raw = match std::fs::read_to_string(self.storage.config_path()) {
             Ok(raw) => raw,
-            Err(_) => return,
+            Err(_) => return false,
         };
         let outcome = evaluate_reload(&raw, &self.config);
         config_reload_notice(
@@ -16185,13 +16186,23 @@ impl OrbitApp {
             &mut self.config_error_notice,
         );
         if let ReloadOutcome::Applied(next) = outcome {
+            let previous_background = self.config.background.clone();
             self.config = *next;
             if self.config.theme.is_system() {
                 self.os_dark = orbit_core::system_prefers_dark();
             }
             self.preview_theme_id = None;
+            if self.config.background.normalized_path().is_none()
+                && previous_background.normalized_path().is_some()
+            {
+                self.background_image.clear();
+            }
             self.apply_config_live(true);
+            return self
+                .background_image
+                .needs_redecode_after_reload(&previous_background, &self.config.background);
         }
+        false
     }
 
     fn reload_themes_from_disk(&mut self) {

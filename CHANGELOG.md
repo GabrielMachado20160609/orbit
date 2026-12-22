@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Uma imagem de fundo trocada no `config.toml` editado por fora do Orbit passa a aparecer sem reiniciar o programa.
+
 ## [0.84.0] - 2026-12-22
 
 ### Added

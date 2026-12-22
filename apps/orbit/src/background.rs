@@ -178,6 +178,23 @@ impl BackgroundImageState {
         }
     }
 
+    /// Check whether a configuration reloaded from disk needs an image decode the cache cannot serve.
+    pub fn needs_redecode_after_reload(
+        &self,
+        previous: &BackgroundImageConfig,
+        next: &BackgroundImageConfig,
+    ) -> bool {
+        let Some(path) = next.normalized_path() else {
+            return false;
+        };
+        if previous.normalized_path() != Some(path) {
+            return true;
+        }
+        (previous.mode != next.mode && self.needs_redecode_for_mode(next.mode))
+            || ((previous.blur - next.blur).abs() >= 0.01
+                && self.needs_redecode_for_blur(next.blur))
+    }
+
     /// Advance the decode generation counter and mark loading active.
     pub fn begin_decode(
         &mut self,
@@ -1165,5 +1182,43 @@ mod tests {
         // Removing image clears active state immediately
         state.clear();
         assert!(!state.has_active_image(&cfg));
+    }
+
+    #[test]
+    fn reload_redecodes_only_when_the_cache_cannot_serve_the_new_config() {
+        let state = BackgroundImageState::new();
+        let none = BackgroundImageConfig::default();
+        let wall = BackgroundImageConfig {
+            path: Some(PathBuf::from("/tmp/wall.png")),
+            ..BackgroundImageConfig::default()
+        };
+
+        // No image before or after the reload: nothing to decode
+        assert!(!state.needs_redecode_after_reload(&none, &none));
+        assert!(!state.needs_redecode_after_reload(&wall, &none));
+
+        // Image added or its path changed: decode it
+        assert!(state.needs_redecode_after_reload(&none, &wall));
+        let other = BackgroundImageConfig {
+            path: Some(PathBuf::from("/tmp/other.png")),
+            ..BackgroundImageConfig::default()
+        };
+        assert!(state.needs_redecode_after_reload(&wall, &other));
+
+        // Same image with only overlay, opacity or scope changed: the cache is still valid
+        let restyled = BackgroundImageConfig {
+            opacity: 0.5,
+            overlay: 0.3,
+            scope: BackgroundScope::Window,
+            ..wall.clone()
+        };
+        assert!(!state.needs_redecode_after_reload(&wall, &restyled));
+
+        // Same image with blur changed and nothing loaded yet: decode it
+        let blurred = BackgroundImageConfig {
+            blur: 4.0,
+            ..wall.clone()
+        };
+        assert!(state.needs_redecode_after_reload(&wall, &blurred));
     }
 }
