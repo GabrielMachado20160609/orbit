@@ -4,7 +4,7 @@ Status: proposta para decisão do Caio. Nada foi alterado no CI. A implementaç�
 
 ## Situação atual
 
-- O job `Build Windows (orbit.exe)` em `.github/workflows/ci.yml` gera um `orbit.exe` sem assinatura, e o job `release` publica esse arquivo como `orbit-windows-x86_64.exe`.
+- O job `Build Windows (orbit.exe)` em `.github/workflows/ci.yml` gera um `orbit.exe` sem assinatura, e o job `release` publica esse arquivo como `orbit-windows-x86_64.exe`. O mesmo job empacota esse exe no instalador `orbit-windows-x86_64-setup.exe`, também sem assinatura. Ao adotar um certificado, assine primeiro o `orbit.exe` e depois o instalador.
 - O repositório é público e open source, com licença MIT (o arquivo `LICENSE` está na raiz desde o PR #19), e pertence a uma conta pessoal do GitHub (não a uma organização).
 - O envio ao Winget está em `packaging/winget/`: o PR inicial é aberto à mão e as versões seguintes saem automaticamente do CI (veja `packaging/winget/README.md`). O PR antigo, microsoft/winget-pkgs #504856, foi abandonado.
 - Sem assinatura, o Windows mostra "O Windows protegeu o computador" e a pessoa precisa clicar em "Executar assim mesmo". A reputação começa do zero a cada versão. No Windows 11 com Controle Inteligente de Aplicativos ligado, um executável sem assinatura e sem reputação pode ser bloqueado de vez.

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Instalador para Windows**: cada release passa a trazer `orbit-windows-x86_64-setup.exe`, que instala sem pedir administrador, cria o atalho no menu Iniciar e aparece em Aplicativos instalados. O Orbit instalado se atualiza pelo proprio instalador, em silencio; o `orbit-windows-x86_64.exe` continua como versao portatil e se atualiza como antes. As configuracoes sao as mesmas nos dois e ficam depois da desinstalacao.
+
+### Fixed
+- Windows: o Orbit abre em maquinas sem o "Visual C++ Redistributable", porque o runtime agora vai dentro do executavel.
+
 ## [0.82.0] - 2026-12-22
 
 ### Added

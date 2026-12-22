@@ -52,8 +52,11 @@ pub struct ChecksumAssets {
 pub const SUMS_ASSET_NAME: &str = "SHA256SUMS";
 pub const SUMS_SIG_ASSET_NAME: &str = "SHA256SUMS.asc";
 
-/// Nome do asset que o auto-update procura na release.
+/// Nome do asset que o auto-update do executavel portatil procura na release. As versoes
+/// ja instaladas procuram exatamente este nome: ele nao pode mudar.
 pub const WINDOWS_ASSET_NAME: &str = "orbit-windows-x86_64.exe";
+/// Instalador, usado pelo auto-update da copia instalada.
+pub const WINDOWS_SETUP_ASSET_NAME: &str = "orbit-windows-x86_64-setup.exe";
 /// Binario Linux solto e AppImage publicados na release.
 pub const LINUX_ASSET_NAME: &str = "orbit-linux-x86_64";
 pub const LINUX_APPIMAGE_ASSET_NAME: &str = "orbit-linux-x86_64.AppImage";
@@ -61,7 +64,11 @@ pub const LINUX_APPIMAGE_ASSET_NAME: &str = "orbit-linux-x86_64.AppImage";
 /// Asset que serve a esta plataforma (None = sem auto-update).
 pub fn platform_asset_name() -> Option<&'static str> {
     if cfg!(windows) {
-        Some(WINDOWS_ASSET_NAME)
+        if crate::update_install::installed_by_setup() {
+            Some(WINDOWS_SETUP_ASSET_NAME)
+        } else {
+            Some(WINDOWS_ASSET_NAME)
+        }
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         if std::env::var_os("APPIMAGE").is_some() {
             Some(LINUX_APPIMAGE_ASSET_NAME)

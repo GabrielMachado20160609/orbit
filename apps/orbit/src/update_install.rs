@@ -1,8 +1,9 @@
 //! Download e instalacao da nova versao (Windows e Linux x86_64).
 //!
 //! O download e validado (tamanho, SHA-256 publicado pelo GitHub, cabecalho PE/ELF)
-//! antes de qualquer troca. A troca do executavel e feita por um script `.cmd`
-//! desanexado que espera o app sair.
+//! antes de qualquer troca. A troca e feita por um script `.cmd` desanexado que espera
+//! o app sair: no portatil ele substitui o executavel, na copia instalada roda o
+//! instalador novo em silencio.
 
 use std::io::{Read, Write};
 
@@ -41,6 +42,77 @@ pub fn installed_by_winget() -> bool {
         && std::env::current_exe()
             .map(|exe| is_winget_path(&exe))
             .unwrap_or(false)
+}
+
+/// Chave de desinstalacao que o instalador (`packaging/windows/orbit.iss`) grava em
+/// `HKEY_CURRENT_USER`. O codigo e o `AppId` de la e nunca muda.
+#[cfg(any(windows, test))]
+const SETUP_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7AE72CA8-737A-49CC-AE82-2AC682799184}_is1";
+
+/// `exe` fica direto na pasta `install_dir` (sem diferenciar maiusculas nem `\` final).
+#[cfg(any(windows, test))]
+fn is_exe_in_dir(exe: &Path, install_dir: &str) -> bool {
+    let clean = |text: &str| {
+        text.replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    let dir = clean(install_dir);
+    let exe = clean(&normalize_windows_path(exe).to_string_lossy());
+    !dir.is_empty()
+        && exe
+            .rsplit_once('\\')
+            .is_some_and(|(parent, _)| parent == dir)
+}
+
+/// Pasta em que o instalador colocou o Orbit deste usuario.
+#[cfg(windows)]
+fn setup_install_dir() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, value) = (wide(SETUP_UNINSTALL_KEY), wide("InstallLocation"));
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: os ponteiros sao de buffers locais vivos, com o tamanho certo; so leitura.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let len = (size as usize / 2).min(buf.len());
+    Some(
+        String::from_utf16_lossy(&buf[..len])
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+/// O Orbit em execucao e a copia do instalador. Ela se atualiza rodando o instalador
+/// novo, para a versao em "Aplicativos instalados" e a desinstalacao continuarem certas.
+/// O executavel portatil, em qualquer outra pasta, continua trocando a si mesmo.
+#[cfg(windows)]
+pub fn installed_by_setup() -> bool {
+    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .zip(setup_install_dir())
+            .is_some_and(|(exe, dir)| is_exe_in_dir(&exe, &dir))
+    })
+}
+
+#[cfg(not(windows))]
+pub fn installed_by_setup() -> bool {
+    false
 }
 
 /// Arquivo de repositorio que o pacote .rpm instala para o dnf.
@@ -378,6 +450,14 @@ start \"\" \"{cur}\"\r\n\
     )
 }
 
+/// Script que atualiza a copia instalada, com quebras de linha do Windows. Recebe o
+/// `orbit.exe` e o instalador como argumentos.
+pub fn setup_update_script() -> String {
+    include_str!("update_setup.cmd")
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+}
+
 /// Confirma que da para gravar na pasta do executavel (cria e apaga um arquivo).
 fn check_dir_writable(exe: &Path) -> Result<(), String> {
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
@@ -408,9 +488,14 @@ pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
     }
     check_dir_writable(&current)?;
     let script = std::env::temp_dir().join("orbit-update.cmd");
-    std::fs::write(&script, build_update_script(&current, &new_exe))
+    let (body, args) = if installed_by_setup() {
+        (setup_update_script(), vec![current, new_exe])
+    } else {
+        (build_update_script(&current, &new_exe), Vec::new())
+    };
+    std::fs::write(&script, body)
         .map_err(|_| tr("Não foi possível preparar o script de atualização").to_string())?;
-    spawn_detached(&script)
+    spawn_detached(&script, &args)
 }
 
 /// Executavel a substituir no Linux: o AppImage, se houver, senao o binario atual.
@@ -465,16 +550,21 @@ fn install_on_linux(_new_exe: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn spawn_detached(script: &Path) -> Result<(), String> {
+fn spawn_detached(script: &Path, args: &[PathBuf]) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let shell = std::env::var_os("ComSpec")
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "cmd.exe".into());
+    // Com `/s`, o cmd tira so o primeiro e o ultimo par de aspas e mantem os de dentro.
+    let mut line = format!("\"{}\"", script.display());
+    for arg in args {
+        line.push_str(&format!(" \"{}\"", arg.display()));
+    }
     std::process::Command::new(shell)
-        .args(["/d", "/c"])
-        .raw_arg(format!("\"{}\"", script.display()))
+        .args(["/d", "/s", "/c"])
+        .raw_arg(format!("\"{line}\""))
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -485,7 +575,7 @@ fn spawn_detached(script: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn spawn_detached(_script: &Path) -> Result<(), String> {
+fn spawn_detached(_script: &Path, _args: &[PathBuf]) -> Result<(), String> {
     Err(tr("Atualização automática disponível apenas no Windows").into())
 }
 
@@ -748,6 +838,50 @@ mod tests {
         assert_eq!(
             winget_upgrade_command(),
             "winget upgrade --id cpracideli.Orbit --exact"
+        );
+    }
+
+    #[test]
+    fn only_the_exe_in_the_install_folder_counts_as_installed() {
+        let dir = r"C:\Users\João\AppData\Local\Programs\Orbit\";
+        for exe in [
+            r"C:\Users\João\AppData\Local\Programs\Orbit\orbit.exe",
+            r"\\?\C:\USERS\JOÃO\AppData\Local\Programs\orbit\orbit.exe",
+        ] {
+            assert!(is_exe_in_dir(Path::new(exe), dir), "{exe}");
+        }
+        for exe in [
+            r"C:\Users\João\Downloads\orbit-windows-x86_64.exe",
+            r"C:\Users\João\AppData\Local\Programs\Orbit\backup\orbit.exe",
+            r"C:\Users\João\AppData\Local\Programs\Orbit2\orbit.exe",
+        ] {
+            assert!(!is_exe_in_dir(Path::new(exe), dir), "{exe}");
+        }
+        assert!(!is_exe_in_dir(Path::new("orbit.exe"), ""));
+    }
+
+    #[test]
+    fn setup_script_takes_paths_as_arguments_and_matches_the_installer() {
+        let s = setup_update_script();
+        assert!(
+            s.is_ascii(),
+            "o cmd le o script na pagina de codigo do Windows"
+        );
+        assert!(!s.replace("\r\n", "").contains(['\r', '\n']));
+        let wait = s.find("(>>\"%~1\" (call ))").unwrap();
+        let setup = s.find("start \"\" /wait \"%~2\" /VERYSILENT").unwrap();
+        let reopen = s.rfind("start \"\" \"%~1\"").unwrap();
+        assert!(wait < setup && setup < reopen);
+
+        // O atualizador e o instalador precisam falar do mesmo aplicativo.
+        let iss = include_str!("../../../packaging/windows/orbit.iss");
+        let id = iss
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("AppId={"))
+            .unwrap();
+        assert!(SETUP_UNINSTALL_KEY.ends_with(&format!("\\{id}_is1")));
+        assert!(
+            iss.contains(crate::update_check::WINDOWS_SETUP_ASSET_NAME.trim_end_matches(".exe"))
         );
     }
 

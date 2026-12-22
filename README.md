@@ -74,7 +74,7 @@ Everything runs on your machine. No telemetry, no analytics, no crash reports. T
 
 | Platform | Get it | Notes |
 | --- | --- | --- |
-| **Windows** (x64) | [`orbit-windows-x86_64.exe`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe) | Single portable executable, updates itself from inside the app |
+| **Windows** (x64) | [**Installer**](https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64-setup.exe) · [portable `.exe`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe) | The installer needs no administrator rights and adds Orbit to the Start menu; the portable version is a single file. Both update themselves from inside the app and share the same settings |
 | **Linux** (x86_64) | [`.AppImage`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.AppImage) · [`.deb`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.deb) · [`.rpm`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.rpm) · [binary](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64) | Pick the format your distribution uses; the AppImage and binary update themselves from inside the app |
 | **macOS** | Not available yet | No prebuilt macOS build |
 
@@ -90,6 +90,8 @@ chmod +x orbit-linux-x86_64.AppImage && ./orbit-linux-x86_64.AppImage
 ```
 
 All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) page, together with the `orbit-relay` server and the headless 24/7 `orbit-server` daemon (`x86_64` and `arm64`) for Orbit Remote.
+
+The Windows builds are not code signed yet, so SmartScreen may show "Windows protected your PC" the first time: choose **More info > Run anyway**. Uninstalling keeps your settings in `%APPDATA%\Orbit`; see [packaging/windows](packaging/windows/README.md).
 
 On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget install --id cpracideli.Orbit --exact`) once the package is accepted in winget-pkgs; see [packaging/winget](packaging/winget/README.md). On Fedora, an optional signed `dnf` repository configuration is in [packaging/orbit.repo](packaging/orbit.repo). Every release publishes `SHA256SUMS` and a detached GPG signature `SHA256SUMS.asc` verifiable with the public key in [docs/release-key.asc](docs/release-key.asc) (fingerprint `ABAF6722 3F22E2EA F7543702 F2D581D8 563F8510`).
 
@@ -353,7 +355,7 @@ orbit/
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   ├── SERVER.md               # Orbit Server: headless 24/7 setup, systemd, Oracle Cloud guide
 │   └── THEMES.md               # TOML theme format and hot-reload guide
-├── packaging/                  # Linux AppImage, dnf repository, orbit-server.service, and winget manifest scripts
+├── packaging/                  # Windows installer, Linux AppImage, dnf repository, orbit-server.service, and winget manifest scripts
 ├── vendor/iced_graphics/       # Patched iced_graphics 0.13 (software renderer fix, via [patch.crates-io])
 └── .github/workflows/          # CI (format, Clippy, tests, builds, releases) and winget
 ```
@@ -410,9 +412,10 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [CHANGELOG.md](CHANGELOG.md): full release notes
 - [docs/CODE-SIGNING.md](docs/CODE-SIGNING.md): code signing analysis and checklist
 - [docs/release-key.asc](docs/release-key.asc): public GPG key for verifying releases
+- [packaging/windows](packaging/windows/README.md): Windows installer (Inno Setup)
 - [packaging/winget](packaging/winget/README.md): winget package `cpracideli.Orbit`
 - [PRIVACY.md](PRIVACY.md): full privacy policy (local storage, optional E2EE relay/Web Push, retention, and controls)
-- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (`.exe`), Linux (binary, `.deb`, `.rpm`, `.AppImage`), `orbit-relay`, and `orbit-server` (`x86_64`, `arm64`)
+- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (installer and portable `.exe`), Linux (binary, `.deb`, `.rpm`, `.AppImage`), `orbit-relay`, and `orbit-server` (`x86_64`, `arm64`)
 
 ## License
 

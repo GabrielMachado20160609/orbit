@@ -2,6 +2,8 @@
 
 Pacote: `cpracideli.Orbit`, tipo `portable` (o próprio `orbit-windows-x86_64.exe` da release), comando `orbit`.
 
+A release também traz o instalador `orbit-windows-x86_64-setup.exe` ([packaging/windows](../windows/README.md)), mas o winget continua com o portátil: o endereço do arquivo não mudou e o `installers-regex` do envio automático ignora o instalador.
+
 Depois de aceito, a instalação fica:
 
 ```powershell
