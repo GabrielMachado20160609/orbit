@@ -58,10 +58,13 @@ impl OrbitApp {
             return;
         };
         // fish already suggests from its own history as you type.
-        let program = orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0;
-        let is_fish = std::path::Path::new(&program)
-            .file_stem()
-            .is_some_and(|stem| stem.eq_ignore_ascii_case("fish"));
+        // The session's own shell: resolving the default one again would look through every
+        // `PATH` folder on each chunk of output.
+        let is_fish = self.session_shells.get(&sid).is_some_and(|program| {
+            std::path::Path::new(program)
+                .file_stem()
+                .is_some_and(|stem| stem.eq_ignore_ascii_case("fish"))
+        });
         if !input.is_empty() && is_fish {
             if let Some(term) = self.terminals.get_mut(&sid) {
                 term.set_ghost_suggestion(None);

@@ -140,7 +140,12 @@ fn main() -> iced::Result {
         terminal::perf::time_update(message, |message| {
             let task = app.update(message);
             // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
-            let task = iced::Task::batch([task, app.flush_remote_tabs(), app.sync_window_alpha()]);
+            let task = iced::Task::batch([
+                task,
+                app.flush_remote_tabs(),
+                app.sync_window_alpha(),
+                app.prune_orphans(),
+            ]);
             app.sync_embedded_browser();
             app.track_tab_mru();
             task
