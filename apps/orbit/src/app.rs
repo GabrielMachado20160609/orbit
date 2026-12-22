@@ -1033,6 +1033,8 @@ enum DirtyCloseAction {
 
 pub struct OrbitApp {
     storage: OrbitStorage,
+    /// Grava estado e custos sem prender a interface.
+    saver: orbit_core::background_save::BackgroundSaver,
     config: AppConfig,
     theme_catalog: ThemeCatalog,
     theme_watcher: ThemeWatcher,
@@ -1629,6 +1631,7 @@ impl OrbitApp {
 
         let mut app = Self {
             storage,
+            saver: Default::default(),
             config,
             theme_catalog,
             theme_watcher,
@@ -8130,9 +8133,11 @@ impl OrbitApp {
     }
 
     fn save_usage_history(&self) {
-        let _ = self
-            .usage_history
-            .save(&agent_costs::history_path(self.storage.config_dir()));
+        let history = self.usage_history.clone();
+        let path = agent_costs::history_path(self.storage.config_dir());
+        self.saver.save(&path.clone(), move || {
+            let _ = history.save(&path);
+        });
     }
 
     /// Custo ou limites da aba do Claude (ou do Antigravity) em foco, na barra de status.
@@ -17535,9 +17540,14 @@ impl OrbitApp {
         let _ = self.storage.save_scrollbacks(&changed, &keep);
     }
 
+    /// Guarda abas e blocos em `state.json`. Roda ao fim de cada comando, então só a cópia
+    /// fica aqui: montar o JSON e esperar o disco é com a thread de gravação.
     fn persist_state(&self) {
         let snapshot = self.build_persisted_state();
-        let _ = self.storage.save_state(&snapshot);
+        let storage = self.storage.clone();
+        self.saver.save(&self.storage.state_path(), move || {
+            let _ = storage.save_state(&snapshot);
+        });
     }
 
     fn build_persisted_state(&self) -> PersistedState {
@@ -19428,6 +19438,7 @@ impl OrbitApp {
         let mut prompt_ready: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
+        let active_session = self.active_session_id();
 
         for (session_id, events) in drained {
             let mut raw_bytes = Vec::new();
@@ -19437,6 +19448,9 @@ impl OrbitApp {
             for ev in events {
                 match ev {
                     PtyEvent::Output(chunk, at) => {
+                        if active_session == Some(session_id) {
+                            crate::terminal::perf::record_output(at);
+                        }
                         raw_bytes.extend_from_slice(&chunk);
                         raw_chunks.push((DateTime::<Utc>::from(at), chunk));
                     }
@@ -20801,6 +20815,7 @@ impl OrbitApp {
         self.persist_config();
         self.persist_state();
         self.save_scrollbacks_now();
+        self.saver.flush();
         self.host.close_all();
         for (_, mut manager) in self.lsp.drain() {
             manager.shutdown();
