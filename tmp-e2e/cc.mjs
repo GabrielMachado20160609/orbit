@@ -1,0 +1,3 @@
+// First event of `claude -p` says whether Claude Code connected to the MCP server (no login needed).
+import readline from 'node:readline'; let seen = false;
+readline.createInterface({ input: process.stdin }).on('line', l => { let d; try { d = JSON.parse(l); } catch { return; } if (d.subtype === 'init') { seen = true; const s = d.mcp_servers.find(x => x.name === 'orbit'); const n = d.tools.filter(t => t.startsWith('mcp__orbit__')).length; console.log('Claude Code', d.claude_code_version, JSON.stringify(s), n, 'tools'); process.exitCode = s?.status === 'connected' && n > 40 ? 0 : 1; } }).on('close', () => { if (!seen) { console.log('no init event'); process.exitCode = 1; } });

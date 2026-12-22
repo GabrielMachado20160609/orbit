@@ -1,0 +1,47 @@
+name: tmp api mcp e2e
+on:
+  push:
+    branches: ["tmp/api-mcp-e2e"]
+permissions: {contents: read, actions: read}
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-windows-x86_64, path: exe, run-id: 51110352920, github-token: "${{ github.token }}"}
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory 'C:\Orbit Teste', C:\cfg, C:\proj, C:\cchome, C:\t | Out-Null
+          Copy-Item exe\orbit.exe 'C:\Orbit Teste\orbit.exe'
+          Copy-Item tmp-e2e\*.mjs C:\t\
+          Set-Content C:\cfg\config.toml 'api_access = "full"'
+          Set-Location C:\t; npm init -y | Out-Null; npm i --silent @modelcontextprotocol/sdk; npm i -g --silent @anthropic-ai/claude-code
+          Set-Location C:\proj; git init -q -b main; git config user.name t; git config user.email t@example.com; git config core.autocrlf false
+          [IO.File]::WriteAllText('C:\proj\a.txt', "primeira linha`n"); git add .; git commit -qm inicio
+      - name: API e MCP com o SDK oficial
+        shell: pwsh
+        env: {ORBIT_CONFIG_DIR: 'C:\cfg', ICED_BACKEND: tiny-skia, ORBIT_NO_UPDATE_CHECK: "1"}
+        run: |
+          $p = Start-Process 'C:\Orbit Teste\orbit.exe' -PassThru
+          for ($i = 0; $i -lt 40 -and -not (Test-Path C:\cfg\api.json); $i++) { Start-Sleep -Milliseconds 500 }
+          icacls C:\cfg\api.json
+          Set-Location C:\t
+          node e2e.mjs 'C:\Orbit Teste\orbit.exe' C:\proj
+          $r = $LASTEXITCODE
+          "orbit vivo: $(-not $p.HasExited)"
+          exit $r
+      - name: Claude Code pelo comando que o Orbit copia
+        if: always()
+        shell: pwsh
+        env: {ORBIT_CONFIG_DIR: 'C:\cfg', ICED_BACKEND: tiny-skia, ORBIT_NO_UPDATE_CHECK: "1", USERPROFILE: 'C:\cchome'}
+        run: |
+          Get-Process orbit -ErrorAction SilentlyContinue | Stop-Process -Force
+          $p = Start-Process 'C:\Orbit Teste\orbit.exe' -PassThru
+          Start-Sleep 6
+          Set-Location C:\proj
+          claude mcp add --scope user orbit "C:\Orbit Teste\orbit.exe" mcp
+          claude mcp get orbit
+          claude -p "oi" --output-format stream-json --verbose | node C:\t\cc.mjs
