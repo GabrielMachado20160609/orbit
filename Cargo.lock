@@ -5065,7 +5065,7 @@ dependencies = [
 
 [[package]]
 name = "orbit"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -5109,7 +5109,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-core"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "chrono",
  "directories",
@@ -5125,7 +5125,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-host"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5135,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-pty"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "portable-pty",
  "thiserror 2.0.21",
@@ -5145,7 +5145,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-relay"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5166,7 +5166,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-remote-client"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -5190,7 +5190,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-server"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5213,7 +5213,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-term"
-version = "0.82.0"
+version = "0.83.0"
 dependencies = [
  "alacritty_terminal",
  "chrono",
