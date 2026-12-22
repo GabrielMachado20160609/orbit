@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.82.0] - 2026-12-22
+
+### Added
+
+- **Opacidade da janela no Windows**: *Settings > Appearance > Transparency* agora funciona no Windows, na janela principal e nas destacadas, e vale na hora, sem reiniciar. No Windows o texto também fica translúcido.
+
+### Fixed
+
+- **Terminal sem travadas no fim dos comandos (Windows)**: o estado e os custos são gravados fora da thread da interface, e a tela só é redesenhada quando `config.toml` ou `themes/` mudam.
+
 ## [0.81.1] - 2026-12-20
 
 ### Fixed
