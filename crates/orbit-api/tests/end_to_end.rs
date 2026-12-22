@@ -13,6 +13,12 @@ use orbit_api::server::{Call, ReplyBody, Server};
 use orbit_api::{discovery, ApiError};
 use serde_json::json;
 
+/// Os avisos são um canal só por processo, e desligar um servidor o limpa: um teste por vez.
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ALONE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("orbit-api-{name}-{}", discovery::random_token()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -46,6 +52,7 @@ fn raw(port: u16, request: &str) -> String {
 
 #[test]
 fn client_reaches_the_app_and_secrets_stay_inside() {
+    let _alone = alone();
     let dir = temp_dir("client");
     let server = Server::start(&dir, "1.2.3", Arc::new(fake_app)).unwrap();
     let info = discovery::read(&dir).unwrap();
@@ -75,6 +82,7 @@ fn client_reaches_the_app_and_secrets_stay_inside() {
 
 #[test]
 fn strangers_get_nothing() {
+    let _alone = alone();
     let dir = temp_dir("auth");
     let server = Server::start(&dir, "1", Arc::new(|_| panic!("não pode chegar ao app"))).unwrap();
     let token = discovery::read(&dir).unwrap().token;
@@ -110,6 +118,7 @@ fn strangers_get_nothing() {
 
 #[test]
 fn events_stream_until_the_api_goes_off() {
+    let _alone = alone();
     let dir = temp_dir("events");
     let server = Server::start(&dir, "1", Arc::new(fake_app)).unwrap();
     let info = discovery::read(&dir).unwrap();

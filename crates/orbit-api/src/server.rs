@@ -292,7 +292,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
         ("GET", "/v1/tools") => Ok(json!({ "tools": catalog::tools_json(false) })),
         ("GET", "/v1/status") => flows::call(&caller, "app_status", json!({})),
         ("GET", "/v1/events") => match flows::call(&caller, "app_status", json!({})) {
-            Ok(_) => return stream_events(stream, shared),
+            Ok(_) => return stream_events(stream, shared, wanted_terminal(&request.path)),
             Err(err) => Err(err),
         },
         ("POST", "/v1/call") => {
@@ -332,8 +332,21 @@ fn call_from_body(caller: &Caller<'_>, body: &[u8]) -> ApiResult {
     flows::call(caller, tool, arguments)
 }
 
-fn stream_events(mut stream: &TcpStream, shared: &Shared) -> io::Result<()> {
-    let rx = events::bus().subscribe(None);
+/// `?terminal=<id>` de `/v1/events`.
+fn wanted_terminal(path: &str) -> Option<&str> {
+    let (_, query) = path.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("terminal="))
+        .filter(|id| !id.is_empty())
+}
+
+fn stream_events(
+    mut stream: &TcpStream,
+    shared: &Shared,
+    terminal: Option<&str>,
+) -> io::Result<()> {
+    let rx = events::bus().subscribe(terminal);
     http::start_event_stream(stream)?;
     while !shared.stop.load(Ordering::SeqCst) {
         let line = match rx.recv_timeout(Duration::from_secs(15)) {
@@ -400,6 +413,16 @@ mod tests {
                 Some(403)
             );
         }
+    }
+
+    #[test]
+    fn events_can_be_limited_to_one_terminal() {
+        assert_eq!(wanted_terminal("/v1/events"), None);
+        assert_eq!(wanted_terminal("/v1/events?terminal="), None);
+        assert_eq!(
+            wanted_terminal("/v1/events?a=1&terminal=ab12"),
+            Some("ab12")
+        );
     }
 
     #[test]
