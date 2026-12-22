@@ -17,6 +17,8 @@ const DEFAULT_TIMEOUT: u64 = 30;
 const MAX_TIMEOUT: u64 = 600;
 /// Tempo para um terminal recém-aberto mostrar o prompt.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(12);
+/// O Enter de um `send_input` sai um instante depois do texto: até lá o prompt parece em uso.
+const PROMPT_SETTLE: Duration = Duration::from_millis(1200);
 /// Silêncio que conta como fim quando o shell não avisa o fim do comando.
 const PLAIN_QUIET: Duration = Duration::from_millis(1500);
 /// Depois de escrever para um agente, ele leva um instante para começar a responder.
@@ -119,6 +121,10 @@ fn run_command(ui: &dyn Ui, args: &Value) -> ApiResult {
                     break send(true)?;
                 }
                 next(&rx, prompt_deadline, Duration::from_secs(1)).map_err(|()| turned_off())?;
+            }
+            Err(err) if err.code == "prompt_in_use" && started.elapsed() < PROMPT_SETTLE => {
+                next(&rx, started + PROMPT_SETTLE, Duration::from_millis(300))
+                    .map_err(|()| turned_off())?;
             }
             other => break other?,
         }
@@ -479,6 +485,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out["exit_code"], json!(0));
+    }
+
+    #[test]
+    fn run_command_gives_a_just_typed_line_time_to_leave_the_prompt() {
+        let in_use = || Err(ApiError::new("prompt_in_use", "typed"));
+        let ui = Fake::new(move |tool, _, seen| match tool {
+            "terminal_state" => Ok(json!({ "terminal": "run-4", "phase": "ready" })),
+            "send_command" if seen < 3 => in_use(),
+            "send_command" => Ok(json!({ "shell_integration": true, "last_command_id": null })),
+            "read_command" => Ok(json!({ "status": "succeeded", "exit_code": 0 })),
+            other => panic!("{other}"),
+        });
+        let args = json!({ "terminal": "x", "command": "ls", "timeout_seconds": 1 });
+        assert_eq!(
+            call(&ui, "run_command", args.clone()).unwrap()["exit_code"],
+            json!(0)
+        );
+        // Texto que fica é da pessoa: não mexe.
+        let ui = Fake::new(move |tool, _, _| match tool {
+            "terminal_state" => Ok(json!({ "terminal": "run-5", "phase": "ready" })),
+            _ => in_use(),
+        });
+        assert_eq!(
+            call(&ui, "run_command", args).unwrap_err().code,
+            "prompt_in_use"
+        );
     }
 
     #[test]
