@@ -283,6 +283,11 @@ fn create_terminal(ui: &dyn Ui, mut args: Value) -> ApiResult {
             run["timeout_seconds"] = secs.clone();
         }
         // O terminal já existe: um comando recusado não pode esconder o id dele.
+        // O retrato é de antes do comando.
+        if let Some(map) = created.as_object_mut() {
+            map.remove("phase");
+            map.remove("prompt_expected");
+        }
         created["command_result"] = match run_command(ui, &run) {
             Ok(result) => result,
             Err(err) => json!({ "error": err }),

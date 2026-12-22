@@ -90,6 +90,7 @@ Optional headers: `X-Orbit-Client` (name shown in the activity list) and `X-Orbi
 - **Not as administrator.** On Windows, when Orbit runs elevated, the API stays off: it would hand that power to every program of yours.
 - **Passwords stay with you.** While a terminal asks for a password, the API does not type anything into it. It can only cancel with Ctrl+C.
 - **Vault values are masked.** Secret values from environment profiles, and text shaped like a known token or key, are replaced by `••••` in every answer. This is a safety net, not a wall: a command can still print a secret in another form, such as Base64.
+- **Orbit's own folder is closed.** The file, search and Git tools do not read the configuration folder, where the access code is.
 - **Nothing running ends by accident.** Closing a terminal or a group with something running needs `force`. A file with unsaved changes is never closed.
 - **Commits with a possible secret are refused.** Only you can approve them, in the Git area.
 

@@ -1551,6 +1551,7 @@ impl OrbitApp {
         let cwd = self.api_workspace(id)?.cwd.clone();
         let ws = id.to_string();
         let text = |name: &str| args.text(name).map(str::to_string);
+        let private = private_folder(self.storage.config_dir());
         match tool {
             "list_files" => {
                 let path = text("path").unwrap_or_default();
@@ -1563,6 +1564,7 @@ impl OrbitApp {
             "read_file" => {
                 let path = args.need("path")?.to_string();
                 work(move || {
+                    refuse_private(&cwd, &path, &private)?;
                     let (path, content, size, truncated, binary) =
                         r::read_workspace_file(&cwd, &path).map_err(ApiError::failed)?;
                     if binary {
@@ -1579,6 +1581,7 @@ impl OrbitApp {
                 let commit = text("commit");
                 let staged = args.flag("staged");
                 work(move || {
+                    refuse_private(&cwd, &path, &private)?;
                     let side = if staged {
                         "staged"
                     } else if commit.is_none() && is_untracked(&cwd, &path) {
@@ -1692,6 +1695,7 @@ impl OrbitApp {
         let query = args.need("query")?.to_string();
         let limit = args.number("limit", 40, 1, 200);
         let root = ws.cwd.clone();
+        let private = private_folder(self.storage.config_dir());
         let blocks: Vec<global_search::BlockDoc> = ws
             .sessions
             .iter()
@@ -1711,6 +1715,7 @@ impl OrbitApp {
             let files: Vec<Value> = found
                 .hits
                 .iter()
+                .filter(|h| !is_private(&h.path, &private))
                 .take(limit)
                 .map(|h| json!({ "path": h.rel, "line": h.line, "text": h.snippet }))
                 .collect();
@@ -2089,6 +2094,26 @@ impl OrbitApp {
     }
 }
 
+/// Pasta de configuração do Orbit: guarda o código de acesso da API e, sem chaveiro do
+/// sistema, os valores do cofre. Um grupo pode ser a pasta pessoal inteira, com ela dentro.
+fn private_folder(config_dir: &Path) -> PathBuf {
+    std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.to_path_buf())
+}
+
+fn is_private(path: &Path, private: &Path) -> bool {
+    std::fs::canonicalize(path).is_ok_and(|full| full.starts_with(private))
+}
+
+fn refuse_private(root: &Path, path: &str, private: &Path) -> Result<(), ApiError> {
+    if is_private(&root.join(path), private) {
+        return Err(ApiError::new(
+            "private",
+            "Orbit's own configuration folder is not readable through the API.",
+        ));
+    }
+    Ok(())
+}
+
 /// `path` é um arquivo que o Git ainda não acompanha.
 fn is_untracked(cwd: &Path, path: &str) -> bool {
     match orbit_core::remote::git_workspace_status(cwd, String::new()) {
@@ -2135,6 +2160,21 @@ mod tests {
         assert_eq!(tail("ção sem linha", 5), ("linha".to_string(), true));
         assert_eq!(last_lines("a\nb\nc\n\n", 2), "b\nc");
         assert_eq!(last_lines("", 2), "");
+    }
+
+    #[test]
+    fn orbit_configuration_stays_out_of_reach() {
+        let home = std::env::temp_dir().join(format!("orbit-api-{}", uuid::Uuid::new_v4()));
+        let config = home.join("cfg");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("api.json"), "{}").unwrap();
+        std::fs::write(home.join("a.txt"), "a").unwrap();
+        let private = private_folder(&config);
+        assert!(refuse_private(&home, "cfg/api.json", &private).is_err());
+        assert!(refuse_private(&home, "cfg/../cfg/api.json", &private).is_err());
+        assert!(refuse_private(&home, "a.txt", &private).is_ok());
+        assert!(refuse_private(&home, "nao-existe", &private).is_ok());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
