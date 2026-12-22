@@ -194,6 +194,7 @@ impl OrbitApp {
         let secrets = self.env_secrets();
         let resolved = env_profiles::resolve(&profile, |id| secrets.read(id));
         env_profiles::set_session_env(resolved.vars);
+        self.api_remember_secrets();
         (!resolved.missing_secrets.is_empty()).then(|| {
             trf(
                 "Perfil {name}: sem valor guardado para {keys}. Edite o perfil e digite de novo.",

@@ -1,6 +1,6 @@
 # Orbit Architecture
 
-Orbit is structured as a Cargo workspace with focused packages (the core three below, plus `orbit-term`, `orbit-host`, `orbit-remote-client` and `orbit-relay`). The goal is to keep the initial implementation 100% local, fast, and native while preserving clean seams for future remote execution and agent orchestration.
+Orbit is structured as a Cargo workspace with focused packages (the core three below, plus `orbit-term`, `orbit-host`, `orbit-api`, `orbit-remote-client` and `orbit-relay`). The goal is to keep the initial implementation 100% local, fast, and native while preserving clean seams for future remote execution and agent orchestration.
 
 ## Crate Boundaries
 
@@ -59,7 +59,16 @@ Headless session lifecycle and remote protocol engine shared by the desktop app 
 - **`remote` (`HostBackend`, `RemoteProtocolState`, `dispatch`, `dispatch_or_passthrough`)**: pure remote protocol decision engine (credit windows, `CSI 8 ; rows ; cols t` size reports, guest read-only isolation, payload size/provider validations, `StartAgent` / `StartTerminal` / `Subscribe` / `Ack` / `Input` handling).
 - The terminal emulator (`TerminalSession`) stays in `apps/orbit/src/terminal` because it still mixes the emulator with the Iced render cache; each `PtyEvent` is still handled by the app.
 
-### 4. `apps/orbit`
+### 4. `crates/orbit-api`
+
+Local HTTP API and MCP server for programs outside Orbit (see [API.md](API.md)). Depends only on `orbit-core`, `serde`, `serde_json` and `uuid`; blocking I/O on its own threads, no async runtime.
+
+- **`server` / `discovery` / `http`**: listens on `127.0.0.1` at a random port, writes address and access code to `api.json` (0600) and refuses browsers, other hosts and requests without the code.
+- **`catalog` / `flows` / `events`**: the tool list, the tools that wait (`run_command`, `wait_for`) and the bus that tells them something happened, so nothing polls the interface.
+- **`mcp` / `client`**: `orbit mcp` speaks MCP over stdio and forwards each tool to the running app.
+- What each tool does lives in `apps/orbit/src/app/api.rs`, which reuses the same methods as the buttons.
+
+### 5. `apps/orbit`
 
 Native desktop client built with **Iced 0.13**:
 

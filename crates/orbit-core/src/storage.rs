@@ -231,6 +231,9 @@ pub struct AppConfig {
     /// só liga depois de um "Confiar".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lsp_trusted_folders: Vec<PathBuf>,
+    /// Local API and MCP for programs outside Orbit. Off until the user turns it on.
+    #[serde(default, skip_serializing_if = "ApiAccess::is_default")]
+    pub api_access: ApiAccess,
 }
 
 impl AppConfig {
@@ -459,6 +462,27 @@ impl PasteConfirmMode {
     }
 }
 
+/// What programs outside Orbit may do through the local API and MCP (Settings > Remote).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiAccess {
+    /// Nothing listens.
+    #[default]
+    Off,
+    /// See groups, terminals, files, Git and notes, without changing anything.
+    Read,
+    /// Also open terminals and run commands as the user.
+    Full,
+}
+
+impl ApiAccess {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
 /// Non-secret Orbit Remote settings persisted in `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -536,6 +560,7 @@ impl Default for AppConfig {
             environment: Default::default(),
             panels: PanelVisibility::default(),
             lsp_trusted_folders: Vec::new(),
+            api_access: ApiAccess::default(),
         }
     }
 }
@@ -1903,6 +1928,7 @@ host = "-oProxyCommand=x"
                 ..PanelVisibility::ESSENTIAL
             },
             lsp_trusted_folders: vec![PathBuf::from("/home/caio/orbit")],
+            api_access: ApiAccess::Full,
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1994,6 +2020,7 @@ host = "-oProxyCommand=x"
             environment: Default::default(),
             panels: PanelVisibility::default(),
             lsp_trusted_folders: Vec::new(),
+            api_access: ApiAccess::default(),
         }
         .sanitized();
         assert_eq!(

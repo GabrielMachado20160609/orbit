@@ -177,7 +177,53 @@ impl OrbitApp {
         }
     }
 
-    fn file_tab_path(&self, file_id: FileId) -> Option<PathBuf> {
+    /// Guarda o painel de `sid`, em qualquer workspace, antes de fechá-lo.
+    pub(super) fn remember_closed_session(&mut self, sid: SessionId) {
+        let found = self.workspace_tabs.iter().find_map(|(ws, tabs)| {
+            tabs.tabs()
+                .iter()
+                .enumerate()
+                .find(|(_, tab)| tab.contains_session(sid).is_some())
+                .map(|(index, tab)| {
+                    (
+                        *ws,
+                        index,
+                        tab.id,
+                        tab.pane_count(),
+                        tab.fallback_title().to_string(),
+                        tab.custom_title.clone(),
+                    )
+                })
+        });
+        let (
+            Some((workspace_id, index, origin_tab, panes, fallback_title, custom_title)),
+            Some(session),
+        ) = (found, self.capture_closed_session(sid))
+        else {
+            return;
+        };
+        let content = if panes > 1 {
+            ClosedContent::Pane {
+                session,
+                origin_tab,
+            }
+        } else {
+            ClosedContent::Tab {
+                sessions: vec![session],
+                layout: None,
+                active_index: 0,
+                fallback_title,
+                custom_title,
+                index,
+            }
+        };
+        self.closed_tabs.push(ClosedEntry {
+            workspace_id,
+            content,
+        });
+    }
+
+    pub(super) fn file_tab_path(&self, file_id: FileId) -> Option<PathBuf> {
         if let Some(doc) = self.editors.get(&file_id) {
             return Some(doc.path.clone());
         }

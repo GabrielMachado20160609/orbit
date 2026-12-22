@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod api;
 mod bell;
 mod closed_tabs;
 mod detached;
@@ -134,6 +135,8 @@ use crate::window_chrome::{self, ClickTracker, DragArm, PanelFrame, ResizeEdge, 
 use orbit_core::SubtaskState;
 use orbit_remote_client::DesktopEvent;
 
+pub use api::run_mcp_from_args;
+
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
 const EDITOR_PADDING_TOP: f32 = 10.0;
 
@@ -204,7 +207,9 @@ impl SettingsSection {
             SettingsSection::Notes => tr("Vaults Obsidian usados em notas e daily notes."),
             SettingsSection::Orchestrator => tr("Modelos do modo Advisor e limite de chamadas."),
             SettingsSection::Shortcuts => tr("Clique em Alterar e pressione a nova combinação."),
-            SettingsSection::Remote => tr("Orbit Remoto: parear e controlar o celular."),
+            SettingsSection::Remote => {
+                tr("Celular, servidores e programas que podem usar este Orbit.")
+            }
             SettingsSection::Agents => tr("CLIs de agente detectados e cadastrados por você."),
             SettingsSection::About => tr("Versão, licença e links do projeto."),
         }
@@ -420,6 +425,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Notificações push",
             description: "Avisos no celular pareado.",
             keywords: "push celular notificacao notificacoes",
+        },
+        E {
+            section: R,
+            label: "API local e MCP",
+            description: "Deixa o Claude e outros programas deste computador usarem o Orbit.",
+            keywords: "api mcp claude code desktop integracao automacao externo",
         },
         E {
             section: G,
@@ -975,6 +986,8 @@ pub enum Message {
 
     // Orbit Remote (see remote.rs / remote_settings.rs)
     Remote(RemoteMsg),
+    /// API local e MCP (ver `app/api.rs`).
+    Api(api::ApiMsg),
     /// Orbit Server client: paired servers (see servers.rs / servers_settings.rs).
     Servers(crate::servers::ServersMsg),
     /// Opens (or focuses) a server session as a remote tab.
@@ -1136,6 +1149,7 @@ pub struct OrbitApp {
     tab_mru: MruOrder,
     tab_switcher: TabSwitcher,
     host: SessionHost,
+    api: api::ApiState,
     terminals: HashMap<SessionId, TerminalSession>,
     session_status: HashMap<SessionId, String>,
     /// Input queued for freshly started agents until their TUI is ready to read it.
@@ -1705,6 +1719,7 @@ impl OrbitApp {
             tab_mru: MruOrder::default(),
             tab_switcher: TabSwitcher::default(),
             host: SessionHost::new(),
+            api: api::ApiState::default(),
             terminals: HashMap::new(),
             session_status: HashMap::new(),
             pending_agent_input: HashMap::new(),
@@ -1814,6 +1829,9 @@ impl OrbitApp {
         app.refresh_custom_agents();
         app.reload_snippets(false);
         // Antes de reabrir as sessões: elas já nascem com o perfil de ambiente ativo.
+        if !app.api_enabled() {
+            api::forget_stale_file(app.storage.config_dir());
+        }
         if let Some(warning) = app.apply_env_profile() {
             app.block_notice = Some(warning);
         }
@@ -2167,6 +2185,9 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(StdDuration::from_millis(120)).map(|_| Message::OrchestratorTick),
             );
+        }
+        if self.api_enabled() {
+            subs.push(api::subscription(self.storage.config_dir().to_path_buf()).map(Message::Api));
         }
         subs.push(self.remote.subscription().map(Message::Remote));
         subs.push(self.servers.subscription().map(Message::Servers));
@@ -3246,6 +3267,7 @@ impl OrbitApp {
                 }
                 return task.map(Message::Servers);
             }
+            Message::Api(msg) => return self.handle_api(msg),
             Message::OpenRemoteSession {
                 server_id,
                 session_id,
@@ -7793,6 +7815,9 @@ impl OrbitApp {
                 .style(theme::status_bar_button)
                 .on_press(Message::AgentFlowToggle),
             );
+        }
+        if let Some(item) = self.view_api_status_item(STATUS_TEXT) {
+            right_group = right_group.push(item);
         }
         if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
             right_group = right_group.push(remote_item.map(Message::Remote));
@@ -14603,6 +14628,7 @@ impl OrbitApp {
             )
             .map(Message::About),
             SettingsSection::Remote => column![
+                self.view_api_settings(narrow, density),
                 container(
                     crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
                 )
@@ -17197,45 +17223,14 @@ impl OrbitApp {
                 workspace_id,
                 message,
             } => {
-                let trimmed = message.trim();
-                if trimmed.is_empty() || trimmed.len() > 8192 {
+                if let Err(message) = self.queue_orchestrator_task(&workspace_id, &message) {
                     return self.send_remote_message(
                         device_id,
                         RemoteMessage::Error {
                             code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
-                            message: "A tarefa precisa ter entre 1 e 8192 bytes.".to_string(),
+                            message,
                         },
                     );
-                }
-                if self.orchestrator.phase == crate::orchestrator_ui::Phase::Review {
-                    return self.send_remote_message(
-                        device_id,
-                        RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
-                            message: "Orquestrador aguardando revisão de plano no desktop."
-                                .to_string(),
-                        },
-                    );
-                }
-                if self.orchestrator.is_active() {
-                    self.orchestrator.enqueue(trimmed);
-                } else {
-                    let ws_info = workspace_id
-                        .parse::<WorkspaceId>()
-                        .ok()
-                        .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
-                        .map(|w| (w.cwd.clone(), w.name.clone(), w.linked_vaults.clone()));
-                    if let Some((cwd, ws_name, linked)) = ws_info {
-                        self.start_orchestrator_run_with_target(
-                            trimmed.to_string(),
-                            None,
-                            cwd,
-                            ws_name,
-                            linked,
-                        );
-                    } else {
-                        self.start_orchestrator_run(trimmed.to_string(), None);
-                    }
                 }
                 let state_msg = self.remote_orchestrator_state_message();
                 let runs_msg = crate::remote::orchestrator_runs_message(
@@ -17298,6 +17293,33 @@ impl OrbitApp {
             task: self.orchestrator.task.clone(),
             queued: self.orchestrator.queued.clone(),
         }
+    }
+
+    /// Entrega uma tarefa ao Orquestrador (celular ou API): entra na fila se ele já trabalha,
+    /// senão começa na pasta de `workspace_id`.
+    fn queue_orchestrator_task(&mut self, workspace_id: &str, task: &str) -> Result<(), String> {
+        let task = task.trim();
+        if task.is_empty() || task.len() > 8192 {
+            return Err("A tarefa precisa ter entre 1 e 8192 bytes.".to_string());
+        }
+        if self.orchestrator.phase == Phase::Review {
+            return Err("Orquestrador aguardando revisão de plano no desktop.".to_string());
+        }
+        if self.orchestrator.is_active() {
+            self.orchestrator.enqueue(task);
+            return Ok(());
+        }
+        let ws_info = workspace_id
+            .parse::<WorkspaceId>()
+            .ok()
+            .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
+            .map(|w| (w.cwd.clone(), w.name.clone(), w.linked_vaults.clone()));
+        if let Some((cwd, ws_name, linked)) = ws_info {
+            self.start_orchestrator_run_with_target(task.to_string(), None, cwd, ws_name, linked);
+        } else {
+            self.start_orchestrator_run(task.to_string(), None);
+        }
+        Ok(())
     }
 
     fn send_workspace_not_found(&self, device_id: String) -> Task<Message> {
@@ -18801,6 +18823,7 @@ impl OrbitApp {
             self.agent_trackers.remove(&sid);
             self.notifier.forget(sid);
             self.bell_marks.remove(&sid);
+            self.api_publish_closed(sid);
             for ws in &mut self.workspaces {
                 if ws.remove_session(sid).is_some() {
                     break;
@@ -19365,6 +19388,7 @@ impl OrbitApp {
     }
 
     fn init_session_runtime(&mut self, session_id: SessionId, cwd: PathBuf) {
+        self.api.opened(session_id);
         let size = self.last_grid_size;
         let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
         self.terminals.insert(session_id, term);
@@ -19544,6 +19568,12 @@ impl OrbitApp {
                     tracker.on_output(&raw_bytes, Utc::now());
                 }
                 let mut updated_cwd: Option<String> = None;
+                let block_before = self
+                    .terminals
+                    .get(&session_id)
+                    .and_then(|t| t.blocks().blocks().last())
+                    .map(|b| (b.id, b.status.is_terminal()));
+                let mut block_finished = false;
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     let feed_res = term.feed_chunks(&raw_chunks);
                     if term.observe_credential_prompt(Utc::now()) {
@@ -19551,6 +19581,7 @@ impl OrbitApp {
                     }
                     updated_cwd = feed_res.cwd_changed;
                     if feed_res.block_finished {
+                        block_finished = true;
                         state_dirty = true;
                     }
                     for term_ev in feed_res.term_events {
@@ -19591,6 +19622,10 @@ impl OrbitApp {
                     }
                 }
                 self.refresh_prompt_chips(session_id);
+                self.api_publish_output(session_id);
+                if block_finished {
+                    self.api_publish_finished(session_id, block_before);
+                }
             }
 
             for reply in term_writebacks {
@@ -19621,9 +19656,11 @@ impl OrbitApp {
         }
 
         for sid in prompt_ready.iter().copied() {
+            self.api_publish_prompt(sid);
             self.type_deep_link_text(sid);
         }
         for sid in credential_prompts {
+            self.api_publish_question(sid);
             self.notify_credential_prompt(sid);
         }
 
@@ -19655,6 +19692,7 @@ impl OrbitApp {
                 }
                 self.session_status
                     .insert(id, AgentStatus::Exited.description().to_string());
+                self.api_publish_agent(id);
                 self.notify_agent_transition(id);
             } else {
                 self.close_exited_session(id);
@@ -20312,6 +20350,7 @@ impl OrbitApp {
             if let Some((bytes, _)) = self.pending_agent_input.remove(&session_id) {
                 if self.host.contains(session_id) {
                     self.write_to_pty(session_id, &bytes);
+                    self.api.input_sent(session_id);
                 }
             }
         }
@@ -20420,6 +20459,7 @@ impl OrbitApp {
         }
         let sids: Vec<SessionId> = self.agent_trackers.keys().copied().collect();
         for sid in sids {
+            self.api_publish_agent(sid);
             self.notify_agent_transition(sid);
         }
     }
@@ -20835,6 +20875,7 @@ impl OrbitApp {
             manager.shutdown();
         }
         self.native_browser.shutdown();
+        api::forget_own_file(self.storage.config_dir());
         // Com `iced::daemon` fechar a janela principal nao encerra o app sozinho, e as
         // janelas destacadas fecham junto.
         Task::batch([window::close(window_id), iced::exit()])
