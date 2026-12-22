@@ -630,6 +630,8 @@ pub enum Message {
     ReloadThemesNow,
     ThemeWatchTick,
     ConfigWatchTick,
+    /// O aviso de mudança em `config.toml` e `themes/` está pronto para ser ligado.
+    ConfigWatchReady(mpsc::UnboundedSender<()>),
     /// Confere se o arquivo da aba ativa mudou fora do Orbit (agente, Git, outro editor).
     EditorDiskTick,
     /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
@@ -2069,8 +2071,8 @@ impl OrbitApp {
         let theme_watch_sub =
             iced::time::every(StdDuration::from_millis(1000)).map(|_| Message::ThemeWatchTick);
 
-        let config_watch_sub =
-            iced::time::every(StdDuration::from_millis(200)).map(|_| Message::ConfigWatchTick);
+        // Sem relógio: cada mensagem redesenha a janela inteira, então só avisa quando muda.
+        let config_watch_sub = Subscription::run(config_watch_stream);
 
         let mut subs = vec![pty_sub, event_sub, theme_watch_sub, config_watch_sub];
         if self.active_file_id().is_some() {
@@ -3196,8 +3198,11 @@ impl OrbitApp {
                 if trigger.config {
                     self.reload_config_from_disk();
                 }
-                self.prune_floating_panel();
-                return self.prune_detached_windows();
+            }
+            Message::ConfigWatchReady(tx) => {
+                self.config_watcher.set_waker(move || {
+                    let _ = tx.unbounded_send(());
+                });
             }
             Message::ThemeEditor(editor_msg) => {
                 return self.handle_theme_editor_message(editor_msg);
@@ -19114,6 +19119,13 @@ impl OrbitApp {
 
     /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
     /// (menos durante o alternador, para a lista nao mudar enquanto se escolhe).
+    /// Fecha o que ficou sem dono (janela destacada ou painel flutuante de uma aba que não
+    /// existe mais). Barato: roda depois de cada mensagem.
+    pub fn prune_orphans(&mut self) -> Task<Message> {
+        self.prune_floating_panel();
+        self.prune_detached_windows()
+    }
+
     pub fn track_tab_mru(&mut self) {
         if self.tab_switcher.is_active() {
             return;
@@ -25587,6 +25599,21 @@ fn pty_wakeup_stream() -> impl Stream<Item = Message> {
         while rx.next().await.is_some() {
             while rx.try_recv().is_ok() {}
             let _ = output.send(Message::PollPty).await;
+        }
+    })
+}
+
+/// Avisa que `config.toml` ou `themes/` mudou, depois que as gravações sossegam.
+fn config_watch_stream() -> impl Stream<Item = Message> {
+    iced::stream::channel(4, |mut output| async move {
+        let (tx, mut rx) = mpsc::unbounded::<()>();
+        let _ = output.send(Message::ConfigWatchReady(tx)).await;
+        while rx.next().await.is_some() {
+            while rx.try_recv().is_ok() {}
+            // Uma mudança durante a espera deixa outro aviso na fila: a volta seguinte cuida.
+            let quiet = orbit_core::config_reload::RELOAD_DEBOUNCE + StdDuration::from_millis(50);
+            tokio::time::sleep(quiet).await;
+            let _ = output.send(Message::ConfigWatchTick).await;
         }
     })
 }
