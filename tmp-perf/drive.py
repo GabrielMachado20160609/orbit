@@ -2,6 +2,7 @@
 import ctypes, json, os, subprocess, sys, time, uuid
 from datetime import datetime, timedelta, timezone
 exe, out, profile = sys.argv[1:4]
+quick = "quick" in sys.argv
 exe = os.path.abspath(exe)
 out = os.path.abspath(out)
 os.makedirs(out, exist_ok=True)
@@ -61,7 +62,7 @@ for _ in range(60):
     if found: break
 print("windows", found, "poll", p.poll())
 hwnd = ctypes.c_void_p(found[0])
-time.sleep(15)
+time.sleep(8)
 r = (ctypes.c_long * 4)(); u.GetWindowRect(hwnd, r)
 u.SetForegroundWindow(hwnd)
 def click(x, y):
@@ -69,18 +70,18 @@ def click(x, y):
 click((r[0] + r[2]) // 2, (r[1] + r[3]) // 2)
 time.sleep(1)
 shot("inicio.png")
-mark("parado"); time.sleep(8)
+mark("parado"); time.sleep(4)
 mark("comandos curtos")
-for i in range(20):
+for i in range(6 if quick else 20):
     typ(f"echo teste{i}"); key(0x0D); time.sleep(.5)
 time.sleep(2.5)
 shot("comandos.png")
 mark("saida pesada")
 typ("1..20000 | % { \"linha $_ com algum texto para ocupar a tela\" }"); key(0x0D)
-time.sleep(20)
+time.sleep(9 if quick else 20)
 shot("pesada.png")
 mark("digitacao depois")
-for i in range(6):
+for i in range(2 if quick else 6):
     typ("dir c:/windows"); [key(8) or time.sleep(.03) for _ in range(14)]
 time.sleep(2.5)
 mark("fim")

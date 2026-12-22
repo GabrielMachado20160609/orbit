@@ -14,20 +14,31 @@ jobs:
           key: release
           save-if: false
       - run: cargo build --release --package orbit --features browser
-      - name: GPU
-        shell: pwsh
-        run: Get-CimInstance Win32_VideoController | Select Name,DriverVersion; Get-MpComputerStatus | Select RealTimeProtectionEnabled
-      - run: python tmp-perf/drive.py target/release/orbit.exe out/novo novo
-        continue-on-error: true
-      - run: python tmp-perf/drive.py target/release/orbit.exe out/uso uso
-        continue-on-error: true
-      - run: python tmp-perf/drive.py target/release/orbit.exe out/cheio cheio
-        continue-on-error: true
       - uses: actions/upload-artifact@v6
-        if: always()
         with:
-          name: out
-          path: |
-            out/**/*.png
-            out/**/*.log
-            out/**/*.txt
+          name: exe
+          path: target/release/orbit.exe
+  drive:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: normal, k: A, v: "1"}
+          - {n: tinyskia, k: ICED_BACKEND, v: tiny-skia}
+          - {n: wgpu, k: ICED_BACKEND, v: wgpu}
+          - {n: novsync, k: ICED_PRESENT_MODE, v: no_vsync}
+          - {n: mailbox, k: ICED_PRESENT_MODE, v: mailbox}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: {name: exe, path: exe}
+      - shell: bash
+        run: |
+          export ${{ matrix.k }}=${{ matrix.v }}
+          python tmp-perf/drive.py exe/orbit.exe out/uso uso quick
+      - shell: bash
+        if: matrix.n == 'normal'
+        run: python tmp-perf/drive.py exe/orbit.exe out/cheio cheio
