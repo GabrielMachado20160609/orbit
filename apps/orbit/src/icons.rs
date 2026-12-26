@@ -1,8 +1,10 @@
 use std::f32::consts::FRAC_PI_2;
 use std::sync::OnceLock;
 
+use iced::advanced::svg::Svg;
 use iced::widget::canvas::{self, path, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke};
 use iced::widget::image::Handle;
+use iced::widget::svg::Handle as SvgHandle;
 use iced::{Color, Element, Length, Point, Radians, Rectangle, Renderer, Size, Theme, Vector};
 
 use crate::theme::tokens_from_theme;
@@ -59,6 +61,9 @@ pub enum Icon {
     AgentClaude,
     AgentCodex,
     AgentAgy,
+    AgentCopilot,
+    AgentOpenCode,
+    AgentQwen,
     Bell,
     Mic,
     GitCommit,
@@ -95,6 +100,12 @@ enum Brand {
     OpenAi,
     /// Arco do Antigravity, nas cores do Google.
     Antigravity,
+    /// Ícone oficial do GitHub Copilot (Primer Octicons): preto no tema claro, branco no escuro.
+    Copilot,
+    /// Marca geométrica "O" do OpenCode, adaptada ao tema claro e escuro.
+    OpenCode,
+    /// Ícone oficial do Qwen Code.
+    Qwen,
 }
 
 impl Brand {
@@ -103,6 +114,9 @@ impl Brand {
             Icon::AgentClaude => Some(Self::Claude),
             Icon::AgentCodex => Some(Self::OpenAi),
             Icon::AgentAgy => Some(Self::Antigravity),
+            Icon::AgentCopilot => Some(Self::Copilot),
+            Icon::AgentOpenCode => Some(Self::OpenCode),
+            Icon::AgentQwen => Some(Self::Qwen),
             _ => None,
         }
     }
@@ -142,12 +156,50 @@ impl Brand {
                     frame.draw_image(area, image);
                 }
             }
+            Self::Copilot => {
+                // Arquivo oficial `copilot-24.svg` do `@primer/octicons`: preto no tema claro,
+                // branco no escuro.
+                static COPILOT: OnceLock<SvgHandle> = OnceLock::new();
+                let handle = COPILOT.get_or_init(|| SvgHandle::from_memory(GITHUB_COPILOT_SVG));
+                frame.draw_svg(
+                    area,
+                    Svg::new(handle.clone()).color(if light { Color::BLACK } else { Color::WHITE }),
+                );
+            }
+            Self::OpenCode => {
+                // Marca geométrica oficial do OpenCode (`packages/identity/mark.svg` e
+                // `mark-light.svg`), sem quadrado de fundo.
+                static DARK: OnceLock<SvgHandle> = OnceLock::new();
+                static LIGHT: OnceLock<SvgHandle> = OnceLock::new();
+                let handle = if light {
+                    LIGHT.get_or_init(|| {
+                        let svg = OPENCODE_MARK_SVG
+                            .replace("#FFFFFF", "#17181C")
+                            .replace("#5A5858", "#CFCECD");
+                        SvgHandle::from_memory(svg.into_bytes())
+                    })
+                } else {
+                    DARK.get_or_init(|| SvgHandle::from_memory(OPENCODE_MARK_SVG.as_bytes()))
+                };
+                frame.draw_svg(area, handle);
+            }
+            Self::Qwen => {
+                // Ícone oficial do Qwen Code (`icon-128.png` reduzido para 96 px, transparente).
+                static LOGO: OnceLock<Option<Handle>> = OnceLock::new();
+                let image = LOGO.get_or_init(|| png_handle(QWEN_CODE_PNG));
+                if let Some(image) = image {
+                    frame.draw_image(area, image);
+                }
+            }
         }
     }
 }
 
 const OPENAI_BLOSSOM: &str = include_str!("../../../assets/brands/openai-blossom.svg");
 const CLAUDE_SPARK: &str = include_str!("../../../assets/brands/claude-spark.svg");
+const GITHUB_COPILOT_SVG: &[u8] = include_bytes!("../../../assets/brands/github-copilot.svg");
+const OPENCODE_MARK_SVG: &str = include_str!("../../../assets/brands/opencode-mark.svg");
+const QWEN_CODE_PNG: &[u8] = include_bytes!("../../../assets/brands/qwen-code.png");
 
 /// PNG oficial `antigravity-logo.png` de antigravity.google, reduzido para 96 px, em base64.
 const ANTIGRAVITY_LOGO_PNG: &str = concat!(
@@ -246,17 +298,15 @@ fn png_handle(png: &[u8]) -> Option<Handle> {
     Some(Handle::from_rgba(width, height, image.into_raw()))
 }
 
-/// Mark used for a known agent CLI in tabs and pane headers: the provider mark when there is
-/// one ([`Brand`]), a generic shape otherwise.
+/// Mark used for a known agent CLI in tabs and pane headers.
 pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     match kind {
         orbit_core::AgentKind::Claude => Icon::AgentClaude,
         orbit_core::AgentKind::Codex => Icon::AgentCodex,
         orbit_core::AgentKind::Agy => Icon::AgentAgy,
-        // Sem marca própria: ver `assets/brands/README.md`.
-        orbit_core::AgentKind::Copilot
-        | orbit_core::AgentKind::OpenCode
-        | orbit_core::AgentKind::Qwen => Icon::Agent,
+        orbit_core::AgentKind::Copilot => Icon::AgentCopilot,
+        orbit_core::AgentKind::OpenCode => Icon::AgentOpenCode,
+        orbit_core::AgentKind::Qwen => Icon::AgentQwen,
     }
 }
 
@@ -313,6 +363,9 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::AgentClaude,
     Icon::AgentCodex,
     Icon::AgentAgy,
+    Icon::AgentCopilot,
+    Icon::AgentOpenCode,
+    Icon::AgentQwen,
     Icon::GitCommit,
     Icon::GitMerge,
     Icon::Fetch,
@@ -1455,7 +1508,12 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&inner, stroke);
             }
             // Têm marca oficial, desenhada acima.
-            Icon::AgentClaude | Icon::AgentCodex | Icon::AgentAgy => {}
+            Icon::AgentClaude
+            | Icon::AgentCodex
+            | Icon::AgentAgy
+            | Icon::AgentCopilot
+            | Icon::AgentOpenCode
+            | Icon::AgentQwen => {}
             Icon::Zap => {
                 // Lucide `zap`
                 let bolt = Path::new(|b| {
@@ -1554,6 +1612,21 @@ mod tests {
         assert_eq!(brand(orbit_core::AgentKind::Claude), Some(Brand::Claude));
         assert_eq!(brand(orbit_core::AgentKind::Codex), Some(Brand::OpenAi));
         assert_eq!(brand(orbit_core::AgentKind::Agy), Some(Brand::Antigravity));
+        assert_eq!(brand(orbit_core::AgentKind::Copilot), Some(Brand::Copilot));
+        assert_eq!(
+            brand(orbit_core::AgentKind::OpenCode),
+            Some(Brand::OpenCode)
+        );
+        assert_eq!(brand(orbit_core::AgentKind::Qwen), Some(Brand::Qwen));
+        for &kind in orbit_core::AgentKind::ALL {
+            assert!(
+                brand(kind).is_some(),
+                "missing official brand mark for {kind:?}"
+            );
+        }
+        assert!(GITHUB_COPILOT_SVG.starts_with(b"<svg"));
+        assert!(OPENCODE_MARK_SVG.contains("viewBox=\"0 0 384 384\""));
+        assert!(png_handle(QWEN_CODE_PNG).is_some());
     }
 
     /// Dentro do quadro de 24 por 24, com a margem do arquivo oficial.
@@ -1578,7 +1651,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 67);
+        assert_eq!(ALL_ICONS.len(), 70);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

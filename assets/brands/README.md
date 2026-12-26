@@ -9,12 +9,11 @@ nem endossado por essas empresas.
 | `claude-spark.svg` | Fagulha do Claude, em clay `#D97757` | Arquivo oficial `Claude Spark - Clay.svg`, do press kit da Anthropic (`anthropic.com/press-kit`, que baixa de `www-cdn.anthropic.com`), baixado em 23 de dezembro de 2026 e usado sem alteração | <https://www.anthropic.com/legal/trademark-guidelines> |
 | `antigravity-arch.svg` | Ícone oficial do Antigravity | Arquivo oficial `favicon.svg` do site do produto, <https://antigravity.google/favicon.svg>, baixado em 23 de dezembro de 2026 e usado sem alteração | <https://partnermarketinghub.withgoogle.com/brands/google/branding-guidelines/how-to-show-googles-brand/> |
 | `openai-blossom.svg` | Blossom da OpenAI, usado para o Codex | `OpenaiLogoRegularBoundingBox`, do pacote oficial `@openai/apps-sdk-ui` 0.2.2 (MIT, © 2025 OpenAI) | <https://openai.com/brand/> |
+| `github-copilot.svg` | Ícone oficial do GitHub Copilot | `icons/copilot-24.svg` do repositório oficial `@primer/octicons` (`github.com/primer/octicons`, MIT, © GitHub), baixado em 26 de dezembro de 2026 e usado sem alteração | <https://github.com/logos> |
+| `opencode-mark.svg` | Marca geométrica "O" do OpenCode | Derivada da marca oficial `packages/identity/mark.svg` e `mark-light.svg` do repositório oficial `anomalyco/opencode` (MIT), sem o quadrado de fundo para se integrar aos temas claro e escuro, baixada em 26 de dezembro de 2026 | <https://opencode.ai/brand> |
+| `qwen-code.png` | Ícone oficial do Qwen Code | `packages/chrome-extension/public/icons/icon-128.png` do repositório oficial `QwenLM/qwen-code` (Apache-2.0, © Qwen Team), reduzido para 96 px com fundo transparente em 26 de dezembro de 2026 | <https://github.com/QwenLM/qwen-code> |
 
-Conferido em 23 de dezembro de 2026.
-
-O GitHub Copilot, o OpenCode e o Qwen Code aparecem com o ícone neutro de agente. As regras do GitHub
-(<https://github.com/logos>, <https://brand.github.com/foundations/logo>) restringem o uso das
-marcas e dizem que o Copilot não tem mais um logo só com o ícone.
+Conferido em 26 de dezembro de 2026.
 
 ## Ao usar
 

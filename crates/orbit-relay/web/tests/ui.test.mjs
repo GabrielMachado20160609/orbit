@@ -570,6 +570,12 @@ test("each agent has its mark, by id or by the name the computer sends", () => {
   assert.match(agentMark("Claude"), /#D97757/);
   assert.equal(agentMark("agy"), agentMark("Antigravity (agy)"));
   assert.match(agentMark("Antigravity"), /data:image\/png;base64,/);
+  assert.equal(agentMark("copilot"), agentMark("GitHub Copilot CLI"));
+  assert.match(agentMark("Copilot"), /agent-mark mono/);
+  assert.equal(agentMark("opencode"), agentMark("OpenCode"));
+  assert.match(agentMark("OpenCode"), /var\(--mark-muted\)/);
+  assert.equal(agentMark("qwen"), agentMark("Qwen Code"));
+  assert.match(agentMark("Qwen"), /data:image\/png;base64,/);
   assert.equal(agentMark(""), "");
   assert.equal(agentMark("Meu agente"), "");
 });

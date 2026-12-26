@@ -92,7 +92,8 @@ p { text-wrap: pretty; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.4rem; margin-top: 1.8rem; }
 .brands { display: flex; flex-wrap: wrap; gap: .7rem 1.5rem; margin-top: 1.8rem; }
 .brands li { display: flex; align-items: center; gap: .55rem; font-weight: 500; }
-.brands img[src*="openai"] { filter: invert(1); }
+.brands img[src*="openai"],
+.brands img[src*="copilot"] { filter: invert(1); }
 
 .journey.is-live { height: 880vh; height: 880lvh; }
 .journey.is-live .stage { position: sticky; top: 0; height: 100vh; height: 100lvh; overflow: clip; background: var(--night) url(media/universe.jpg) 50% 50% / cover; }

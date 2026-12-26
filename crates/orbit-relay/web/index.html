@@ -42,6 +42,7 @@
       --line-2: rgba(255, 255, 255, .10);
       --fg: #EDEDEF;
       --mark: #fff;
+      --mark-muted: #5A5858;
       --fg-2: #A1A3A9;
       --fg-3: #6C6F76;
       --fg-4: #45474D;
@@ -80,6 +81,7 @@
         --line-2: rgba(0, 0, 0, .11);
         --fg: #17181A;
         --mark: #000;
+        --mark-muted: #CFCECD;
         --fg-2: #5D6066;
         --fg-3: #8D9096;
         --fg-4: #BFC1C5;
@@ -112,6 +114,7 @@
       --line-2: rgba(0, 0, 0, .11);
       --fg: #17181A;
         --mark: #000;
+        --mark-muted: #CFCECD;
       --fg-2: #5D6066;
       --fg-3: #8D9096;
       --fg-4: #BFC1C5;
@@ -148,6 +151,7 @@
     .agent-mark { flex: none; width: 18px; height: 18px; display: block; }
     /* Marca da OpenAI: só preto ou branco. */
     .agent-mark.official { width: 22px; height: 22px; margin: -2px; fill: var(--mark); }
+    .agent-mark.mono { fill: var(--mark); }
     .with-mark { display: inline-flex; align-items: center; gap: 8px; }
     .field-mark { position: relative; display: block; }
     .field-mark > span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; }
