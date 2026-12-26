@@ -362,26 +362,6 @@ pub fn icon<'a, Message: 'a>(kind: Icon, size: f32, color: Color) -> Element<'a,
         .into()
 }
 
-/// Render the two-tone Orbit vector mark (tilted orbital ring, luminous core, satellite).
-///
-/// Kept for brand hero surfaces (about/splash); the welcome screen uses the thinner [`brand_ring`].
-#[allow(dead_code)]
-pub fn orbit_mark<'a, Message: 'a>(
-    size: f32,
-    ring_color: Color,
-    core_color: Color,
-    satellite_color: Color,
-) -> Element<'a, Message> {
-    Canvas::new(OrbitMarkCanvas {
-        ring_color,
-        core_color,
-        satellite_color,
-    })
-    .width(Length::Fixed(size))
-    .height(Length::Fixed(size))
-    .into()
-}
-
 /// The Orbit brand logo (planet ring, chevron and orbital ring), traced from the
 /// approved artwork as a single path and filled with the theme color.
 ///
@@ -1092,18 +1072,9 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&arrow, stroke);
             }
             Icon::Orbit => {
-                let ring = Path::new(|b| {
-                    b.ellipse(path::arc::Elliptical {
-                        center: p(8.0, 8.0),
-                        radii: Vector::new(7.2 * scale, 3.6 * scale),
-                        rotation: Radians(-0.45),
-                        start_angle: Radians(0.0),
-                        end_angle: Radians(std::f32::consts::TAU),
-                    });
-                });
-                frame.stroke(&ring, stroke);
-                frame.stroke(&Path::circle(p(8.0, 8.0), 1.9 * scale), stroke);
-                frame.fill(&Path::circle(p(13.4, 3.9), 1.6 * scale), self.color);
+                let logo_scale = side / 100.0;
+                let path = logo_path(logo_commands(), Point::new(ox, oy), logo_scale);
+                frame.fill(&path, self.color);
             }
             Icon::Globe => {
                 let circle = Path::circle(p(8.0, 8.0), 5.6 * scale);
@@ -1550,76 +1521,6 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&back, stroke);
             }
         }
-
-        vec![frame.into_geometry()]
-    }
-}
-
-#[allow(dead_code)]
-struct OrbitMarkCanvas {
-    ring_color: Color,
-    core_color: Color,
-    satellite_color: Color,
-}
-
-impl<Message> canvas::Program<Message> for OrbitMarkCanvas {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let side = bounds.width.min(bounds.height);
-        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
-        let stroke_w = (side * 0.085).clamp(1.4, 3.4);
-
-        let ring_stroke = Stroke::default()
-            .with_color(self.ring_color)
-            .with_width(stroke_w)
-            .with_line_cap(LineCap::Round);
-
-        // Soft indigo halo
-        frame.fill(
-            &Path::circle(center, side * 0.42),
-            Color::from_rgba(
-                self.ring_color.r,
-                self.ring_color.g,
-                self.ring_color.b,
-                0.14,
-            ),
-        );
-
-        // Tilted orbital ellipse
-        let rotation = -28.0_f32.to_radians();
-        let ellipse = Path::new(|b| {
-            b.ellipse(path::arc::Elliptical {
-                center,
-                radii: Vector::new(side * 0.41, side * 0.18),
-                rotation: Radians(rotation),
-                start_angle: Radians(0.0),
-                end_angle: Radians(std::f32::consts::TAU),
-            });
-        });
-        frame.stroke(&ellipse, ring_stroke);
-
-        // Central luminous core
-        frame.fill(&Path::circle(center, side * 0.165), self.core_color);
-
-        // Orbital satellite on upper-right edge of the tilted ellipse
-        let sat_angle = -0.22_f32;
-        let ex = side * 0.41 * sat_angle.cos();
-        let ey = side * 0.18 * sat_angle.sin();
-        let sat_x = center.x + ex * rotation.cos() - ey * rotation.sin();
-        let sat_y = center.y + ex * rotation.sin() + ey * rotation.cos();
-        frame.fill(
-            &Path::circle(Point::new(sat_x, sat_y), side * 0.085),
-            self.satellite_color,
-        );
 
         vec![frame.into_geometry()]
     }
