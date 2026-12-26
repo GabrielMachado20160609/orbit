@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.101.0] - 2026-12-26
+
+Para ver o novo ícone oficial e a lista atualizada de agentes no celular, atualize também o relay (`orbit-relay`).
+
+### Changed
+- **Ícone oficial unificado**: o ícone oficial do Orbit agora é usado de forma consistente no aplicativo, no `README.md`, no site (`favicon.svg`) e no PWA do `orbit-relay`.
+
+### Removed
+- **Gemini CLI**: removido do aplicativo, `orbit-server`, PWA e site (incluindo o mapa orbital). Configurações e estados antigos que referenciem o Gemini continuam abrindo sem erro.
+
 ## [0.100.0] - 2026-12-26
 
 ### Changed
