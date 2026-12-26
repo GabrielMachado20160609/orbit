@@ -1057,6 +1057,8 @@ mod tests {
             .send_command("echo orbit_ok")
             .expect("send echo command");
 
+        // macOS ships Bash 3.2 (pre-EPOCHREALTIME), so shell-reported duration is omitted there.
+        let expect_shell_duration = !cfg!(target_os = "macos");
         let mut saw_ok_finish = false;
         while std::time::Instant::now() < deadline {
             for ev in session.drain_events() {
@@ -1065,8 +1067,8 @@ mod tests {
                         osc,
                         Osc133Event::CommandFinished {
                             exit_code: Some(0),
-                            duration_us: Some(_)
-                        }
+                            duration_us,
+                        } if duration_us.is_some() || !expect_shell_duration
                     ) {
                         saw_ok_finish = true;
                     }
@@ -1080,7 +1082,7 @@ mod tests {
         }
 
         session
-            .send_command("(exit 42)")
+            .send_command("sh -c 'exit 42'")
             .expect("send failing command");
 
         let mut saw_fail_finish = false;
@@ -1091,8 +1093,8 @@ mod tests {
                         osc,
                         Osc133Event::CommandFinished {
                             exit_code: Some(42),
-                            duration_us: Some(_)
-                        }
+                            duration_us,
+                        } if duration_us.is_some() || !expect_shell_duration
                     ) {
                         saw_fail_finish = true;
                     }
