@@ -95,6 +95,10 @@ impl AgentKind {
             .iter()
             .find_map(|ext| lower.strip_suffix(ext))
             .unwrap_or(&lower);
+        // Atalhos como `claude-personal` abrem o Claude Code.
+        if stem.starts_with("claude-") {
+            return Some(Self::Claude);
+        }
         Self::from_id(stem)
     }
 
@@ -1073,6 +1077,10 @@ mod tests {
         assert_eq!(AgentKind::from_command_line("git commit"), None);
         assert_eq!(AgentKind::from_command_line("cat claude.md"), None);
         assert_eq!(AgentKind::from_command_line("claudette"), None);
+        assert_eq!(
+            AgentKind::from_command_line("claude-personal --resume"),
+            Some(AgentKind::Claude)
+        );
         assert_eq!(AgentKind::from_command_line("A=1 B=2"), None);
         assert_eq!(AgentKind::from_command_line(""), None);
     }

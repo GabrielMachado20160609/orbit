@@ -17,47 +17,32 @@ function global:__OrbitEscapeOsc {
     return $Value.Replace('\', '\x5c').Replace(';', '\x3b').Replace("`r", '\x0d').Replace("`n", '\x0a')
 }
 
-# Hook PSReadLine to capture the submitted command line and emit OSC 133;E + OSC 133;C
+# Wrap PSConsoleHostReadLine to emit OSC 133;E + OSC 133;C for the submitted command line.
+# The host calls it only for what the user submits. Do not use AddToHistoryHandler: PSReadLine
+# 2.2 and older also call it for every line loaded from the history file, which showed up as a
+# flood of old commands each time a shell opened.
 try {
     if (-not (Get-Module -Name PSReadLine -ErrorAction SilentlyContinue)) {
-        Import-Module PSReadLine -ErrorAction SilentlyContinue | Out-Null
+        Import-Module PSReadLine -Global -ErrorAction SilentlyContinue | Out-Null
     }
-    if (Get-Module -Name PSReadLine -ErrorAction SilentlyContinue) {
-        $opts = Get-PSReadLineOption -ErrorAction SilentlyContinue
-        if ($null -ne $opts -and ($opts.PSObject.Properties.Name -contains 'AddToHistoryHandler')) {
-            $global:__OrbitOrigAddToHistory = $opts.AddToHistoryHandler
-            Set-PSReadLineOption -AddToHistoryHandler {
-                param([string]$line)
-                if (-not [string]::IsNullOrWhiteSpace($line)) {
-                    $esc = [char]0x1b
-                    $bel = [char]0x07
-                    $encoded = __OrbitEscapeOsc $line
-                    $global:__OrbitInCommand = $true
-                    $global:__OrbitStartTicks = [System.Diagnostics.Stopwatch]::GetTimestamp()
-                    [Console]::Write("$esc]133;E;$encoded$bel$esc]133;C$bel")
-                }
-                if ($null -ne $global:__OrbitOrigAddToHistory) {
-                    return (& $global:__OrbitOrigAddToHistory $line)
-                }
-                return $true
+    if ($null -ne $function:PSConsoleHostReadLine) {
+        $global:__OrbitOrigReadLine = $function:PSConsoleHostReadLine
+        function global:PSConsoleHostReadLine {
+            # PSReadLine reads $? to redraw the prompt, so hand it over unchanged.
+            $lastOk = $?
+            if (-not $lastOk) {
+                Write-Error "" -ErrorAction Ignore
             }
-        } else {
-            # Legacy PSReadLine 1.2 fallback (Windows PowerShell 5.1 without updated PSReadLine)
-            Set-PSReadLineKeyHandler -Key Enter -ScriptBlock {
-                param($key, $arg)
-                $line = $null
-                $cursor = $null
-                [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
-                [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
-                if (-not [string]::IsNullOrWhiteSpace($line)) {
-                    $esc = [char]0x1b
-                    $bel = [char]0x07
-                    $encoded = __OrbitEscapeOsc $line
-                    $global:__OrbitInCommand = $true
-                    $global:__OrbitStartTicks = [System.Diagnostics.Stopwatch]::GetTimestamp()
-                    [Console]::Write("$esc]133;E;$encoded$bel$esc]133;C$bel")
-                }
+            $line = & $global:__OrbitOrigReadLine
+            if (-not [string]::IsNullOrWhiteSpace($line)) {
+                $esc = [char]0x1b
+                $bel = [char]0x07
+                $encoded = __OrbitEscapeOsc $line
+                $global:__OrbitInCommand = $true
+                $global:__OrbitStartTicks = [System.Diagnostics.Stopwatch]::GetTimestamp()
+                [Console]::Write("$esc]133;E;$encoded$bel$esc]133;C$bel")
             }
+            $line
         }
     }
 } catch {

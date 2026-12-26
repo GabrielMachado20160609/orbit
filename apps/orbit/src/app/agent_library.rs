@@ -13,7 +13,8 @@ impl OrbitApp {
         if self.settings_open {
             self.close_settings();
         }
-        let Some(homes) = Homes::from_env() else {
+        let claude_dir = self.workspace_claude_dir(self.active_workspace());
+        let Some(homes) = Homes::from_env().map(|h| h.with_claude_dir(claude_dir)) else {
             self.block_notice = Some(tr("Não encontrei a pasta do usuário.").to_string());
             return Task::none();
         };
@@ -123,10 +124,11 @@ pub(super) fn for_phone(
     message: RemoteMessage,
     cwd: &Path,
     unsaved: &[PathBuf],
+    claude_dir: Option<PathBuf>,
 ) -> Vec<RemoteMessage> {
     use orbit_core::remote_library::{answer, no_home, Access};
 
-    let Some(homes) = Homes::from_env() else {
+    let Some(homes) = Homes::from_env().map(|h| h.with_claude_dir(claude_dir)) else {
         return vec![no_home()];
     };
     answer(

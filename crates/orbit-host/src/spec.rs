@@ -117,8 +117,13 @@ pub struct BuiltinAgentLaunch<'a> {
 /// linha de status, cofres e a pasta do binario no `PATH` (fora do Windows).
 pub fn builtin_agent_spec(launch: BuiltinAgentLaunch<'_>) -> AgentSpec {
     let kind = launch.kind;
-    let mut args =
-        agent_resume::launch_args(kind, launch.session_id, launch.mode, launch.conversation);
+    let mut args = agent_resume::launch_args(
+        kind,
+        launch.session_id,
+        launch.mode,
+        launch.conversation,
+        &launch.session_env,
+    );
     if let Some(options) = launch.options {
         args.extend(agent_options::option_args(kind, options));
         if kind == AgentKind::Claude {
@@ -283,8 +288,13 @@ mod tests {
         l.status_line_args = vec!["--status".to_string()];
         let spec = builtin_agent_spec(l);
 
-        let mut expected =
-            agent_resume::launch_args(AgentKind::Claude, SessionId::nil(), LaunchMode::New, None);
+        let mut expected = agent_resume::launch_args(
+            AgentKind::Claude,
+            SessionId::nil(),
+            LaunchMode::New,
+            None,
+            &[],
+        );
         expected.extend(agent_options::option_args(AgentKind::Claude, &options));
         expected.extend(agent_options::claude_default_args(&defaults, &options));
         expected.push("--status".to_string());

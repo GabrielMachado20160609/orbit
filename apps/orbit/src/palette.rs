@@ -89,6 +89,7 @@ pub enum Command {
     ToggleHideSecrets,
     ToggleFocusMode,
     NewWorkspace,
+    ProjectIcon,
     OpenSettings,
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
@@ -501,10 +502,10 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::SplitVertical,
-        title: "Dividir lado a lado",
+        title: "Dividir terminal",
         category: "Splits",
         shortcut: Some("Ctrl+Shift+D"),
-        keywords: "split vertical side by side lado a lado direita right pane dividir",
+        keywords: "split vertical horizontal side by side lado a lado stacked empilhado pane dividir",
     },
     StaticCommand {
         command: Command::AgentGrid,
@@ -519,13 +520,6 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Splits",
         shortcut: None,
         keywords: "separar desfazer grade paineis abas individuais desagrupar split",
-    },
-    StaticCommand {
-        command: Command::SplitHorizontal,
-        title: "Dividir empilhado",
-        category: "Splits",
-        shortcut: Some("Ctrl+Shift+E"),
-        keywords: "split horizontal stacked empilhado embaixo bottom down pane dividir",
     },
     StaticCommand {
         command: Command::NextTab,
@@ -779,6 +773,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Workspace",
         shortcut: None,
         keywords: "novo workspace new projeto folder pasta",
+    },
+    StaticCommand {
+        command: Command::ProjectIcon,
+        title: "Ícone do projeto",
+        category: "Workspace",
+        shortcut: None,
+        keywords: "icone ícone imagem icon image projeto project workspace logo",
     },
     StaticCommand {
         command: Command::OpenSettings,
@@ -2217,7 +2218,7 @@ mod tests {
 
         let horiz = filter_commands(&commands, "horizontal");
         assert!(!horiz.is_empty());
-        assert_eq!(horiz[0].command, Command::SplitHorizontal);
+        assert_eq!(horiz[0].command, Command::SplitVertical);
 
         // Portuguese keyword support via command keywords
         let nova = filter_commands(&commands, "nova aba");
@@ -2273,7 +2274,7 @@ mod tests {
             ("new tab", Command::NewTab),
             ("close pane", Command::ClosePane),
             ("side by side", Command::SplitVertical),
-            ("stacked", Command::SplitHorizontal),
+            ("stacked", Command::SplitVertical),
             ("next tab", Command::NextTab),
             ("previous tab", Command::PrevTab),
             ("focus next pane", Command::FocusNextPane),
@@ -2340,7 +2341,7 @@ mod tests {
         palette.move_selection(2);
         palette.set_query("split h".to_string());
         assert_eq!(palette.selected_index(), 0);
-        assert_eq!(palette.selected_command(), Some(Command::SplitHorizontal));
+        assert_eq!(palette.selected_command(), Some(Command::SplitVertical));
 
         palette.close();
         assert!(!palette.is_open());

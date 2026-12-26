@@ -369,6 +369,8 @@ impl LocalPtySession {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // Marca os processos abertos pelo Orbit, com ou sem integração de shell.
+        cmd.env("ORBIT_SESSION", "1");
         if config.shell_integration {
             for (key, val) in pager_env_defaults(|k| std::env::var_os(k), less_on_path()) {
                 cmd.env(key, val);

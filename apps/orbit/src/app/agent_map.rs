@@ -356,9 +356,6 @@ impl OrbitApp {
         if self.agent_map.reading {
             return Task::none();
         }
-        let Some(dir) = agent_resume::claude_config_dir() else {
-            return Task::none();
-        };
         let working: Vec<_> = self
             .agent_trackers
             .iter()
@@ -367,13 +364,22 @@ impl OrbitApp {
             .filter(|sid| {
                 self.session_ref(*sid).and_then(|s| s.agent_kind) == Some(AgentKind::Claude)
             })
-            .map(|sid| (sid, self.claude_conversation_id(sid)))
+            // Cada aba pode usar uma pasta do Claude, a do perfil de ambiente dela.
+            .filter_map(|sid| {
+                let dir = self.claude_dir_for(sid)?;
+                Some((sid, dir, self.claude_conversation_id(sid)))
+            })
             .collect();
-        let jobs: Vec<(SessionId, uuid::Uuid, ClaudeTraceReader)> = working
+        let jobs: Vec<(SessionId, PathBuf, uuid::Uuid, ClaudeTraceReader)> = working
             .into_iter()
-            .map(|(sid, conversation)| {
+            .map(|(sid, dir, conversation)| {
                 let work = self.agent_map.work.entry(sid).or_default();
-                (sid, conversation, work.reader.take().unwrap_or_default())
+                (
+                    sid,
+                    dir,
+                    conversation,
+                    work.reader.take().unwrap_or_default(),
+                )
             })
             .collect();
         if jobs.is_empty() {
@@ -386,7 +392,7 @@ impl OrbitApp {
                 std::thread::spawn(move || {
                     let read = jobs
                         .into_iter()
-                        .map(|(sid, conversation, mut reader)| {
+                        .map(|(sid, dir, conversation, mut reader)| {
                             reader.poll(&dir, conversation);
                             (sid, reader)
                         })

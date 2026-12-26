@@ -75,6 +75,25 @@ pub fn map_iced_key(
         }
     }
 
+    // Tecla morta (`~`, `´`, `^`): o Windows informa a tecla sem texto e sem caractere. O
+    // acento sai junto com a próxima letra, então nada vai para o terminal agora.
+    let dead_key = matches!(key, Key::Character(_))
+        && matches!(modified_key, Key::Unidentified)
+        && text.is_none_or(str::is_empty);
+    if dead_key && ctrl == alt && !logo {
+        return None;
+    }
+
+    // Texto que a tecla morta mudou: `~` + espaço vira `~`, e `~` + `x` vira `~x`.
+    if !ctrl && !alt && !logo {
+        if let Some(t) = text.filter(|t| !t.chars().any(char::is_control)) {
+            let from_space = matches!(key, Key::Named(Named::Space)) && !t.is_empty() && t != " ";
+            if from_space || t.chars().count() > 1 {
+                return Some(KeyAction::SendBytes(t.as_bytes().to_vec()));
+            }
+        }
+    }
+
     let term_mods = TermModifiers {
         shift,
         ctrl,
@@ -316,6 +335,40 @@ mod tests {
         assert_eq!(
             map_iced_key(&e, &e, Modifiers::empty(), Some("é"), kitty),
             send("é")
+        );
+    }
+
+    #[test]
+    fn dead_key_waits_for_the_next_letter() {
+        let mode = TermMode::default();
+        let none = Modifiers::empty();
+        let send = |s: &str| Some(KeyAction::SendBytes(s.as_bytes().to_vec()));
+        let tilde = Key::Character("~".into());
+        assert_eq!(
+            map_iced_key(&tilde, &Key::Unidentified, none, None, mode),
+            None
+        );
+        let a = Key::Character("a".into());
+        let composed = Key::Character("ã".into());
+        assert_eq!(
+            map_iced_key(&a, &composed, none, Some("ã"), mode),
+            send("ã")
+        );
+        let space = Key::Named(Named::Space);
+        assert_eq!(
+            map_iced_key(&space, &tilde, none, Some("~"), mode),
+            send("~")
+        );
+        assert_eq!(
+            map_iced_key(&space, &space, none, Some(" "), mode),
+            send(" ")
+        );
+        let x = Key::Character("x".into());
+        assert_eq!(map_iced_key(&x, &x, none, Some("~x"), mode), send("~x"));
+        // Sem tecla morta o til continua saindo na hora.
+        assert_eq!(
+            map_iced_key(&tilde, &tilde, none, Some("~"), mode),
+            send("~")
         );
     }
 

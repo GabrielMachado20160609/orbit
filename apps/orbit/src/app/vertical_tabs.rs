@@ -5,7 +5,7 @@
 //! superior: clique seleciona, botão do meio fecha, "+" abre uma aba nova.
 
 use super::*;
-use iced::widget::{column, row};
+use iced::widget::{column, row, stack};
 
 /// Largura da coluna de abas.
 pub(super) const VERTICAL_TABS_WIDTH: f32 = 208.0;
@@ -77,6 +77,7 @@ impl OrbitApp {
         is_active: bool,
     ) -> Element<'a, Message> {
         let hovered = self.hovered_tab == Some(tab.id);
+        // O rótulo já traz o ícone do tipo da aba ou do provedor de IA.
         let label = self.tab_label(tab, is_active, hovered, TITLE_MAX_CHARS, true);
 
         let body = container(label)
@@ -91,12 +92,27 @@ impl OrbitApp {
             .center_y(Length::Fixed(theme::dim::TAB_HEIGHT))
             .style(theme::topbar_tab(is_active, hovered));
 
+        let body: Element<'a, Message> = match self.tab_drop_side(tab.id) {
+            Some(side) => {
+                let marker = container(Space::new(Length::Fill, Length::Fixed(2.0)))
+                    .style(theme::topbar_tab_marker);
+                let gap = Space::new(Length::Fill, Length::Fill);
+                let marker = match side {
+                    DropSide::Before => column![marker, gap],
+                    DropSide::After => column![gap, marker],
+                }
+                .height(Length::Fixed(theme::dim::TAB_HEIGHT));
+                stack![body, marker].into()
+            }
+            None => body.into(),
+        };
+
         mouse_area(body)
-            .on_press(Message::SelectTab(tab.id))
+            .on_press(Message::TabPressed(tab.id))
             .on_middle_press(Message::CloseTab(tab.id))
             .on_enter(Message::TabHover(Some(tab.id)))
-            .on_exit(Message::TabHover(None))
-            .interaction(iced::mouse::Interaction::Pointer)
+            .on_exit(Message::TabHoverEnd(tab.id))
+            .interaction(self.tab_interaction())
             .into()
     }
 }

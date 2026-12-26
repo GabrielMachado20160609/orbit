@@ -588,7 +588,7 @@ impl BlockTracker {
         let cur_col = emulator.cursor_column();
         let end_line_excl = if cur_col > 0 { cur_line + 1 } else { cur_line };
 
-        // If `C` arrived before the prompt's trailing newline (e.g. PSReadLine AddToHistoryHandler),
+        // If `C` arrived before the prompt's trailing newline (e.g. before a shell echoes Enter),
         // advance output_start_line past the empty tail of the command line.
         if block.output_start_col > 0 {
             if let Some(start_l) = block.output_start_line {

@@ -568,6 +568,12 @@ pub struct Workspace {
     /// Obsidian vaults the user mapped to this project as AI reference (opt-in).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_vaults: Vec<PathBuf>,
+    /// Perfil de ambiente do projeto ([`env_profiles::EnvSettings::profile_for`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_profile: Option<String>,
+    /// Ícone do projeto: `icon:<nome>` ou `image:<arquivo>`; sem valor, a pasta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl Workspace {
@@ -582,6 +588,8 @@ impl Workspace {
             created_at: Utc::now(),
             last_opened_at: Some(Utc::now()),
             linked_vaults: Vec::new(),
+            env_profile: None,
+            icon: None,
         }
     }
 

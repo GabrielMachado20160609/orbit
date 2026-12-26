@@ -102,6 +102,14 @@ impl Sources {
             folders,
         }
     }
+
+    /// Lê o Claude de `dir`, quando o projeto aponta outra pasta de configuração.
+    pub fn with_claude_dir(mut self, dir: Option<PathBuf>) -> Self {
+        if dir.is_some() {
+            self.claude = dir;
+        }
+        self
+    }
 }
 
 /// Pasta do Gemini CLI: `.gemini` na pasta do usuário, ou na que `GEMINI_CLI_HOME` indicar.

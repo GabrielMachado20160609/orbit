@@ -130,6 +130,8 @@ pub struct RunnerConfig {
     pub vault_context: Option<String>,
     /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
     pub linked_vaults: Vec<PathBuf>,
+    /// Variáveis do perfil de ambiente do projeto.
+    pub session_env: Vec<(String, String)>,
     /// O que copiar e rodar em cada worktree nova.
     pub worktree_setup: WorktreeSetup,
 }
@@ -167,8 +169,8 @@ impl RunnerConfig {
 
     /// Export `ORBIT_PROJECT_VAULTS` (OS path list) to a spawned process.
     fn apply_vault_env(&self, cmd: &mut Command) {
-        // Perfil de ambiente ativo (Configurações > Agentes), ex.: Microsoft Foundry.
-        orbit_core::env_profiles::apply_session_env(cmd);
+        // Perfil de ambiente do projeto (Configurações > Agentes), ex.: Microsoft Foundry.
+        cmd.envs(self.session_env.iter().map(|(k, v)| (k, v)));
         if self.linked_vaults.is_empty() {
             return;
         }
@@ -254,6 +256,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                session_env: Vec::new(),
                 worktree_setup: WorktreeSetup::default(),
             }),
             None => fake_plan.map(|fp| Self {
@@ -267,6 +270,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                session_env: Vec::new(),
                 worktree_setup: WorktreeSetup::default(),
             }),
         }
@@ -950,6 +954,8 @@ pub struct RunTarget {
     pub cwd: PathBuf,
     pub workspace_name: String,
     pub vaults: Vec<PathBuf>,
+    /// Variáveis do perfil de ambiente do projeto.
+    pub session_env: Vec<(String, String)>,
 }
 
 /// Mensagem na fila, com o projeto em que estava quem a enviou: ela pode rodar bem depois,
@@ -2931,6 +2937,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
         }
     }
@@ -3157,6 +3164,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
         };
         let providers = orbit_core::orchestrator_providers(&[
@@ -3240,6 +3248,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
         }
         .with_advisor(settings, &providers);
@@ -3881,6 +3890,7 @@ mod tests {
             cwd: PathBuf::from(cwd),
             workspace_name: "projeto".into(),
             vaults: Vec::new(),
+            session_env: Vec::new(),
         }
     }
 

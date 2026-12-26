@@ -256,16 +256,22 @@ fn resolve_provider(preferred: Option<AgentKind>) -> Result<(AgentKind, PathBuf)
     })
 }
 
-fn load_orbit_runtime_prefs() {
+/// Aplica o idioma e devolve as variáveis do perfil de ambiente para a CLI de IA.
+fn load_orbit_runtime_prefs() -> Vec<(String, String)> {
     let config_dir = orbit_core::resolve_config_dir();
     let storage = OrbitStorage::new(&config_dir);
     let config = storage.load_config();
     i18n::apply_preference(config.language);
-    if let Some(profile) = config.environment.active_profile() {
-        let secrets = crate::env_secrets::EnvSecrets::new(&config_dir);
-        let resolved = env_profiles::resolve(profile, |id| secrets.read(id));
-        env_profiles::set_session_env(resolved.vars);
+    // Num terminal do Orbit as variáveis do projeto já vieram herdadas: o perfil ativo
+    // não passa por cima delas.
+    if std::env::var_os("ORBIT_SESSION").is_some() {
+        return Vec::new();
     }
+    let Some(profile) = config.environment.active_profile() else {
+        return Vec::new();
+    };
+    let secrets = crate::env_secrets::EnvSecrets::new(&config_dir);
+    env_profiles::resolve(profile, |id| secrets.read(id)).vars
 }
 
 /// No Windows, o binário usa `windows_subsystem = "windows"`: anexar ao console pai garante que
@@ -307,7 +313,7 @@ pub fn run_from_args(args: &[String]) -> Option<Result<(), String>> {
     if parsed.help {
         return Some(write_stdout_line(usage()));
     }
-    load_orbit_runtime_prefs();
+    let env = load_orbit_runtime_prefs();
     let stdin_text = if parsed.no_stdin {
         None
     } else {
@@ -328,7 +334,7 @@ pub fn run_from_args(args: &[String]) -> Option<Result<(), String>> {
     };
     let prompt = build_prompt(&parsed.question, stdin_text.as_deref(), parsed.format);
     let cwd = std::env::current_dir().ok();
-    match block_ai::run_cli_oneshot(kind, &program, &prompt, cwd.as_deref()) {
+    match block_ai::run_cli_oneshot(kind, &program, &prompt, &env, cwd.as_deref()) {
         Ok(reply) => {
             let final_text = if parsed.format == OutputFormat::Json {
                 match validate_json_reply(&reply) {

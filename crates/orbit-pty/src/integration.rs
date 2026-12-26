@@ -764,6 +764,8 @@ mod tests {
         assert!(PWSH_INTEGRATION_SCRIPT.contains("dur_us="));
         assert!(PWSH_INTEGRATION_SCRIPT.contains("Stopwatch"));
         assert!(PWSH_INTEGRATION_SCRIPT.contains("__OrbitOrigPrompt"));
-        assert!(PWSH_INTEGRATION_SCRIPT.contains("AddToHistoryHandler"));
+        assert!(PWSH_INTEGRATION_SCRIPT.contains("function global:PSConsoleHostReadLine"));
+        // PSReadLine 2.2 calls this handler for every history line: fake blocks on startup.
+        assert!(!PWSH_INTEGRATION_SCRIPT.contains("-AddToHistoryHandler"));
     }
 }

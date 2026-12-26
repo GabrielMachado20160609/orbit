@@ -485,13 +485,13 @@ pub const REMAPPABLE: &[Remappable] = &[
     entry(
         AppShortcut::SplitVertical,
         "split_vertical",
-        "Dividir na vertical",
+        "Dividir terminal",
         Chord::ctrl_shift('d'),
     ),
     entry(
         AppShortcut::SplitHorizontal,
         "split_horizontal",
-        "Dividir na horizontal",
+        "Dividir terminal (segundo atalho)",
         Chord::ctrl_shift('e'),
     ),
     entry(

@@ -305,7 +305,7 @@ impl OrbitApp {
                     .is_some_and(TerminalTab::is_terminal)
                     && {
                         tabs.select_tab(origin_tab);
-                        tabs.split_focused(pane_grid::Axis::Vertical, sid).is_some()
+                        tabs.split_focused(tabs.next_split_axis(), sid).is_some()
                     };
                 if !back_in_place {
                     tabs.open_tab(sid, fallback);

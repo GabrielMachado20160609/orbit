@@ -486,16 +486,17 @@ impl OrbitApp {
         self.config.api_access != Access::Off && !crate::elevation::elevated()
     }
 
-    /// Guarda os segredos do perfil ativo para nunca saírem numa leitura de terminal.
+    /// Guarda os segredos dos perfis em uso para nunca saírem numa leitura de terminal.
     pub(super) fn api_remember_secrets(&mut self) {
-        let Some(profile) = self.config.environment.active_profile() else {
-            return;
-        };
-        let env = orbit_core::env_profiles::session_env();
-        for var in profile.vars.iter().filter(|v| v.secret) {
-            if let Some((_, value)) = env.iter().find(|(key, _)| *key == var.key) {
-                if !self.api.secrets.contains(value) {
-                    self.api.secrets.push(value.clone());
+        for profile in &self.config.environment.profiles {
+            let Some(env) = self.resolved_env.get(&profile.name) else {
+                continue;
+            };
+            for var in profile.vars.iter().filter(|v| v.secret) {
+                if let Some((_, value)) = env.iter().find(|(key, _)| *key == var.key) {
+                    if !self.api.secrets.contains(value) {
+                        self.api.secrets.push(value.clone());
+                    }
                 }
             }
         }

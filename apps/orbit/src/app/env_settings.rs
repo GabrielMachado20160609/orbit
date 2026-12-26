@@ -10,6 +10,7 @@ use orbit_core::env_profiles::{self, EnvProfile, EnvVar};
 #[derive(Debug, Clone)]
 pub(crate) enum EnvSettingsMsg {
     Activate(EnvChoice),
+    Project(ProjectEnvChoice),
     New,
     Foundry,
     Edit(usize),
@@ -33,6 +34,20 @@ impl std::fmt::Display for EnvChoice {
         match &self.0 {
             Some(name) => f.write_str(name),
             None => f.write_str(tr("Padrão (sem variáveis extras)")),
+        }
+    }
+}
+
+/// Item do seletor do projeto, como em [`orbit_core::Workspace::env_profile`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectEnvChoice(pub Option<String>);
+
+impl std::fmt::Display for ProjectEnvChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.as_deref() {
+            None => f.write_str(tr("Usar o perfil ativo")),
+            Some(env_profiles::NO_PROFILE) => f.write_str(tr("Não usar perfil")),
+            Some(name) => f.write_str(name),
         }
     }
 }
@@ -175,35 +190,79 @@ impl OrbitApp {
         EnvSecrets::new(self.storage.config_dir())
     }
 
-    /// Lê o perfil ativo (segredos do cofre) e o põe no ambiente das próximas sessões.
-    /// Devolve um aviso quando falta algum segredo.
-    pub(super) fn apply_env_profile(&mut self) -> Option<String> {
-        let names: Vec<String> = self
-            .config
+    /// Variáveis que os terminais e agentes de `ws` recebem.
+    pub(super) fn workspace_env(&self, ws: Option<&Workspace>) -> Vec<(String, String)> {
+        self.config
             .environment
-            .profiles
-            .iter()
-            .map(|p| p.name.clone())
-            .collect();
-        self.palette
-            .set_env_profiles(&names, self.config.environment.active.as_deref());
-        let Some(profile) = self.config.environment.active_profile().cloned() else {
-            env_profiles::set_session_env(Vec::new());
-            return None;
-        };
+            .profile_for(ws.and_then(|w| w.env_profile.as_deref()))
+            .and_then(|p| self.resolved_env.get(&p.name))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A pasta do Claude que o perfil do projeto aponta, se aponta.
+    pub(super) fn workspace_claude_dir(&self, ws: Option<&Workspace>) -> Option<PathBuf> {
+        orbit_core::agent_resume::claude_dir_from_env(&self.workspace_env(ws))
+    }
+
+    /// [`Self::workspace_env`] do projeto da sessão `sid`.
+    pub(super) fn session_env(&self, sid: SessionId) -> Vec<(String, String)> {
+        self.workspace_env(self.workspaces.iter().find(|w| w.session(sid).is_some()))
+    }
+
+    /// Lê os perfis em uso, o ativo e os dos projetos (segredos do cofre), para as próximas
+    /// sessões. Devolve um aviso quando falta algum segredo.
+    pub(super) fn apply_env_profile(&mut self) -> Option<String> {
+        let env = &self.config.environment;
+        let names: Vec<String> = env.profiles.iter().map(|p| p.name.clone()).collect();
+        self.palette.set_env_profiles(&names, env.active.as_deref());
+        let mut in_use: Vec<&EnvProfile> = Vec::new();
+        let choices = self.workspaces.iter().map(|w| w.env_profile.as_deref());
+        for profile in std::iter::once(None)
+            .chain(choices)
+            .filter_map(|choice| env.profile_for(choice))
+        {
+            if !in_use.iter().any(|p| p.name == profile.name) {
+                in_use.push(profile);
+            }
+        }
         let secrets = self.env_secrets();
-        let resolved = env_profiles::resolve(&profile, |id| secrets.read(id));
-        env_profiles::set_session_env(resolved.vars);
+        let mut resolved_env = HashMap::new();
+        let mut warnings = Vec::new();
+        for profile in in_use {
+            let resolved = env_profiles::resolve(profile, |id| secrets.read(id));
+            if !resolved.missing_secrets.is_empty() {
+                warnings.push(trf(
+                    "Perfil {name}: sem valor guardado para {keys}. Edite o perfil e digite de novo.",
+                    &[
+                        ("name", &profile.name),
+                        ("keys", &resolved.missing_secrets.join(", ")),
+                    ],
+                ));
+            }
+            resolved_env.insert(profile.name.clone(), resolved.vars);
+        }
+        self.resolved_env = resolved_env;
         self.api_remember_secrets();
-        (!resolved.missing_secrets.is_empty()).then(|| {
-            trf(
-                "Perfil {name}: sem valor guardado para {keys}. Edite o perfil e digite de novo.",
-                &[
-                    ("name", &profile.name),
-                    ("keys", &resolved.missing_secrets.join(", ")),
-                ],
-            )
-        })
+        (!warnings.is_empty()).then(|| warnings.join(" "))
+    }
+
+    /// Troca a escolha dos projetos que usam o perfil `from` (renomeado ou removido).
+    fn move_projects_env(&mut self, from: &str, to: Option<&str>) {
+        let mut changed = false;
+        for ws in &mut self.workspaces {
+            if ws
+                .env_profile
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(from))
+            {
+                ws.env_profile = to.map(str::to_string);
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist_state();
+        }
     }
 
     /// Troca o perfil ativo (seletor ou paleta).
@@ -234,6 +293,20 @@ impl OrbitApp {
                 let notice = self.activate_env_profile(name);
                 self.env_form.notice = Some(notice);
                 self.env_form.error = None;
+            }
+            EnvSettingsMsg::Project(ProjectEnvChoice(choice)) => {
+                if let Some(ws) = self.active_workspace_mut() {
+                    ws.env_profile = choice;
+                    self.persist_state();
+                    let mut notice =
+                        tr("Vale para terminais e agentes abertos a partir de agora.").to_string();
+                    if let Some(warning) = self.apply_env_profile() {
+                        notice.push(' ');
+                        notice.push_str(&warning);
+                    }
+                    self.env_form.notice = Some(notice);
+                    self.env_form.error = None;
+                }
             }
             EnvSettingsMsg::New => {
                 let name = unique_name(tr("Novo perfil"), &self.config.environment.profiles);
@@ -271,6 +344,7 @@ impl OrbitApp {
                         self.config.environment.active = None;
                     }
                     self.persist_config();
+                    self.move_projects_env(&profile.name, None);
                     let _ = self.apply_env_profile();
                     self.env_form = EnvForm {
                         notice: Some(trf(
@@ -381,6 +455,9 @@ impl OrbitApp {
             env.active = Some(new_name.clone());
         }
         self.persist_config();
+        if let Some(old) = &old {
+            self.move_projects_env(&old.name, Some(&new_name));
+        }
         let warning = self.apply_env_profile();
         let mut notice = trf("Perfil {name} salvo.", &[("name", &new_name)]);
         if let Some(backend) = stored_in {
@@ -430,6 +507,35 @@ impl OrbitApp {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+
+        let project_row = self.active_workspace().map(|ws| {
+            let mut choices = vec![
+                ProjectEnvChoice(None),
+                ProjectEnvChoice(Some(env_profiles::NO_PROFILE.to_string())),
+            ];
+            choices.extend(
+                env.profiles
+                    .iter()
+                    .map(|p| ProjectEnvChoice(Some(p.name.clone()))),
+            );
+            row![
+                ui_text(trf("No projeto {name}", &[("name", &ws.name)]), tokens)
+                    .size(12)
+                    .color(tokens.text_secondary),
+                pick_list(
+                    choices,
+                    Some(ProjectEnvChoice(ws.env_profile.clone())),
+                    |c| Message::EnvSettings(EnvSettingsMsg::Project(c)),
+                )
+                .text_size(12)
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(theme::settings_pick_list)
+                .menu_style(theme::settings_pick_menu),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+        });
 
         let mut list = column![].spacing(4);
         for (i, profile) in env.profiles.iter().enumerate() {
@@ -521,9 +627,10 @@ impl OrbitApp {
             .size(11)
             .color(tokens.text_muted),
             active_row,
-            list,
-            actions,
         ]
+        .push_maybe(project_row)
+        .push(list)
+        .push(actions)
         .spacing(8);
 
         if form.open {

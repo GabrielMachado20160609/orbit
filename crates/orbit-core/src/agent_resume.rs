@@ -36,15 +36,17 @@ pub enum LaunchMode {
 /// Arguments to pass to the agent CLI for the tab `session_id`, whose CLI conversation is
 /// `conversation` when Orbit knows one other than the tab id.
 ///
+/// `env` are the variables of the session, which may move Claude's configuration directory.
 /// Only touches the file system for restores.
 pub fn launch_args(
     kind: AgentKind,
     session_id: Uuid,
     mode: LaunchMode,
     conversation: Option<&str>,
+    env: &[(String, String)],
 ) -> Vec<String> {
     let sources = || Sources {
-        claude: claude_config_dir(),
+        claude: claude_config_dir_in(env),
         codex: crate::codex_usage::codex_home(),
         gemini: agent_conversations::gemini_dir(),
         agy: crate::agent_costs::agy_config_dir(),
@@ -148,6 +150,19 @@ pub fn claude_config_dir() -> Option<PathBuf> {
     let from_env = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     let home = BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
     resolve_claude_config_dir(from_env.as_deref(), home.as_deref())
+}
+
+/// `CLAUDE_CONFIG_DIR` set by the session variables, if any.
+pub fn claude_dir_from_env(env: &[(String, String)]) -> Option<PathBuf> {
+    env.iter()
+        .rev()
+        .find(|(k, v)| k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR") && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(v))
+}
+
+/// [`claude_config_dir`] as seen by a session that gets `env`.
+pub fn claude_config_dir_in(env: &[(String, String)]) -> Option<PathBuf> {
+    claude_dir_from_env(env).or_else(claude_config_dir)
 }
 
 fn resolve_claude_config_dir(from_env: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
@@ -329,6 +344,12 @@ mod tests {
             Some(home.join(".claude"))
         );
         assert_eq!(resolve_claude_config_dir(None, None), None);
+        let env = [("CLAUDE_CONFIG_DIR".to_string(), "/opt/pessoal".to_string())];
+        assert_eq!(
+            claude_config_dir_in(&env),
+            Some(PathBuf::from("/opt/pessoal"))
+        );
+        assert_eq!(claude_dir_from_env(&[]), None);
     }
 
     #[test]

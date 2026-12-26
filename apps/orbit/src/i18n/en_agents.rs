@@ -241,6 +241,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nenhum pedido com este filtro.", "No requests match this filter."),
     ("Pedido sem texto", "Request without text"),
     ("Pedidos", "Requests"),
+    ("É o Claude Code", "This is Claude Code"),
+    ("Ligue É o Claude Code num comando como claude-personal: ele abre com os padrões do Claude acima (modelo, advisor e permissões).", "Turn on This is Claude Code for a command such as claude-personal: it opens with the Claude defaults above (model, advisor and permissions)."),
     (
         "{count} passos dentro deste subagente, à direita dele no grafo.",
         "{count} steps inside this subagent, to its right in the graph.",

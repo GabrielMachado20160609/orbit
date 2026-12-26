@@ -168,6 +168,15 @@ impl Homes {
         })
     }
 
+    /// Lê o Claude de `dir`, quando o projeto aponta outra pasta de configuração.
+    pub fn with_claude_dir(mut self, dir: Option<PathBuf>) -> Self {
+        if let Some(dir) = dir {
+            self.claude_json = dir.join(".claude.json");
+            self.claude = dir;
+        }
+        self
+    }
+
     /// Todas dentro de `home`, sem olhar o ambiente.
     pub fn under(home: &Path) -> Self {
         Self {

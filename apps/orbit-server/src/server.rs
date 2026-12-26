@@ -367,7 +367,7 @@ impl RuntimeCore {
         };
         let conversation = conversation.filter(|id| {
             kind != AgentKind::OpenCode
-                || opencode_hooks::can_resume(&self.state_dir, &binary_path, id)
+                || opencode_hooks::can_resume(&self.state_dir, &binary_path, id, &[])
         });
         let mut spec = builtin_agent_spec(BuiltinAgentLaunch {
             session_id,

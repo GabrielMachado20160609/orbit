@@ -476,6 +476,13 @@ fn build_pane_config(
     }
 }
 
+/// Lado da aba de destino onde a aba arrastada vai cair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropSide {
+    Before,
+    After,
+}
+
 /// Manages the ordered list of tabs and split panes within a workspace.
 #[derive(Default)]
 pub struct TabManager {
@@ -679,6 +686,33 @@ impl TabManager {
         Some(new_pane)
     }
 
+    /// Direção da próxima divisão: o contrário da que criou o painel focado, para alternar
+    /// entre lado a lado e empilhado. Um painel só começa lado a lado.
+    pub fn next_split_axis(&self) -> pane_grid::Axis {
+        fn parent_axis(node: &pane_grid::Node, pane: pane_grid::Pane) -> Option<pane_grid::Axis> {
+            let pane_grid::Node::Split { axis, a, b, .. } = node else {
+                return None;
+            };
+            let is_it = |n: &pane_grid::Node| matches!(n, pane_grid::Node::Pane(p) if *p == pane);
+            if is_it(a) || is_it(b) {
+                return Some(*axis);
+            }
+            parent_axis(a, pane).or_else(|| parent_axis(b, pane))
+        }
+        let parent = match self.active_tab().map(|tab| &tab.content) {
+            Some(TabContent::Terminal {
+                panes,
+                focused_pane,
+                ..
+            }) => parent_axis(panes.layout(), *focused_pane),
+            _ => None,
+        };
+        match parent {
+            Some(pane_grid::Axis::Vertical) => pane_grid::Axis::Horizontal,
+            _ => pane_grid::Axis::Vertical,
+        }
+    }
+
     /// Põe `new_session` ao lado do painel de `beside`, na aba em que ele estiver, e
     /// seleciona essa aba. `false` se `beside` não está em nenhuma.
     pub fn split_session(
@@ -701,6 +735,28 @@ impl TabManager {
         self.tabs.insert(index.min(self.tabs.len()), tab);
         self.active_index = selected.and_then(|id| self.tabs.iter().position(|t| t.id == id));
         true
+    }
+
+    /// Lado de `target` onde `source` cai ao ser solta sobre ela; `None` se não há o que mover.
+    pub fn drop_side(&self, source: TabId, target: TabId) -> Option<DropSide> {
+        let from = self.tabs.iter().position(|t| t.id == source)?;
+        let to = self.tabs.iter().position(|t| t.id == target)?;
+        match from.cmp(&to) {
+            std::cmp::Ordering::Less => Some(DropSide::After),
+            std::cmp::Ordering::Greater => Some(DropSide::Before),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+
+    /// Solta `source` sobre `target`: ela passa a ocupar a posição dessa aba.
+    pub fn drop_tab(&mut self, source: TabId, target: TabId) -> bool {
+        if self.drop_side(source, target).is_none() {
+            return false;
+        }
+        let Some(to) = self.tabs.iter().position(|t| t.id == target) else {
+            return false;
+        };
+        self.move_tab(source, to)
     }
 
     pub fn focus_pane(&mut self, pane: pane_grid::Pane) -> Option<SessionId> {
@@ -1395,6 +1451,38 @@ mod tests {
         assert_eq!(tabs.active_tab().unwrap().id, second);
         assert!(tabs.move_tab(third, 0));
         assert_eq!(tabs.active_index(), Some(1));
+    }
+
+    #[test]
+    fn splits_alternate_between_side_by_side_and_stacked() {
+        let (mut tabs, _) = TabManager::with_initial_tab(SessionId::new_v4(), "a");
+        let mut axes = Vec::new();
+        for _ in 0..4 {
+            let axis = tabs.next_split_axis();
+            axes.push(axis);
+            tabs.split_focused(axis, SessionId::new_v4()).unwrap();
+        }
+        use pane_grid::Axis::{Horizontal as H, Vertical as V};
+        assert_eq!(axes, vec![V, H, V, H]);
+    }
+
+    #[test]
+    fn dropping_a_tab_on_another_takes_its_position() {
+        let ids: Vec<SessionId> = (0..3).map(|_| SessionId::new_v4()).collect();
+        let (mut tabs, a) = TabManager::with_initial_tab(ids[0], "a");
+        let b = tabs.open_tab(ids[1], "b");
+        let c = tabs.open_tab(ids[2], "c");
+        let order = |tabs: &TabManager| tabs.tabs().iter().map(|t| t.id).collect::<Vec<_>>();
+
+        assert_eq!(tabs.drop_side(a, c), Some(DropSide::After));
+        assert!(tabs.drop_tab(a, c));
+        assert_eq!(order(&tabs), vec![b, c, a]);
+        assert_eq!(tabs.drop_side(a, b), Some(DropSide::Before));
+        assert!(tabs.drop_tab(a, b));
+        assert_eq!(order(&tabs), vec![a, b, c]);
+        assert_eq!(tabs.active_tab().unwrap().id, c);
+        assert_eq!(tabs.drop_side(a, a), None);
+        assert!(!tabs.drop_tab(a, a));
     }
 
     #[test]

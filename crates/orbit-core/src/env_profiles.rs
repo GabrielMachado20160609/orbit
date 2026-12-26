@@ -1,17 +1,15 @@
 //! Variáveis de ambiente do usuário: perfis nomeados (por exemplo, "Microsoft Foundry") que
 //! o Orbit põe nos terminais e agentes que abre, além das variáveis do sistema.
 //!
-//! Só um perfil fica ativo por vez; sem perfil ativo, as sessões recebem o ambiente de
-//! sempre. Valores marcados como segredo nunca vão para o `config.toml`: o app guarda cada
+//! O perfil ativo vale para os projetos que não escolheram outro; sem perfil, as sessões
+//! recebem o ambiente de sempre. Valores marcados como segredo nunca vão para o `config.toml`: o app guarda cada
 //! um no cofre do sistema e os lê ao ativar o perfil ([`resolve`]).
 //!
-//! As variáveis resolvidas ficam num estado global ([`set_session_env`]) que cada ponto de
-//! criação de processo lê ([`session_env`], [`apply_session_env`]); assim terminais, abas
-//! de agente e chamadas sem tela (`claude -p`) recebem o mesmo ambiente sem que o Orbit
-//! mude as variáveis do próprio processo.
+//! Cada projeto pode escolher o próprio perfil ([`EnvSettings::profile_for`]). Quem cria um
+//! processo (terminal, aba de agente ou chamada sem tela) recebe as variáveis já resolvidas
+//! do projeto, sem que o Orbit mude as variáveis do próprio processo.
 
 use serde::{Deserialize, Serialize};
-use std::sync::RwLock;
 
 /// Uma variável de um perfil. Num segredo, `value` fica vazio: o valor está no cofre.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +37,9 @@ pub struct EnvSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
 }
+
+/// Escolha de um projeto que não usa perfil nenhum, nem o ativo.
+pub const NO_PROFILE: &str = "";
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -80,6 +81,15 @@ impl EnvSettings {
     /// Perfil ativo, se o nome salvo ainda existe.
     pub fn active_profile(&self) -> Option<&EnvProfile> {
         self.active.as_deref().and_then(|name| self.find(name))
+    }
+
+    /// Perfil de um projeto: `None` segue o ativo, [`NO_PROFILE`] não usa nenhum.
+    pub fn profile_for(&self, project: Option<&str>) -> Option<&EnvProfile> {
+        match project {
+            None => self.active_profile(),
+            Some(NO_PROFILE) => None,
+            Some(name) => self.find(name),
+        }
     }
 
     /// Limpa nomes e chaves, descarta duplicados e garante que nenhum segredo fique com
@@ -195,36 +205,6 @@ pub fn resolve(profile: &EnvProfile, lookup: impl Fn(&str) -> Option<String>) ->
     out
 }
 
-static SESSION_ENV: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
-
-/// Troca as variáveis que vão para os próximos terminais e agentes.
-pub fn set_session_env(vars: Vec<(String, String)>) {
-    match SESSION_ENV.write() {
-        Ok(mut guard) => *guard = vars,
-        Err(poisoned) => *poisoned.into_inner() = vars,
-    }
-}
-
-/// Variáveis do perfil ativo (vazio sem perfil).
-pub fn session_env() -> Vec<(String, String)> {
-    match SESSION_ENV.read() {
-        Ok(guard) => guard.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    }
-}
-
-/// Nomes das variáveis ativas, para mostrar sem expor valores.
-pub fn session_env_keys() -> Vec<String> {
-    session_env().into_iter().map(|(k, _)| k).collect()
-}
-
-/// Põe as variáveis do perfil ativo num processo sem tela.
-pub fn apply_session_env(cmd: &mut std::process::Command) {
-    for (key, value) in session_env() {
-        cmd.env(key, value);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,15 +318,16 @@ mod tests {
     }
 
     #[test]
-    fn session_env_reaches_a_headless_command() {
-        set_session_env(vec![("PROFILE_TEST_VAR".into(), "on".into())]);
-        let mut cmd = std::process::Command::new("true");
-        apply_session_env(&mut cmd);
-        let set: Vec<_> = cmd.get_envs().collect();
-        assert!(set
-            .iter()
-            .any(|(k, v)| *k == "PROFILE_TEST_VAR" && v.map(|v| v == "on").unwrap_or(false)));
-        assert_eq!(session_env_keys(), vec!["PROFILE_TEST_VAR"]);
-        set_session_env(Vec::new());
+    fn project_profile_wins_over_the_active_one() {
+        let settings = EnvSettings {
+            profiles: vec![foundry_template("Trabalho"), foundry_template("Pessoal")],
+            active: Some("Trabalho".into()),
+        };
+        let name = |project: Option<&str>| settings.profile_for(project).map(|p| p.name.as_str());
+        assert_eq!(name(None), Some("Trabalho"));
+        assert_eq!(name(Some("pessoal")), Some("Pessoal"));
+        assert_eq!(name(Some(NO_PROFILE)), None);
+        // Um perfil que sumiu não troca para o ativo sem avisar.
+        assert_eq!(name(Some("apagado")), None);
     }
 }

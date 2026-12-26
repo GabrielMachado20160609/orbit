@@ -50,7 +50,10 @@ impl OrbitApp {
             .active_workspace()
             .map(|w| (w.name.clone(), w.cwd.clone()));
         let folders = self.workspaces.iter().map(|w| w.cwd.clone()).collect();
-        let sources = Sources::detect(self.storage.config_dir(), folders);
+        // A busca lê a pasta do Claude do projeto na tela.
+        let claude_dir = self.workspace_claude_dir(self.active_workspace());
+        let sources =
+            Sources::detect(self.storage.config_dir(), folders).with_claude_dir(claude_dir);
         if self.palette.is_open() {
             self.palette.close();
         }
@@ -217,7 +220,13 @@ impl OrbitApp {
         let folders = self.workspaces.iter().map(|w| w.cwd.clone()).collect();
         Some(Access {
             cwd,
-            sources: Sources::detect(self.storage.config_dir(), folders),
+            sources: Sources::detect(self.storage.config_dir(), folders).with_claude_dir(
+                self.workspace_claude_dir(
+                    self.workspaces
+                        .iter()
+                        .find(|w| w.id.to_string() == workspace_id),
+                ),
+            ),
             open: self
                 .workspaces
                 .iter()
@@ -236,7 +245,12 @@ impl OrbitApp {
         session_id: String,
         revision: Option<String>,
     ) -> Task<Message> {
-        let sources = Sources::detect(self.storage.config_dir(), Vec::new());
+        let claude_dir = session_id
+            .parse()
+            .ok()
+            .and_then(|sid| self.claude_dirs.get(&sid).cloned());
+        let sources =
+            Sources::detect(self.storage.config_dir(), Vec::new()).with_claude_dir(claude_dir);
         let conversation = session_id
             .parse()
             .ok()

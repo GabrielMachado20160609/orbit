@@ -128,18 +128,18 @@ pub fn launch(
 /// `true` quando dá para abrir a conversa `id` com `--session`. Na linha 1 um id que sumiu fecha
 /// a aba com "Session not found", então a própria CLI é consultada; sem resposta, a aba começa
 /// uma conversa nova. A linha 2 cria a conversa que falta.
-pub fn can_resume(config_dir: &Path, binary: &Path, id: &str) -> bool {
+pub fn can_resume(config_dir: &Path, binary: &Path, id: &str, env: &[(String, String)]) -> bool {
     if !valid_id(id) || !id.starts_with("ses") {
         return false;
     }
     match agent_hooks::exact_version(&OPENCODE, config_dir, binary) {
-        Some((1, ..)) => session_in_database(binary, id),
+        Some((1, ..)) => session_in_database(binary, id, env),
         Some((2, ..)) => true,
         _ => false,
     }
 }
 
-fn session_in_database(binary: &Path, id: &str) -> bool {
+fn session_in_database(binary: &Path, id: &str, env: &[(String, String)]) -> bool {
     // `valid_id` só deixa letras, números, `-` e `_`: não há o que escapar.
     let query = format!("select id from session where id = '{id}'");
     let mut command = Command::new(binary);
@@ -148,7 +148,7 @@ fn session_in_database(binary: &Path, id: &str) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    crate::env_profiles::apply_session_env(&mut command);
+    command.envs(env.iter().map(|(k, v)| (k, v)));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -319,11 +319,11 @@ mod tests {
         for old in ["1.19.5", "opencode v2.6.6", "3.0.0", "nada"] {
             assert_eq!(line_of(&dir, &write("old", old)), None, "{old}");
         }
-        assert!(can_resume(&dir, &v1, "ses_existe"));
-        assert!(!can_resume(&dir, &v1, "ses_sumiu"));
-        assert!(!can_resume(&dir, &v1, "ses' or '1'='1"));
-        assert!(can_resume(&dir, &v2, "ses_sumiu"));
-        assert!(!can_resume(&dir, &v2, "--standalone"));
+        assert!(can_resume(&dir, &v1, "ses_existe", &[]));
+        assert!(!can_resume(&dir, &v1, "ses_sumiu", &[]));
+        assert!(!can_resume(&dir, &v1, "ses' or '1'='1", &[]));
+        assert!(can_resume(&dir, &v2, "ses_sumiu", &[]));
+        assert!(!can_resume(&dir, &v2, "--standalone", &[]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

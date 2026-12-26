@@ -88,10 +88,11 @@ pub fn run_cli_oneshot(
     kind: AgentKind,
     program: &Path,
     prompt: &str,
+    env: &[(String, String)],
     cwd: Option<&Path>,
 ) -> Result<String, String> {
     let (args, stdin_bytes) = headless_invocation(kind, prompt);
-    run_cli(program, &args, stdin_bytes.as_deref(), cwd, &|| true)
+    run_cli(program, &args, env, stdin_bytes.as_deref(), cwd, &|| true)
 }
 
 /// Pergunta para explicar um comando que falhou. A saída vai com segredos mascarados.
@@ -360,6 +361,7 @@ pub fn shell_label(configured: Option<&str>) -> String {
 fn run_cli(
     program: &Path,
     args: &[String],
+    env: &[(String, String)],
     stdin_bytes: Option<&[u8]>,
     cwd: Option<&Path>,
     still_wanted: &dyn Fn() -> bool,
@@ -368,8 +370,8 @@ fn run_cli(
     // de linha e a biblioteca padrão não as passa a um `.cmd`.
     let (direct, direct_args) = orbit_pty::direct_program(program, args.to_vec());
     let mut cmd = Process::new(direct);
-    // Perfil de ambiente ativo (Configurações > Agentes), ex.: Microsoft Foundry.
-    orbit_core::env_profiles::apply_session_env(&mut cmd);
+    // Perfil de ambiente do projeto (Configurações > Agentes), ex.: Microsoft Foundry.
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.args(direct_args)
         .stdin(if stdin_bytes.is_some() {
             Stdio::piped()
@@ -521,6 +523,8 @@ pub struct BlockAi {
     shell: String,
     /// Anotações dos vaults mapeados ao projeto, anexadas aos prompts (opcional).
     vault_context: Option<String>,
+    /// Variáveis do perfil de ambiente do projeto.
+    session_env: Vec<(String, String)>,
     input: String,
     /// Descrição que gerou o comando mostrado; mudar o texto pede um novo comando.
     asked: String,
@@ -537,6 +541,11 @@ impl BlockAi {
     /// Define as anotações de referência do projeto usadas na próxima pergunta.
     pub fn set_vault_context(&mut self, context: Option<String>) {
         self.vault_context = context;
+    }
+
+    /// Define as variáveis de ambiente do projeto usadas na próxima pergunta.
+    pub fn set_session_env(&mut self, env: Vec<(String, String)>) {
+        self.session_env = env;
     }
 
     /// Abre a explicação de um bloco que falhou e já manda a pergunta.
@@ -672,12 +681,14 @@ impl BlockAi {
         self.phase = Some(Phase::Running);
         let (args, stdin_bytes) = headless_invocation(kind, &prompt);
         let cwd = self.cwd.clone();
+        let env = self.session_env.clone();
         let current = self.current.clone();
         Task::perform(
             run_blocking(move || {
                 run_cli(
                     &program,
                     &args,
+                    &env,
                     stdin_bytes.as_deref(),
                     cwd.as_deref(),
                     &|| current.load(Ordering::Relaxed) == gen,
@@ -1273,11 +1284,19 @@ mod tests {
             return;
         }
         let sh = PathBuf::from("/bin/sh");
-        let ok = run_cli(&sh, &["-c".into(), "echo ok".into()], None, None, &|| true);
+        let ok = run_cli(
+            &sh,
+            &["-c".into(), "echo ok".into()],
+            &[],
+            None,
+            None,
+            &|| true,
+        );
         assert_eq!(ok, Ok("ok".into()));
         let echoed = run_cli(
             &sh,
             &["-c".into(), "cat".into()],
+            &[],
             Some(b"via-stdin"),
             None,
             &|| true,
@@ -1286,12 +1305,20 @@ mod tests {
         let err = run_cli(
             &sh,
             &["-c".into(), "echo nao logado >&2; exit 3".into()],
+            &[],
             None,
             None,
             &|| true,
         );
         assert_eq!(err, Err("nao logado".into()));
-        let cancelled = run_cli(&sh, &["-c".into(), "sleep 5".into()], None, None, &|| false);
+        let cancelled = run_cli(
+            &sh,
+            &["-c".into(), "sleep 5".into()],
+            &[],
+            None,
+            None,
+            &|| false,
+        );
         assert_eq!(cancelled, Err("Cancelado".into()));
     }
 }

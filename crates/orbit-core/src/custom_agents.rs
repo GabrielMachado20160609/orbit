@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{parse_windows_pathext, resolve_binary_in_dirs, split_path_entries};
+use crate::agent_options::{claude_default_args, AgentRunOptions, ClaudeDefaults};
 use crate::AgentKind;
 
 /// Agentes cadastrados no máximo.
@@ -24,6 +25,9 @@ pub struct CustomAgent {
     pub id: String,
     pub name: String,
     pub command: String,
+    /// O comando abre o Claude Code (ex.: `claude-personal`): recebe os padrões do Claude.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude: bool,
 }
 
 impl CustomAgent {
@@ -35,6 +39,29 @@ impl CustomAgent {
         }
         let program = parts.remove(0);
         Some((program, parts))
+    }
+
+    /// Argumentos da aba: os do comando e, se ele é o Claude Code, os padrões do Claude que o
+    /// comando não define.
+    pub fn launch_args(&self, defaults: &ClaudeDefaults) -> Option<Vec<String>> {
+        let (_, mut args) = self.program_and_args()?;
+        if self.claude {
+            let sets = |flag: &str| {
+                args.iter().any(|a| {
+                    a.strip_prefix(flag)
+                        .is_some_and(|r| r.is_empty() || r.starts_with('='))
+                })
+            };
+            let mut defaults = defaults.clone();
+            if sets("--model") {
+                defaults.model = None;
+            }
+            if sets("--advisor") {
+                defaults.advisor = None;
+            }
+            args.extend(claude_default_args(&defaults, &AgentRunOptions::default()));
+        }
+        Some(args)
     }
 
     /// Caminho do programa: absoluto/relativo como está, ou procurado no PATH.
@@ -180,10 +207,11 @@ pub fn validate_new(
         Some(words) if words.is_empty() => {
             Err(tr("Informe o comando que abre o agente.").to_string())
         }
-        Some(_) => Ok(CustomAgent {
+        Some(words) => Ok(CustomAgent {
             id,
             name: name.to_string(),
             command: command.to_string(),
+            claude: AgentKind::from_command_line(&words[0]) == Some(AgentKind::Claude),
         }),
     }
 }
@@ -193,7 +221,10 @@ pub fn sanitize(list: Vec<CustomAgent>) -> Vec<CustomAgent> {
     let mut out: Vec<CustomAgent> = Vec::new();
     for agent in list {
         if let Ok(valid) = validate_new(&agent.name, &agent.command, &out) {
-            out.push(valid);
+            out.push(CustomAgent {
+                claude: agent.claude,
+                ..valid
+            });
         }
     }
     out
@@ -208,7 +239,31 @@ mod tests {
             id: slug(name),
             name: name.to_string(),
             command: command.to_string(),
+            claude: false,
         }
+    }
+
+    #[test]
+    fn claude_wrapper_gets_the_claude_defaults() {
+        let defaults = ClaudeDefaults {
+            skip_permissions: false,
+            model: Some("sonnet".into()),
+            advisor: Some("opus".into()),
+        };
+        let own = validate_new("Pessoal", "claude-personal --model opus", &[]).unwrap();
+        assert!(own.claude);
+        assert_eq!(
+            own.launch_args(&defaults).unwrap(),
+            ["--model", "opus", "--advisor", "opus"]
+        );
+        let off = CustomAgent {
+            claude: false,
+            ..own
+        };
+        assert_eq!(off.launch_args(&defaults).unwrap(), ["--model", "opus"]);
+        // A escolha salva vence o palpite.
+        assert!(!sanitize(vec![off])[0].claude);
+        assert!(!validate_new("Aider", "aider", &[]).unwrap().claude);
     }
 
     #[test]
