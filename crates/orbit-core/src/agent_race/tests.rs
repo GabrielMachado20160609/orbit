@@ -214,3 +214,11 @@ fn a_program_inside_the_worktree_keeps_it_whole() {
     lab.races.drop_runner(race.id, one.id).unwrap();
     assert!(!one.isolation.worktree.exists());
 }
+
+#[test]
+fn a_saved_race_with_a_removed_agent_still_loads() {
+    let json = r#"{"id":"00000000-0000-0000-0000-000000000001","task":"t",
+        "created":"2026-12-26T00:00:00Z","root":"/tmp","runners":[{"agent":"Gemini"}]}"#;
+    let race: Race = serde_json::from_str(json).unwrap();
+    assert!(race.runners.is_empty());
+}

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Comparação de agentes**: corridas salvas com o Gemini CLI já não impedem o carregamento das demais.
+
 ## [0.101.0] - 2026-12-26
 
 Para ver o novo ícone oficial e a lista atualizada de agentes no celular, atualize também o relay (`orbit-relay`).

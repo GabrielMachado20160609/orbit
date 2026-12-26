@@ -62,10 +62,27 @@ pub struct Race {
     pub created: DateTime<Utc>,
     /// Raiz do projeto, para onde o resultado escolhido vai.
     pub root: PathBuf,
+    #[serde(deserialize_with = "known_runners")]
     pub runners: Vec<Runner>,
     /// O agente cujo resultado foi trazido por último.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<Uuid>,
+}
+
+/// Ignora agentes que o Orbit não oferece mais (ex.: `"Gemini"`) sem perder o arquivo todo.
+fn known_runners<'de, D>(deserializer: D) -> std::result::Result<Vec<Runner>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut raw: Vec<serde_json::Value> = Vec::deserialize(deserializer)?;
+    raw.retain(|r| {
+        r.get("agent")
+            .and_then(|a| a.as_str())
+            .is_none_or(|a| AgentKind::from_id(a).is_some())
+    });
+    raw.into_iter()
+        .map(|r| serde_json::from_value(r).map_err(serde::de::Error::custom))
+        .collect()
 }
 
 impl Race {
@@ -149,10 +166,12 @@ impl Races {
     }
 
     fn read(&self) -> Vec<Race> {
-        std::fs::read(self.config_dir.join(FILE))
+        let mut races: Vec<Race> = std::fs::read(self.config_dir.join(FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        races.retain(|r| !r.runners.is_empty());
+        races
     }
 
     fn write(&self, races: &[Race]) -> Result<()> {
