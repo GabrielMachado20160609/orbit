@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.102.0] - 2026-12-26
+
+Para ver os ícones oficiais de Copilot, OpenCode e Qwen Code no celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Ícones oficiais dos provedores**: GitHub Copilot, OpenCode e Qwen Code agora exibem seus ícones oficiais no aplicativo, no site e no PWA do `orbit-relay`, adaptados aos temas claro e escuro.
+
 ### Fixed
 - **Comparação de agentes**: corridas salvas com o Gemini CLI já não impedem o carregamento das demais.
 

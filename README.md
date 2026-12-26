@@ -325,7 +325,7 @@ Pair your phone or another computer with a QR code or link and keep working away
 | --- | --- |
 | Tabs | `Ctrl+T` new tab · `Ctrl+W` close pane · `Ctrl+Shift+T` reopen closed tab or pane · `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs · `F2` rename tab · `Ctrl+1..9` select tab |
 | Agents | `Ctrl+Shift+J` next agent waiting for you |
-| Splits | `Ctrl+Shift+D` split vertically · `Ctrl+Shift+E` split horizontally · `Ctrl+Shift+Arrows` (`Home`/`End`) resize split |
+| Splits | `Ctrl+Shift+D` / `Ctrl+Shift+E` split pane (auto side-by-side / stacked) · `Ctrl+Shift+Arrows` (`Home`/`End`) resize split |
 | Everywhere | `Ctrl+K` command palette · `Ctrl+,` settings |
 | Blocks | `Ctrl+Shift+B` toggle blocks/raw · `Ctrl+Up` / `Ctrl+Down` navigate blocks · `Ctrl+Shift+C` copy · `Ctrl+Shift+Space` quick select |
 | Search | `Ctrl+F` find (terminal) / find and replace (editor) · `Ctrl+Shift+F` global search · `Ctrl+R` command history |
@@ -363,6 +363,7 @@ orbit/
 ├── CHANGELOG.md                # Release history (Keep a Changelog)
 ├── PRIVACY.md                  # Privacy policy (local storage, optional E2EE relay, controls)
 ├── assets/
+│   ├── brands/                 # Official provider brand icons (Claude, OpenAI, Antigravity, Copilot, OpenCode, Qwen)
 │   ├── fonts/                  # Embedded Inter and JetBrains Mono + OFL licenses
 │   └── icons/                  # Logo, Windows .ico, and window icons
 ├── crates/
@@ -460,7 +461,7 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [packaging/windows](packaging/windows/README.md): Windows installer (Inno Setup)
 - [packaging/winget](packaging/winget/README.md): winget package `cpracideli.Orbit`
 - [PRIVACY.md](PRIVACY.md): full privacy policy (local storage, optional E2EE relay/Web Push, retention, and controls)
-- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (installer and portable `.exe`), Linux (binary, `.deb`, `.rpm`, `.AppImage`), `orbit-relay`, and `orbit-server` (`x86_64`, `arm64`)
+- [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (installer and portable `.exe`), Linux (binary, `.deb`, `.rpm`, `.AppImage`), macOS (`arm64` `.tar.gz`), `orbit-relay`, and `orbit-server` (`x86_64`, `arm64`)
 
 ## Support Orbit
 
