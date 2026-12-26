@@ -5,11 +5,16 @@
 //! O lugar de cada agente depende só da ordem das abas, nunca do estado: quem você achou no alto
 //! à direita continua lá quando termina.
 
-use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+use iced::widget::canvas::{self, gradient, Frame, Geometry, Path, Stroke};
+use iced::widget::image::Handle;
 use iced::{alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
 use orbit_core::{SessionId, WorkspaceId};
 
 use crate::agent_look::AgentLook;
+use crate::agent_map_art as art;
 use crate::i18n::trf;
 use crate::theme::{with_alpha, ThemeTokens};
 
@@ -215,16 +220,6 @@ fn name_width(spot: &PlacedPlanet, y: f32) -> f32 {
     2.0 * half
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let part = |a: f32, b: f32| a + (b - a) * t;
-    Color::from_rgba(
-        part(a.r, b.r),
-        part(a.g, b.g),
-        part(a.b, b.b),
-        part(a.a, b.a),
-    )
-}
-
 /// Cor de um projeto. Verde, amarelo e vermelho ficam de fora: aqui eles são estado.
 pub fn planet_color(hue: usize, tokens: &ThemeTokens) -> Color {
     let (dark, light) = match hue % 6 {
@@ -255,10 +250,18 @@ enum Hit {
     Project(WorkspaceId),
 }
 
+/// Cor, tema claro e lado em pixels de uma imagem de planeta.
+type SpriteKey = ([u8; 4], bool, usize);
+
 #[derive(Debug, Default)]
 pub struct MapState {
     hover: Option<SessionId>,
     pressed: Option<Hit>,
+    /// O céu de fundo, refeito quando o tema ou o tamanho mudam.
+    sky: canvas::Cache,
+    sky_theme: Cell<Option<([u8; 4], [u8; 4])>>,
+    /// A imagem de cada planeta, por cor, tema e tamanho: um `Handle` novo a enviaria de novo.
+    planets: RefCell<HashMap<SpriteKey, Handle>>,
 }
 
 pub struct MapCanvas<Message> {
@@ -323,13 +326,58 @@ impl<Message> MapCanvas<Message> {
         });
     }
 
-    fn draw_planet(&self, frame: &mut Frame, planet: &Planet, spot: &PlacedPlanet) {
+    /// As estrelas. Ficam em malhas, que o iced desenha antes das imagens dos planetas.
+    fn draw_sky(&self, frame: &mut Frame) {
+        let t = &self.tokens;
+        let strength = if t.is_light { 0.4 } else { 0.5 };
+        for star in art::stars(frame.width(), frame.height()) {
+            let at = Point::new(star.x, star.y);
+            let color = |alpha: f32| with_alpha(t.text_primary, alpha * strength);
+            if star.radius > 1.25 && !t.is_light {
+                frame.fill(
+                    &Path::circle(at, star.radius * 2.6),
+                    color(star.alpha * 0.12),
+                );
+            }
+            frame.fill(&Path::circle(at, star.radius), color(star.alpha));
+        }
+    }
+
+    fn planet_image(&self, state: &MapState, color: Color, seed: usize, side: f32) -> Handle {
+        let light = self.tokens.is_light;
+        let key = color.into_rgba8();
+        let size = art::sprite_size(side);
+        state
+            .planets
+            .borrow_mut()
+            .entry((key, light, size))
+            .or_insert_with(|| {
+                let rgb = [key[0], key[1], key[2]];
+                let pixels = art::planet_sprite(rgb, light, seed as u32 % 6, size);
+                Handle::from_rgba(size as u32, size as u32, pixels)
+            })
+            .clone()
+    }
+
+    fn draw_planet(
+        &self,
+        state: &MapState,
+        frame: &mut Frame,
+        planet: &Planet,
+        spot: &PlacedPlanet,
+    ) {
         let t = &self.tokens;
         let chosen = self.only == Some(planet.id);
-        let dim = if self.only.is_some() && !chosen {
-            0.28
-        } else {
-            1.0
+        // A mistura é em luz linear: no escuro, apagar pede um alfa bem menor.
+        let dim = match self.only {
+            Some(_) if !chosen => {
+                if t.is_light {
+                    0.35
+                } else {
+                    0.1
+                }
+            }
+            _ => 1.0,
         };
         let fade = |color: Color| with_alpha(color, color.a * dim);
         let color = planet_color(planet.hue, t);
@@ -346,41 +394,40 @@ impl<Message> MapCanvas<Message> {
                 }
             }
         });
+        // Fraca atrás, forte na frente: a órbita ganha profundidade.
+        let half = extent().1 * spot.scale;
+        let (back, front) = if t.is_light {
+            (0.3, 0.85)
+        } else {
+            (0.025, 0.5)
+        };
+        let depth = gradient::Linear::new(
+            Point::new(spot.center.x, spot.center.y - half),
+            Point::new(spot.center.x, spot.center.y + half),
+        )
+        .add_stop(0.0, fade(with_alpha(color, back)))
+        .add_stop(1.0, fade(with_alpha(color, front)));
         frame.stroke(
             &ring,
-            Stroke::default()
-                .with_width(1.5)
-                .with_color(fade(with_alpha(color, 0.45))),
+            Stroke {
+                style: canvas::Style::Gradient(depth.into()),
+                ..Stroke::default().with_width(1.4)
+            },
         );
 
-        // O iced não tem degradê radial: círculos um dentro do outro, cada vez mais claros e
-        // puxados para a luz, dão o volume.
         let radius = PLANET * spot.scale;
-        let (shade, lit) = if t.is_light {
-            (
-                mix(color, Color::BLACK, 0.08),
-                mix(color, Color::WHITE, 0.45),
-            )
-        } else {
-            (mix(color, t.bg_root, 0.5), color)
-        };
-        const LAYERS: usize = 14;
-        for i in 0..LAYERS {
-            let k = i as f32 / (LAYERS - 1) as f32;
-            let away = radius * 0.3 * k;
-            frame.fill(
-                &Path::circle(
-                    Point::new(spot.center.x - away, spot.center.y - away),
-                    radius * (1.0 - 0.82 * k),
-                ),
-                // Apagado, mistura com o fundo: transparentes, os círculos somariam.
-                mix(t.bg_root, mix(shade, lit, k), dim),
-            );
-        }
+        let side = 2.0 * radius * art::GLOW;
+        frame.draw_image(
+            Rectangle::new(
+                Point::new(spot.center.x - side / 2.0, spot.center.y - side / 2.0),
+                Size::new(side, side),
+            ),
+            canvas::Image::new(self.planet_image(state, color, planet.hue, side)).opacity(dim),
+        );
         if chosen {
             frame.stroke(
                 &Path::circle(spot.center, radius + 5.0),
-                Stroke::default().with_width(2.0).with_color(color),
+                Stroke::default().with_width(1.5).with_color(color),
             );
         }
 
@@ -425,8 +472,8 @@ impl<Message> MapCanvas<Message> {
 
         if moon.look == AgentLook::Running {
             // Rastro atrás de quem trabalha: dá o movimento sem animar o mapa inteiro.
-            const PARTS: usize = 10;
-            const ARC: f32 = 0.75;
+            const PARTS: usize = 16;
+            const ARC: f32 = 0.9;
             for i in 0..PARTS {
                 let from = place.angle - ARC * (1.0 - i as f32 / PARTS as f32);
                 let to = from + ARC / PARTS as f32;
@@ -436,28 +483,50 @@ impl<Message> MapCanvas<Message> {
                         on_orbit(spot.center, spot.scale, to),
                     ),
                     Stroke::default()
-                        .with_width(3.0)
-                        .with_color(fade(with_alpha(color, 0.8 * (i + 1) as f32 / PARTS as f32))),
+                        .with_width(1.0 + 2.5 * (i + 1) as f32 / PARTS as f32)
+                        .with_color(fade(with_alpha(color, 0.9 * (i + 1) as f32 / PARTS as f32))),
                 );
             }
         }
 
-        let radius = match moon.look {
-            AgentLook::Idle | AgentLook::Exited | AgentLook::Finished { seen: true } => 5.5,
-            _ => 7.5,
-        } + if hovered { 1.5 } else { 0.0 };
-        if moon.look.needs_you() {
-            let halo = if self.pulse { 17.0 } else { 14.0 };
-            frame.fill(&Path::circle(place.at, halo), fade(with_alpha(color, 0.22)));
-        } else if hovered {
+        let quiet = matches!(
+            moon.look,
+            AgentLook::Idle | AgentLook::Exited | AgentLook::Finished { seen: true }
+        );
+        let radius = if quiet { 5.0 } else { 7.0 } + if hovered { 1.5 } else { 0.0 };
+        let glow = |frame: &mut Frame, extra: f32, alpha: f32| {
             frame.fill(
-                &Path::circle(place.at, radius + 5.0),
-                fade(with_alpha(color, 0.2)),
+                &Path::circle(place.at, radius + extra),
+                fade(with_alpha(color, alpha)),
+            );
+        };
+        if moon.look.needs_you() {
+            // Um anel claro em volta de quem espera você, que pulsa.
+            let ring = if self.pulse { 15.0 } else { 12.5 };
+            frame.fill(
+                &Path::circle(place.at, ring + 2.0),
+                fade(with_alpha(color, 0.06)),
+            );
+            frame.stroke(
+                &Path::circle(place.at, ring),
+                Stroke::default().with_width(2.0).with_color(fade(color)),
             );
         }
+        if !quiet || hovered {
+            glow(frame, 6.0, 0.035);
+            glow(frame, 3.5, if hovered { 0.12 } else { 0.065 });
+        }
         // Um anel na cor do fundo separa o agente da linha da órbita.
-        frame.fill(&Path::circle(place.at, radius + 2.5), t.bg_root);
+        frame.fill(&Path::circle(place.at, radius + 2.0), t.bg_root);
         frame.fill(&Path::circle(place.at, radius), fade(color));
+        // Um reflexo do lado da luz, o mesmo dos planetas.
+        frame.fill(
+            &Path::circle(
+                Point::new(place.at.x - radius * 0.3, place.at.y - radius * 0.3),
+                radius * 0.42,
+            ),
+            fade(with_alpha(Color::WHITE, 0.45)),
+        );
 
         let (x, room, align) = if place.label_right {
             let x = place.at.x + LABEL_GAP;
@@ -543,27 +612,25 @@ impl<Message> canvas::Program<Message> for MapCanvas<Message> {
 
     fn draw(
         &self,
-        _state: &MapState,
+        state: &MapState,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let size = bounds.size();
-        let mut frame = Frame::new(renderer, size);
-        let step = 28.0;
-        let mut y = step / 2.0;
-        while y < size.height {
-            let mut x = step / 2.0;
-            while x < size.width {
-                frame.fill_rectangle(Point::new(x, y), Size::new(1.2, 1.2), self.tokens.line2);
-                x += step;
-            }
-            y += step;
+        let theme = (
+            self.tokens.text_primary.into_rgba8(),
+            self.tokens.bg_root.into_rgba8(),
+        );
+        if state.sky_theme.replace(Some(theme)) != Some(theme) {
+            state.sky.clear();
         }
+        let sky = state.sky.draw(renderer, size, |frame| self.draw_sky(frame));
+        let mut frame = Frame::new(renderer, size);
         let placed = place(&self.planets, size);
         for (planet, spot) in self.planets.iter().zip(&placed) {
-            self.draw_planet(&mut frame, planet, spot);
+            self.draw_planet(state, &mut frame, planet, spot);
         }
         let hidden = self.planets.len() - placed.len();
         if hidden > 0 {
@@ -576,7 +643,7 @@ impl<Message> canvas::Program<Message> for MapCanvas<Message> {
                 alignment::Horizontal::Center,
             );
         }
-        vec![frame.into_geometry()]
+        vec![sky, frame.into_geometry()]
     }
 }
 

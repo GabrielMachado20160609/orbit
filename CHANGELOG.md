@@ -5,6 +5,11 @@ All notable changes to **Orbit** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Órbita** com visual novo: planetas em esfera com faixas, atmosfera e brilho, órbitas com profundidade, céu de estrelas no lugar da grade de pontos, agentes com brilho e um anel pulsando em quem espera você. A posição de cada projeto e agente não muda.
+
 ## [0.99.0] - 2026-12-26
 
 Para ver o Qwen Code com nome e visão Conversa no celular, atualize também o relay (`orbit-relay`).

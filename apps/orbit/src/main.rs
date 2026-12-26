@@ -6,6 +6,7 @@ mod agent_flow;
 mod agent_inbox;
 mod agent_look;
 mod agent_map;
+mod agent_map_art;
 mod agent_options;
 mod agent_topic;
 mod agent_voice;
