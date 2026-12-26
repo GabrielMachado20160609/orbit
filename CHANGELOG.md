@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.100.0] - 2026-12-26
+
 ### Changed
 - **Órbita** com visual novo: planetas em esfera com faixas, atmosfera e brilho, órbitas com profundidade, céu de estrelas no lugar da grade de pontos, agentes com brilho e um anel pulsando em quem espera você. A posição de cada projeto e agente não muda.
 - **Dividir terminal** alterna sozinho entre lado a lado e empilhado. `Ctrl+Shift+D` e `Ctrl+Shift+E` fazem a mesma coisa.
 
 ### Added
+- **Build de macOS (Apple Silicon / `arm64`)**: pacote `orbit-macos-arm64.tar.gz` incluído no CI e nas releases (assinado em `SHA256SUMS`; abre links no navegador do sistema, sem navegador embutido).
+- **Apoiar o projeto**: opção em *Configurações > Sobre*, badge e `.github/FUNDING.yml` apontando para o GitHub Sponsors.
 - **Ícone do projeto**: botão direito no projeto na barra lateral, ou *Ícone do projeto* na paleta, para usar um ícone do Orbit ou uma imagem (PNG, JPEG, WebP).
 - **Ícone do provedor de IA** nos terminais, na barra lateral e nas abas, também para `claude-personal` e agentes personalizados.
 - **Reordenar abas**: arraste uma aba sobre outra, na barra superior ou na vertical; uma linha mostra onde ela vai cair. A ordem é mantida ao reabrir o Orbit.

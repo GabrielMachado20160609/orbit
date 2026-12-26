@@ -11,7 +11,7 @@ No Electron, no telemetry.
 
 [![CI](https://github.com/cpracideli/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/cpracideli/orbit/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/cpracideli/orbit?label=release&color=5b8def)](https://github.com/cpracideli/orbit/releases/latest)
-![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-8b7cf6)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-8b7cf6)
 ![License](https://img.shields.io/badge/license-MIT-34d399)
 ![Stack](https://img.shields.io/badge/Rust-Iced%200.13-orange)
 [![Sponsor](https://img.shields.io/badge/sponsor-%E2%99%A5-db61a2)](https://github.com/sponsors/cpracideli)
@@ -77,7 +77,7 @@ Everything runs on your machine. No telemetry, no analytics, no crash reports. T
 | --- | --- | --- |
 | **Windows** (x64) | [**Installer**](https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64-setup.exe) · [portable `.exe`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe) | The installer needs no administrator rights and adds Orbit to the Start menu; the portable version is a single file. Both update themselves from inside the app and share the same settings |
 | **Linux** (x86_64) | [`.AppImage`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.AppImage) · [`.deb`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.deb) · [`.rpm`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.rpm) · [binary](https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64) | Pick the format your distribution uses; the AppImage and binary update themselves from inside the app |
-| **macOS** | Not available yet | No prebuilt macOS build |
+| **macOS** (Apple Silicon) | [`.tar.gz`](https://github.com/cpracideli/orbit/releases/latest/download/orbit-macos-arm64.tar.gz) | Prebuilt `arm64` binary without the embedded browser (opens links in your system browser); unsigned, so remove quarantine on first run if Gatekeeper prompts |
 
 ```bash
 # Debian / Ubuntu
