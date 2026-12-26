@@ -10,7 +10,6 @@
 //! On the next launch Orbit asks the CLI to resume that conversation, if it still exists:
 //! - Claude Code: `--resume <id>` (`--session-id <tab>` starts a new one).
 //! - Codex: `codex resume <id>`.
-//! - Gemini: `--resume <id>`.
 //! - Antigravity: `--conversation <id>`.
 //! - GitHub Copilot: `--resume <id>` (`--session-id <tab>` starts a new one).
 //! - OpenCode: `--session <id>`, checked first by [`crate::opencode_hooks::can_resume`].
@@ -48,7 +47,6 @@ pub fn launch_args(
     let sources = || Sources {
         claude: claude_config_dir_in(env),
         codex: crate::codex_usage::codex_home(),
-        gemini: agent_conversations::gemini_dir(),
         agy: crate::agent_costs::agy_config_dir(),
         copilot: agent_conversations::copilot_home(),
         qwen: agent_conversations::qwen_home(),
@@ -96,7 +94,7 @@ pub fn takes_tab_id(kind: AgentKind) -> bool {
 /// line: for Codex, `resume` is a subcommand.
 pub fn resume_args(kind: AgentKind, id: &str) -> Vec<String> {
     let flag = match kind {
-        AgentKind::Claude | AgentKind::Gemini | AgentKind::Copilot | AgentKind::Qwen => "--resume",
+        AgentKind::Claude | AgentKind::Copilot | AgentKind::Qwen => "--resume",
         AgentKind::Codex => "resume",
         AgentKind::Agy => "--conversation",
         AgentKind::OpenCode => "--session",
@@ -269,7 +267,6 @@ mod tests {
         assert!(run(LaunchMode::Restore, Some(TAB)).is_empty());
         assert!(run(LaunchMode::Restore, None).is_empty());
         assert!(run(LaunchMode::New, Some(OTHER)).is_empty());
-        assert_eq!(resume_args(AgentKind::Gemini, "x"), ["--resume", "x"]);
         assert_eq!(resume_args(AgentKind::Agy, "x"), ["--conversation", "x"]);
         assert_eq!(resume_args(AgentKind::OpenCode, "x"), ["--session", "x"]);
         let _ = std::fs::remove_dir_all(&home);

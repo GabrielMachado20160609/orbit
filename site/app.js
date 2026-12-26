@@ -12,7 +12,7 @@
   const journey = $("[data-journey]"), header = $(".top");
   const RUN = [.3, .45, 1], WAIT = [1, .5, .08], DONE = [.15, .8, .45];
   const STATUS = [["Working", "run"], ["Needs you", "wait"], ["Finished", "done"]];
-  const STEPS = [[0, 0, 0, 0, 0, 0, 0], [1, 0, 2, 0, 0, 2, 0], [0, 2, 2, 2, 0, 2, 2]]; // status of each agent at each stop
+  const STEPS = [[0, 0, 0, 0, 0, 0], [1, 0, 2, 0, 0, 2], [0, 2, 2, 2, 0, 2]]; // status of each agent at each stop
   let trip = null;
   const startTrip = () => {
     const canvas = $("canvas", journey), stage = $(".stage", journey), tags = $$(".tag", journey);
@@ -183,7 +183,7 @@
     ["Download for Windows", "Installer", rel + "orbit-windows-x86_64-setup.exe", "get install exe setup"],
     ["Download for Linux", "AppImage", rel + "orbit-linux-x86_64.AppImage", "get install"],
     ["All formats", "Download", "#download", "deb rpm portable binary fedora ubuntu debian"],
-    ["Agents and their states", "Section", "#agents", "claude codex gemini antigravity github copilot opencode qwen"],
+    ["Agents and their states", "Section", "#agents", "claude codex antigravity github copilot opencode qwen"],
     ["Terminal, Git, editor and themes", "Section", "#features", "features blocks palette ssh autonomy voice lsp"],
     ["Orbit on your phone", "Section", "#phone", "remote mobile qr relay iphone android"],
     ["Questions", "Section", "#faq", "faq price free cost macos"],

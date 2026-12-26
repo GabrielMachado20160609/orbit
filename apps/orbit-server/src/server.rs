@@ -373,7 +373,7 @@ impl RuntimeCore {
             session_id,
             kind,
             mode,
-            // Codex, Gemini e Antigravity: só a que alguém retomou, o servidor não os acompanha.
+            // Codex e Antigravity: só a que alguém retomou, o servidor não os acompanha.
             conversation: conversation.as_deref(),
             binary_path,
             cwd: cwd.clone(),

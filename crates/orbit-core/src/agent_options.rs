@@ -3,7 +3,7 @@
 //! The flags are the same ones the orchestrator already passes in headless
 //! runs (`orchestrator_plan::headless_command`), so both paths stay in sync:
 //! Claude `--model`/`--effort`, Codex `-m` and `-c model_reasoning_effort`,
-//! Gemini `-m` and Antigravity `--effort`.
+//! and Antigravity `--effort`.
 
 use serde::{Deserialize, Serialize};
 
@@ -61,10 +61,7 @@ pub fn supports_model(kind: AgentKind) -> bool {
 
 /// Whether the CLI takes a reasoning effort flag.
 pub fn supports_effort(kind: AgentKind) -> bool {
-    !matches!(
-        kind,
-        AgentKind::Gemini | AgentKind::OpenCode | AgentKind::Qwen
-    )
+    !matches!(kind, AgentKind::OpenCode | AgentKind::Qwen)
 }
 
 /// Model names offered for `kind`, from the orchestrator's catalog.
@@ -281,10 +278,6 @@ mod tests {
             ["-m", "gpt-5", "-c", "model_reasoning_effort=\"medium\""]
         );
         assert_eq!(
-            option_args(AgentKind::Gemini, &opts(Some("gemini-pro"), Some("high"))),
-            ["-m", "gemini-pro"]
-        );
-        assert_eq!(
             option_args(AgentKind::Agy, &opts(Some("x"), Some("low"))),
             ["--effort", "low"]
         );
@@ -344,7 +337,7 @@ mod tests {
         assert_eq!(model_names(AgentKind::Claude), ["haiku", "sonnet", "opus"]);
         assert_eq!(model_names(AgentKind::Codex), ["gpt-5-mini", "gpt-5"]);
         assert!(model_names(AgentKind::Agy).is_empty());
-        assert!(!supports_effort(AgentKind::Gemini));
+        assert!(!supports_effort(AgentKind::Qwen));
         assert_eq!(
             summary(&opts(Some("sonnet"), Some("high"))).as_deref(),
             Some("sonnet · alto")

@@ -308,7 +308,7 @@ responde com `approval_decision`, dentro do canal cifrado.
 **Limites.**
 
 - Só para abas do Claude Code abertas pelo Orbit, da versão 2.1.80 em diante. Codex,
-  Gemini, Antigravity e Qwen Code continuam com o aviso de que esperam você, sem o conteúdo do
+  Antigravity e Qwen Code continuam com o aviso de que esperam você, sem o conteúdo do
   pedido (o Qwen Code suporta hooks em `settings.json`, mas não aceita hooks temporários por aba
   via linha de comando sem alterar a configuração do usuário, por isso o estado dele segue lido
   pela tela).
@@ -494,7 +494,7 @@ Numa aba de agente, o celular mostra a conversa como mensagens: o que você pedi
 respondeu e, em uma linha, o que ele fez no meio ("Leu parser.rs · rodou cargo test (falhou)"; toque
 para ver cada passo). O seletor **Conversa | Terminal** troca de visão, e as teclas ficam nas duas.
 
-- **De onde vem:** do histórico que a própria CLI grava no computador (Claude Code, Codex, Gemini
+- **De onde vem:** do histórico que a própria CLI grava no computador (Claude Code, Codex
   e Qwen Code), e só o da conversa que está naquela aba. Quando o Orbit não sabe qual é, ou ela
   ainda está vazia, o celular mostra o terminal, sem o seletor. No Qwen Code, como o Orbit não
   instala hooks na aba, trocar de conversa lá dentro (`/clear`, `/new`, `/reset`, `/resume`) não

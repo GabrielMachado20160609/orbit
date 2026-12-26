@@ -51,7 +51,7 @@ When using the optional Orbit Remote mobile web app (PWA), the mobile device's X
 ## 3. Data Processing
 
 - **Local execution:** terminal emulation, file browsing, code editing, LSP diagnostics, global search, and Obsidian note indexing run entirely on your machine.
-- **User-invoked AI tools:** when you explicitly launch a local AI CLI agent (`claude`, `codex`, `gemini`, `agy`, or a custom CLI), run the Orchestrator, or trigger Block AI / "Fix with agent", Orbit passes the relevant prompt/command context to the local CLI binary you selected. If—and only if—you explicitly map an Obsidian vault to a workspace (`linked_vaults`), Orbit also passes reference note context from that vault to those local AI invocations. Any external transmission performed by a third-party AI CLI is governed by that tool's own configuration and privacy policy.
+- **User-invoked AI tools:** when you explicitly launch a local AI CLI agent (`claude`, `codex`, `agy`, `copilot`, `opencode`, `qwen`, or a custom CLI), run the Orchestrator, or trigger Block AI / "Fix with agent", Orbit passes the relevant prompt/command context to the local CLI binary you selected. If—and only if—you explicitly map an Obsidian vault to a workspace (`linked_vaults`), Orbit also passes reference note context from that vault to those local AI invocations. Any external transmission performed by a third-party AI CLI is governed by that tool's own configuration and privacy policy.
 
 ---
 

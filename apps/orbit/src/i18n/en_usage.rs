@@ -5,7 +5,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Interromper", "Interrupt"),
     ("Avisar gasto de", "Warn at a spend of"),
     ("Aviso antes de um agente passar de um valor em dólares.", "Warning before an agent goes over an amount in dollars."),
-    ("O Orbit avisa quando uma aba chega a 80% deste valor, quando passa dele e de novo a cada vez que o valor se repete. Vazio, não avisa. O agente não para sozinho. Na assinatura, o valor é o equivalente na API, que não é cobrado. O Codex e o Gemini não informam o custo e ficam de fora.", "Orbit warns when a tab reaches 80% of this amount, when it goes over, and again each time the amount is spent once more. Empty means no warning. The agent doesn't stop on its own. On a subscription the value is the API equivalent, which isn't charged. Codex and Gemini don't report a cost, so they are left out."),
+    ("O Orbit avisa quando uma aba chega a 80% deste valor, quando passa dele e de novo a cada vez que o valor se repete. Vazio, não avisa. O agente não para sozinho. Na assinatura, o valor é o equivalente na API, que não é cobrado. O Codex não informa o custo e fica de fora.", "Orbit warns when a tab reaches 80% of this amount, when it goes over, and again each time the amount is spent once more. Empty means no warning. The agent doesn't stop on its own. On a subscription the value is the API equivalent, which isn't charged. Codex doesn't report a cost, so it is left out."),
     ("Digite um valor maior que zero, como 5 ou 2,50.", "Enter an amount above zero, such as 5 or 2.50."),
     ("Aviso de gasto: {percent} de {usd}", "Spend warning: {percent} of {usd}"),
     ("Agente perto do valor definido", "Agent close to your set amount"),

@@ -3211,12 +3211,12 @@ mod tests {
         cfg.manual.as_mut().unwrap().overrides.insert(
             "9".into(),
             ManualEntry {
-                provider: "gemini".into(),
-                model: "gemini-pro".into(),
+                provider: "agy".into(),
+                model: "gemini-omni-1.2-flash".into(),
                 effort: None,
             },
         );
-        // gemini not installed -> falls back to the profile entry (codex).
+        // agy not installed -> falls back to the profile entry (codex).
         assert_eq!(cfg.subtask_command(&t).get_program(), "/opt/codex");
     }
 

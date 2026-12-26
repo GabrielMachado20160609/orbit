@@ -41,7 +41,7 @@ pub fn orchestrator_providers(detected: &[DetectedAgent]) -> Vec<OrchestratorPro
 
 /// Resolve the active provider. A saved choice wins only when it is a known and
 /// available provider; otherwise falls back to the first available one in
-/// default order (`claude`, `codex`, `gemini`, `agy`).
+/// default order (`claude`, `codex`, `agy`, ...).
 pub fn resolve_active_provider<'a>(
     providers: &'a [OrchestratorProvider],
     saved: Option<&str>,
@@ -74,10 +74,10 @@ mod tests {
         let ids: Vec<_> = list.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["claude", "codex", "gemini", "agy", "copilot", "opencode", "qwen"]
+            ["claude", "codex", "agy", "copilot", "opencode", "qwen"]
         );
         let avail: Vec<_> = list.iter().map(|p| p.available).collect();
-        assert_eq!(avail, [false, true, false, true, false, false, false]);
+        assert_eq!(avail, [false, true, true, false, false, false]);
         assert_eq!(list[0].name, "Claude Code");
         assert!(list[1].resolved_path.is_some());
     }
@@ -92,16 +92,16 @@ mod tests {
 
     #[test]
     fn default_is_first_available_in_order() {
-        let list = orchestrator_providers(&detected(&[AgentKind::Gemini, AgentKind::Codex]));
+        let list = orchestrator_providers(&detected(&[AgentKind::Agy, AgentKind::Codex]));
         assert_eq!(resolve_active_provider(&list, None).unwrap().id, "codex");
     }
 
     #[test]
     fn saved_choice_wins_when_available() {
-        let list = orchestrator_providers(&detected(&[AgentKind::Claude, AgentKind::Gemini]));
+        let list = orchestrator_providers(&detected(&[AgentKind::Claude, AgentKind::Agy]));
         assert_eq!(
-            resolve_active_provider(&list, Some(" Gemini ")).unwrap().id,
-            "gemini"
+            resolve_active_provider(&list, Some(" Agy ")).unwrap().id,
+            "agy"
         );
     }
 

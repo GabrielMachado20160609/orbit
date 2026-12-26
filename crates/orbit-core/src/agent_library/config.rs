@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::meta::tidy;
 use super::{leads_to_network, Homes, Item, Kind, Scope};
 use crate::secrets::mask_secrets;
-use crate::AgentKind::{self, Agy, Claude, Codex, Gemini};
+use crate::AgentKind::{self, Agy, Claude, Codex};
 
 /// O `.claude.json` cresce com o histórico de cada projeto.
 const MAX_CONFIG_BYTES: u64 = 32 * 1024 * 1024;
@@ -56,7 +56,6 @@ pub(super) fn read(
         project(Claude, ".claude/settings.local.json", Json);
         project(Codex, ".codex/config.toml", CodexToml);
         project(Codex, ".codex/hooks.json", Json);
-        project(Gemini, ".gemini/settings.json", Json);
         project(Agy, ".agents/mcp_config.json", Json);
         project(Agy, ".agents/hooks.json", AgyHooks);
     }
@@ -65,7 +64,6 @@ pub(super) fn read(
     user(Claude, homes.claude.join("settings.json"), Json);
     user(Codex, homes.codex.join("config.toml"), CodexToml);
     user(Codex, homes.codex.join("hooks.json"), Json);
-    user(Gemini, homes.gemini.join("settings.json"), Json);
     user(Agy, homes.gemini.join("config/mcp_config.json"), Json);
     user(Agy, homes.gemini.join("config/hooks.json"), AgyHooks);
 }
@@ -93,7 +91,7 @@ fn load(path: &Path, shape: Shape) -> Loaded {
     let value = if shape == Shape::CodexToml {
         toml::from_str(text).ok()
     } else {
-        // O Gemini aceita comentários no `settings.json`.
+        // Aceita comentários em JSON (JSONC).
         serde_json::from_str(text)
             .or_else(|_| serde_json::from_str(&without_comments(text)))
             .ok()

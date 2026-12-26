@@ -4,9 +4,6 @@
 //! - **Codex**: `$CODEX_HOME/sessions/AAAA/MM/DD/rollout-*.jsonl`; depois de uma semana parada a
 //!   conversa pode virar `.jsonl.zst`. Os nomes dados com `/rename` ficam em
 //!   `session_index.jsonl`.
-//! - **Gemini**: `~/.gemini/tmp/<projeto>/chats/session-*.jsonl` (até a versão 0.38, um `.json`
-//!   só). A pasta do projeto vem de `.project_root` ou de `projects.json`; nas versões antigas o
-//!   nome é o SHA-256 dela.
 //! - **Antigravity**: o arquivo da conversa não é um formato público. O Orbit guarda o que a linha
 //!   de status informa (id, título e pasta) em `<config>/agent-conversations.json`, então só
 //!   conhece as conversas que passaram por ele.
@@ -23,10 +20,9 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::agent::AgentKind;
 use crate::text_fold::{fold, fold_char};
@@ -40,14 +36,10 @@ const MAX_HEAD_LINES: usize = 400;
 const MAX_HEAD_BYTES: u64 = 4 * 1024 * 1024;
 /// Fim do arquivo lido à procura do título e do último pedido.
 const TAIL_BYTES: u64 = 128 * 1024;
-/// Documento `.json` do Gemini antigo, lido inteiro.
-const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
 /// Uma linha maior que isto é saída de ferramenta, não conversa.
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 const TITLE_CHARS: usize = 160;
 const SNIPPET_CHARS: usize = 120;
-/// Folga entre o horário em que o Orbit abriu a aba e o que a CLI grava.
-const CLOCK_SLACK_SECS: i64 = 5;
 
 /// Uma conversa que dá para retomar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,8 +66,6 @@ pub struct Sources {
     pub claude: Option<PathBuf>,
     /// `~/.codex`.
     pub codex: Option<PathBuf>,
-    /// `~/.gemini`.
-    pub gemini: Option<PathBuf>,
     /// `~/.gemini/antigravity-cli`.
     pub agy: Option<PathBuf>,
     /// `~/.copilot`.
@@ -84,7 +74,7 @@ pub struct Sources {
     pub qwen: Option<PathBuf>,
     /// Pasta de configuração do Orbit, com as conversas vistas do Antigravity.
     pub orbit: Option<PathBuf>,
-    /// Pastas abertas no Orbit, para reconhecer as do Gemini antigo, que grava só o SHA-256.
+    /// Pastas abertas no Orbit (mantido por compatibilidade com chamadores).
     pub folders: Vec<PathBuf>,
 }
 
@@ -94,7 +84,6 @@ impl Sources {
         Self {
             claude: crate::agent_resume::claude_config_dir(),
             codex: crate::codex_usage::codex_home(),
-            gemini: gemini_dir(),
             agy: crate::agent_costs::agy_config_dir(),
             copilot: copilot_home(),
             qwen: qwen_home(),
@@ -110,20 +99,6 @@ impl Sources {
         }
         self
     }
-}
-
-/// Pasta do Gemini CLI: `.gemini` na pasta do usuário, ou na que `GEMINI_CLI_HOME` indicar.
-pub fn gemini_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("GEMINI_CLI_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()))?;
-    let nested = home.join(".gemini");
-    // Quem aponta a variável direto para a pasta do Gemini também funciona.
-    if !nested.is_dir() && home.join("tmp").is_dir() && home.join("settings.json").is_file() {
-        return Some(home);
-    }
-    Some(nested)
 }
 
 /// Pasta do GitHub Copilot CLI: `COPILOT_HOME`, ou `.copilot` na pasta do usuário.
@@ -161,9 +136,6 @@ pub fn list(sources: &Sources) -> Vec<Conversation> {
     }
     if let Some(dir) = &sources.codex {
         all.extend(list_codex(dir));
-    }
-    if let Some(dir) = &sources.gemini {
-        all.extend(list_gemini(dir, &sources.folders));
     }
     if let Some(dir) = &sources.orbit {
         all.extend(list_agy(dir, sources.agy.as_deref()));
@@ -576,227 +548,7 @@ fn read_codex(
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// Gemini
-// ---------------------------------------------------------------------------------------------
-
-/// Pasta de cada projeto em `tmp/`, com o caminho do projeto quando dá para saber.
-fn gemini_projects(gemini: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
-    let registry: HashMap<String, String> = fs::read_to_string(gemini.join("projects.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| {
-            Some(
-                v.get("projects")?
-                    .as_object()?
-                    .iter()
-                    .filter_map(|(path, slug)| Some((slug.as_str()?.to_string(), path.clone())))
-                    .collect(),
-            )
-        })
-        .unwrap_or_default();
-    let hashed: HashMap<String, &PathBuf> = folders
-        .iter()
-        .map(|f| (sha256_hex(&f.to_string_lossy()), f))
-        .collect();
-    read_dirs(&gemini.join("tmp"))
-        .into_iter()
-        .filter_map(|dir| {
-            let slot = dir.file_name()?.to_str()?;
-            let root = fs::read_to_string(dir.join(".project_root"))
-                .ok()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .or_else(|| registry.get(slot).cloned())
-                .map(PathBuf::from)
-                .or_else(|| hashed.get(slot).map(|f| (*f).clone()))?;
-            Some((dir, root))
-        })
-        .collect()
-}
-
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn gemini_files(project: &Path) -> Vec<PathBuf> {
-    read_files(&project.join("chats"))
-        .into_iter()
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            name.starts_with("session-") && (name.ends_with(".jsonl") || name.ends_with(".json"))
-        })
-        .collect()
-}
-
-/// Linhas da conversa: o `.jsonl` como está, ou os dados e as mensagens do `.json` antigo.
-fn gemini_values(path: &Path, tail: bool) -> Vec<Value> {
-    if path.extension().is_some_and(|e| e == "json") {
-        let small = fs::metadata(path).is_ok_and(|m| m.len() <= MAX_JSON_BYTES);
-        let Some(mut doc) = small
-            .then(|| fs::read(path).ok())
-            .flatten()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        else {
-            return Vec::new();
-        };
-        let messages = doc
-            .get_mut("messages")
-            .and_then(Value::as_array_mut)
-            .map(std::mem::take)
-            .unwrap_or_default();
-        let mut all = vec![doc];
-        all.extend(messages);
-        if tail {
-            all.reverse();
-        }
-        return all;
-    }
-    if tail {
-        return tail_values(path);
-    }
-    let mut head = Vec::new();
-    visit_head(path, |line| {
-        head.push(line.clone());
-        gemini_prompt(line).is_none()
-    });
-    head
-}
-
-fn gemini_prompt(line: &Value) -> Option<String> {
-    if line.get("type").and_then(Value::as_str) != Some("user") {
-        return None;
-    }
-    let text = content_text(line.get("displayContent").or_else(|| line.get("content"))?)?;
-    if text.trim_start().starts_with('?') {
-        return None;
-    }
-    as_prompt(&text)
-}
-
-/// Resumo da conversa, no documento ou numa linha `{"$set":{"summary":...}}`.
-fn gemini_summary(values: &[Value]) -> Option<String> {
-    values
-        .iter()
-        .find_map(|v| {
-            v.get("$set")
-                .and_then(|set| text_field(set, "summary"))
-                .or_else(|| {
-                    v.get("sessionId")
-                        .is_some()
-                        .then(|| text_field(v, "summary"))
-                        .flatten()
-                })
-        })
-        .map(str::to_string)
-}
-
-fn list_gemini(gemini: &Path, folders: &[PathBuf]) -> Vec<Conversation> {
-    let projects = gemini_projects(gemini, folders);
-    let roots: HashMap<&PathBuf, &PathBuf> = projects.iter().map(|(d, r)| (d, r)).collect();
-    newest(projects.iter().flat_map(|(dir, _)| gemini_files(dir)))
-        .into_iter()
-        .filter_map(|(path, updated)| {
-            let project = path.parent()?.parent()?.to_path_buf();
-            let root = (*roots.get(&project)?).clone();
-            read_gemini(path, updated, root)
-        })
-        .collect()
-}
-
-fn read_gemini(path: PathBuf, updated: DateTime<Utc>, root: PathBuf) -> Option<Conversation> {
-    let head = gemini_values(&path, false);
-    let meta = head.iter().find(|v| v.get("sessionId").is_some())?;
-    if text_field(meta, "kind") == Some("subagent") {
-        return None;
-    }
-    let id = text_field(meta, "sessionId")?.to_string();
-    let first = head.iter().find_map(gemini_prompt);
-    let tail = gemini_values(&path, true);
-    let last = tail.iter().find_map(gemini_prompt);
-    // Sem nenhum pedido o Gemini se recusa a retomar.
-    first.as_ref()?;
-    let (title, last_prompt) = display_names(gemini_summary(&tail), first, last)?;
-    Some(Conversation {
-        agent: AgentKind::Gemini,
-        id,
-        cwd: root,
-        title,
-        last_prompt,
-        branch: None,
-        updated,
-        file: Some(path),
-    })
-}
-
-/// Conversa que o Gemini abriu em `cwd` a partir de `launched_at` e que nenhuma outra aba pegou.
-/// Diferente do Claude Code, as versões estáveis não aceitam um id escolhido pelo Orbit.
-pub fn find_gemini_started(
-    gemini: &Path,
-    cwd: &Path,
-    launched_at: DateTime<Utc>,
-    claimed: &HashSet<String>,
-) -> Option<String> {
-    let since = launched_at - Duration::seconds(CLOCK_SLACK_SECS);
-    let since_sys: SystemTime = since.into();
-    let want = same_dir_key(cwd);
-    let mut best: Option<(DateTime<Utc>, String)> = None;
-    for (dir, root) in gemini_projects(gemini, &[cwd.to_path_buf()]) {
-        if same_dir_key(&root) != want {
-            continue;
-        }
-        for path in gemini_files(&dir) {
-            if !fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .is_ok_and(|m| m >= since_sys)
-            {
-                continue;
-            }
-            let head = gemini_values(&path, false);
-            let Some(meta) = head.iter().find(|v| v.get("sessionId").is_some()) else {
-                continue;
-            };
-            let started = text_field(meta, "startTime")
-                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.with_timezone(&Utc));
-            let (Some(id), Some(started)) = (text_field(meta, "sessionId"), started) else {
-                continue;
-            };
-            if started >= since
-                && text_field(meta, "kind") != Some("subagent")
-                && valid_id(id)
-                && !claimed.contains(id)
-                && best.as_ref().is_none_or(|(t, _)| started < *t)
-            {
-                best = Some((started, id.to_string()));
-            }
-        }
-    }
-    best.map(|(_, id)| id)
-}
-
-fn find_gemini_file(gemini: &Path, id: &str) -> Option<PathBuf> {
-    // O nome do arquivo termina com os oito primeiros caracteres do id.
-    let short: String = id.chars().take(8).collect();
-    read_dirs(&gemini.join("tmp"))
-        .iter()
-        .flat_map(|dir| gemini_files(dir))
-        .find(|p| {
-            p.file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.ends_with(&short))
-                && {
-                    let head = gemini_values(p, false);
-                    head.iter().any(|v| text_field(v, "sessionId") == Some(id))
-                        && head.iter().any(|v| gemini_prompt(v).is_some())
-                }
-        })
-}
-
-/// Arquivo da conversa `id` do Codex ou do Gemini. O Claude Code avisa por hooks, e o do
+/// Arquivo da conversa `id` do Codex, Copilot ou Qwen. O Claude Code avisa por hooks, e o do
 /// Antigravity não é documentado.
 pub fn conversation_file(sources: &Sources, agent: AgentKind, id: &str) -> Option<PathBuf> {
     if !valid_id(id) {
@@ -804,18 +556,16 @@ pub fn conversation_file(sources: &Sources, agent: AgentKind, id: &str) -> Optio
     }
     match agent {
         AgentKind::Codex => find_codex_file(sources.codex.as_deref()?, id),
-        AgentKind::Gemini => find_gemini_file(sources.gemini.as_deref()?, id),
         AgentKind::Copilot => find_copilot_file(sources.copilot.as_deref()?, id),
         AgentKind::Qwen => find_qwen_file(sources.qwen.as_deref()?, id),
         AgentKind::Claude | AgentKind::Agy | AgentKind::OpenCode => None,
     }
 }
 
-/// O pedido mais recente de uma conversa do Codex, Gemini, Copilot ou Qwen e quando ele foi feito.
+/// O pedido mais recente de uma conversa do Codex, Copilot ou Qwen e quando ele foi feito.
 pub fn latest_prompt(agent: AgentKind, file: &Path) -> Option<(String, DateTime<Utc>)> {
     let (values, prompt): (_, fn(&Value) -> Option<String>) = match agent {
         AgentKind::Codex => (tail_values(file), codex_prompt),
-        AgentKind::Gemini => (gemini_values(file, true), gemini_prompt),
         AgentKind::Copilot => (tail_values(file), copilot_prompt),
         AgentKind::Qwen => (tail_values(file), qwen_prompt),
         AgentKind::Claude | AgentKind::Agy | AgentKind::OpenCode => return None,
@@ -1108,10 +858,6 @@ pub fn exists(sources: &Sources, agent: AgentKind, id: &str) -> bool {
             .codex
             .as_deref()
             .is_some_and(|dir| find_codex_file(dir, id).is_some()),
-        AgentKind::Gemini => sources
-            .gemini
-            .as_deref()
-            .is_some_and(|dir| find_gemini_file(dir, id).is_some()),
         AgentKind::Agy => sources.agy.as_deref().is_none_or(|dir| agy_exists(dir, id)),
         AgentKind::Copilot => sources
             .copilot
@@ -1141,12 +887,6 @@ fn spoken(agent: AgentKind, line: &Value) -> Option<String> {
         }
         AgentKind::Codex => codex_event_text(line, "user_message", "usermessage")
             .or_else(|| codex_event_text(line, "agent_message", "agentmessage")),
-        AgentKind::Gemini => {
-            let kind = line.get("type").and_then(Value::as_str)?;
-            matches!(kind, "user" | "gemini")
-                .then(|| content_text(line.get("content")?))
-                .flatten()
-        }
         AgentKind::Copilot => {
             let kind = line.get("type").and_then(Value::as_str)?;
             matches!(kind, "user.message" | "assistant.message")
@@ -1183,9 +923,6 @@ pub fn find_text(
         }
         snippet(&text, terms)
     };
-    if path.extension().is_some_and(|e| e == "json") {
-        return gemini_values(path, false).iter().find_map(check);
-    }
     let mut lines = open_lines(path)?;
     let mut raw = Vec::new();
     loop {

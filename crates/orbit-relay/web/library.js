@@ -26,7 +26,7 @@ const NEW_LABELS = {
   command: t("Novo comando"),
   instructions: t("Novas instruções"),
 };
-const AGENT_NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", agy: "Antigravity", copilot: "GitHub Copilot", opencode: "OpenCode", qwen: "Qwen Code" };
+const AGENT_NAMES = { claude: "Claude Code", codex: "Codex", agy: "Antigravity", copilot: "GitHub Copilot", opencode: "OpenCode", qwen: "Qwen Code" };
 const PROBLEMS = {
   broken_link: t("O atalho aponta para algo que não existe mais."),
   network_link: t("É um atalho para outro computador, e o Orbit não abre por segurança."),

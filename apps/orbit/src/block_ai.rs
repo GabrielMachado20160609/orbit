@@ -1,6 +1,6 @@
 //! IA no bloco: explicar por que um comando falhou e gerar um comando a partir de uma descrição.
 //!
-//! Usa a CLI local do `claude` ou do `gemini` em modo não interativo, numa thread separada.
+//! Usa a CLI local do `claude` ou do `codex` em modo não interativo, numa thread separada.
 //! O Orbit não guarda chaves: a CLI usa o login que já existe na máquina. A saída enviada para
 //! explicação passa pelo mascaramento de segredos antes de sair do app.
 
@@ -34,7 +34,7 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 const INPUT_ID: &str = "orbit-block-ai-input";
 
 /// CLIs aceitas, na ordem de preferência (todas rodam com ferramentas desativadas ou sandbox somente leitura).
-pub const PROVIDERS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Gemini, AgentKind::Codex];
+pub const PROVIDERS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
 
 /// Escolhe a primeira CLI aceita que está instalada.
 pub fn pick_provider<'a>(
@@ -886,7 +886,7 @@ impl BlockAi {
                     .font(tokens.font_medium())
                     .color(tokens.text_secondary),
                 small(
-                    tr("Instale claude, gemini ou codex no PATH. O Orbit usa o login da CLI e não guarda chaves.")
+                    tr("Instale claude ou codex no PATH. O Orbit usa o login da CLI e não guarda chaves.")
                         .into()
                 ),
             ]
@@ -1054,23 +1054,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefers_claude_then_gemini() {
+    fn prefers_claude_then_codex() {
         let claude = PathBuf::from("/usr/bin/claude");
-        let gemini = PathBuf::from("/usr/bin/gemini");
         let codex = PathBuf::from("/usr/bin/codex");
         assert_eq!(
             pick_provider([
-                (AgentKind::Gemini, gemini.as_path()),
+                (AgentKind::Codex, codex.as_path()),
                 (AgentKind::Claude, claude.as_path()),
             ]),
-            Some((AgentKind::Claude, claude.clone()))
-        );
-        assert_eq!(
-            pick_provider([
-                (AgentKind::Codex, codex.as_path()),
-                (AgentKind::Gemini, gemini.as_path()),
-            ]),
-            Some((AgentKind::Gemini, gemini))
+            Some((AgentKind::Claude, claude))
         );
         assert_eq!(
             pick_provider([(AgentKind::Codex, codex.as_path())]),
@@ -1090,7 +1082,7 @@ mod tests {
             ["-p", "--tools", "", "--output-format", "text"]
         );
         assert_eq!(claude_stdin.as_deref(), Some(b"oi".as_slice()));
-        assert_eq!(headless_args(AgentKind::Gemini, "oi"), ["-p", "oi"]);
+        assert_eq!(headless_args(AgentKind::Agy, "oi"), ["-p", "oi"]);
         let (codex_args, codex_stdin) = headless_invocation(AgentKind::Codex, "oi");
         assert_eq!(
             codex_args,

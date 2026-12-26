@@ -891,6 +891,10 @@ pub struct PersistedSession {
     pub id: SessionId,
     pub title: String,
     pub kind: SessionKind,
+    #[serde(
+        default,
+        deserialize_with = "crate::agent::deserialize_optional_agent_kind"
+    )]
     pub agent_kind: Option<AgentKind>,
     pub agent_options: crate::agent_options::AgentRunOptions,
     pub custom_agent: Option<String>,

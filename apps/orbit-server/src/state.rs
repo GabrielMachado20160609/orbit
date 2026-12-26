@@ -29,7 +29,11 @@ pub struct PersistedSession {
     pub id: SessionId,
     pub title: String,
     pub kind: SessionKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "orbit_core::agent::deserialize_optional_agent_kind"
+    )]
     pub agent_kind: Option<AgentKind>,
     /// Conversa da CLI retomada pelo celular, quando nao e a de id igual ao da sessao.
     #[serde(default, skip_serializing_if = "Option::is_none")]

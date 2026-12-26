@@ -14,7 +14,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Enter: Retomar", "Enter: Resume"),
     ("Tab: Trocar pastas", "Tab: Switch folders"),
     ("Nenhuma conversa encontrada neste computador", "No conversations found on this computer"),
-    ("As conversas do Claude Code, do Codex, do Gemini, do GitHub Copilot e do Qwen Code aparecem aqui, também as que começaram fora do Orbit. As do Antigravity aparecem depois de passar por uma aba do Orbit.", "Conversations from Claude Code, Codex, Gemini, GitHub Copilot and Qwen Code show up here, including the ones started outside Orbit. Antigravity ones show up after they go through an Orbit tab."),
+    ("As conversas do Claude Code, do Codex, do GitHub Copilot e do Qwen Code aparecem aqui, também as que começaram fora do Orbit. As do Antigravity aparecem depois de passar por uma aba do Orbit.", "Conversations from Claude Code, Codex, GitHub Copilot and Qwen Code show up here, including the ones started outside Orbit. Antigravity ones show up after they go through an Orbit tab."),
     ("Nada encontrado neste projeto", "Nothing found in this project"),
     ("Tente em todas as pastas ou use outras palavras.", "Try all folders or other words."),
     ("Nenhuma conversa com essas palavras", "No conversation with those words"),

@@ -374,7 +374,7 @@ pub struct Session {
     pub workspace_id: WorkspaceId,
     pub title: String,
     pub kind: SessionKind,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "agent::deserialize_optional_agent_kind")]
     pub agent_kind: Option<AgentKind>,
     /// Model and effort picked for this agent tab; default = CLI default.
     #[serde(default)]

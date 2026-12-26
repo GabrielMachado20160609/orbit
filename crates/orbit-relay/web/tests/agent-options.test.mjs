@@ -20,7 +20,7 @@ function offered(more = {}) {
 test("an older computer gets the request it knows", () => {
   const choices = new AgentChoices();
   Object.assign(choices, { model: "opus", isolate: true });
-  assert.equal(choices.names().length, 5);
+  assert.equal(choices.names().length, 4);
   assert.deepEqual(choices.request(""), {});
   assert.deepEqual(choices.request("codex"), { provider: "codex" });
   assert.equal(renderAgentChoices(choices, "", helpers), "");
@@ -50,7 +50,7 @@ test("only what is on the screen goes in the request", () => {
   assert.deepEqual(choices.request("claude"), { provider: "claude", model: "opus", isolate: true });
   // Another agent does not take that model, and one that is not installed is not on the list.
   assert.deepEqual(choices.request("codex"), { provider: "codex", isolate: true });
-  assert.deepEqual(choices.request("gemini"), { provider: "claude", model: "opus", isolate: true });
+  assert.deepEqual(choices.request("qwen"), { provider: "claude", model: "opus", isolate: true });
   assert.deepEqual(choices.request("agy"), { provider: "agy", isolate: true });
   for (const worktree of [false, undefined]) {
     const none = offered({ worktree });

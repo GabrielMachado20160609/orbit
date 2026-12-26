@@ -2015,7 +2015,7 @@ mod tests {
             RemoteMessage::StartAgent {
                 workspace_id: ws_id.clone(),
                 prompt: "oi".into(),
-                provider: Some("gemini".into()),
+                provider: Some("agy".into()),
                 skip_permissions: false,
                 model: None,
                 isolate: false,

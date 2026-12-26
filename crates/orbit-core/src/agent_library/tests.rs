@@ -66,12 +66,10 @@ fn each_agent_finds_its_own_folders() {
     for (path, name) in [
         ("loja/.claude/skills/a/SKILL.md", "a"),
         ("loja/.agents/skills/b/SKILL.md", "b"),
-        ("loja/.gemini/skills/c/SKILL.md", "c"),
         (".claude/skills/d/SKILL.md", "d"),
         (".agents/skills/e/SKILL.md", "e"),
         (".gemini/config/skills/f/SKILL.md", "f"),
         ("loja/.claude/agents/sub/g.md", "g"),
-        ("loja/.gemini/agents/h.md", "h"),
         ("loja/.agents/agents/i/agent.md", "i"),
         (".claude/agents/j.md", "j"),
     ] {
@@ -83,14 +81,13 @@ fn each_agent_finds_its_own_folders() {
     lab.write("loja/.claude/skills/.oculta/SKILL.md", &header("oculta"));
 
     let library = lab.scan();
-    let shared = vec![Codex, Gemini, Agy];
+    let shared = vec![Codex, Agy];
     use Scope::{Project, User};
     assert_eq!(
         brief(&library, Kind::Skill),
         [
             (Project, vec![Claude], "a"),
             (Project, shared.clone(), "b"),
-            (Project, vec![Gemini], "c"),
             (User, vec![Claude], "d"),
             (User, shared, "e"),
             (User, vec![Agy], "f"),
@@ -101,7 +98,6 @@ fn each_agent_finds_its_own_folders() {
         [
             (Project, vec![Claude], "g"),
             (Project, vec![Codex], "k"),
-            (Project, vec![Gemini], "h"),
             (Project, vec![Agy], "i"),
             (User, vec![Claude], "j"),
         ]
@@ -113,17 +109,13 @@ fn each_agent_finds_its_own_folders() {
 fn commands_carry_their_folder_in_the_name() {
     let lab = Lab::new("comandos");
     lab.write("loja/.claude/commands/git/commit.md", "faz o commit");
-    lab.write(
-        ".gemini/commands/teste.toml",
-        "description = \"Testa\"\nprompt = \"x\"\n",
-    );
     lab.write(".codex/prompts/velho.md", "x");
     let library = lab.scan();
     let names: Vec<_> = brief(&library, Kind::Command)
         .into_iter()
         .map(|(_, _, name)| name)
         .collect();
-    assert_eq!(names, ["git:commit", "velho", "teste"]);
+    assert_eq!(names, ["git:commit", "velho"]);
 }
 
 #[test]
@@ -232,7 +224,7 @@ fn servers_and_hooks_never_show_a_value() {
         "loja/.agents/hooks.json",
         &fill(r#"{"lint":{"enabled":false,"PostToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"node lint.js"}]}],"Stop":[{"type":"command","command":"sh -c 'echo SEGREDO'"}]}}"#),
     );
-    lab.write("loja/.gemini/settings.json", &fill("{ SEGREDO"));
+    lab.write("loja/.agents/mcp_config.json", &fill("{ SEGREDO"));
 
     let library = lab.scan();
     assert!(!format!("{library:?}").contains(secret));
@@ -268,7 +260,7 @@ fn servers_and_hooks_never_show_a_value() {
     );
     assert_eq!(
         library.unreadable,
-        [lab.home.join("loja/.gemini/settings.json")]
+        [lab.home.join("loja/.agents/mcp_config.json")]
     );
 }
 
@@ -299,10 +291,8 @@ fn what_orbit_creates_is_read_back_and_never_overwrites() {
         (Kind::Skill, Codex),
         (Kind::Agent, Claude),
         (Kind::Agent, Codex),
-        (Kind::Agent, Gemini),
         (Kind::Agent, Agy),
         (Kind::Command, Claude),
-        (Kind::Command, Gemini),
     ] {
         for scope in [Scope::Project, Scope::User] {
             let place = lab.place(kind, scope, agent);
@@ -388,7 +378,7 @@ mod links {
         let [item] = library.items.as_slice() else {
             panic!("{:?}", library.items);
         };
-        assert_eq!(item.agents, [Claude, Codex, Gemini, Agy]);
+        assert_eq!(item.agents, [Claude, Codex, Agy]);
         assert_eq!(item.link, None);
     }
 

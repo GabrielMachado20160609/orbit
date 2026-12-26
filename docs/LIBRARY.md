@@ -17,7 +17,6 @@ Project folders are read from the open folder up to the repository root, as the 
 | --- | --- | --- |
 | Claude Code | `.claude/skills`, `.claude/agents`, `.claude/commands`, `.claude/rules`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`, hooks in `.claude/settings.json` and `settings.local.json` | The same in `~/.claude` (or `CLAUDE_CONFIG_DIR`), MCP servers in `.claude.json` |
 | Codex | `.agents/skills`, `.codex/agents`, `AGENTS.md`, `AGENTS.override.md`, `.codex/config.toml`, `.codex/hooks.json` | `~/.agents/skills`, and the rest in `~/.codex` (or `CODEX_HOME`), old `prompts` and `skills` included |
-| Gemini CLI | `.agents/skills`, `.gemini/skills`, `.gemini/agents`, `.gemini/commands`, `GEMINI.md`, `.gemini/settings.json` | `~/.agents/skills` and the same in `~/.gemini` |
 | Antigravity | `.agents/skills`, `.agents/agents`, `.agents/rules`, `AGENTS.md`, `GEMINI.md`, `.agents/mcp_config.json`, `.agents/hooks.json` | `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/config`, `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md` |
 
 GitHub Copilot, OpenCode and Qwen Code are not read by this screen yet.

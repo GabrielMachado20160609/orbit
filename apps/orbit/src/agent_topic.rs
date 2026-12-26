@@ -106,7 +106,7 @@ mod tests {
             assert_eq!(from_terminal_title(CLAUDE, title), None, "{title}");
         }
         assert_eq!(
-            from_terminal_title(Some(AgentKind::Gemini), "◇ Ready (loja)"),
+            from_terminal_title(Some(AgentKind::Codex), "◇ Ready (loja)"),
             None
         );
         assert_eq!(from_terminal_title(None, "Corrigir o login"), None);

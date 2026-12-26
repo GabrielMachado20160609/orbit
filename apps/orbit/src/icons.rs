@@ -58,7 +58,6 @@ pub enum Icon {
     Container,
     AgentClaude,
     AgentCodex,
-    AgentGemini,
     AgentAgy,
     Bell,
     Mic,
@@ -94,8 +93,6 @@ enum Brand {
     Claude,
     /// Blossom da OpenAI: preto no tema claro, branco no escuro.
     OpenAi,
-    /// Ícone do Gemini CLI, com as cores dele.
-    GeminiCli,
     /// Arco do Antigravity, nas cores do Google.
     Antigravity,
 }
@@ -105,7 +102,6 @@ impl Brand {
         match icon {
             Icon::AgentClaude => Some(Self::Claude),
             Icon::AgentCodex => Some(Self::OpenAi),
-            Icon::AgentGemini => Some(Self::GeminiCli),
             Icon::AgentAgy => Some(Self::Antigravity),
             _ => None,
         }
@@ -130,19 +126,6 @@ impl Brand {
                 let path = logo_path(commands, origin, side / 24.0);
                 frame.fill(&path, if light { Color::BLACK } else { Color::WHITE });
             }
-            Self::GeminiCli => {
-                static SMALL: OnceLock<Option<Handle>> = OnceLock::new();
-                static LARGE: OnceLock<Option<Handle>> = OnceLock::new();
-                // Perto do tamanho final, para a borda fina não sumir ao reduzir.
-                let image = if area.width <= 20.0 {
-                    SMALL.get_or_init(|| png_handle(GEMINI_CLI_32))
-                } else {
-                    LARGE.get_or_init(|| png_handle(GEMINI_CLI_64))
-                };
-                if let Some(image) = image {
-                    frame.draw_image(area, image);
-                }
-            }
             Self::Antigravity => {
                 // Logo oficial do site do Antigravity (PNG com fundo transparente), reduzido
                 // para 96 px e embutido; as cores são as do arquivo.
@@ -153,9 +136,7 @@ impl Brand {
                         ANTIGRAVITY_LOGO_PNG,
                     )
                     .ok()?;
-                    let image = image::load_from_memory(&png).ok()?.to_rgba8();
-                    let (width, height) = image.dimensions();
-                    Some(Handle::from_rgba(width, height, image.into_raw()))
+                    png_handle(&png)
                 });
                 if let Some(image) = image {
                     frame.draw_image(area, image);
@@ -166,8 +147,6 @@ impl Brand {
 }
 
 const OPENAI_BLOSSOM: &str = include_str!("../../../assets/brands/openai-blossom.svg");
-const GEMINI_CLI_32: &[u8] = include_bytes!("../../../assets/brands/gemini-cli-32.png");
-const GEMINI_CLI_64: &[u8] = include_bytes!("../../../assets/brands/gemini-cli-64.png");
 const CLAUDE_SPARK: &str = include_str!("../../../assets/brands/claude-spark.svg");
 
 /// PNG oficial `antigravity-logo.png` de antigravity.google, reduzido para 96 px, em base64.
@@ -273,7 +252,6 @@ pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     match kind {
         orbit_core::AgentKind::Claude => Icon::AgentClaude,
         orbit_core::AgentKind::Codex => Icon::AgentCodex,
-        orbit_core::AgentKind::Gemini => Icon::AgentGemini,
         orbit_core::AgentKind::Agy => Icon::AgentAgy,
         // Sem marca própria: ver `assets/brands/README.md`.
         orbit_core::AgentKind::Copilot
@@ -334,7 +312,6 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Container,
     Icon::AgentClaude,
     Icon::AgentCodex,
-    Icon::AgentGemini,
     Icon::AgentAgy,
     Icon::GitCommit,
     Icon::GitMerge,
@@ -1478,7 +1455,7 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&inner, stroke);
             }
             // Têm marca oficial, desenhada acima.
-            Icon::AgentClaude | Icon::AgentCodex | Icon::AgentGemini | Icon::AgentAgy => {}
+            Icon::AgentClaude | Icon::AgentCodex | Icon::AgentAgy => {}
             Icon::Zap => {
                 // Lucide `zap`
                 let bolt = Path::new(|b| {
@@ -1571,13 +1548,11 @@ mod tests {
             LogoCommand::Cubic(a, b, c, d, x, y) => inside(a, b) && inside(c, d) && inside(x, y),
             LogoCommand::Close => true,
         }));
-        assert!(png_handle(GEMINI_CLI_32).is_some() && png_handle(GEMINI_CLI_64).is_some());
         let spark = parse_logo_path(svg_path(CLAUDE_SPARK));
         assert!(spark.len() > 20, "{}", spark.len());
         let brand = |kind| Brand::of(agent_icon(kind));
         assert_eq!(brand(orbit_core::AgentKind::Claude), Some(Brand::Claude));
         assert_eq!(brand(orbit_core::AgentKind::Codex), Some(Brand::OpenAi));
-        assert_eq!(brand(orbit_core::AgentKind::Gemini), Some(Brand::GeminiCli));
         assert_eq!(brand(orbit_core::AgentKind::Agy), Some(Brand::Antigravity));
     }
 
@@ -1603,7 +1578,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 68);
+        assert_eq!(ALL_ICONS.len(), 67);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

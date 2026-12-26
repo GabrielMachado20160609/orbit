@@ -94,7 +94,7 @@ pub struct AdvisorRunRecord {
 pub struct OrchestratorRunRecord {
     pub id: String,
     pub task: String,
-    /// Provider id (claude, codex, gemini, agy).
+    /// Provider id (claude, codex, agy, copilot, opencode, qwen).
     pub provider: String,
     /// RFC 3339.
     pub started_at: String,

@@ -351,7 +351,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Novo agente...",
         category: "Agents",
         shortcut: Some("Ctrl+Shift+A"),
-        keywords: "new agent novo agente launch ai cli claude codex gemini agy",
+        keywords: "new agent novo agente launch ai cli claude codex agy copilot opencode qwen",
     },
     StaticCommand {
         command: Command::AgentOptions,
@@ -365,14 +365,14 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Conversas antigas dos agentes",
         category: "Agents",
         shortcut: None,
-        keywords: "conversas conversa antiga old anterior historico retomar continuar resume session sessao claude codex gemini antigravity agy",
+        keywords: "conversas conversa antiga old anterior historico retomar continuar resume session sessao claude codex antigravity agy copilot qwen",
     },
     StaticCommand {
         command: Command::RaceAgents,
         title: "Mandar a mesma tarefa a vários agentes",
         category: "Agents",
         shortcut: None,
-        keywords: "vários varios agentes mesma tarefa comparar resultados worktree corrida disputa race same task multiple several agents compare claude codex gemini",
+        keywords: "vários varios agentes mesma tarefa comparar resultados worktree corrida disputa race same task multiple several agents compare claude codex agy",
     },
     StaticCommand {
         command: Command::CompareAgents,
@@ -386,7 +386,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Desfazer um pedido do agente",
         category: "Agents",
         shortcut: None,
-        keywords: "desfazer undo reverter revert rewind restaurar restore voltar pedido request prompt arquivos files claude codex gemini",
+        keywords: "desfazer undo reverter revert rewind restaurar restore voltar pedido request prompt arquivos files claude codex agy",
     },
     StaticCommand {
         command: Command::OpenWorktrees,
@@ -400,7 +400,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Skills e agentes do projeto e do usuário",
         category: "Agents",
         shortcut: None,
-        keywords: "skill skills agente agentes subagente subagent agents comando command commands instrucoes instructions regras rules claude.md agents.md gemini.md mcp hook hooks criar editar apagar gerenciar manage claude codex gemini antigravity",
+        keywords: "skill skills agente agentes subagente subagent agents comando command commands instrucoes instructions regras rules claude.md agents.md gemini.md mcp hook hooks criar editar apagar gerenciar manage claude codex antigravity",
     },
     StaticCommand {
         command: Command::OpenQueue,
@@ -491,7 +491,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Reescanear agentes no PATH",
         category: "Agents",
         shortcut: None,
-        keywords: "rescan refresh path detectar agentes claude codex gemini agy",
+        keywords: "rescan refresh path detectar agentes claude codex agy copilot opencode qwen",
     },
     StaticCommand {
         command: Command::ClosePane,
@@ -512,7 +512,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Agentes lado a lado",
         category: "Agents",
         shortcut: None,
-        keywords: "grade grid agentes lado a lado mosaico juntar paineis claude codex gemini ver todos",
+        keywords: "grade grid agentes lado a lado mosaico juntar paineis claude codex agy ver todos",
     },
     StaticCommand {
         command: Command::SplitTabIntoTabs,
@@ -673,7 +673,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Explicar erro do bloco com IA",
         category: "Blocks",
         shortcut: None,
-        keywords: "explicar erro ia ai explain error claude gemini por que falhou",
+        keywords: "explicar erro ia ai explain error claude codex por que falhou",
     },
     StaticCommand {
         command: Command::AiExplainShell,
@@ -694,7 +694,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Gerar comando com IA",
         category: "Blocks",
         shortcut: None,
-        keywords: "gerar comando ia ai texto natural generate command claude gemini",
+        keywords: "gerar comando ia ai texto natural generate command claude codex",
     },
     StaticCommand {
         command: Command::LspFixDiagnostics,
@@ -1085,14 +1085,6 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent codex openai ai iniciar"),
-            task_source: None,
-        },
-        AgentKind::Gemini => CommandDescriptor {
-            command: Command::LaunchAgent(AgentKind::Gemini),
-            title: Cow::Owned(open_agent_title("gemini")),
-            category: Cow::Borrowed("Agents"),
-            shortcut: None,
-            keywords: Cow::Borrowed("open launch agent gemini google ai iniciar"),
             task_source: None,
         },
         AgentKind::Agy => CommandDescriptor {
@@ -2355,8 +2347,8 @@ mod tests {
         let detected = vec![
             DetectedAgent::new(AgentKind::Claude, Some(PathBuf::from("/usr/bin/claude"))),
             DetectedAgent::new(AgentKind::Codex, None),
-            DetectedAgent::new(AgentKind::Gemini, Some(PathBuf::from("/usr/bin/gemini"))),
-            DetectedAgent::new(AgentKind::Agy, None),
+            DetectedAgent::new(AgentKind::Agy, Some(PathBuf::from("/usr/bin/agy"))),
+            DetectedAgent::new(AgentKind::Copilot, None),
         ];
 
         let mut palette = CommandPalette::new();
@@ -2373,10 +2365,10 @@ mod tests {
             Some(Command::LaunchAgent(AgentKind::Claude))
         );
 
-        palette.set_query("abrir agente gemini".to_string());
+        palette.set_query("abrir agente agy".to_string());
         assert_eq!(
             palette.selected_command(),
-            Some(Command::LaunchAgent(AgentKind::Gemini))
+            Some(Command::LaunchAgent(AgentKind::Agy))
         );
 
         // Missing agents should NOT appear as direct LaunchAgent actions
@@ -2387,9 +2379,9 @@ mod tests {
             .map(|d| d.command.clone())
             .collect();
         assert!(cmds.contains(&Command::LaunchAgent(AgentKind::Claude)));
-        assert!(cmds.contains(&Command::LaunchAgent(AgentKind::Gemini)));
+        assert!(cmds.contains(&Command::LaunchAgent(AgentKind::Agy)));
         assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Codex)));
-        assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Agy)));
+        assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Copilot)));
     }
 
     #[test]

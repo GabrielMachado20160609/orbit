@@ -933,14 +933,18 @@ pub fn settings_arg(command: &str, user: Option<&UserStatusLine>) -> String {
     serde_json::json!({ "statusLine": line }).to_string()
 }
 
+/// Pasta base do Antigravity CLI: `$GEMINI_CLI_HOME` ou `~/.gemini`.
+pub fn agy_home_dir() -> Option<PathBuf> {
+    std::env::var_os("GEMINI_CLI_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".gemini")))
+}
+
 /// Pasta de configuração do Antigravity CLI: `$GEMINI_CLI_HOME/antigravity-cli` ou
 /// `~/.gemini/antigravity-cli`.
 pub fn agy_config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("GEMINI_CLI_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".gemini")))?;
-    Some(base.join("antigravity-cli"))
+    Some(agy_home_dir()?.join("antigravity-cli"))
 }
 
 /// Linha de status que o usuário já configurou no Antigravity (`settings.json`).

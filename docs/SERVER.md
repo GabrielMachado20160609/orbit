@@ -1,7 +1,7 @@
 # Orbit Server (`orbit-server`)
 
 O **Orbit Server** é um binário Linux sem interface gráfica que mantém seus terminais e
-agentes de IA (Claude Code, Codex, Antigravity, Gemini, GitHub Copilot, OpenCode, Qwen Code) ligados 24 horas e acessíveis pelo
+agentes de IA (Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode, Qwen Code) ligados 24 horas e acessíveis pelo
 **app desktop**, pelo **navegador (PWA tela larga)** e pelo **celular**, usando o mesmo
 `orbit-relay` cifrado de ponta a ponta.
 

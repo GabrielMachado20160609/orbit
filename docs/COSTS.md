@@ -9,7 +9,7 @@ Orbit shows what each Claude Code and Antigravity tab costs in the status bar an
 | The agent itself | New Claude Code and Antigravity tabs open with an Orbit status line that receives the cost the CLI calculates, the same as its `/usage` | "Estimated at list price" |
 | Orbit's price table | The status line is turned off or blocked: Orbit reads the tokens in Claude Code's transcript | "Estimated by Orbit from the tokens" |
 
-Both are estimates at list price, so your bill can differ. On Bedrock and Vertex the partner sets the price. Codex and Gemini don't report a cost, so they have none in Orbit. Orbit does not read the usage or cost of GitHub Copilot, OpenCode and Qwen Code yet.
+Both are estimates at list price, so your bill can differ. On Bedrock and Vertex the partner sets the price. Codex doesn't report a cost, so it has none in Orbit. Orbit does not read the usage or cost of GitHub Copilot, OpenCode and Qwen Code yet.
 
 **Subscription or API.** A tab counts as a subscription when Claude Code reports the 5-hour and weekly windows, which only subscribers get, and as an API tab when it runs with an API key, Foundry, Bedrock or Vertex. *Settings > Agents > Costs and usage > Billing* overrides that. On a subscription the dollar value is what the same usage would cost on the API: **it is not charged**, and Orbit says so wherever it shows it.
 

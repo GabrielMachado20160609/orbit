@@ -7,7 +7,7 @@
 //! - Codex CLI: `/voice` liga e desliga a conversa de voz (ele responde falando).
 //! - Antigravity (`agy`): F6 liga e desliga o modo de voz (conversa); F5 é o ditado.
 //!
-//! Para qualquer outra aba (terminal puro, Gemini, Copilot, OpenCode, Qwen) e para o compositor
+//! Para qualquer outra aba (terminal puro, Copilot, OpenCode, Qwen) e para o compositor
 //! (`Ctrl+Shift+I`), o Orbit aceita um comando externo configurado pelo usuário em `config.toml`
 //! (`voice_dictation_command`) que grava e imprime a transcrição no `stdout` — colada de forma
 //! segura (bracketed paste, sem Enter automático). No Windows, sem comando configurado, oferece
@@ -165,7 +165,7 @@ pub fn voice_kind(agent: AgentKind) -> Option<VoiceKind> {
     match agent {
         AgentKind::Claude => Some(VoiceKind::Dictation),
         AgentKind::Codex | AgentKind::Agy => Some(VoiceKind::Conversation),
-        AgentKind::Gemini | AgentKind::Copilot | AgentKind::OpenCode | AgentKind::Qwen => None,
+        AgentKind::Copilot | AgentKind::OpenCode | AgentKind::Qwen => None,
     }
 }
 
@@ -256,7 +256,7 @@ pub fn action(agent: AgentKind, claude: ClaudeVoiceMode) -> Option<VoiceAction> 
         }),
         AgentKind::Codex => Some(VoiceAction::Send(b"/voice\r".to_vec())),
         AgentKind::Agy => Some(VoiceAction::Send(AGY_VOICE_KEY.to_vec())),
-        AgentKind::Gemini | AgentKind::Copilot | AgentKind::OpenCode | AgentKind::Qwen => None,
+        AgentKind::Copilot | AgentKind::OpenCode | AgentKind::Qwen => None,
     }
 }
 
@@ -614,7 +614,7 @@ mod tests {
         assert_eq!(voice_kind(AgentKind::Claude), Some(VoiceKind::Dictation));
         assert_eq!(voice_kind(AgentKind::Codex), Some(VoiceKind::Conversation));
         assert_eq!(voice_kind(AgentKind::Agy), Some(VoiceKind::Conversation));
-        assert_eq!(voice_kind(AgentKind::Gemini), None);
+        assert_eq!(voice_kind(AgentKind::Copilot), None);
     }
 
     #[test]
@@ -671,7 +671,7 @@ mod tests {
             action(AgentKind::Agy, ClaudeVoiceMode::Off),
             Some(VoiceAction::Send(b"\x1b[17~".to_vec()))
         );
-        assert_eq!(action(AgentKind::Gemini, ClaudeVoiceMode::Hold), None);
+        assert_eq!(action(AgentKind::Copilot, ClaudeVoiceMode::Hold), None);
         assert_eq!(
             shortcut_action(AgentKind::Claude, ClaudeVoiceMode::Hold),
             Some(b" ".to_vec())

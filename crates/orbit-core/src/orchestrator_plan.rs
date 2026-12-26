@@ -77,7 +77,6 @@ const AUTO_MODEL: &str = "auto";
 ///
 /// - Claude: haiku / sonnet / opus.
 /// - Codex: gpt-5-mini / gpt-5 / gpt-5 with high reasoning effort.
-/// - Gemini: gemini-flash / gemini-pro / gemini-pro.
 /// - Agy: gemini-omni-1.2-flash with effort low / medium / high.
 /// - Copilot, OpenCode and Qwen Code: `auto`.
 pub fn model_for(provider: AgentKind, tier: TaskTier) -> ModelChoice {
@@ -88,8 +87,6 @@ pub fn model_for(provider: AgentKind, tier: TaskTier) -> ModelChoice {
         (AgentKind::Codex, TaskTier::Light) => choice("gpt-5-mini", None),
         (AgentKind::Codex, TaskTier::Standard) => choice("gpt-5", None),
         (AgentKind::Codex, TaskTier::Heavy) => choice("gpt-5", Some("high")),
-        (AgentKind::Gemini, TaskTier::Light) => choice("gemini-flash", None),
-        (AgentKind::Gemini, TaskTier::Standard | TaskTier::Heavy) => choice("gemini-pro", None),
         (AgentKind::Agy, TaskTier::Light) => choice("gemini-omni-1.2-flash", Some("low")),
         (AgentKind::Agy, TaskTier::Standard) => choice("gemini-omni-1.2-flash", Some("medium")),
         (AgentKind::Agy, TaskTier::Heavy) => choice("gemini-omni-1.2-flash", Some("high")),
@@ -123,9 +120,6 @@ pub fn headless_command(
                 args.extend([s("-c"), format!("model_reasoning_effort=\"{e}\"")]);
             }
             args.push(s(prompt));
-        }
-        AgentKind::Gemini => {
-            args.extend([s("-m"), s(&model.model), s("-p"), s(prompt)]);
         }
         AgentKind::Agy => {
             if let Some(e) = &model.effort {
@@ -364,9 +358,6 @@ mod tests {
         assert_eq!(model_for(Codex, Light), choice("gpt-5-mini", None));
         assert_eq!(model_for(Codex, Standard), choice("gpt-5", None));
         assert_eq!(model_for(Codex, Heavy), choice("gpt-5", Some("high")));
-        assert_eq!(model_for(Gemini, Light), choice("gemini-flash", None));
-        assert_eq!(model_for(Gemini, Standard), choice("gemini-pro", None));
-        assert_eq!(model_for(Gemini, Heavy), choice("gemini-pro", None));
         assert_eq!(model_for(Agy, Light).effort.as_deref(), Some("low"));
         assert_eq!(model_for(Agy, Standard).effort.as_deref(), Some("medium"));
         assert_eq!(model_for(Agy, Heavy).effort.as_deref(), Some("high"));
@@ -423,10 +414,6 @@ mod tests {
                 "oi"
             ]
         );
-
-        let (p, a) = headless_command(AgentKind::Gemini, &choice("gemini-pro", None), "oi");
-        assert_eq!(p, PathBuf::from("gemini"));
-        assert_eq!(a, ["-m", "gemini-pro", "-p", "oi"]);
 
         let (p, a) = headless_command(AgentKind::Agy, &choice("m", Some("low")), "oi");
         assert_eq!(p, PathBuf::from("agy"));

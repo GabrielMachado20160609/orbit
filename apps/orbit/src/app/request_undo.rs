@@ -161,7 +161,6 @@ impl Worker {
     fn read_conversation(&self, id: Option<String>) -> (Asked, bool) {
         let sources = Sources {
             codex: orbit_core::codex_usage::codex_home(),
-            gemini: agent_conversations::gemini_dir(),
             qwen: agent_conversations::qwen_home(),
             ..Sources::default()
         };

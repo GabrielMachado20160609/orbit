@@ -931,7 +931,7 @@ pub fn view_settings<'a>(
         .style(theme::command_input_style);
     let amount_note = if valid {
         tr(
-            "O Orbit avisa quando uma aba chega a 80% deste valor, quando passa dele e de novo a cada vez que o valor se repete. Vazio, não avisa. O agente não para sozinho. Na assinatura, o valor é o equivalente na API, que não é cobrado. O Codex e o Gemini não informam o custo e ficam de fora.",
+            "O Orbit avisa quando uma aba chega a 80% deste valor, quando passa dele e de novo a cada vez que o valor se repete. Vazio, não avisa. O agente não para sozinho. Na assinatura, o valor é o equivalente na API, que não é cobrado. O Codex não informa o custo e fica de fora.",
         )
     } else {
         tr("Digite um valor maior que zero, como 5 ou 2,50.")

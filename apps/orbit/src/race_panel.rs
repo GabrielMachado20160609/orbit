@@ -1302,7 +1302,7 @@ mod tests {
         let start = Start {
             config_dir: dir.join("config"),
             cwd: root,
-            agents: vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Gemini],
+            agents: vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Agy],
             ..Start::default()
         };
         (Lab(dir), start)
@@ -1341,10 +1341,10 @@ mod tests {
         type_task(&mut panel, " e o imposto");
         assert!(!panel.confirming);
         for _ in 0..9 {
-            send(&mut panel, Msg::Count(AgentKind::Gemini, 1));
+            send(&mut panel, Msg::Count(AgentKind::Agy, 1));
         }
         assert_eq!(panel.total(), MAX_RUNNERS);
-        assert_eq!(panel.list_counts(), "2 claude, 1 codex, 2 gemini");
+        assert_eq!(panel.list_counts(), "2 claude, 1 codex, 2 agy");
         send(&mut panel, Msg::Continue);
         send(&mut panel, Msg::Launch);
         assert!(panel.launching);

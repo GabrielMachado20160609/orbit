@@ -266,7 +266,7 @@ pub const TOOLS: &[Tool] = &[
         name: "list_agents",
         title: "List agents",
         kind: Read,
-        description: "Coding agents installed on this computer (Claude Code, Codex, Gemini, Antigravity) and the ones open in Orbit, with status.",
+        description: "Coding agents installed on this computer (Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode, Qwen Code) and the ones open in Orbit, with status.",
         params: &[],
     },
     Tool {
@@ -276,7 +276,11 @@ pub const TOOLS: &[Tool] = &[
         description: "Open a coding agent in a new tab of a group and give it a first task. Follow it with wait_for agent_ready and read_terminal; reply with send_input. It uses the person's own agent account and limits.",
         params: &[
             opt("group", Str, GROUP_OPT),
-            opt("agent", Str, "claude, codex, gemini or agy. Default: the first installed."),
+            opt(
+                "agent",
+                Str,
+                "claude, codex, agy, copilot, opencode or qwen. Default: the first installed.",
+            ),
             opt("prompt", Str, "First task. Empty just opens the agent."),
             opt("cwd", Str, "Folder to start in, such as one from create_worktree. Default: the group's folder."),
             opt("focus", Bool, FOCUS),

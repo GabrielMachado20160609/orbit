@@ -28,7 +28,7 @@ pub use spec::{
 pub enum HostedKind {
     /// Shell do usuario (com integracao de blocos quando suportada).
     Shell,
-    /// Agente embutido (Claude Code, Codex, Gemini, Antigravity).
+    /// Agente embutido (Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode, Qwen Code).
     Agent(AgentKind),
     /// Agente personalizado cadastrado em Configuracoes > Agentes.
     CustomAgent { id: String },

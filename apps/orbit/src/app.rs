@@ -539,8 +539,8 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         E {
             section: G,
             label: "Detectados no PATH",
-            description: "Claude Code, Codex, Gemini e agy encontrados neste computador.",
-            keywords: "agentes cli path detectar reescanear claude codex gemini agy",
+            description: "Claude Code, Codex, agy e outros agentes encontrados neste computador.",
+            keywords: "agentes cli path detectar reescanear claude codex agy copilot opencode qwen",
         },
         E {
             section: G,
@@ -9098,7 +9098,7 @@ impl OrbitApp {
             Some(
                 AgentKind::Claude | AgentKind::Codex | AgentKind::Copilot | AgentKind::OpenCode,
             ) => "/compact",
-            Some(AgentKind::Gemini | AgentKind::Qwen) => "/compress",
+            Some(AgentKind::Qwen) => "/compress",
             Some(AgentKind::Agy) => {
                 self.block_notice = Some(
                     tr("O Antigravity não tem um comando para compactar a conversa").to_string(),
@@ -9349,7 +9349,7 @@ impl OrbitApp {
                 matches!(
                     s.agent_kind,
                     Some(AgentKind::Claude | AgentKind::Codex | AgentKind::Agy)
-                ) || (s.agent_kind == Some(AgentKind::Gemini) && s.conversation.is_none())
+                )
             })
     }
 
@@ -9360,7 +9360,6 @@ impl OrbitApp {
             return Task::none();
         }
         let codex_home = codex_usage::codex_home();
-        let gemini_dir = orbit_core::agent_conversations::gemini_dir();
         let config_dir = self.storage.config_dir().to_path_buf();
         let mut sessions: Vec<(SessionId, AgentKind, PathBuf, DateTime<Utc>)> = self
             .workspaces
@@ -9372,8 +9371,6 @@ impl OrbitApp {
                     AgentKind::Claude => self.claude_dir_for(s.id).is_some(),
                     AgentKind::Codex => codex_home.is_some(),
                     AgentKind::Agy => true,
-                    // Só até descobrir a conversa da aba; o Gemini não tem consumo lido aqui.
-                    AgentKind::Gemini => gemini_dir.is_some() && s.conversation.is_none(),
                     // O Orbit ainda não lê o consumo destes.
                     AgentKind::Copilot | AgentKind::OpenCode | AgentKind::Qwen => false,
                 };
@@ -9397,13 +9394,6 @@ impl OrbitApp {
         // Abas mais antigas escolhem o rollout primeiro.
         sessions.sort_by_key(|(_, _, _, launched)| *launched);
         let mut claimed: HashSet<PathBuf> = HashSet::new();
-        let mut claimed_gemini: HashSet<String> = self
-            .workspaces
-            .iter()
-            .flat_map(|w| &w.sessions)
-            .filter(|s| s.agent_kind == Some(AgentKind::Gemini))
-            .filter_map(|s| s.conversation.clone())
-            .collect();
         let jobs: Vec<UsageJob> = sessions
             .into_iter()
             .map(|(sid, kind, cwd, launched_at)| {
@@ -9413,7 +9403,6 @@ impl OrbitApp {
                         UsageReader::Codex(CodexUsageReader::default())
                     }
                     None if kind == AgentKind::Agy => UsageReader::Status,
-                    None if kind == AgentKind::Gemini => UsageReader::Gemini,
                     None => UsageReader::Claude(ClaudeUsageReader::default()),
                 };
                 if let UsageReader::Codex(codex) = &reader {
@@ -9463,7 +9452,7 @@ impl OrbitApp {
                                         reader.poll(home, &job.cwd, job.launched_at, &mut claimed)
                                     })
                                 }
-                                UsageReader::Status | UsageReader::Gemini => None,
+                                UsageReader::Status => None,
                             };
                             let status = job
                                 .status_path
@@ -9483,18 +9472,7 @@ impl OrbitApp {
                                 UsageReader::Codex(reader) => reader
                                     .path()
                                     .and_then(orbit_core::agent_conversations::codex_file_id),
-                                UsageReader::Gemini => gemini_dir.as_deref().and_then(|dir| {
-                                    orbit_core::agent_conversations::find_gemini_started(
-                                        dir,
-                                        &job.cwd,
-                                        job.launched_at,
-                                        &claimed_gemini,
-                                    )
-                                }),
                             };
-                            if let (UsageReader::Gemini, Some(id)) = (&job.reader, &conversation) {
-                                claimed_gemini.insert(id.clone());
-                            }
                             UsageResult {
                                 sid: job.sid,
                                 reader: job.reader,
@@ -11665,12 +11643,9 @@ impl OrbitApp {
             } else {
                 tooltip(
                     btn,
-                    container(
-                        ui_text(tr("Instale claude, codex, gemini ou agy no PATH"), tokens)
-                            .size(11),
-                    )
-                    .padding([4, 8])
-                    .style(theme::tooltip_box),
+                    container(ui_text(tr("Instale claude, codex ou agy no PATH"), tokens).size(11))
+                        .padding([4, 8])
+                        .style(theme::tooltip_box),
                     tooltip::Position::Bottom,
                 )
                 .into()
@@ -11722,7 +11697,7 @@ impl OrbitApp {
         if !can_run {
             body = body.push(
                 ui_text(
-                    tr("Nenhum provider disponivel: instale claude, codex, gemini ou agy no PATH."),
+                    tr("Nenhum provider disponivel: instale claude, codex ou agy no PATH."),
                     tokens,
                 )
                 .size(12)
@@ -16754,7 +16729,7 @@ impl OrbitApp {
                     row![
                         icons::icon(Icon::Alert, 15.0, tokens.warning),
                         ui_text(
-                            tr("Nenhum CLI de agente foi encontrado no PATH. Instale claude, codex, gemini ou agy e clique em Reescanear."),
+                            tr("Nenhum CLI de agente foi encontrado no PATH. Instale claude, codex ou agy e clique em Reescanear."),
                             tokens,
                         )
                         .size(11)
@@ -20031,7 +20006,7 @@ impl OrbitApp {
         Task::none()
     }
 
-    /// CLI de IA local para as ações de bloco (claude, gemini ou codex).
+    /// CLI de IA local para as ações de bloco (claude ou codex).
     fn block_ai_provider(&mut self) -> Option<(AgentKind, PathBuf)> {
         let pick = |agents: &[DetectedAgent]| {
             block_ai::pick_provider(
@@ -28690,8 +28665,6 @@ pub enum UsageReader {
     Codex(CodexUsageReader),
     /// Antigravity: sem log lido pelo Orbit; tokens e contexto vêm da linha de status.
     Status,
-    /// Gemini: sem consumo; só procura a conversa que a aba começou.
-    Gemini,
 }
 
 struct UsageJob {

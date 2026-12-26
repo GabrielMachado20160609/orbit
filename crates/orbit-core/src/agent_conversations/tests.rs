@@ -1,4 +1,5 @@
 use super::*;
+use chrono::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -210,59 +211,6 @@ fn codex_hides_exec_and_subagents() {
     assert!(list_codex(&home.0).is_empty());
 }
 
-fn gemini_meta(id: &str, kind: &str) -> Value {
-    json!({"sessionId":id,"projectHash":"h","startTime":"2026-12-20T10:00:00.000Z",
-        "lastUpdated":"2026-12-20T10:00:00.000Z","kind":kind})
-}
-
-fn gemini_user(id: &str, content: Value) -> Value {
-    json!({"id":id,"timestamp":"2026-12-20T10:00:01.000Z","type":"user","content":content})
-}
-
-#[test]
-fn gemini_reads_jsonl_and_the_old_document() {
-    let home = Home::new("gemini");
-    home.raw("tmp/loja/.project_root", b"/work/loja\n");
-    home.write(
-        "tmp/loja/chats/session-2026-12-20T10-00-11111111.jsonl",
-        &[
-            gemini_meta(A, "main"),
-            gemini_user("m0", json!("/help")),
-            gemini_user("m1", json!([{"text":"Explique o carrinho"}])),
-            json!({"id":"m2","type":"gemini","content":"O carrinho guarda itens."}),
-            json!({"$set":{"summary":"Carrinho da loja"}}),
-            gemini_user("m3", json!("e o frete?")),
-        ],
-    );
-    // Versão antiga: um documento só, na pasta com o SHA-256 do projeto.
-    let old = sha256_hex("/work/antigo");
-    home.raw(
-        &format!("tmp/{old}/chats/session-2026-01-02T10-00-019b4a10.json"),
-        json!({"sessionId":B,"startTime":"2026-01-02T10:00:00Z","lastUpdated":"x",
-            "messages":[gemini_user("a", json!("Pedido antigo")),
-                        {"id":"b","type":"gemini","content":"certo, entendi"}]})
-        .to_string()
-        .as_bytes(),
-    );
-    let got = list_gemini(&home.0, &[PathBuf::from("/work/antigo")]);
-    assert_eq!(got.len(), 2);
-    let new = got.iter().find(|c| c.id == A).unwrap();
-    assert_eq!(new.title, "Carrinho da loja");
-    assert_eq!(new.last_prompt.as_deref(), Some("e o frete?"));
-    assert_eq!(new.cwd, PathBuf::from("/work/loja"));
-    assert!(find_text(new, &terms("guarda itens"), &|| false).is_some());
-    let old = got.iter().find(|c| c.id == B).unwrap();
-    assert_eq!(old.title, "Pedido antigo");
-    assert_eq!(old.cwd, PathBuf::from("/work/antigo"));
-    assert!(find_text(old, &terms("entendi"), &|| false).is_some());
-    // Sem saber a pasta não dá para retomar, então a conversa não entra.
-    assert_eq!(list_gemini(&home.0, &[]).len(), 1);
-    let file = find_gemini_file(&home.0, A).unwrap();
-    assert!(find_gemini_file(&home.0, "11111111-9999-4333-8444-555555555555").is_none());
-    let (text, _) = latest_prompt(AgentKind::Gemini, &file).unwrap();
-    assert_eq!(text, "e o frete?");
-}
-
 #[test]
 fn latest_codex_prompt_comes_with_its_time() {
     let home = Home::new("codex-latest");
@@ -286,36 +234,6 @@ fn latest_codex_prompt_comes_with_its_time() {
     assert_eq!(text, "Segundo");
     assert_eq!(at.to_rfc3339(), "2026-12-20T10:05:00.500+00:00");
     assert!(conversation_file(&sources, AgentKind::Claude, A).is_none());
-}
-
-#[test]
-fn gemini_tab_finds_the_conversation_it_started() {
-    let home = Home::new("gemini-tab");
-    let work = home.0.join("obra");
-    fs::create_dir_all(&work).unwrap();
-    home.raw("tmp/obra/.project_root", work.to_string_lossy().as_bytes());
-    let start = DateTime::parse_from_rfc3339("2026-12-20T10:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    home.write(
-        "tmp/obra/chats/session-2026-12-20T10-00-11111111.jsonl",
-        &[gemini_meta(A, "main")],
-    );
-    home.write(
-        "tmp/obra/chats/session-2026-12-20T10-00-sub.jsonl",
-        &[gemini_meta(B, "subagent")],
-    );
-    let find = |at, claimed: &HashSet<String>| find_gemini_started(&home.0, &work, at, claimed);
-    let none = HashSet::new();
-    assert_eq!(find(start, &none).as_deref(), Some(A));
-    assert_eq!(find(start, &HashSet::from([A.to_string()])), None);
-    // Aba aberta depois: a conversa é de outra.
-    assert_eq!(find(start + Duration::minutes(5), &none), None);
-    assert_eq!(
-        find_gemini_started(&home.0, &home.0, start, &none),
-        None,
-        "outra pasta"
-    );
 }
 
 #[test]
@@ -375,7 +293,7 @@ fn list_merges_agents_newest_first() {
     let got = list(&Sources {
         claude: Some(home.0.join("claude")),
         codex: Some(home.0.join("codex")),
-        gemini: Some(home.0.join("nao-existe")),
+        qwen: Some(home.0.join("nao-existe")),
         ..Sources::default()
     });
     let titles: Vec<&str> = got.iter().map(|c| c.title.as_str()).collect();

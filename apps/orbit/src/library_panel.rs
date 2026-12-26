@@ -123,7 +123,6 @@ pub fn agent_name(agent: AgentKind) -> &'static str {
     match agent {
         AgentKind::Claude => "Claude Code",
         AgentKind::Codex => "Codex",
-        AgentKind::Gemini => "Gemini",
         AgentKind::Agy => "Antigravity",
         AgentKind::Copilot => "GitHub Copilot",
         AgentKind::OpenCode => "OpenCode",
@@ -131,7 +130,7 @@ pub fn agent_name(agent: AgentKind) -> &'static str {
     }
 }
 
-/// "Codex, Gemini e Antigravity".
+/// "Claude Code, Codex e Antigravity".
 fn agent_names(agents: &[AgentKind]) -> String {
     let names: Vec<&str> = agents.iter().map(|a| agent_name(*a)).collect();
     match names.split_last() {

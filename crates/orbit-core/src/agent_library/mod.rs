@@ -15,7 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::AgentKind;
-use AgentKind::{Agy, Claude, Codex, Gemini};
+use AgentKind::{Agy, Claude, Codex};
 
 /// Subpastas percorridas onde o agente aceita pastas dentro de pastas.
 const MAX_DEPTH: usize = 6;
@@ -163,7 +163,7 @@ impl Homes {
             claude: crate::agent_resume::claude_config_dir()?,
             claude_json: crate::agent_costs::claude_global_config_path()?,
             codex: crate::codex_usage::codex_home()?,
-            gemini: crate::agent_conversations::gemini_dir()?,
+            gemini: crate::agent_costs::agy_home_dir()?,
             home,
         })
     }
@@ -230,10 +230,6 @@ fn places(dirs: &[PathBuf], homes: &Homes) -> Vec<Place> {
         toml: true,
         deep: false,
     };
-    const TOML_DEEP: Layout = Layout::Files {
-        toml: true,
-        deep: true,
-    };
     use Layout::{FilesOrFolders, Single, SkillFolders};
 
     let mut all = Vec::new();
@@ -262,26 +258,17 @@ fn places(dirs: &[PathBuf], homes: &Homes) -> Vec<Place> {
             );
         };
         project(Skill, &[Claude], ".claude/skills", SkillFolders, true);
-        project(
-            Skill,
-            &[Codex, Gemini, Agy],
-            ".agents/skills",
-            SkillFolders,
-            true,
-        );
-        project(Skill, &[Gemini], ".gemini/skills", SkillFolders, false);
+        project(Skill, &[Codex, Agy], ".agents/skills", SkillFolders, true);
         project(Agent, &[Claude], ".claude/agents", MD_DEEP, true);
         project(Agent, &[Codex], ".codex/agents", TOML, true);
-        project(Agent, &[Gemini], ".gemini/agents", MD, true);
         project(Agent, &[Agy], ".agents/agents", FilesOrFolders, true);
         project(Command, &[Claude], ".claude/commands", MD_DEEP, true);
-        project(Command, &[Gemini], ".gemini/commands", TOML_DEEP, true);
         project(Instructions, &[Claude], "CLAUDE.md", Single, true);
         project(Instructions, &[Claude], ".claude/CLAUDE.md", Single, false);
         project(Instructions, &[Claude], "CLAUDE.local.md", Single, true);
         project(Instructions, &[Codex, Agy], "AGENTS.md", Single, true);
         project(Instructions, &[Codex], "AGENTS.override.md", Single, false);
-        project(Instructions, &[Gemini, Agy], "GEMINI.md", Single, true);
+        project(Instructions, &[Agy], "GEMINI.md", Single, true);
         project(Instructions, &[Claude], ".claude/rules", MD_DEEP, true);
         project(Instructions, &[Agy], ".agents/rules", MD, true);
     }
@@ -294,20 +281,14 @@ fn places(dirs: &[PathBuf], homes: &Homes) -> Vec<Place> {
     user(Skill, &[Claude], claude.join("skills"), SkillFolders, true);
     user(
         Skill,
-        &[Codex, Gemini, Agy],
+        &[Codex, Agy],
         homes.home.join(".agents/skills"),
         SkillFolders,
         true,
     );
     // Lugar antigo do Codex, de antes do `~/.agents/skills`.
     user(Skill, &[Codex], codex.join("skills"), SkillFolders, false);
-    user(
-        Skill,
-        &[Gemini, Agy],
-        gemini.join("skills"),
-        SkillFolders,
-        false,
-    );
+    user(Skill, &[Agy], gemini.join("skills"), SkillFolders, false);
     user(Skill, &[Agy], agy.join("skills"), SkillFolders, false);
     user(
         Skill,
@@ -318,12 +299,10 @@ fn places(dirs: &[PathBuf], homes: &Homes) -> Vec<Place> {
     );
     user(Agent, &[Claude], claude.join("agents"), MD_DEEP, true);
     user(Agent, &[Codex], codex.join("agents"), TOML, true);
-    user(Agent, &[Gemini], gemini.join("agents"), MD, true);
     user(Agent, &[Agy], agy.join("agents"), FilesOrFolders, true);
     user(Command, &[Claude], claude.join("commands"), MD_DEEP, true);
     // O Codex trocou os prompts por skills: os antigos aparecem, os novos vão como skill.
     user(Command, &[Codex], codex.join("prompts"), MD, false);
-    user(Command, &[Gemini], gemini.join("commands"), TOML_DEEP, true);
     let file = Instructions;
     user(file, &[Claude], claude.join("CLAUDE.md"), Single, true);
     user(file, &[Codex], codex.join("AGENTS.md"), Single, true);
@@ -334,7 +313,7 @@ fn places(dirs: &[PathBuf], homes: &Homes) -> Vec<Place> {
         Single,
         false,
     );
-    user(file, &[Gemini, Agy], gemini.join("GEMINI.md"), Single, true);
+    user(file, &[Agy], gemini.join("GEMINI.md"), Single, true);
     user(file, &[Agy], gemini.join("AGENTS.md"), Single, true);
     user(file, &[Claude], claude.join("rules"), MD_DEEP, true);
     user(file, &[Agy], agy.join("rules"), MD, true);

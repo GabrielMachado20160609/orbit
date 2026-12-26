@@ -19,11 +19,22 @@ pub const RESIZE_QUIET_MS: i64 = 800;
 pub enum AgentKind {
     Claude,
     Codex,
-    Gemini,
     Agy,
     Copilot,
     OpenCode,
     Qwen,
+}
+
+/// Deserializes `Option<AgentKind>`, turning removed/unknown agent ids (such as `"Gemini"` from
+/// older state files) into `None` instead of failing to load persisted state.
+pub fn deserialize_optional_agent_kind<'de, D>(
+    deserializer: D,
+) -> Result<Option<AgentKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<String> = Option::deserialize(deserializer)?;
+    Ok(raw.as_deref().and_then(AgentKind::from_id))
 }
 
 fn is_env_assignment(word: &str) -> bool {
@@ -37,7 +48,6 @@ impl AgentKind {
     pub const ALL: &'static [AgentKind] = &[
         AgentKind::Claude,
         AgentKind::Codex,
-        AgentKind::Gemini,
         AgentKind::Agy,
         AgentKind::Copilot,
         AgentKind::OpenCode,
@@ -49,7 +59,6 @@ impl AgentKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::Gemini => "gemini",
             Self::Agy => "agy",
             Self::Copilot => "copilot",
             Self::OpenCode => "opencode",
@@ -62,7 +71,6 @@ impl AgentKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex CLI",
-            Self::Gemini => "Gemini CLI",
             Self::Agy => "Antigravity (agy)",
             Self::Copilot => "GitHub Copilot CLI",
             Self::OpenCode => "OpenCode",
@@ -81,7 +89,7 @@ impl AgentKind {
     }
 
     /// Agent CLI started by a shell command line (`claude`, `FOO=1 codex --x`,
-    /// `/usr/bin/gemini`, `agy.cmd`), or `None` for any other program.
+    /// `/usr/bin/qwen`, `agy.cmd`), or `None` for any other program.
     pub fn from_command_line(command: &str) -> Option<Self> {
         let program = command
             .split_whitespace()
@@ -107,7 +115,6 @@ impl AgentKind {
         match id.trim().to_ascii_lowercase().as_str() {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
-            "gemini" => Some(Self::Gemini),
             "agy" => Some(Self::Agy),
             "copilot" => Some(Self::Copilot),
             "opencode" => Some(Self::OpenCode),
@@ -1054,10 +1061,7 @@ mod tests {
             AgentKind::from_command_line("/usr/local/bin/codex exec x"),
             Some(AgentKind::Codex)
         );
-        assert_eq!(
-            AgentKind::from_command_line(r"C:\Tools\Gemini.EXE"),
-            Some(AgentKind::Gemini)
-        );
+        assert_eq!(AgentKind::from_command_line(r"C:\Tools\Gemini.EXE"), None);
         assert_eq!(
             AgentKind::from_command_line("agy.cmd"),
             Some(AgentKind::Agy)
@@ -1251,8 +1255,8 @@ mod tests {
         // `codex` is a directory in bin1, executable in bin2 -> should resolve bin2
         fs::create_dir_all(bin1.join("codex")).expect("create codex dir");
         write_file(&bin2.join("codex"), true);
-        // `gemini` exists in bin1 without +x on Unix -> should NOT be detected on Unix
-        write_file(&bin1.join("gemini"), false);
+        // `copilot` exists in bin1 without +x on Unix -> should NOT be detected on Unix
+        write_file(&bin1.join("copilot"), false);
         // `agy` executable in bin2
         write_file(&bin2.join("agy"), true);
 
@@ -1268,12 +1272,12 @@ mod tests {
             detected[1].resolved_path.as_deref(),
             Some(bin2.join("codex").as_path())
         );
-        #[cfg(unix)]
-        assert_eq!(detected[2].resolved_path, None);
         assert_eq!(
-            detected[3].resolved_path.as_deref(),
+            detected[2].resolved_path.as_deref(),
             Some(bin2.join("agy").as_path())
         );
+        #[cfg(unix)]
+        assert_eq!(detected[3].resolved_path, None);
 
         let _ = fs::remove_dir_all(&bin1);
         let _ = fs::remove_dir_all(&bin2);
@@ -1289,8 +1293,8 @@ mod tests {
         // codex has both .bat and .exe -> PATHEXT order (.EXE before .BAT) picks .exe
         write_file(&bin1.join("codex.bat"), false);
         write_file(&bin1.join("codex.exe"), false);
-        // gemini has uppercase extension in bin2
-        write_file(&bin2.join("gemini.CMD"), false);
+        // copilot has uppercase extension in bin2
+        write_file(&bin2.join("copilot.CMD"), false);
         // agy.com in bin2
         write_file(&bin2.join("agy.com"), false);
 
@@ -1310,15 +1314,30 @@ mod tests {
         );
         assert_eq!(
             detected[2].resolved_path.as_deref(),
-            Some(bin2.join("gemini.CMD").as_path())
+            Some(bin2.join("agy.com").as_path())
         );
         assert_eq!(
             detected[3].resolved_path.as_deref(),
-            Some(bin2.join("agy.com").as_path())
+            Some(bin2.join("copilot.CMD").as_path())
         );
 
         let _ = fs::remove_dir_all(&bin1);
         let _ = fs::remove_dir_all(&bin2);
+    }
+
+    #[test]
+    fn optional_agent_kind_deserializes_removed_gemini_as_none() {
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default, deserialize_with = "deserialize_optional_agent_kind")]
+            agent_kind: Option<AgentKind>,
+        }
+        let legacy: Wrap = serde_json::from_str(r#"{"agent_kind":"Gemini"}"#).unwrap();
+        assert_eq!(legacy.agent_kind, None);
+        let valid: Wrap = serde_json::from_str(r#"{"agent_kind":"Agy"}"#).unwrap();
+        assert_eq!(valid.agent_kind, Some(AgentKind::Agy));
+        let empty: Wrap = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(empty.agent_kind, None);
     }
 
     #[test]

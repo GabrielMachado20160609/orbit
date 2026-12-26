@@ -613,7 +613,7 @@ pub struct RemoteLibraryPlace {
 /// An installed agent and what it can start with, in [`RemoteMessage::AgentOptions`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAgentChoice {
-    /// `"claude"`, `"codex"`, `"gemini"` or `"agy"`.
+    /// `"claude"`, `"codex"`, `"agy"`, `"copilot"`, `"opencode"` or `"qwen"`.
     pub agent: String,
     /// Empty when its CLI does not take a model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -629,7 +629,7 @@ pub struct RemoteConversation {
     /// Made by the host. The client only sends it back: the host looks for the conversation
     /// again and never takes a path or the id of the CLI.
     pub id: String,
-    /// `"claude"`, `"codex"`, `"gemini"` or `"agy"`.
+    /// `"claude"`, `"codex"`, `"agy"`, `"copilot"`, `"opencode"` or `"qwen"`.
     pub agent: String,
     /// The name of the conversation, or its first request.
     pub title: String,
@@ -2634,7 +2634,6 @@ pub fn agent_usage_message(
             agent: match r.agent {
                 AgentKind::Agy => "Antigravity".to_string(),
                 AgentKind::Codex => "Codex".to_string(),
-                AgentKind::Gemini => "Gemini".to_string(),
                 AgentKind::Claude => "Claude".to_string(),
                 other => other.display_name().to_string(),
             },
@@ -3333,7 +3332,7 @@ mod tests {
         let mut rec = OrchestratorRunRecord {
             id: "run-9".to_string(),
             task: "Tarefa".to_string(),
-            provider: "gemini".to_string(),
+            provider: "agy".to_string(),
             started_at: "2026-12-11T10:00:00Z".to_string(),
             finished_at: Some("2026-12-11T10:05:00Z".to_string()),
             summary: Some("ok".to_string()),

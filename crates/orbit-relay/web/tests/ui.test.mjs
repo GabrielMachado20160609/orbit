@@ -566,7 +566,6 @@ test("a message over the relay frame is caught before it is sent", () => {
 test("each agent has its mark, by id or by the name the computer sends", () => {
   assert.equal(agentMark("codex"), agentMark("Codex CLI"));
   assert.match(agentMark("Codex"), /official/);
-  assert.match(agentMark("Gemini CLI"), /^<img/);
   assert.equal(agentMark("claude"), agentMark("Claude Code"));
   assert.match(agentMark("Claude"), /#D97757/);
   assert.equal(agentMark("agy"), agentMark("Antigravity (agy)"));

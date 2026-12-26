@@ -9,7 +9,6 @@ nem endossado por essas empresas.
 | `claude-spark.svg` | Fagulha do Claude, em clay `#D97757` | Arquivo oficial `Claude Spark - Clay.svg`, do press kit da Anthropic (`anthropic.com/press-kit`, que baixa de `www-cdn.anthropic.com`), baixado em 23 de dezembro de 2026 e usado sem alteração | <https://www.anthropic.com/legal/trademark-guidelines> |
 | `antigravity-arch.svg` | Ícone oficial do Antigravity | Arquivo oficial `favicon.svg` do site do produto, <https://antigravity.google/favicon.svg>, baixado em 23 de dezembro de 2026 e usado sem alteração | <https://partnermarketinghub.withgoogle.com/brands/google/branding-guidelines/how-to-show-googles-brand/> |
 | `openai-blossom.svg` | Blossom da OpenAI, usado para o Codex | `OpenaiLogoRegularBoundingBox`, do pacote oficial `@openai/apps-sdk-ui` 0.2.2 (MIT, © 2025 OpenAI) | <https://openai.com/brand/> |
-| `gemini-cli-64.png`, `gemini-cli-32.png` | Ícone do Gemini CLI | `gemini-cli-icon_full-color.svg`, do kit de marca, desenhado em 512 px e reduzido para 64 e 32 px | <https://geminicli.com/brand-kit/> |
 
 Conferido em 23 de dezembro de 2026.
 
@@ -22,7 +21,6 @@ marcas e dizem que o Copilot não tem mais um logo só com o ícone.
 - **OpenAI:** só para falar de um produto da OpenAI, em preto ou branco, com espaço livre em
   volta. Nada de tingir com a cor do estado do agente, cortar ou juntar a outro desenho. Usar o
   logo é aceitar as regras da página acima.
-- **Gemini CLI:** o ícone inteiro, com as cores dele. O kit pede para não alterar.
 - **Claude:** a Anthropic pede autorização prévia para o uso das marcas dela e não permite
   alterar cor, fonte ou proporção, nem sugerir endosso. O arquivo aqui é o oficial, inteiro,
   só para identificar o Claude Code.

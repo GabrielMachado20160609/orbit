@@ -10,9 +10,8 @@ Open it with **Undo request** in the status bar of an agent tab, or from the pal
 | --- | --- |
 | Claude Code | `/rewind` restores files its edit tools touched. Files changed only by commands it ran, or by most subagents, stay. It can discard edits made outside it to the same files |
 | Codex | None for files |
-| Gemini | `/restore`, off by default |
 
-Orbit covers every change in the folder, whoever or whatever made it, and works the same way for Claude Code, Codex, Gemini, Antigravity, GitHub Copilot, OpenCode and Qwen Code. To rewind the conversation too, use the agent's own command.
+Orbit covers every change in the folder, whoever or whatever made it, and works the same way for Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code. To rewind the conversation too, use the agent's own command.
 
 ## What it does to your files
 
@@ -42,6 +41,6 @@ Turn it off, or delete everything saved, in Settings > Agents > Undo requests (`
 
 ## How a request is delimited
 
-Claude Code tells Orbit through a hook before it starts, and waits up to 3 seconds for the copy. GitHub Copilot and OpenCode also tell Orbit when a request starts, in the versions listed in [REMOTE.md](REMOTE.md#pedidos-dos-agentes). For the other agents the request starts when you press Enter in the tab and ends when the screen goes quiet; the text comes from the conversation file of Codex, Gemini and Qwen Code (in Qwen Code, after switching conversations inside the same tab with `/clear`, `/new`, `/reset` or `/resume`, later requests stay separate without text). An Enter that only answers the agent stays in the same request.
+Claude Code tells Orbit through a hook before it starts, and waits up to 3 seconds for the copy. GitHub Copilot and OpenCode also tell Orbit when a request starts, in the versions listed in [REMOTE.md](REMOTE.md#pedidos-dos-agentes). For the other agents the request starts when you press Enter in the tab and ends when the screen goes quiet; the text comes from the conversation file of Codex and Qwen Code (in Qwen Code, after switching conversations inside the same tab with `/clear`, `/new`, `/reset` or `/resume`, later requests stay separate without text). An Enter that only answers the agent stays in the same request.
 
 If Orbit closes in the middle of a request, the list runs up to when the tab opens again and nothing comes ticked.

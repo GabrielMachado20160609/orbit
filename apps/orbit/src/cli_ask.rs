@@ -88,9 +88,9 @@ pub fn parse_args(args: &[String]) -> Result<Option<AskArgs>, String> {
                     continue;
                 }
                 "-p" | "--provider" => {
-                    let val = args.get(i + 1).ok_or_else(|| {
-                        "falta valor para --provider (claude|gemini|codex)".to_string()
-                    })?;
+                    let val = args
+                        .get(i + 1)
+                        .ok_or_else(|| "falta valor para --provider (claude|codex)".to_string())?;
                     provider = Some(parse_provider(val)?);
                     i += 2;
                     continue;
@@ -132,16 +132,15 @@ pub fn parse_args(args: &[String]) -> Result<Option<AskArgs>, String> {
 fn parse_provider(raw: &str) -> Result<AgentKind, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "claude" => Ok(AgentKind::Claude),
-        "gemini" => Ok(AgentKind::Gemini),
         "codex" => Ok(AgentKind::Codex),
         other => Err(format!(
-            "provedor '{other}' não suportado; use claude, gemini ou codex"
+            "provedor '{other}' não suportado; use claude ou codex"
         )),
     }
 }
 
 pub fn usage() -> &'static str {
-    "Usage: orbit ask [--format text|markdown|json] [--provider claude|gemini|codex] [--no-stdin] <question>\n\
+    "Usage: orbit ask [--format text|markdown|json] [--provider claude|codex] [--no-stdin] <question>\n\
      Reads piped stdin when present (e.g. `git diff | orbit ask \"summarize\"`), masks secrets,\n\
      and queries the local AI CLI in read-only mode without opening the Orbit window."
 }
@@ -251,9 +250,8 @@ fn resolve_provider(preferred: Option<AgentKind>) -> Result<(AgentKind, PathBuf)
             .find(|(k, _)| *k == want)
             .ok_or_else(|| format!("CLI '{}' não encontrada no PATH.", want.binary()));
     }
-    block_ai::pick_provider(available.iter().map(|(k, p)| (*k, p.as_path()))).ok_or_else(|| {
-        "nenhuma CLI de IA encontrada (instale claude, gemini ou codex).".to_string()
-    })
+    block_ai::pick_provider(available.iter().map(|(k, p)| (*k, p.as_path())))
+        .ok_or_else(|| "nenhuma CLI de IA encontrada (instale claude ou codex).".to_string())
 }
 
 /// Aplica o idioma e devolve as variáveis do perfil de ambiente para a CLI de IA.

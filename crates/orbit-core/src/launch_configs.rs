@@ -56,7 +56,7 @@ pub struct LaunchPane {
     /// Comandos digitados no shell ao abrir, um por linha.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<String>,
-    /// Agente aberto no painel no lugar do shell (`claude`, `codex`, `gemini`, `agy`).
+    /// Agente aberto no painel no lugar do shell (`claude`, `codex`, `agy`, `copilot`, `opencode`, `qwen`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
 }
@@ -117,7 +117,7 @@ pub fn parse(raw: &str) -> Result<Vec<LaunchConfig>, String> {
 pub const FILE_HEADER: &str = r#"# Layouts do Orbit: abra pela paleta (Ctrl+K) digitando "Layout".
 # Cada [[layout]] tem abas ([[layout.tab]]) e painéis ([[layout.tab.pane]]).
 # Num painel: cwd (relativo ao workspace, ou ~/...), commands = ["..."] rodados ao abrir,
-# agent = "claude" | "codex" | "gemini" | "agy" para abrir um agente no lugar do shell.
+# agent = "claude" | "codex" | "agy" | "copilot" | "opencode" | "qwen" para abrir um agente no lugar do shell.
 "#;
 
 /// Nome livre: `base`, ou `base 2`, `base 3`... se já existir.

@@ -4,7 +4,7 @@
 import { t } from "./i18n.js";
 
 /** The ones every computer knows, even one too old to say what it has. */
-const OLD_AGENTS = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Antigravity" };
+const OLD_AGENTS = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
 const AGENTS = { ...OLD_AGENTS, copilot: "Copilot", opencode: "OpenCode", qwen: "Qwen Code" };
 
 /** Before the computer says which agents it has, or when it is an older one. */

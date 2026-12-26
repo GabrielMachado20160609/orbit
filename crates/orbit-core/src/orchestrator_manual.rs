@@ -198,10 +198,7 @@ mod tests {
 
     #[test]
     fn auto_ignores_profile_and_override() {
-        let ov = ManualEntry::new(
-            AgentKind::Gemini,
-            &model_for(AgentKind::Gemini, TaskTier::Light),
-        );
+        let ov = ManualEntry::new(AgentKind::Agy, &model_for(AgentKind::Agy, TaskTier::Light));
         let (k, m) = resolve_subtask_model(
             OrchestratorMode::Auto,
             AgentKind::Claude,
@@ -304,15 +301,15 @@ mod tests {
             effort: None,
         };
         p.standard = ManualEntry {
-            provider: " Gemini ".into(),
-            model: " gemini-pro ".into(),
+            provider: " Agy ".into(),
+            model: " gemini-omni-1.2-flash ".into(),
             effort: Some("  ".into()),
         };
         let s = p.sanitized();
         assert_eq!(s.light.provider, "claude");
         assert_eq!(s.light.model, "haiku");
-        assert_eq!(s.standard.provider, "gemini");
-        assert_eq!(s.standard.model, "gemini-pro");
+        assert_eq!(s.standard.provider, "agy");
+        assert_eq!(s.standard.model, "gemini-omni-1.2-flash");
         assert_eq!(s.standard.effort, None);
     }
 
@@ -320,8 +317,6 @@ mod tests {
     fn model_options_are_distinct_per_provider() {
         let c = model_options(AgentKind::Claude);
         assert_eq!(c.len(), 3);
-        let g = model_options(AgentKind::Gemini);
-        assert_eq!(g.len(), 2);
         let a = model_options(AgentKind::Agy);
         assert_eq!(a.len(), 3);
     }

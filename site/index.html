@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Orbit: one terminal for all your AI agents</title>
-<meta name="description" content="Orbit is a native terminal, written in Rust, for working with Claude Code, Codex, Gemini, Antigravity, GitHub Copilot, OpenCode and Qwen Code. It shows which agent needs you and keeps an editor, Git and notes in the same window. Free and open source, for Windows and Linux.">
+<meta name="description" content="Orbit is a native terminal, written in Rust, for working with Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code. It shows which agent needs you and keeps an editor, Git and notes in the same window. Free and open source, for Windows and Linux.">
 <link rel="canonical" href="https://cpracideli.github.io/orbit/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
@@ -53,7 +53,6 @@
     <div class="tags" aria-hidden="true">
       <span class="tag"><b>Claude Code</b><i></i></span>
       <span class="tag"><b>Codex</b><i></i></span>
-      <span class="tag"><b>Gemini</b><i></i></span>
       <span class="tag"><b>Antigravity</b><i></i></span>
       <span class="tag"><b>GitHub Copilot</b><i></i></span>
       <span class="tag"><b>OpenCode</b><i></i></span>
@@ -63,7 +62,7 @@
     <div class="stop stop-hero" data-stop="0 .15" data-at="0">
       <div class="wrap">
         <h1>One terminal for all your AI agents</h1>
-        <p>Claude Code, Codex, Gemini, Antigravity, GitHub Copilot, OpenCode and Qwen Code in tabs, next to your terminal, editor and Git. Orbit tells you which one needs you.</p>
+        <p>Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code in tabs, next to your terminal, editor and Git. Orbit tells you which one needs you.</p>
         <div class="actions">
           <a class="btn" href="#download" data-os-link>Download Orbit</a>
           <a class="link" href="#download" data-os-other>Windows and Linux, free</a>
@@ -85,7 +84,6 @@
         <ul class="brands" aria-label="Agents Orbit can launch">
         <li><img src="brands/claude-spark.svg" alt="" width="22" height="22" loading="lazy">Claude Code</li>
         <li><img src="brands/openai-blossom.svg" alt="" width="22" height="22" loading="lazy">Codex</li>
-        <li><img src="brands/gemini-cli-64.png" alt="" width="22" height="22" loading="lazy">Gemini CLI</li>
         <li><img src="brands/antigravity-arch.svg" alt="" width="22" height="22" loading="lazy">Antigravity</li>
         <li><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 6.5 9.5 12 4 17.5M12 18h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>GitHub Copilot</li>
         <li><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 6.5 9.5 12 4 17.5M12 18h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>OpenCode</li>
@@ -211,7 +209,7 @@
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/SAME-TASK.md">Same task, several agents</a></dt><dd>Send one task to 2 to 5 agents, compare the results and keep one.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/UNDO.md">Undo a request</a></dt><dd>Puts the files back as they were before the request, without touching Git history.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/COSTS.md">Costs and limits</a></dt><dd>Claude and Antigravity usage, with a warning before a tab goes over the amount you set.</dd></div>
-        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/CONVERSATIONS.md">Past conversations</a></dt><dd>Search your conversations with Claude Code, Codex, Gemini, Antigravity, GitHub Copilot and Qwen Code, and resume one in a tab.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/CONVERSATIONS.md">Past conversations</a></dt><dd>Search your conversations with Claude Code, Codex, Antigravity, GitHub Copilot and Qwen Code, and resume one in a tab.</dd></div>
         <div><dt>Autonomy levels</dt><dd>For Claude Code tabs: ask for everything by default, or allow safe read-only actions, custom rules or full auto. Questions, plan approvals and leaving the sandbox always ask.</dd></div>
         <div><dt>SSH and voice</dt><dd>One-click SSH connections with optional automatic command blocks and no stored passwords, plus agent voice and dictation in any terminal with your own dictation command.</dd></div>
         <div><dt>Obsidian notes</dt><dd>Your vault next to the code, with wikilinks and shell blocks you can run from the note.</dd></div>
@@ -295,7 +293,7 @@
   <div class="wrap faq-grid">
     <h2>Questions</h2>
     <div>
-      <details><summary>Do I need the agents installed?</summary><p>For agent tabs, yes. Orbit finds and opens the programs already on your machine (<code>claude</code>, <code>codex</code>, <code>gemini</code>, <code>agy</code>, <code>copilot</code>, <code>opencode</code> and <code>qwen</code>), with your own accounts. As a terminal, editor and Git client it works without any agent.</p></details>
+      <details><summary>Do I need the agents installed?</summary><p>For agent tabs, yes. Orbit finds and opens the programs already on your machine (<code>claude</code>, <code>codex</code>, <code>agy</code>, <code>copilot</code>, <code>opencode</code> and <code>qwen</code>), with your own accounts. As a terminal, editor and Git client it works without any agent.</p></details>
       <details><summary>What works with GitHub Copilot, OpenCode and Qwen Code?</summary><p>Orbit opens all three in tabs, shows when they are working, waiting for you or finished, and brings each tab back to its conversation. Qwen Code conversations also open in the phone chat view and appear in past-conversation search (along with Copilot). You answer their requests in the tab: there is no permission card for them yet, and Orbit doesn’t read their usage or cost. Past OpenCode conversations are not in the search. The <a href="https://github.com/cpracideli/orbit/blob/main/docs/REMOTE.md#pedidos-dos-agentes">documentation</a> lists the versions and limits for each one.</p></details>
       <details><summary>How much does it cost?</summary><p>Nothing. Orbit is open source under the MIT license and has no sign-up. What you pay the agent providers stays between you and them.</p></details>
       <details><summary>Does my data leave my computer?</summary><p>Orbit collects no telemetry and no crash reports. On its own, it only contacts GitHub: to check for a new version and, for projects hosted there, to read the checks on your pull requests through the <code>gh</code> you installed. You can turn both off. The agents talk to their own services, as they always do. Phone access is optional and end-to-end encrypted. The details are in the <a href="https://github.com/cpracideli/orbit/blob/main/PRIVACY.md">privacy policy</a>.</p></details>
@@ -317,7 +315,7 @@
       <a href="https://github.com/cpracideli/orbit/blob/main/PRIVACY.md">Privacy</a>
       <a href="https://github.com/cpracideli/orbit/blob/main/LICENSE">MIT license</a>
     </nav>
-    <p>Claude, Codex, Gemini, Antigravity, GitHub Copilot, OpenCode and Qwen Code are trademarks of their owners and appear here only to identify each agent. Orbit is not made, sponsored or endorsed by those companies.</p>
+    <p>Claude, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code are trademarks of their owners and appear here only to identify each agent. Orbit is not made, sponsored or endorsed by those companies.</p>
   </div>
 </footer>
 

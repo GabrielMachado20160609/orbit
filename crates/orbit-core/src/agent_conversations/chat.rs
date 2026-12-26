@@ -3,7 +3,7 @@
 //!
 //! Só o fim do arquivo é lido, porque um transcript cresce sem limite.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
-    as_prompt, codex_event_text, content_text, find_codex_file, find_gemini_file, find_qwen_file,
-    is_qwen_user_record, is_zst, qwen_message_text, text_field, valid_id, Sources, MAX_JSON_BYTES,
+    as_prompt, codex_event_text, content_text, find_codex_file, find_qwen_file,
+    is_qwen_user_record, is_zst, qwen_message_text, text_field, valid_id, Sources,
 };
 use crate::agent::AgentKind;
 use crate::remote::{RemoteChatAction, RemoteChatItem, RemoteMessage};
@@ -92,7 +92,6 @@ fn chat_file(sources: &Sources, agent: AgentKind, id: &str) -> Option<PathBuf> {
         }
         // O comprimido é de uma conversa parada há dias, não a de uma aba.
         AgentKind::Codex => find_codex_file(sources.codex.as_deref()?, id).filter(|p| !is_zst(p)),
-        AgentKind::Gemini => find_gemini_file(sources.gemini.as_deref()?, id),
         AgentKind::Qwen => find_qwen_file(sources.qwen.as_deref()?, id),
         // O formato do Antigravity não é público, o OpenCode usa SQLite e o do Copilot ainda não é
         // lido aqui.
@@ -121,20 +120,9 @@ fn keep_newest(items: &mut Vec<RemoteChatItem>) -> bool {
 /// Itens do fim da conversa e se havia mais antes deles.
 fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
     let mut chat = Chat::default();
-    if path.extension().is_some_and(|e| e == "json") {
-        let small = fs::metadata(path).is_ok_and(|m| m.len() <= MAX_JSON_BYTES);
-        let doc = small.then(|| fs::read(path).ok()).flatten();
-        let doc = doc.and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
-        let messages = doc.as_ref().and_then(|doc| doc.get("messages")?.as_array());
-        for line in messages.into_iter().flatten() {
-            chat.gemini(line);
-        }
-        return (chat.items, false);
-    }
     let Some((raw, cut)) = tail(path) else {
         return (Vec::new(), false);
     };
-    let mut gemini = GeminiLog::default();
     // A primeira linha de um pedaço vem pela metade. A última também pode vir, com a CLI
     // escrevendo: ela não se lê e aparece na próxima vez.
     for line in raw.split(|b| *b == b'\n').skip(usize::from(cut)) {
@@ -144,13 +132,9 @@ fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
         match agent {
             AgentKind::Claude => chat.claude(&line),
             AgentKind::Codex => chat.codex(&line),
-            AgentKind::Gemini => gemini.read(line),
             AgentKind::Qwen => chat.qwen(&line),
             AgentKind::Agy | AgentKind::Copilot | AgentKind::OpenCode => {}
         }
-    }
-    for line in gemini.lines.values() {
-        chat.gemini(line);
     }
     (chat.items, cut)
 }
@@ -172,53 +156,6 @@ struct Chat {
     /// Quantos itens havia depois de cada linha do Claude Code. Quando a pessoa volta a um ponto
     /// da conversa, o pedido novo aponta para a linha dele e o que veio depois não vale mais.
     after: HashMap<String, usize>,
-}
-
-/// Mensagens do Gemini na ordem em que valem. O arquivo é um diário: a mesma mensagem é
-/// regravada enquanto ele escreve, e voltar a um ponto da conversa tira as que vieram depois.
-#[derive(Default)]
-struct GeminiLog {
-    /// Pela ordem de chegada.
-    lines: BTreeMap<usize, Value>,
-    places: HashMap<String, usize>,
-    next: usize,
-}
-
-impl GeminiLog {
-    fn read(&mut self, mut line: Value) {
-        if let Some(id) = text_field(&line, "$rewindTo") {
-            // Um ponto que não está aqui é anterior ao pedaço lido: nada do que veio depois vale.
-            let from = self.places.get(id).copied().unwrap_or(0);
-            self.lines.split_off(&from);
-            self.places.retain(|_, at| *at < from);
-        } else if let Some(Value::Array(all)) = line.pointer_mut("/$set/messages").map(Value::take)
-        {
-            self.lines.clear();
-            self.places.clear();
-            all.into_iter().for_each(|message| self.message(message));
-        } else if let Some(gone) = line.pointer("/$patch/removeIds").and_then(Value::as_array) {
-            for id in gone.iter().filter_map(Value::as_str) {
-                if let Some(at) = self.places.remove(id) {
-                    self.lines.remove(&at);
-                }
-            }
-        } else {
-            self.message(line);
-        }
-    }
-
-    fn message(&mut self, line: Value) {
-        if !matches!(text_field(&line, "type"), Some("user" | "gemini")) {
-            return;
-        }
-        let mut at = self.next;
-        if let Some(id) = text_field(&line, "id") {
-            // Regravada: vale a versão nova, no lugar da antiga.
-            at = *self.places.entry(id.to_string()).or_insert(at);
-        }
-        self.next += usize::from(at == self.next);
-        self.lines.insert(at, line);
-    }
 }
 
 impl Chat {
@@ -372,29 +309,6 @@ impl Chat {
                 }
             }
             _ => {}
-        }
-    }
-
-    fn gemini(&mut self, line: &Value) {
-        let kind = text_field(line, "type");
-        if !matches!(kind, Some("user" | "gemini")) {
-            return;
-        }
-        let content = line.get("displayContent").or_else(|| line.get("content"));
-        let text = content.and_then(content_text).unwrap_or_default();
-        if kind == Some("user") {
-            if written(&text) {
-                self.user(&text);
-            }
-            return;
-        }
-        self.agent(&text);
-        let calls = line.get("toolCalls").and_then(Value::as_array);
-        for call in calls.into_iter().flatten() {
-            let name = text_field(call, "name").unwrap_or("?");
-            let mut done = action(name, call.get("args").unwrap_or(&Value::Null));
-            done.failed = text_field(call, "status") == Some("error");
-            self.action(None, done);
         }
     }
 
@@ -562,7 +476,6 @@ mod tests {
             for dir in [
                 "claude/projects/p",
                 "codex/sessions/2026/12/24",
-                "gemini/tmp/p/chats",
                 "qwen/projects/p/chats",
             ] {
                 fs::create_dir_all(base.join(dir)).unwrap();
@@ -583,7 +496,6 @@ mod tests {
             let sources = Sources {
                 claude: Some(self.0.join("claude")),
                 codex: Some(self.0.join("codex")),
-                gemini: Some(self.0.join("gemini")),
                 qwen: Some(self.0.join("qwen")),
                 ..Sources::default()
             };
@@ -697,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_and_gemini_tell_the_same_story() {
+    fn codex_and_qwen_tell_the_same_story() {
         let lab = Lab::new();
         lab.write(
             &format!("codex/sessions/2026/12/24/rollout-2026-12-24T10-00-00-{ID}.jsonl"),
@@ -722,25 +634,6 @@ mod tests {
                     ("edit", "b.rs", false)
                 ]),
                 agent("Feito"),
-            ]
-        );
-
-        lab.write(
-            "gemini/tmp/p/chats/session-2026-12-24T10-00-11111111.jsonl",
-            &[
-                json!({"sessionId": ID, "kind": "main"}),
-                json!({"id": "1", "type": "user", "content": [{"text": "Corrige"}]}),
-                json!({"id": "2", "type": "gemini", "content": "Fei"}),
-                json!({"id": "2", "type": "gemini", "content": "Feito", "toolCalls": [{"name": "replace", "args": {"file_path": "/x/a.rs"}, "status": "error"}]}),
-                json!({"$set": {"lastUpdated": "x"}}),
-            ],
-        );
-        assert_eq!(
-            lab.items(AgentKind::Gemini),
-            [
-                user("Corrige"),
-                agent("Feito"),
-                did(&[("edit", "a.rs", true)])
             ]
         );
 
@@ -770,42 +663,6 @@ mod tests {
                 user("e o README"),
             ]
         );
-    }
-
-    #[test]
-    fn gemini_rewrites_and_goes_back_without_losing_the_rest() {
-        let lab = Lab::new();
-        let file = "gemini/tmp/p/chats/session-2026-12-24T10-00-11111111.jsonl";
-        let mut lines = vec![
-            json!({"sessionId": ID, "kind": "main"}),
-            json!({"id": "1", "type": "user", "content": "um"}),
-            json!({"id": "2", "type": "gemini", "content": "resp"}),
-            json!({"id": "3", "type": "user", "content": "dois"}),
-            json!({"id": "2", "type": "gemini", "content": "resposta um"}),
-        ];
-        lab.write(file, &lines);
-        assert_eq!(
-            lab.items(AgentKind::Gemini),
-            [user("um"), agent("resposta um"), user("dois")]
-        );
-        lines.push(json!({"$rewindTo": "3"}));
-        lines.push(json!({"id": "4", "type": "user", "content": "outro caminho"}));
-        lab.write(file, &lines);
-        assert_eq!(
-            lab.items(AgentKind::Gemini),
-            [user("um"), agent("resposta um"), user("outro caminho")]
-        );
-        lines.push(json!({"$patch": {"removeIds": ["2"]}}));
-        lab.write(file, &lines);
-        assert_eq!(
-            lab.items(AgentKind::Gemini),
-            [user("um"), user("outro caminho")]
-        );
-        lines.push(
-            json!({"$set": {"messages": [{"id": "9", "type": "user", "content": "resumo"}]}}),
-        );
-        lab.write(file, &lines);
-        assert_eq!(lab.items(AgentKind::Gemini), [user("resumo")]);
     }
 
     #[test]
@@ -858,8 +715,8 @@ mod tests {
         for kind in [
             AgentKind::Claude,
             AgentKind::Codex,
-            AgentKind::Gemini,
             AgentKind::Agy,
+            AgentKind::Qwen,
         ] {
             assert!(nothing(lab.ask(kind, None)), "{kind:?}");
         }
