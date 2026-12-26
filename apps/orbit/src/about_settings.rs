@@ -15,6 +15,7 @@ pub const LICENSE_URL: &str = "https://github.com/cpracideli/orbit/blob/main/LIC
 pub const BRANDS_URL: &str =
     "https://github.com/cpracideli/orbit/blob/main/assets/brands/README.md";
 pub const PRIVACY_URL: &str = "https://github.com/cpracideli/orbit/blob/main/PRIVACY.md";
+pub const SPONSOR_URL: &str = "https://github.com/sponsors/cpracideli";
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -162,6 +163,15 @@ pub fn view<'a>(
                 density,
                 tokens,
             ),
+            settings_ui::hairline(),
+            settings_ui::settings_row(
+                tr("Apoiar o projeto"),
+                tr("Doações ajudam a manter o Orbit gratuito e em desenvolvimento."),
+                link_button(tr("Apoiar no GitHub"), SPONSOR_URL, tokens),
+                narrow,
+                density,
+                tokens,
+            ),
         ]
         .spacing(0),
     );
@@ -194,6 +204,11 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn sponsor_url_is_the_github_sponsors_profile() {
+        assert_eq!(SPONSOR_URL, "https://github.com/sponsors/cpracideli");
     }
 
     #[test]

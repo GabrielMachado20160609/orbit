@@ -615,6 +615,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             keywords: "github repositorio licenca license mit issues bug privacidade privacy changelog",
         },
         E {
+            section: B,
+            label: "Apoiar o projeto",
+            description: "Doações ajudam a manter o Orbit gratuito e em desenvolvimento.",
+            keywords: "apoiar doar doacao sponsor github sponsors support donate",
+        },
+        E {
             section: O,
             label: "Modo Advisor",
             description: "Executor barato, conselheiro forte e limite de chamadas do orquestrador.",

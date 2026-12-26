@@ -14,6 +14,7 @@ No Electron, no telemetry.
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-8b7cf6)
 ![License](https://img.shields.io/badge/license-MIT-34d399)
 ![Stack](https://img.shields.io/badge/Rust-Iced%200.13-orange)
+[![Sponsor](https://img.shields.io/badge/sponsor-%E2%99%A5-db61a2)](https://github.com/sponsors/cpracideli)
 
 [**Website**](https://cpracideli.github.io/orbit/) · [**Download**](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#building-and-running) · [Docs](#documentation-and-releases)
 
@@ -460,6 +461,15 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 - [packaging/winget](packaging/winget/README.md): winget package `cpracideli.Orbit`
 - [PRIVACY.md](PRIVACY.md): full privacy policy (local storage, optional E2EE relay/Web Push, retention, and controls)
 - [Releases](https://github.com/cpracideli/orbit/releases): downloadable builds for Windows (installer and portable `.exe`), Linux (binary, `.deb`, `.rpm`, `.AppImage`), `orbit-relay`, and `orbit-server` (`x86_64`, `arm64`)
+
+## Support Orbit
+
+Orbit is free and open source. If it helps you, consider [sponsoring the project on GitHub](https://github.com/sponsors/cpracideli).
+
+Donations support ongoing development and two goals:
+
+1. **A public relay**, so Orbit Remote works without hosting your own. Self-hosting will remain available.
+2. **Native iOS and Android apps** in the App Store and Google Play.
 
 ## License
 
