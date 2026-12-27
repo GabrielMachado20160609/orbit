@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PhoneChat, actionText, actionsLine, renderChat } from "../chat.js";
+import { PhoneChat, actionText, actionsLine, parseTerminalChat, renderChat } from "../chat.js";
 
 const helpers = { escapeHtml: (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"), icon: () => "" };
 const user = (text) => ({ kind: "user", text });
@@ -119,4 +119,88 @@ test("messages are escaped and a group opens in its steps", () => {
   assert.doesNotMatch(html, /chat-steps/);
   chat.toggle(`0${JSON.stringify(did("run", "<b>"))}`);
   assert.match(renderChat(chat, { running: false }, helpers), /chat-steps/);
+});
+
+test("parseTerminalChat converts agy output into user, actions, and drops bottom chrome", () => {
+  const screen = [
+    "> /compact",
+    "─────────── Conversation compacted ───────────",
+    "──────────────────────────────────────────────",
+    "> Revise o orbit relay, o design do terminal",
+    "  ainda não está legal",
+    "  No orca fica perfeito",
+    "○ Thought for 2m 43s (Initial scope requires maintaining...)",
+    "● Ran (git status -sb; Get-ChildItem -Path crates/orbit-relay)",
+    "● Explored 8 files (Cargo.toml, index.html, task-338.log)",
+    "... 35 more actions (27 reads, 1 search, 3 edits, 3",
+    "  commands...)",
+    "⋮ 1/6 steps · Running command... 5s",
+    "  └ ✓ Upgrade mobile terminal ANSI colors",
+    "▸ O flow que aparece no Clau... (alt+m to send immediately)",
+    "──────────────────────────────────────────────",
+    ">",
+    "──────────────────────────────────────────────",
+    "  Press up to edit queued messages   auto · Orchestrator",
+    "executando",
+  ].join("\n");
+  const items = parseTerminalChat(screen);
+  assert.equal(items[0].kind, "user");
+  assert.equal(items[0].text, "/compact");
+  assert.equal(items[1].kind, "user");
+  assert.match(items[1].text, /Revise o orbit relay.*No orca fica perfeito/);
+  assert.equal(items[2].kind, "actions");
+  assert.ok(items[2].actions.some((a) => a.what === "run"));
+  assert.ok(items[2].actions.some((a) => a.what === "read"));
+  assert.equal(items[2].more, 35);
+  assert.equal(items.some((item) => /Press up to edit|Orchestrator/.test(item.text || "")), false);
+});
+
+test("parseTerminalChat handles custom agents, markdown, and skips numbered approval menus", () => {
+  const screen = [
+    "You: Resuma as mudanças",
+    "Aqui está o resumo",
+    "com duas linhas unidas.",
+    "",
+    "```js",
+    "const x = 1;",
+    "```",
+    "- Item um",
+    "- Item dois",
+    "❯ 1. Yes",
+    "  2. No",
+  ].join("\n");
+  const items = parseTerminalChat(screen);
+  assert.equal(items[0].kind, "user");
+  assert.equal(items[0].text, "Resuma as mudanças");
+  assert.equal(items[1].kind, "agent");
+  assert.match(items[1].text, /Aqui está o resumo com duas linhas unidas\./);
+  assert.match(items[1].text, /```js\nconst x = 1;\n```/);
+  assert.match(items[1].text, /- Item um\n- Item dois/);
+  assert.equal(items.filter((i) => i.kind === "user").length, 1);
+});
+
+test("PhoneChat falls back to terminal output for providers without native transcripts and upgrades to host", () => {
+  const { chat, answer } = phone();
+  // While waiting for the host's first answer, do not jump to terminal-derived chat.
+  assert.equal(chat.onTerminal("> oi\n● Tudo certo"), false);
+  assert.equal(chat.known, null);
+  // Host says no native transcript: empty terminal stays on terminal view.
+  assert.equal(answer(undefined), true);
+  assert.equal(chat.view(), "terminal");
+  assert.equal(chat.onTerminal(""), false);
+  assert.equal(chat.view(), "terminal");
+  // Terminal output appears: chat fallback activates!
+  assert.equal(chat.onTerminal("> oi\n● Tudo certo"), true);
+  assert.equal(chat.source, "terminal");
+  assert.equal(chat.view(), "chat");
+  assert.equal(chat.items.length, 2);
+  // Duplicate output does not re-render.
+  assert.equal(chat.onTerminal("> oi\n● Tudo certo"), false);
+  // Host returning no transcript again keeps terminal-derived chat alive.
+  assert.equal(answer(undefined), false);
+  assert.equal(chat.view(), "chat");
+  // Native transcript arriving later upgrades cleanly to host.
+  assert.equal(answer("r1", [user("oi"), agent("nativo")]), true);
+  assert.equal(chat.source, "host");
+  assert.deepEqual(chat.items, [user("oi"), agent("nativo")]);
 });

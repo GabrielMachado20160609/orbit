@@ -366,7 +366,7 @@ export function themeMode(value) {
 }
 
 export function terminalViewMode(value) {
-  return value === "screen" ? "screen" : "blocks";
+  return value === "blocks" ? "blocks" : "screen";
 }
 
 export const DEFAULT_SNIPPETS = [
@@ -915,7 +915,10 @@ export function orbitXtermTheme(accent = ORBIT_ACCENTS[0], light = false) {
       background: "#F9F9F8",
       foreground: "#1C1D20",
       cursor: accent,
+      cursorAccent: "#F9F9F8",
       selectionBackground: "rgba(91, 108, 224, 0.22)",
+      selectionInactiveBackground: "rgba(91, 108, 224, 0.12)",
+      overviewRulerBorder: "transparent",
       black: "#1C1D20",
       red: "#D1434B",
       green: "#2E8B57",
@@ -938,7 +941,10 @@ export function orbitXtermTheme(accent = ORBIT_ACCENTS[0], light = false) {
     background: "#111214",
     foreground: "#F0F1F4",
     cursor: accent,
+    cursorAccent: "#111214",
     selectionBackground: "rgba(123, 147, 255, 0.25)",
+    selectionInactiveBackground: "rgba(123, 147, 255, 0.14)",
+    overviewRulerBorder: "transparent",
     black: "#18191C",
     red: "#EB6C78",
     green: "#72C686",

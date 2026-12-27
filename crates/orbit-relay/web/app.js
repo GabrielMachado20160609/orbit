@@ -293,6 +293,10 @@ function loadTermFontSize() {
 
 function saveTermFontSize(size) {
   state.termFontSize = clampTermFontSize(size);
+  if (xtermCtrl.term) {
+    xtermCtrl.term.options.fontSize = state.termFontSize;
+    scheduleXtermFit();
+  }
   try {
     localStorage.setItem(TERM_FONT_KEY, String(state.termFontSize));
   } catch {
@@ -304,7 +308,7 @@ function loadTermView() {
   try {
     return terminalViewMode(localStorage.getItem(TERM_VIEW_KEY));
   } catch {
-    return "blocks";
+    return "screen";
   }
 }
 
@@ -333,6 +337,9 @@ function applyTheme(mode) {
   } else {
     document.documentElement.dataset.theme = next;
   }
+  if (xtermCtrl.term) {
+    xtermCtrl.term.options.theme = orbitXtermTheme(state.accent, isLightUi());
+  }
   try {
     localStorage.setItem(THEME_KEY, next);
   } catch {
@@ -353,6 +360,9 @@ function applyAccent(hex) {
   state.accent = next;
   document.documentElement.style.setProperty("--accent", next);
   document.documentElement.style.setProperty("--accent-soft", `${next}24`);
+  if (xtermCtrl.term) {
+    xtermCtrl.term.options.theme = orbitXtermTheme(next, isLightUi());
+  }
   try {
     localStorage.setItem(ACCENT_KEY, next);
   } catch {
@@ -1271,7 +1281,9 @@ function handleRemoteMessage(message) {
     }
     case "chat": {
       const view = shownView();
-      if (state.chat.onChat(message)) chatChanged(view);
+      let changed = state.chat.onChat(message);
+      if (state.chat.onTerminal(state.term.text())) changed = true;
+      if (changed) chatChanged(view);
       if (state.chat.again) scheduleChat();
       break;
     }
@@ -1607,8 +1619,16 @@ function consumeOutput(message) {
 function appendTerminal(data, first) {
   const text = typeof data === "string" ? data : state.decoder.decode(data, { stream: true });
   state.term.feed(text);
-  if (!first) followHostSize(announcedSize(text));
+  const announced = first ? null : announcedSize(text);
+  if (announced) followHostSize(announced);
   writeXterm(state.activeSession, text);
+  if (fitsPhone() && announced && state.phoneFit && !sameSize(announced, state.phoneFit) && state.sizedSession !== state.activeSession) {
+    schedulePhoneFit();
+  }
+  if (chatSession() && state.chat.session === state.activeSession) {
+    const before = shownView();
+    if (state.chat.onTerminal(state.term.text())) chatChanged(before);
+  }
   if (shownView() === "terminal") queueTerminalRender();
   scheduleChat();
 }
@@ -1645,7 +1665,11 @@ function followChat() {
   if (state.chat.known !== null || state.chat.askedAt || !state.chat.ask()) return;
   setTimeout(() => {
     const view = shownView();
-    if (state.chat.session === session && state.chat.giveUp()) chatChanged(view);
+    if (state.chat.session === session) {
+      let changed = state.chat.giveUp();
+      if (state.chat.onTerminal(state.term.text())) changed = true;
+      if (changed) chatChanged(view);
+    }
   }, CHAT_WAIT_MS);
 }
 
@@ -1684,7 +1708,10 @@ function pickView(view) {
   const before = shownView();
   if (view === before) return;
   state.chat.pick(view);
-  if (view === "chat") state.chat.ask();
+  if (view === "chat") {
+    if (state.chat.source === "terminal") state.chat.onTerminal(state.term.text());
+    state.chat.ask();
+  }
   chatChanged(before);
 }
 
@@ -1752,18 +1779,20 @@ function measurePhone() {
   const output = $("#terminal-output");
   if (!output) return null;
   const probe = document.createElement("span");
-  probe.textContent = "0".repeat(50);
   probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
+  probe.textContent = "0".repeat(50);
   output.append(probe);
-  const { width } = probe.getBoundingClientRect();
+  const w0 = probe.getBoundingClientRect().width;
+  probe.textContent = "─".repeat(50);
+  const wDash = probe.getBoundingClientRect().width;
   const style = getComputedStyle(output);
   const cellHeight = parseFloat(style.lineHeight);
   probe.remove();
   const inset = state.termView === "screen" ? 0 : BLOCK_INSET;
   return gridFor({
-    width: output.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - inset,
+    width: output.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - inset - 4,
     height: output.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
-    cellWidth: width / 50,
+    cellWidth: Math.max(w0, wDash) / 50,
     cellHeight,
   });
 }
@@ -1800,11 +1829,17 @@ function schedulePhoneFit() {
   phoneFitTimer = setTimeout(fitPhone, 200);
 }
 
+function updateXtermDims(cols, rows) {
+  const el = $("#ds-term-dims");
+  if (el && cols > 0 && rows > 0) el.textContent = `${cols}×${rows}`;
+}
+
 /** Someone else changed the size of the tab. It stays so until this screen is used again. */
 function followHostSize(size) {
   if (!size || !xtermCtrl.term || sameSize(size, xtermCtrl.term)) return;
   xtermCtrl.lastSize = null;
   xtermCtrl.term.resize(size.cols, size.rows);
+  updateXtermDims(xtermCtrl.term.cols, xtermCtrl.term.rows);
 }
 
 /** This screen is being used: it takes the size of the tab back. */
@@ -1838,6 +1873,7 @@ function fitXterm() {
   if (!xtermCtrl.term || !xtermCtrl.fit || !xtermCtrl.el?.isConnected) return;
   try {
     xtermCtrl.fit.fit();
+    updateXtermDims(xtermCtrl.term.cols, xtermCtrl.term.rows);
     sendXtermResize(xtermCtrl.term.cols, xtermCtrl.term.rows);
   } catch {
     // Ignore layout races when hidden.
@@ -1888,8 +1924,14 @@ function mountXtermIntoHost() {
     const term = new Terminal({
       fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
       fontSize: state.termFontSize,
-      lineHeight: 1.35,
+      fontWeight: "400",
+      fontWeightBold: "600",
+      lineHeight: 1.32,
       cursorBlink: true,
+      cursorStyle: "bar",
+      cursorInactiveStyle: "outline",
+      macOptionIsMeta: true,
+      smoothScrollDuration: 80,
       scrollback: 5000,
       theme: orbitXtermTheme(state.accent, isLightUi()),
       disableStdin: readOnly(),
@@ -1899,6 +1941,43 @@ function mountXtermIntoHost() {
     term.open(container);
     xtermCtrl.term = term;
     xtermCtrl.fit = fit;
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
+        const k = event.key.toLowerCase();
+        if (k === "c" && term.hasSelection()) {
+          navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+          return false;
+        }
+        if (k === "v" && !readOnly()) {
+          navigator.clipboard?.readText().then((txt) => {
+            if (txt && connected() && state.activeSession === targetSession) sendInput(targetSession, txt);
+          }).catch(() => {});
+          return false;
+        }
+      }
+      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
+        if (event.key === "=" || event.key === "+") {
+          event.preventDefault();
+          saveTermFontSize(state.termFontSize + 1);
+          render();
+          return false;
+        }
+        if (event.key === "-") {
+          event.preventDefault();
+          saveTermFontSize(state.termFontSize - 1);
+          render();
+          return false;
+        }
+        if (event.key === "0") {
+          event.preventDefault();
+          saveTermFontSize(13);
+          render();
+          return false;
+        }
+      }
+      return true;
+    });
     term.onData((data) => {
       if (readOnly() || !connected() || state.activeSession !== targetSession) return;
       sendInput(targetSession, data);
@@ -1906,6 +1985,7 @@ function mountXtermIntoHost() {
     if (xtermCtrl.pending) term.write(xtermCtrl.pending);
     try {
       fit.fit();
+      updateXtermDims(term.cols, term.rows);
       sendXtermResize(term.cols, term.rows);
     } catch {
       // Ignore initial measure errors.
@@ -1922,11 +2002,10 @@ function mountXtermIntoHost() {
 
 function renderTerminalBody() {
   if (shownView() === "chat") return renderChat(state.chat, { running: sessionIsRunning() }, { escapeHtml, icon });
-  const text = state.term.text();
   if (state.termView === "screen") {
-    return `<pre class="terminal-raw">${escapeHtml(text)}</pre>`;
+    return `<pre class="terminal-raw${canResize() ? " fitted" : ""}">${state.term.html()}</pre>`;
   }
-  return renderBlocks(text, sessionIsRunning());
+  return renderBlocks(state.term.text(), sessionIsRunning());
 }
 
 function updateJumpButton(output) {
@@ -3298,19 +3377,22 @@ function renderTerminal() {
     ["Enter", "↵"],
   ];
   const moreKeys = [
-    ["Ctrl C", "^C"],
-    ["Shift Tab", "⇧Tab"],
-    ["Sim", "y↵"],
-    ["Não", "n↵"],
+    ["Ctrl C", "^C", "danger-key"],
+    ["Shift Tab", "⇧Tab", ""],
+    ["Ctrl L", "^L", ""],
+    ["Ctrl D", "^D", ""],
+    ["Sim", "y↵", ""],
+    ["Não", "n↵", ""],
   ];
-  const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "←": t("Seta para a esquerda"), "→": t("Seta para a direita"), "Shift Tab": t("Shift Tab (muda o modo do agente)"), "Ctrl C": t("Interromper (Ctrl C)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
-  const keyButton = ([key, glyph], kind = "") => `<button class="key-button ${kind}" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`;
+  const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "←": t("Seta para a esquerda"), "→": t("Seta para a direita"), "Shift Tab": t("Shift Tab (muda o modo do agente)"), "Ctrl C": t("Interromper (Ctrl C)"), "Ctrl L": t("Limpar tela (Ctrl L)"), "Ctrl D": t("Fim de entrada (Ctrl D)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
+  const keyButton = ([key, glyph, extra = ""], kind = "") => `<button class="key-button ${kind}${extra ? ` ${extra}` : ""}" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`;
   const subtitle = owner && owner.sessions.length > 1
     ? t("{0} · {1} abas", owner.name, owner.sessions.length)
     : status.label;
+  const mark = agentMark(current?.title);
   const titleBlock = `<button class="term-switcher" data-open-sheet="tabs" aria-label="${t("Trocar aba do projeto: {0} ({1})", escapeHtml(current?.title ?? "Terminal"), escapeHtml(subtitle))}">
-    ${renderLeadDot(status.tone === "muted" ? "" : status.tone, running)}
-    <span class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${escapeHtml(subtitle)}</small></span>
+    ${mark || renderLeadDot(status.tone === "muted" ? "" : status.tone, running)}
+    <span class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${mark ? `<span class="dot ${status.tone === "muted" ? "" : status.tone}${running ? " pulse" : ""}" style="width:6px;height:6px"></span>` : ""}${escapeHtml(subtitle)}</small></span>
     ${owner && !readOnly() ? icon("chev-down", "icon-xs") : ""}
   </button>`;
   const jump = `<button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>`;
@@ -3333,7 +3415,7 @@ function renderTerminal() {
       ${jump}
       ${chatting ? renderChatAsk(status) : ""}
       <div class="key-strip">
-        ${mainKeys.map((key) => keyButton(key, "main")).join("")}
+        ${mainKeys.map((key) => keyButton(key, key[0] === "Enter" ? "main primary-key" : "main")).join("")}
         ${moreKeys.map((key) => keyButton(key)).join("")}
         <button class="key-button tinted" data-open-sheet="snippets" aria-label="${t("Comandos rápidos")}">Snippets</button>
         ${[["PgUp", t("Página acima")], ["PgDn", t("Página abaixo")]].map(([key, label]) => `<button class="key-button" data-page-key data-key="${key}" aria-label="${label}" ${state.term.altActive ? "" : "hidden"}>${key}</button>`).join("")}
@@ -3426,7 +3508,7 @@ function renderWideShell() {
         const cur = s.id === state.activeSession;
         return `<div class="ds-sess-row${cur ? " active" : ""}">
           <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}" aria-label="${escapeHtml(`${s.title} · ${st.label}`)}">
-            ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
+            ${agentMark(s.title) || renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
             <span class="ds-sess-label">${escapeHtml(s.title)}</span>
           </button>
           ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
@@ -3449,7 +3531,7 @@ function renderWideShell() {
     const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
     return `<div class="ds-tab${cur ? " active" : ""}">
       <button style="display:inline-flex;align-items:center;gap:7px;min-width:0;flex:1" data-session="${escapeHtml(s.id)}" aria-label="${escapeHtml(`${s.title} · ${st.label}`)}">
-        <span class="dot ${st.tone === "muted" ? "" : st.tone}"></span>
+        ${agentMark(s.title) || `<span class="dot ${st.tone === "muted" ? "" : st.tone}"></span>`}
         <span class="ds-tab-title">${escapeHtml(s.title)}</span>
       </button>
       ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
@@ -3471,7 +3553,25 @@ function renderWideShell() {
   } else if (state.widePanel === "notes" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectNotes()}</div>`;
   } else if (state.activeSession) {
-    mainBody = `<div class="ds-xterm-wrap" id="xterm-host" aria-label="${t("Terminal interativo")}"></div><div class="attach-strip" id="attach-strip" hidden></div>`;
+    const curSession = activeSession();
+    const curStatus = statusInfo(state.statuses.get(state.activeSession) ?? statusOf(curSession));
+    const curDims = xtermCtrl.term ? `${xtermCtrl.term.cols}×${xtermCtrl.term.rows}` : "";
+    mainBody = `<div class="ds-xterm-wrap" id="xterm-host" aria-label="${t("Terminal interativo")}"></div>
+      <div class="attach-strip" id="attach-strip" hidden></div>
+      <footer class="ds-term-bar" aria-label="${t("Barra de status do terminal")}">
+        <div class="ds-term-bar-group">
+          <span class="ds-term-bar-status"><span class="dot ${curStatus.tone === "muted" ? "" : curStatus.tone}"></span>${escapeHtml(curStatus.label)}</span>
+          <span class="ds-term-bar-dims" id="ds-term-dims">${escapeHtml(curDims)}</span>
+        </div>
+        <div class="ds-term-bar-group">
+          <button class="ds-term-btn mono" data-font-delta="-1" aria-label="${t("Diminuir fonte")}">A-</button>
+          <span class="mono" style="min-width:30px;text-align:center">${state.termFontSize}px</span>
+          <button class="ds-term-btn mono" data-font-delta="1" aria-label="${t("Aumentar fonte")}">A+</button>
+          <button class="ds-term-btn" data-open-sheet="snippets">${t("Snippets")}</button>
+          <button class="ds-term-btn" data-action="clear-xterm">${t("Limpar")}</button>
+          ${readOnly() ? "" : `<button class="ds-term-btn danger mono" data-action="send-interrupt" title="${t("Interromper processo (Ctrl+C)")}" aria-label="${t("Interromper processo (Ctrl+C)")}">^C</button>`}
+        </div>
+      </footer>`;
   } else {
     mainBody = `<div class="ds-empty">
       <p>${activeWs ? t("Selecione um terminal ou abra um novo em {0}.", escapeHtml(activeWs.name)) : t("Conecte um servidor ou desktop Orbit.")}</p>
@@ -3551,7 +3651,7 @@ function renderSheet() {
       <div class="sheet-grabber"></div>
       <div class="sheet-head"><h3>${chatting ? t("Opções da conversa") : t("Opções do terminal")}</h3></div>
       <div class="sheet-stack">
-        ${chatting ? "" : `<div class="seg full" role="group" aria-label="${t("Modo de exibição")}">${modeOpt("blocks", t("Blocos"))}${modeOpt("screen", t("Tela inteira"))}</div>`}
+        ${chatting ? "" : `<div class="seg full" role="group" aria-label="${t("Modo de exibição")}">${modeOpt("screen", "Terminal")}${modeOpt("blocks", t("Blocos"))}</div>`}
         <div class="list-group">
           ${chatting ? "" : `<div class="sheet-row">
             <div><strong>${t("Tamanho da fonte")}</strong><small class="mono">${state.termFontSize} px</small></div>
@@ -4213,6 +4313,15 @@ function bindEvents() {
       showToast(t("Tela limpa"));
     });
   });
+  app.querySelectorAll('[data-action="clear-xterm"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      xtermCtrl.term?.clear();
+      if (connected() && state.activeSession && !readOnly()) {
+        sendApp({ type: "input", session_id: state.activeSession, data: KEY_SEQUENCES["Ctrl L"] });
+      }
+      xtermCtrl.term?.focus();
+    });
+  });
   app.querySelectorAll('[data-action="copy-output"]').forEach((button) => {
     button.addEventListener("click", async () => {
       const text = state.term.text();
@@ -4237,6 +4346,7 @@ function bindEvents() {
   app.querySelectorAll("[data-term-view]").forEach((button) => {
     button.addEventListener("click", () => {
       saveTermView(button.dataset.termView);
+      state.phoneFit = null;
       render();
       schedulePhoneFit();
     });
@@ -4244,6 +4354,7 @@ function bindEvents() {
   app.querySelectorAll("[data-font-delta]").forEach((button) => {
     button.addEventListener("click", () => {
       saveTermFontSize(state.termFontSize + Number(button.dataset.fontDelta));
+      state.phoneFit = null;
       render();
       schedulePhoneFit();
     });
@@ -5264,20 +5375,35 @@ window.addEventListener("online", () => {
   probeConnection();
   checkSwUpdate();
 });
+let lastPhoneWidth = typeof window !== "undefined" ? window.innerWidth : 0;
 window.addEventListener("resize", () => {
   const nextWide = isWideViewport(window.innerWidth);
   if (nextWide !== state.wideMode) {
     state.wideMode = nextWide;
+    state.phoneFit = null;
     if (!nextWide) disposeXterm();
     render();
   } else if (nextWide) {
     scheduleXtermFit();
   } else {
+    if (window.innerWidth !== lastPhoneWidth) state.phoneFit = null;
     schedulePhoneFit();
   }
+  lastPhoneWidth = window.innerWidth;
 });
 // Measured with the fallback font, if the terminal opened before its own font arrived.
-document.fonts?.addEventListener?.("loadingdone", schedulePhoneFit);
+document.fonts?.addEventListener?.("loadingdone", () => {
+  state.phoneFit = null;
+  schedulePhoneFit();
+  if (xtermCtrl.term) {
+    scheduleXtermFit();
+    try {
+      xtermCtrl.term.refresh(0, xtermCtrl.term.rows - 1);
+    } catch {
+      // Ignore refresh errors during teardown.
+    }
+  }
+});
 // Non-conflicting browser shortcuts for wide-screen mode (Alt+T / Alt+W / Alt+[ / Alt+] / Alt+K).
 // Capture phase: xterm.js stops propagation of keys it handles.
 window.addEventListener("keydown", (event) => {

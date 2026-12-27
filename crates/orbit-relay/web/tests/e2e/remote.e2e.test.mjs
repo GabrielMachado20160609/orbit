@@ -1633,7 +1633,7 @@ test("the phone fits the terminal to its screen and gives the size back", { time
     await output.getByText("Do you want to proceed?").waitFor();
     // Uma linha com todas as colunas cabe numa linha só, e nada passa da tela.
     const layout = await page.evaluate((text) => {
-      const node = document.querySelector("#terminal-output .block-out, #terminal-output .block-cmd").firstChild;
+      const node = document.querySelector("#terminal-output .block-out, #terminal-output .block-cmd, #terminal-output pre").firstChild;
       const range = document.createRange();
       range.setStart(node, node.data.indexOf(text));
       range.setEnd(node, node.data.indexOf(text) + text.length);

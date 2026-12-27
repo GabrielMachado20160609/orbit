@@ -4,9 +4,77 @@
 // cursor moves, erase-line and cursor-forward used as spaces, so the stream only reads right
 // once it is laid out on a grid as wide as the desktop terminal. The desktop says that width
 // with xterm's size report (CSI 8 ; rows ; cols t) and sends the current screen first.
-// Colors and text styles are dropped: the phone shows plain text.
+// Colors and text styles (ANSI 16, 256-color, 24-bit TrueColor, SGR flags) are tracked per cell
+// in a parallel interned style table so the phone renders TUI output in full color via `html()`.
 
 const TAB = 8;
+
+const SGR_BOLD = 1;
+const SGR_DIM = 2;
+const SGR_ITALIC = 4;
+const SGR_UNDERLINE = 8;
+const SGR_INVERSE = 16;
+const SGR_HIDDEN = 32;
+const SGR_STRIKE = 64;
+
+const DEFAULT_STYLE = Object.freeze({ fg: null, bg: null, flags: 0 });
+const CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
+
+function clampByte(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+function rgbToHex(r, g, b) {
+  const toHex = (v) => clampByte(v).toString(16).padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function color256(index) {
+  const n = Math.max(0, Math.min(255, index | 0));
+  if (n < 16) return { t: "ansi", v: n };
+  if (n < 232) {
+    const c = n - 16;
+    const r = CUBE_LEVELS[Math.floor(c / 36)];
+    const g = CUBE_LEVELS[Math.floor((c % 36) / 6)];
+    const b = CUBE_LEVELS[c % 6];
+    return { t: "hex", v: rgbToHex(r, g, b) };
+  }
+  const gray = 8 + (n - 232) * 10;
+  return { t: "hex", v: rgbToHex(gray, gray, gray) };
+}
+
+function colorKey(color) {
+  return color ? `${color.t}:${color.v}` : "";
+}
+
+function colorCss(color) {
+  if (!color) return "";
+  return color.t === "ansi" ? `var(--ansi-${color.v})` : color.v;
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[ch]);
+}
+
+function parseSgrTokens(raw) {
+  if (!raw) return [[0]];
+  return raw.split(";").map((group) => {
+    if (!group) return [0];
+    return group.split(":").map((part) => {
+      if (part === "") return null;
+      const value = parseInt(part, 10);
+      return Number.isFinite(value) ? value : 0;
+    });
+  });
+}
 
 /**
  * Streaming decoder for the terminal bytes. Invalid bytes (a binary file shown with `cat`)
@@ -64,6 +132,7 @@ export function charWidth(cp) {
 }
 
 const blankRow = (cols) => Array(cols).fill(" ");
+const blankStyleRow = (cols) => Array(cols).fill(0);
 
 // A cell holds its text (" " when blank) or null for the right half of a wide character.
 function rowText(row) {
@@ -76,33 +145,99 @@ export class TerminalScreen {
     this.cols = Math.max(1, cols);
     this.rows = Math.max(1, rows);
     this.history = [];
+    this.historyStyles = [];
+    this.styles = [DEFAULT_STYLE];
+    this.styleMap = new Map([["||0", 0]]);
     this.parser = { state: "ground", params: "", prefix: "", inter: "" };
     this.resetScreen();
   }
 
   resetScreen() {
     this.main = this.makeGrid();
+    this.mainStyles = this.makeStyleGrid();
     this.alt = this.makeGrid();
+    this.altStyles = this.makeStyleGrid();
     this.grid = this.main;
+    this.styleGrid = this.mainStyles;
     this.altActive = false;
     this.x = 0;
     this.y = 0;
     this.pendingWrap = false;
     this.autowrap = true;
+    this.cursorVisible = true;
     this.top = 0;
     this.bottom = this.rows - 1;
     this.saved = null;
     this.savedMain = null;
     this.last = null;
+    this.pen = { fg: null, bg: null, flags: 0 };
+    this.penId = 0;
   }
 
   makeGrid() {
     return Array.from({ length: this.rows }, () => blankRow(this.cols));
   }
 
+  makeStyleGrid() {
+    return Array.from({ length: this.rows }, () => blankStyleRow(this.cols));
+  }
+
+  internStyle(style) {
+    const key = `${colorKey(style.fg)}|${colorKey(style.bg)}|${style.flags}`;
+    const existing = this.styleMap.get(key);
+    if (existing !== undefined) return existing;
+    const id = this.styles.length;
+    const entry = {
+      fg: style.fg ? { ...style.fg } : null,
+      bg: style.bg ? { ...style.bg } : null,
+      flags: style.flags,
+    };
+    this.styles.push(entry);
+    this.styleMap.set(key, id);
+    return id;
+  }
+
+  hasVisibleBg(styleId) {
+    if (!styleId) return false;
+    const style = this.styles[styleId];
+    return Boolean(style && (style.bg || (style.flags & SGR_INVERSE)));
+  }
+
+  rowIsBlankStyled(row, styleRow) {
+    for (let x = 0; x < row.length; x += 1) {
+      const cell = row[x];
+      if (cell === null) continue;
+      if (cell !== " " || this.hasVisibleBg(styleRow[x])) return false;
+    }
+    return true;
+  }
+
+  styleSpanAttrs(styleId) {
+    const style = this.styles[styleId];
+    if (!style) return "";
+    const classes = [];
+    if (style.flags & SGR_BOLD) classes.push("t-b");
+    if (style.flags & SGR_DIM) classes.push("t-d");
+    if (style.flags & SGR_ITALIC) classes.push("t-i");
+    if (style.flags & SGR_UNDERLINE) classes.push("t-u");
+    if (style.flags & SGR_STRIKE) classes.push("t-s");
+    if (style.flags & SGR_HIDDEN) classes.push("t-h");
+    const inv = Boolean(style.flags & SGR_INVERSE);
+    const fg = inv ? (style.bg ? colorCss(style.bg) : "var(--term-bg)") : (style.fg ? colorCss(style.fg) : "");
+    const bg = inv ? (style.fg ? colorCss(style.fg) : "var(--term-fg)") : (style.bg ? colorCss(style.bg) : "");
+    const css = [];
+    if (fg) css.push(`color:${fg}`);
+    if (bg) css.push(`background:${bg}`);
+    let attrs = "";
+    if (classes.length) attrs += ` class="${classes.join(" ")}"`;
+    if (css.length) attrs += ` style="${css.join(";")}"`;
+    return attrs;
+  }
+
   // Forgets the scrollback; the screen itself stays, so later redraws still line up.
   clearHistory() {
     this.history = [];
+    this.historyStyles = [];
   }
 
   // Plain text of the scrollback and the screen (just the screen in full-screen apps),
@@ -119,6 +254,69 @@ export class TerminalScreen {
     return lines.join("\n");
   }
 
+  // Styled HTML of the scrollback and the screen (just the screen in full-screen apps),
+  // matching `text()` blank-line trimming while preserving ANSI colors and text styles.
+  html() {
+    const rows = this.altActive ? this.grid : [...this.history, ...this.main];
+    const styleRows = this.altActive ? this.styleGrid : [...this.historyStyles, ...this.mainStyles];
+    const selected = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const sRow = styleRows[i];
+      const blank = this.rowIsBlankStyled(row, sRow);
+      if (blank && (selected.length === 0 || selected[selected.length - 1].blank)) continue;
+      selected.push({ row, sRow, blank });
+    }
+    while (selected.length && selected[selected.length - 1].blank) selected.pop();
+    const lines = [];
+    for (const { row, sRow, blank } of selected) {
+      if (blank) {
+        lines.push("");
+        continue;
+      }
+      let end = row.length;
+      while (end > 0) {
+        const cell = row[end - 1];
+        if (cell === null) {
+          end -= 1;
+          continue;
+        }
+        if (cell === " " && !this.hasVisibleBg(sRow[end - 1])) {
+          end -= 1;
+          continue;
+        }
+        break;
+      }
+      let line = "";
+      let curStyle = -1;
+      let buf = "";
+      const flush = () => {
+        if (!buf) return;
+        const escaped = escapeHtml(buf);
+        if (!curStyle) {
+          line += escaped;
+        } else {
+          const attrs = this.styleSpanAttrs(curStyle);
+          line += attrs ? `<span${attrs}>${escaped}</span>` : escaped;
+        }
+        buf = "";
+      };
+      for (let x = 0; x < end; x += 1) {
+        const cell = row[x];
+        if (cell === null) continue;
+        const sid = sRow[x] || 0;
+        if (sid !== curStyle) {
+          flush();
+          curStyle = sid;
+        }
+        buf += cell;
+      }
+      flush();
+      lines.push(line);
+    }
+    return lines.join("\n");
+  }
+
   resize(cols, rows) {
     cols = Math.max(1, Math.min(1000, cols | 0 || this.cols));
     rows = Math.max(1, Math.min(500, rows | 0 || this.rows));
@@ -131,21 +329,40 @@ export class TerminalScreen {
       while (next.length < cols) next.push(" ");
       return next;
     };
-    const fitGrid = (grid, active) => {
-      const removed = active ? grid.slice(0, drop) : [];
-      const kept = grid.slice(removed.length, removed.length + rows).map(fitRow);
-      while (kept.length < rows) kept.push(blankRow(cols));
-      return { kept, removed: removed.map(fitRow) };
+    const fitStyleRow = (row) => {
+      const next = row.slice(0, cols);
+      while (next.length < cols) next.push(0);
+      return next;
     };
-    const main = fitGrid(this.main, !this.altActive);
-    const alt = fitGrid(this.alt, this.altActive);
+    const fitGrid = (grid, sGrid, active) => {
+      const removed = active ? grid.slice(0, drop) : [];
+      const removedStyles = active ? sGrid.slice(0, drop) : [];
+      const kept = grid.slice(removed.length, removed.length + rows).map(fitRow);
+      const keptStyles = sGrid.slice(removed.length, removed.length + rows).map(fitStyleRow);
+      while (kept.length < rows) {
+        kept.push(blankRow(cols));
+        keptStyles.push(blankStyleRow(cols));
+      }
+      return {
+        kept,
+        keptStyles,
+        removed: removed.map(fitRow),
+        removedStyles: removedStyles.map(fitStyleRow),
+      };
+    };
+    const main = fitGrid(this.main, this.mainStyles, !this.altActive);
+    const alt = fitGrid(this.alt, this.altStyles, this.altActive);
     this.history = this.history.map(fitRow);
+    this.historyStyles = this.historyStyles.map(fitStyleRow);
     this.cols = cols;
     this.rows = rows;
     this.main = main.kept;
+    this.mainStyles = main.keptStyles;
     this.alt = alt.kept;
+    this.altStyles = alt.keptStyles;
     this.grid = this.altActive ? this.alt : this.main;
-    this.pushHistory(main.removed);
+    this.styleGrid = this.altActive ? this.altStyles : this.mainStyles;
+    this.pushHistory(main.removed, main.removedStyles);
     this.top = 0;
     this.bottom = rows - 1;
     this.x = Math.min(this.x, cols - 1);
@@ -153,11 +370,14 @@ export class TerminalScreen {
     this.pendingWrap = false;
   }
 
-  pushHistory(rows) {
+  pushHistory(rows, styleRows) {
     if (!rows.length) return;
     this.history.push(...rows);
+    this.historyStyles.push(...styleRows);
     if (this.history.length > this.scrollback) {
-      this.history.splice(0, this.history.length - this.scrollback);
+      const excess = this.history.length - this.scrollback;
+      this.history.splice(0, excess);
+      this.historyStyles.splice(0, excess);
     }
   }
 
@@ -290,6 +510,7 @@ export class TerminalScreen {
         break;
       case "c":
         this.history = [];
+        this.historyStyles = [];
         this.resetScreen();
         break;
       default:
@@ -317,6 +538,7 @@ export class TerminalScreen {
     if (width === 2 && this.x === this.cols - 1) {
       if (this.autowrap && this.cols > 1) {
         this.grid[this.y][this.x] = " ";
+        this.styleGrid[this.y][this.x] = this.penId;
         this.x = 0;
         this.lineFeed();
       } else {
@@ -324,11 +546,14 @@ export class TerminalScreen {
       }
     }
     const row = this.grid[this.y];
-    this.clearWide(row, this.x);
+    const sRow = this.styleGrid[this.y];
+    this.clearWide(row, sRow, this.x);
     row[this.x] = ch;
+    sRow[this.x] = this.penId;
     if (width === 2 && this.x + 1 < this.cols) {
-      this.clearWide(row, this.x + 1);
+      this.clearWide(row, sRow, this.x + 1);
       row[this.x + 1] = null;
+      sRow[this.x + 1] = this.penId;
     }
     this.last = ch;
     this.x += width;
@@ -339,9 +564,15 @@ export class TerminalScreen {
   }
 
   // Overwriting either half of a wide character blanks the other half.
-  clearWide(row, x) {
-    if (row[x] === null && x > 0) row[x - 1] = " ";
-    if (row[x] !== null && x + 1 < this.cols && row[x + 1] === null) row[x + 1] = " ";
+  clearWide(row, sRow, x) {
+    if (row[x] === null && x > 0) {
+      row[x - 1] = " ";
+      sRow[x - 1] = 0;
+    }
+    if (row[x] !== null && x + 1 < this.cols && row[x + 1] === null) {
+      row[x + 1] = " ";
+      sRow[x + 1] = 0;
+    }
   }
 
   lineFeed() {
@@ -358,16 +589,22 @@ export class TerminalScreen {
   scrollUp(n) {
     n = Math.min(n, this.bottom - this.top + 1);
     const removed = this.grid.splice(this.top, n);
-    if (this.top === 0 && this.grid === this.main) this.pushHistory(removed);
+    const removedStyles = this.styleGrid.splice(this.top, n);
+    if (this.top === 0 && this.grid === this.main) this.pushHistory(removed, removedStyles);
     const fresh = Array.from({ length: n }, () => blankRow(this.cols));
+    const freshStyles = Array.from({ length: n }, () => blankStyleRow(this.cols));
     this.grid.splice(this.bottom - n + 1, 0, ...fresh);
+    this.styleGrid.splice(this.bottom - n + 1, 0, ...freshStyles);
   }
 
   scrollDown(n) {
     n = Math.min(n, this.bottom - this.top + 1);
     this.grid.splice(this.bottom - n + 1, n);
+    this.styleGrid.splice(this.bottom - n + 1, n);
     const fresh = Array.from({ length: n }, () => blankRow(this.cols));
+    const freshStyles = Array.from({ length: n }, () => blankStyleRow(this.cols));
     this.grid.splice(this.top, 0, ...fresh);
+    this.styleGrid.splice(this.top, 0, ...freshStyles);
   }
 
   saveCursor() {
@@ -386,10 +623,13 @@ export class TerminalScreen {
     if (on) {
       this.savedMain = { x: this.x, y: this.y };
       this.alt = this.makeGrid();
+      this.altStyles = this.makeStyleGrid();
       this.grid = this.alt;
+      this.styleGrid = this.altStyles;
       this.altActive = true;
     } else {
       this.grid = this.main;
+      this.styleGrid = this.mainStyles;
       this.altActive = false;
       const saved = this.savedMain ?? { x: 0, y: 0 };
       this.x = Math.min(saved.x, this.cols - 1);
@@ -402,13 +642,102 @@ export class TerminalScreen {
 
   eraseCells(y, from, to) {
     const row = this.grid[y];
+    const sRow = this.styleGrid[y];
     from = Math.max(0, from);
     to = Math.min(to, this.cols);
     if (from >= to) return;
     // A wide character cut in half by the erase loses its other half too.
-    if (from > 0 && row[from] === null) row[from - 1] = " ";
-    if (to < this.cols && row[to] === null) row[to] = " ";
-    for (let x = from; x < to; x += 1) row[x] = " ";
+    if (from > 0 && row[from] === null) {
+      row[from - 1] = " ";
+      sRow[from - 1] = 0;
+    }
+    if (to < this.cols && row[to] === null) {
+      row[to] = " ";
+      sRow[to] = 0;
+    }
+    for (let x = from; x < to; x += 1) {
+      row[x] = " ";
+      sRow[x] = 0;
+    }
+  }
+
+  sgr(raw) {
+    const groups = parseSgrTokens(raw);
+    const pen = this.pen;
+    for (let i = 0; i < groups.length; i += 1) {
+      const sub = groups[i];
+      const code = sub[0] ?? 0;
+      if (code === 0) {
+        pen.fg = null;
+        pen.bg = null;
+        pen.flags = 0;
+      } else if (code === 1) {
+        pen.flags |= SGR_BOLD;
+      } else if (code === 2) {
+        pen.flags |= SGR_DIM;
+      } else if (code === 3) {
+        pen.flags |= SGR_ITALIC;
+      } else if (code === 4) {
+        pen.flags |= SGR_UNDERLINE;
+      } else if (code === 7) {
+        pen.flags |= SGR_INVERSE;
+      } else if (code === 8) {
+        pen.flags |= SGR_HIDDEN;
+      } else if (code === 9) {
+        pen.flags |= SGR_STRIKE;
+      } else if (code === 21 || code === 22) {
+        pen.flags &= ~(SGR_BOLD | SGR_DIM);
+      } else if (code === 23) {
+        pen.flags &= ~SGR_ITALIC;
+      } else if (code === 24) {
+        pen.flags &= ~SGR_UNDERLINE;
+      } else if (code === 27) {
+        pen.flags &= ~SGR_INVERSE;
+      } else if (code === 28) {
+        pen.flags &= ~SGR_HIDDEN;
+      } else if (code === 29) {
+        pen.flags &= ~SGR_STRIKE;
+      } else if (code >= 30 && code <= 37) {
+        pen.fg = { t: "ansi", v: code - 30 };
+      } else if (code === 39) {
+        pen.fg = null;
+      } else if (code >= 40 && code <= 47) {
+        pen.bg = { t: "ansi", v: code - 40 };
+      } else if (code === 49) {
+        pen.bg = null;
+      } else if (code >= 90 && code <= 97) {
+        pen.fg = { t: "ansi", v: code - 90 + 8 };
+      } else if (code >= 100 && code <= 107) {
+        pen.bg = { t: "ansi", v: code - 100 + 8 };
+      } else if (code === 38 || code === 48) {
+        const target = code === 38 ? "fg" : "bg";
+        if (sub.length > 1) {
+          const mode = sub[1];
+          if (mode === 5 && sub.length >= 3) {
+            pen[target] = color256(sub[2] ?? 0);
+          } else if (mode === 2) {
+            if (sub.length >= 6) {
+              pen[target] = { t: "hex", v: rgbToHex(sub[3] ?? 0, sub[4] ?? 0, sub[5] ?? 0) };
+            } else if (sub.length >= 5) {
+              pen[target] = { t: "hex", v: rgbToHex(sub[2] ?? 0, sub[3] ?? 0, sub[4] ?? 0) };
+            }
+          }
+        } else {
+          const mode = groups[i + 1]?.[0];
+          if (mode === 5 && i + 2 < groups.length) {
+            pen[target] = color256(groups[i + 2][0] ?? 0);
+            i += 2;
+          } else if (mode === 2 && i + 4 < groups.length) {
+            pen[target] = {
+              t: "hex",
+              v: rgbToHex(groups[i + 2][0] ?? 0, groups[i + 3][0] ?? 0, groups[i + 4][0] ?? 0),
+            };
+            i += 4;
+          }
+        }
+      }
+    }
+    this.penId = this.internStyle(pen);
   }
 
   csi(final, prefix, raw, inter) {
@@ -432,6 +761,8 @@ export class TerminalScreen {
             if (mode === 1049 && final === "l") this.restoreCursor();
           } else if (mode === 7) {
             this.autowrap = final === "h";
+          } else if (mode === 25) {
+            this.cursorVisible = final === "h";
           }
         }
       } else if (final === "J") {
@@ -443,6 +774,9 @@ export class TerminalScreen {
     }
     if (prefix) return;
     switch (final) {
+      case "m":
+        this.sgr(raw);
+        break;
       case "A":
         this.y = Math.max(this.y >= this.top ? this.top : 0, this.y - n);
         break;
@@ -490,15 +824,25 @@ export class TerminalScreen {
       case "P": {
         // Like the desktop (alacritty): the last n cells always end blank.
         const row = this.grid[this.y];
+        const sRow = this.styleGrid[this.y];
         row.splice(this.x, Math.min(n, this.cols - this.x));
-        while (row.length < this.cols) row.push(" ");
+        sRow.splice(this.x, Math.min(n, this.cols - this.x));
+        while (row.length < this.cols) {
+          row.push(" ");
+          sRow.push(0);
+        }
         row.fill(" ", Math.max(0, this.cols - n));
+        sRow.fill(0, Math.max(0, this.cols - n));
         break;
       }
       case "@": {
         const row = this.grid[this.y];
-        row.splice(this.x, 0, ...Array(Math.min(n, this.cols - this.x)).fill(" "));
+        const sRow = this.styleGrid[this.y];
+        const count = Math.min(n, this.cols - this.x);
+        row.splice(this.x, 0, ...Array(count).fill(" "));
+        sRow.splice(this.x, 0, ...Array(count).fill(0));
         row.length = this.cols;
+        sRow.length = this.cols;
         break;
       }
       case "L":
@@ -554,6 +898,7 @@ export class TerminalScreen {
   eraseDisplay(mode) {
     if (mode === 3) {
       this.history = [];
+      this.historyStyles = [];
       return;
     }
     if (mode === 2) {
@@ -561,24 +906,38 @@ export class TerminalScreen {
         // The desktop (alacritty) keeps a cleared screen in the scrollback.
         let used = this.rows;
         while (used > 0 && rowText(this.grid[used - 1]) === "") used -= 1;
-        this.pushHistory(this.grid.slice(0, used));
+        this.pushHistory(this.grid.slice(0, used), this.styleGrid.slice(0, used));
       }
-      for (let y = 0; y < this.rows; y += 1) this.grid[y] = blankRow(this.cols);
+      for (let y = 0; y < this.rows; y += 1) {
+        this.grid[y] = blankRow(this.cols);
+        this.styleGrid[y] = blankStyleRow(this.cols);
+      }
       return;
     }
     if (mode === 0) {
       this.eraseLine(0);
-      for (let y = this.y + 1; y < this.rows; y += 1) this.grid[y] = blankRow(this.cols);
+      for (let y = this.y + 1; y < this.rows; y += 1) {
+        this.grid[y] = blankRow(this.cols);
+        this.styleGrid[y] = blankStyleRow(this.cols);
+      }
     } else if (mode === 1) {
       this.eraseLine(1);
       // Same as the desktop (alacritty): rows above are cleared only from the third row on.
-      if (this.y > 1) for (let y = 0; y < this.y; y += 1) this.grid[y] = blankRow(this.cols);
+      if (this.y > 1) {
+        for (let y = 0; y < this.y; y += 1) {
+          this.grid[y] = blankRow(this.cols);
+          this.styleGrid[y] = blankStyleRow(this.cols);
+        }
+      }
     }
   }
 
   eraseLine(mode) {
     if (mode === 0) this.eraseCells(this.y, this.x, this.cols);
     else if (mode === 1) this.eraseCells(this.y, 0, this.x + 1);
-    else if (mode === 2) this.grid[this.y] = blankRow(this.cols);
+    else if (mode === 2) {
+      this.grid[this.y] = blankRow(this.cols);
+      this.styleGrid[this.y] = blankStyleRow(this.cols);
+    }
   }
 }

@@ -343,8 +343,9 @@ test("terminal font size, theme and view mode normalize safely", () => {
   assert.equal(themeMode("dark"), "dark");
   assert.equal(themeMode("light"), "light");
   assert.equal(themeMode("auto"), "system");
+  assert.equal(terminalViewMode("blocks"), "blocks");
   assert.equal(terminalViewMode("screen"), "screen");
-  assert.equal(terminalViewMode("other"), "blocks");
+  assert.equal(terminalViewMode("other"), "screen");
 });
 
 test("snippets normalize defaults, add and remove cleanly", () => {

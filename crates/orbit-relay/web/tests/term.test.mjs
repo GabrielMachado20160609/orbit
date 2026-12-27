@@ -126,3 +126,52 @@ test("bytes that are not UTF-8 do not stop the output, and split characters stil
   assert.equal(decode(0xc3), "");
   assert.equal(decode(0xa9, 0x21), "é!");
 });
+
+test("html() renders ANSI 16, bright, 256-color and 24-bit TrueColor with reset", () => {
+  const term = screen("\x1b[31mred\x1b[0m \x1b[92mhi\x1b[0m \x1b[38;5;196m256\x1b[0m \x1b[38;2;12;34;56mrgb\x1b[0m \x1b[48:2::10:20:30mcol\x1b[0m");
+  assert.equal(term.text(), "red hi 256 rgb col");
+  assert.equal(
+    term.html(),
+    '<span style="color:var(--ansi-1)">red</span> <span style="color:var(--ansi-10)">hi</span> <span style="color:#ff0000">256</span> <span style="color:#0c2238">rgb</span> <span style="background:#0a141e">col</span>',
+  );
+});
+
+test("html() coalesces adjacent spans and supports SGR flags and inverse", () => {
+  const term = screen("\x1b[1;3;4;9mbold\x1b[22;23;24;29mplain\x1b[2m dim\x1b[0m \x1b[7minv\x1b[27m");
+  assert.equal(
+    term.html(),
+    '<span class="t-b t-i t-u t-s">bold</span>plain<span class="t-d"> dim</span> <span style="color:var(--term-bg);background:var(--term-fg)">inv</span>',
+  );
+});
+
+test("html() escapes HTML special characters and keeps styled output safe", () => {
+  const term = screen('\x1b[32m<script>"alert(\'x\')&"</script>\x1b[0m');
+  assert.equal(
+    term.html(),
+    '<span style="color:var(--ansi-2)">&lt;script&gt;&quot;alert(&#39;x&#39;)&amp;&quot;&lt;/script&gt;</span>',
+  );
+});
+
+test("styles stay aligned across scroll, erase, and resize", () => {
+  const term = new TerminalScreen({ cols: 10, rows: 2 });
+  term.feed("\x1b[34mone\x1b[0m\r\n\x1b[35mtwo\x1b[0m\r\n\x1b[36mthree\x1b[0m");
+  assert.equal(
+    term.html(),
+    '<span style="color:var(--ansi-4)">one</span>\n<span style="color:var(--ansi-5)">two</span>\n<span style="color:var(--ansi-6)">three</span>',
+  );
+  term.feed("\x1b[1;1H\x1b[2K\x1b[33mhi\x1b[0m");
+  assert.equal(
+    term.html(),
+    '<span style="color:var(--ansi-4)">one</span>\n<span style="color:var(--ansi-3)">hi</span>\n<span style="color:var(--ansi-6)">three</span>',
+  );
+  term.resize(12, 1);
+  assert.equal(
+    term.html(),
+    '<span style="color:var(--ansi-4)">one</span>\n<span style="color:var(--ansi-3)">hi</span>',
+  );
+});
+
+test("html() preserves colored trailing spaces when background or inverse is set", () => {
+  const term = screen("\x1b[44mhi   \x1b[0m  ");
+  assert.equal(term.html(), '<span style="background:var(--ansi-4)">hi   </span>');
+});
