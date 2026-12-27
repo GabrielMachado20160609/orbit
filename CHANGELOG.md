@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.103.0] - 2026-12-26
+
+Atualize também o relay (`orbit-relay`) para receber o novo terminal em cores reais e o fluxo **Conversa | Terminal** para todos os agentes no celular e na versão web.
+
+### Added
+- **Terminal mobile em cores reais (`orbit-relay`)**: suporte completo a ANSI 16 cores (+ bright), 256 cores, TrueColor 24-bit e estilos de texto (`bold`, `dim`, `italic`, `underline`, `strikethrough`, `inverse`, `hidden`), com escape seguro contra XSS e modo `screen` como padrão.
+- **Fluxo Conversa | Terminal universal (`orbit-relay`)**: fallback automático a partir da saída do terminal para provedores sem histórico estruturado em disco (Antigravity `agy`, Copilot, OpenCode e agentes customizados), mantendo prioridade para transcripts nativos.
+- **Barra de status e atalhos no terminal desktop (`orbit-relay`)**: dimensões ao vivo (`cols×rows`), controles `A-`/`A+`, Snippets, Limpar e `^C`, atalhos `Ctrl+Shift+C/V` e zoom `Ctrl+/-/0`, além do ícone do agente nas abas.
+
+### Fixed
+- **Reajuste de linhas no celular (`orbit-relay`)**: medição de largura considerando caracteres de desenho de linha (`─`) com margem de segurança, invalidação de `phoneFit` ao mudar fonte/modo/rotação/webfont e `white-space: pre` no modo `screen` ajustado para evitar quebras órfãs de divisórias `────`.
+
 ## [0.102.0] - 2026-12-26
 
 Para ver os ícones oficiais de Copilot, OpenCode e Qwen Code no celular, atualize também o relay (`orbit-relay`).
