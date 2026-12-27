@@ -79,6 +79,7 @@ mod settings_ui;
 mod shortcut_settings;
 mod shortcuts;
 mod snippet_runner;
+mod startup;
 mod tab_switcher;
 mod tabs;
 mod terminal;

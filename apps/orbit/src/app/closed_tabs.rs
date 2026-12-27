@@ -116,7 +116,14 @@ impl OrbitApp {
         // Agentes voltam pela própria conversa; a tela salva só serve ao shell.
         let screen = (session.kind == SessionKind::Shell
             && !self.agent_trackers.contains_key(&session_id))
-        .then(|| self.terminals.get(&session_id)?.saved_scrollback())
+        .then(|| match self.terminals.get(&session_id) {
+            Some(term) => term.saved_scrollback(),
+            // Closed before being restored at startup: its screen is still only on disk.
+            None if self.config.restore_scrollback && self.startup_restore.contains(session_id) => {
+                self.storage.load_scrollback(session_id)
+            }
+            None => None,
+        })
         .flatten();
         Some(ClosedSession {
             display_mode: self

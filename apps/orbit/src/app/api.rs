@@ -1797,7 +1797,7 @@ impl OrbitApp {
         let ws = self.api_group(args.text("group"))?;
         let task = args.need("task")?;
         self.queue_orchestrator_task(&ws.to_string(), task)
-            .map_err(ApiError::failed)?;
+            .map_err(|err| ApiError::failed(err.message))?;
         if !self.orchestrator.is_active() {
             return Err(ApiError::failed(
                 "The Orchestrator did not start. It needs an installed agent: see list_agents.",

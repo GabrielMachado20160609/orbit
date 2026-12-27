@@ -19,6 +19,7 @@ impl OrbitApp {
 
     /// Relê `layouts.toml` para a paleta. Erros de leitura aparecem só quando pedido.
     pub(super) fn reload_launch_configs(&mut self, show_errors: bool) {
+        self.launch_configs_read = true;
         match launch_configs::load(&self.launch_configs_path()) {
             Ok(list) => self.palette.set_launch_configs(&list),
             Err(err) => {

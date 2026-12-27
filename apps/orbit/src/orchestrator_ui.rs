@@ -1089,9 +1089,21 @@ impl OrchestratorState {
         matches!(self.phase, Phase::Planning | Phase::Review | Phase::Running)
     }
 
-    /// Load persisted runs from `history_dir`.
-    pub fn load_history(&mut self) {
-        self.history = orbit_core::orchestrator_history::load_runs_in(&self.history_dir);
+    /// Adds the persisted runs read at startup. A run finished meanwhile is already listed and
+    /// newer than its file, so it stays.
+    pub fn merge_history(&mut self, loaded: Vec<OrchestratorRunRecord>) {
+        for run in loaded {
+            if !self.history.iter().any(|r| r.id == run.id) {
+                self.history.push(run);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn load_history(&mut self) {
+        self.merge_history(orbit_core::orchestrator_history::load_runs_in(
+            &self.history_dir,
+        ));
     }
 
     /// Read-only view of a past run?
@@ -3325,6 +3337,15 @@ mod tests {
         fresh.load_history();
         assert_eq!(fresh.history.len(), 1);
         let rec = fresh.history[0].clone();
+        // A run of this session wins over the copy read from disk; the others are added.
+        let mut stale = rec.clone();
+        stale.summary = Some("stale".into());
+        let mut older = rec.clone();
+        older.id = "other".into();
+        fresh.merge_history(vec![stale, older]);
+        assert_eq!(fresh.history.len(), 2);
+        assert_eq!(fresh.history[0].summary, rec.summary);
+        assert_eq!(fresh.history[1].id, "other");
         assert_eq!(rec.task, "minha tarefa");
         assert_eq!(rec.subtasks[1].depends_on, ["1"]);
         fresh.open_record(&rec, Instant::now());

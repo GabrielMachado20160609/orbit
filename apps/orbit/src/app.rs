@@ -34,6 +34,7 @@ mod queue;
 mod request_undo;
 mod send_comments;
 mod spend;
+mod startup_tasks;
 mod suggestions;
 mod tab_reveal;
 mod vertical_tabs;
@@ -143,6 +144,7 @@ use crate::remote_tabs::{self, OnRemoteTab};
 use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::snippet_runner;
+use crate::startup::{PendingSessionRestore, StartupRestore, StartupTrace};
 use crate::tab_switcher::{MruOrder, TabSwitcher};
 use crate::tabs::{DropSide, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
@@ -768,6 +770,25 @@ pub enum Message {
     Floating(floating::FloatMsg),
     // Own window chrome (undecorated window, minimal layout v2)
     MainWindowResolved(Option<window::Id>),
+    /// Restores one more saved session (see `startup.rs`).
+    StartupRestoreTick,
+    StartupAgentsDetected(Vec<DetectedAgent>),
+    StartupWorkspaceLinksReady {
+        workspace_id: WorkspaceId,
+        links: WorkspaceLinks,
+    },
+    StartupOrchHistoryLoaded(Vec<orbit_core::orchestrator_history::OrchestratorRunRecord>),
+    StartupProjectImagesLoaded(Vec<project_icon::LoadedImage>),
+    /// `None` = the file could not be read.
+    StartupSnippetsLoaded {
+        snippets: Option<Vec<orbit_core::snippets::Snippet>>,
+        layouts: Option<Vec<orbit_core::launch_configs::LaunchConfig>>,
+    },
+    StartupVaultIndexLoaded {
+        vaults: Vec<PathBuf>,
+        index: orbit_core::notes::VaultIndex,
+    },
+    StartupOsThemeDetected(bool),
     TitleBarPressed,
     TitleBarPointerMoved,
     TitleBarReleased,
@@ -1639,15 +1660,69 @@ pub struct OrbitApp {
     bell_marks: HashSet<SessionId>,
     /// Abas e painéis fechados, para o Ctrl+Shift+T (ver `closed_tabs`).
     closed_tabs: closed_tabs::ClosedStack,
+    /// Saved sessions not yet restored since startup.
+    startup_restore: StartupRestore,
+    startup_trace: StartupTrace,
+    /// `snippets.toml` and `layouts.toml` were already re-read after startup.
+    snippets_read: bool,
+    launch_configs_read: bool,
 }
 
-struct PendingSessionRestore {
-    session_id: SessionId,
-    kind: SessionKind,
-    agent_kind: Option<AgentKind>,
-    custom_agent: Option<String>,
-    cwd: PathBuf,
-    blocks: Vec<CommandBlock>,
+/// What Orbit discovers in a project folder for the links and the palette.
+#[derive(Debug, Clone)]
+pub struct WorkspaceLinks {
+    remote: Option<GitRemoteInfo>,
+    branch: Option<String>,
+    tasks: Vec<orbit_core::ProjectTask>,
+}
+
+impl WorkspaceLinks {
+    fn detect(cwd: &Path) -> Self {
+        Self {
+            remote: detect_git_remote_in_dir(cwd),
+            branch: detect_git_branch_in_dir(cwd),
+            tasks: orbit_core::detect_tasks(cwd),
+        }
+    }
+}
+
+/// Why a task was not handed to the Orchestrator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QueueTaskError {
+    /// One of `orbit_core::remote::error_codes`.
+    code: &'static str,
+    message: String,
+}
+
+impl QueueTaskError {
+    fn invalid(message: &str) -> Self {
+        Self {
+            code: orbit_core::remote::error_codes::INVALID_PAYLOAD,
+            message: message.to_string(),
+        }
+    }
+}
+
+/// The project requested for an Orchestrator task. `None` when the request does not name one
+/// (the one on screen applies). An unknown id is an error: running in the on-screen project would
+/// touch the wrong folder.
+fn requested_workspace<'a>(
+    workspaces: &'a [Workspace],
+    workspace_id: &str,
+) -> Result<Option<&'a Workspace>, QueueTaskError> {
+    let workspace_id = workspace_id.trim();
+    if workspace_id.is_empty() {
+        return Ok(None);
+    }
+    workspace_id
+        .parse::<WorkspaceId>()
+        .ok()
+        .and_then(|id| workspaces.iter().find(|w| w.id == id))
+        .map(Some)
+        .ok_or_else(|| QueueTaskError {
+            code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND,
+            message: "The requested workspace does not exist on this machine.".to_string(),
+        })
 }
 
 /// A project task runs in the focused session only when it is a live shell;
@@ -1781,7 +1856,9 @@ fn broadcast_targets(
 }
 
 impl OrbitApp {
+    /// Only what the first screen needs. The rest runs later, in `app/startup_tasks.rs`.
     pub fn new() -> (Self, Task<Message>) {
+        let mut startup_trace = StartupTrace::from_env();
         let storage = OrbitStorage::default_store();
         let first_run = storage.is_new_install();
         let mut config = storage.load_config();
@@ -1797,11 +1874,6 @@ impl OrbitApp {
         let away = away::AwayState::restored(&usage_history);
         let race_sessions = orbit_core::agent_race::Races::new(storage.config_dir()).sessions();
         let spend = spend::SpendState::restored(config.usage.spend_alert(), &usage_history);
-        // JSON de linhas de status de abas que sumiram há mais de um mês.
-        agent_costs::prune_status_files(
-            storage.config_dir(),
-            StdDuration::from_secs(30 * 24 * 60 * 60),
-        );
         if config.remote.relay_url.is_empty() && !remote.settings.relay_url.is_empty() {
             config.remote.relay_url = remote.settings.relay_url.clone();
             if let Err(err) = storage.save_config(&config) {
@@ -1819,11 +1891,10 @@ impl OrbitApp {
         let config_watcher =
             orbit_core::config_reload::ConfigWatcher::new(storage.config_dir(), &themes_dir);
         let (link_detector, _link_warnings) = LinkDetector::load_or_seed(&storage.links_path());
-        let os_dark = if config.theme.is_system() {
-            orbit_core::system_prefers_dark()
-        } else {
-            true
-        };
+        // Outside Windows the query spawns another program: start dark and correct it right after
+        // (`StartupOsThemeDetected`).
+        let os_dark =
+            !(config.theme.is_system() && cfg!(windows)) || orbit_core::system_prefers_dark();
         let initial_theme = theme_catalog.resolve_or_default(config.theme.resolved_id(os_dark));
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
@@ -1840,12 +1911,10 @@ impl OrbitApp {
         let appearance = TerminalAppearance::from_config_and_tokens(&config, active_tokens);
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
-        let detected_agents = detect_agents();
+        startup_trace.mark("config and theme");
         let mut palette = CommandPalette::new();
         palette.set_panels(config.panels);
-        palette.set_detected_agents(&detected_agents);
         palette.set_themes(theme_catalog.themes());
-        let initial_agent_sel = first_available_agent_index(&detected_agents);
 
         let settings_font_input = config.font_family.clone();
         let settings_shell_input = config.default_shell.clone().unwrap_or_default();
@@ -1856,9 +1925,8 @@ impl OrbitApp {
         let mut editors = HashMap::new();
         let mut image_viewers = HashMap::new();
         let mut pdf_viewers: HashMap<FileId, PdfViewer> = HashMap::new();
-        let mut restored_files: Vec<(FileId, PathBuf)> = Vec::new();
+        let mut startup_restore = StartupRestore::new();
         let mut session_display_modes = HashMap::new();
-        let mut pending_restores = Vec::new();
         let mut active_workspace = None;
         let mut total_sessions = 0usize;
         let mut explorer_open = false;
@@ -1909,7 +1977,7 @@ impl OrbitApp {
                                 } else if let Ok(doc) = EditorDocument::from_file(path) {
                                     let file_id = doc.id;
                                     editors.insert(file_id, doc);
-                                    restored_files.push((file_id, ws_cwd.clone()));
+                                    startup_restore.enqueue_lsp(file_id, ws_cwd.clone());
                                     tab_mgr.push_restored_file_tab(file_id);
                                 }
                             }
@@ -1937,7 +2005,7 @@ impl OrbitApp {
                                 ws.sessions.push(session);
                                 tab_session_ids.push(psess.id);
                                 session_display_modes.insert(psess.id, psess.display_mode);
-                                pending_restores.push(PendingSessionRestore {
+                                startup_restore.enqueue_session(PendingSessionRestore {
                                     session_id: psess.id,
                                     kind: psess.kind,
                                     agent_kind: psess.agent_kind,
@@ -2005,7 +2073,18 @@ impl OrbitApp {
             .unwrap_or_else(|| PathBuf::from("."));
         palette.set_workspace_root(active_ws_cwd.clone());
         let explorer = FileExplorer::new(active_ws_cwd, explorer_open);
-        let notes = NotesPanel::new(&config.vaults, notes_open);
+        let notes = NotesPanel::unscanned(notes_open);
+        if let Some(ws) = workspaces.iter().find(|w| w.id == active_workspace_id) {
+            startup_restore.prioritize(&ws.sessions.iter().map(|s| s.id).collect::<Vec<_>>());
+        }
+        if let Some(tabs) = workspace_tabs.get(&active_workspace_id) {
+            if let Some(tab) = tabs.active_tab() {
+                startup_restore.prioritize(&tab.session_ids());
+            }
+            // The focused pane first.
+            startup_restore.prioritize(&Vec::from_iter(tabs.active_session()));
+        }
+        startup_trace.mark("projects and tabs");
         let workspace_counter = workspaces.len().max(1);
         let session_counter = total_sessions.max(1);
 
@@ -2167,7 +2246,7 @@ impl OrbitApp {
             update_notice: None,
             update_notice_gen: 0,
             palette,
-            detected_agents,
+            detected_agents: Vec::new(),
             custom_agent_paths: Vec::new(),
             agents_form: agents_settings::AgentsForm::default(),
             agent_trackers: HashMap::new(),
@@ -2178,17 +2257,13 @@ impl OrbitApp {
             queue: queue::QueueState::default(),
             worktrees: crate::worktrees_panel::WorktreesPanel::default(),
             library: crate::library_panel::LibraryPanel::default(),
-            agent_picker_selected: initial_agent_sel,
+            agent_picker_selected: 0,
             agent_picker_isolate: false,
             worktree_project: Default::default(),
             pulse_phase: false,
             settings_open: false,
             orchestrator_menu_open: false,
-            orchestrator: {
-                let mut st = OrchestratorState::default();
-                st.load_history();
-                st
-            },
+            orchestrator: OrchestratorState::default(),
             settings_section: SettingsSection::default(),
             settings_query: String::new(),
             shortcut_recording: None,
@@ -2220,17 +2295,19 @@ impl OrbitApp {
             scrollback_saved: HashMap::new(),
             bell_marks: HashSet::new(),
             closed_tabs: closed_tabs::ClosedStack::default(),
+            startup_restore,
+            startup_trace,
+            snippets_read: false,
+            launch_configs_read: false,
         };
         let projects: Vec<WorkspaceId> = app.workspaces.iter().map(|w| w.id).collect();
         app.queue.list =
             orbit_core::agent_queue::AgentQueue::load(app.storage.config_dir(), &projects);
 
-        app.refresh_active_workspace_links_state();
+        app.show_workspace_links();
         app.config.custom_agents =
             orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
         app.refresh_custom_agents();
-        app.load_project_images();
-        app.reload_snippets(false);
         // Antes de reabrir as sessões: elas já nascem com o perfil de ambiente ativo.
         if !app.api_enabled() {
             api::forget_stale_file(app.storage.config_dir());
@@ -2239,41 +2316,9 @@ impl OrbitApp {
             app.block_notice = Some(warning);
         }
 
-        for item in pending_restores {
-            match item.kind {
-                SessionKind::Shell => {
-                    app.init_session_runtime(item.session_id, item.cwd);
-                    if !item.blocks.is_empty() {
-                        if let Some(term) = app.terminals.get_mut(&item.session_id) {
-                            term.restore_blocks(item.blocks);
-                        }
-                    }
-                    app.restore_session_scrollback(item.session_id);
-                }
-                SessionKind::Agent => {
-                    if let Some(custom) = item.custom_agent {
-                        app.start_custom_agent_runtime(item.session_id, &custom, item.cwd);
-                    } else {
-                        app.restore_agent_runtime(item.session_id, item.agent_kind, item.cwd);
-                    }
-                }
-            }
-        }
-
-        for (file_id, root) in restored_files {
-            app.lsp_open_file(file_id, root);
-        }
-        let pdf_tasks: Vec<Task<Message>> = app
-            .pdf_viewers
-            .iter_mut()
-            .map(|(id, viewer)| {
-                let id = *id;
-                viewer.start().map(move |msg| Message::Pdf(id, msg))
-            })
-            .collect();
         app.sync_terminal_focus();
         let mut startup_tasks = vec![
-            Task::batch(pdf_tasks),
+            app.startup_background_tasks(),
             app.spawn_background_decode_task(),
             window::open(crate::main_window_settings(app.window_transparent))
                 .1
@@ -2282,6 +2327,7 @@ impl OrbitApp {
         if !cfg!(test) && std::env::var_os(crate::update_check::DISABLE_ENV).is_none() {
             startup_tasks.push(Self::update_check_task(false));
         }
+        app.startup_trace.mark("app built");
         let startup_task = Task::batch(startup_tasks);
         (app, startup_task)
     }
@@ -2638,10 +2684,14 @@ impl OrbitApp {
                 iced::time::every(StdDuration::from_millis(120)).map(|_| Message::OrchestratorTick),
             );
         }
-        if self.api_enabled() {
+        // Outside clients of Orbit see all tabs at once, never a partial set.
+        let restored = self.startup_restore.is_done();
+        if restored && self.api_enabled() {
             subs.push(api::subscription(self.storage.config_dir().to_path_buf()).map(Message::Api));
         }
-        subs.push(self.remote.subscription().map(Message::Remote));
+        if restored {
+            subs.push(self.remote.subscription().map(Message::Remote));
+        }
         subs.push(self.servers.subscription().map(Message::Servers));
         subs.push(
             iced::time::every(StdDuration::from_secs(60)).map(|_| Message::CompactIdleScrollback),
@@ -3019,12 +3069,30 @@ impl OrbitApp {
             Message::MainWindowResolved(id) => {
                 self.main_window_id = id;
                 if let Some(id) = id {
-                    let browser =
-                        crate::browser::parent_window_task(id).map(Message::BrowserParentWindow);
-                    return match crate::deep_link::take_pending() {
-                        Some(link) => Task::batch([browser, self.handle_deep_link(&link)]),
-                        None => browser,
-                    };
+                    let mut tasks = vec![
+                        crate::browser::parent_window_task(id).map(Message::BrowserParentWindow),
+                        self.startup_window_ready(),
+                    ];
+                    if let Some(link) = crate::deep_link::take_pending() {
+                        tasks.push(self.handle_deep_link(&link));
+                    }
+                    return Task::batch(tasks);
+                }
+            }
+            Message::StartupRestoreTick => return self.startup_restore_tick(),
+            Message::StartupAgentsDetected(found) => return self.startup_agents_detected(found),
+            Message::StartupWorkspaceLinksReady {
+                workspace_id,
+                links,
+            } => self.startup_workspace_links_ready(workspace_id, links),
+            Message::StartupOrchHistoryLoaded(runs) => self.orchestrator.merge_history(runs),
+            Message::StartupProjectImagesLoaded(images) => self.apply_project_images(images),
+            Message::StartupSnippetsLoaded { snippets, layouts } => {
+                self.startup_snippets_loaded(snippets, layouts);
+            }
+            Message::StartupVaultIndexLoaded { vaults, index } => {
+                if vaults == self.config.vaults {
+                    self.notes.set_initial_index(index);
                 }
             }
             Message::TitleBarPressed => {
@@ -3671,7 +3739,7 @@ impl OrbitApp {
                     });
                 }
             }
-            Message::SystemThemeDetected(dark) => {
+            Message::SystemThemeDetected(dark) | Message::StartupOsThemeDetected(dark) => {
                 if self.config.theme.is_system() && self.os_dark != dark {
                     self.os_dark = dark;
                     self.sync_active_theme_live();
@@ -12576,7 +12644,10 @@ impl OrbitApp {
             .filter(|&id| self.is_agent_session(id))
             .map(|id| self.agent_look(id));
 
-        let status_text_raw = if let Some(look) = active_agent_status {
+        let restoring = active_session_id.is_some_and(|id| self.startup_restore.contains(id));
+        let status_text_raw = if restoring {
+            tr("Restaurando…").to_string()
+        } else if let Some(look) = active_agent_status {
             look.label().to_string()
         } else {
             active_session_id
@@ -12591,6 +12662,8 @@ impl OrbitApp {
             look.color(&tokens)
         } else if is_online {
             tokens.success
+        } else if restoring {
+            tokens.text_muted
         } else if active_session_id.is_some() {
             tokens.danger
         } else {
@@ -12994,6 +13067,15 @@ impl OrbitApp {
                 } else {
                     widget
                 }
+            } else if self.startup_restore.contains(session_id) {
+                container(
+                    ui_text(tr("Restaurando…"), tokens)
+                        .size(12)
+                        .color(tokens.text_muted),
+                )
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
             } else {
                 container(
                     column![
@@ -18853,7 +18935,14 @@ impl OrbitApp {
 
     /// Revoga convidados com prazo vencido ou cuja aba fechou.
     fn expire_remote_shares(&mut self) -> Task<Message> {
-        let alive: HashSet<String> = self.host.ids().iter().map(|id| id.to_string()).collect();
+        // A tab that is still being restored has not closed.
+        let alive: HashSet<String> = self
+            .host
+            .ids()
+            .into_iter()
+            .chain(self.startup_restore.pending_session_ids())
+            .map(|id| id.to_string())
+            .collect();
         self.remote
             .expire_shares(|sid| alive.contains(sid))
             .map(Message::Remote)
@@ -19199,12 +19288,12 @@ impl OrbitApp {
                 workspace_id,
                 message,
             } => {
-                if let Err(message) = self.queue_orchestrator_task(&workspace_id, &message) {
+                if let Err(err) = self.queue_orchestrator_task(&workspace_id, &message) {
                     return self.send_remote_message(
                         device_id,
                         RemoteMessage::Error {
-                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
-                            message,
+                            code: err.code.to_string(),
+                            message: err.message,
                         },
                     );
                 }
@@ -19276,33 +19365,41 @@ impl OrbitApp {
         }
     }
 
-    /// Entrega uma tarefa ao Orquestrador (celular ou API): entra na fila se ele já trabalha,
-    /// senão começa na pasta de `workspace_id`.
-    fn queue_orchestrator_task(&mut self, workspace_id: &str, task: &str) -> Result<(), String> {
+    /// Hands a task to the Orchestrator (phone or API): it is queued if the Orchestrator is busy,
+    /// otherwise it starts in the folder of `workspace_id` (empty = the project on screen).
+    fn queue_orchestrator_task(
+        &mut self,
+        workspace_id: &str,
+        task: &str,
+    ) -> Result<(), QueueTaskError> {
         let task = task.trim();
         if task.is_empty() || task.len() > 8192 {
-            return Err("A tarefa precisa ter entre 1 e 8192 bytes.".to_string());
+            return Err(QueueTaskError::invalid(
+                "A tarefa precisa ter entre 1 e 8192 bytes.",
+            ));
         }
         if self.orchestrator.phase == Phase::Review {
-            return Err("Orquestrador aguardando revisão de plano no desktop.".to_string());
+            return Err(QueueTaskError::invalid(
+                "Orquestrador aguardando revisão de plano no desktop.",
+            ));
         }
-        let target = workspace_id
-            .parse::<WorkspaceId>()
-            .ok()
-            .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
-            .map(|w| RunTarget {
+        let target = match requested_workspace(&self.workspaces, workspace_id)? {
+            Some(w) => RunTarget {
                 cwd: w.cwd.clone(),
                 workspace_name: w.name.clone(),
                 vaults: w.linked_vaults.clone(),
                 session_env: self.workspace_env(Some(w)),
-            })
-            .unwrap_or_else(|| self.active_run_target());
+            },
+            None => self.active_run_target(),
+        };
         if self.orchestrator.is_active() {
             self.orchestrator.enqueue(task, target);
             return Ok(());
         }
         if !self.start_orchestrator_run(task.to_string(), None, target) {
-            return Err("Nenhum agente do Orquestrador instalado neste computador.".to_string());
+            return Err(QueueTaskError::invalid(
+                "Nenhum agente do Orquestrador instalado neste computador.",
+            ));
         }
         Ok(())
     }
@@ -19519,7 +19616,8 @@ impl OrbitApp {
         only_changed: bool,
     ) -> (Vec<(SessionId, String)>, Vec<SessionId>) {
         let mut changed = Vec::new();
-        let mut keep = Vec::new();
+        // Sessions not yet restored only have their screen on disk: without these ids, saving would delete it.
+        let mut keep = self.startup_restore.pending_session_ids();
         let shell_ids: Vec<SessionId> = self
             .workspaces
             .iter()
@@ -20313,6 +20411,7 @@ impl OrbitApp {
 
     /// Re-reads `snippets.toml` into the palette. Parse errors show as a notice when asked.
     fn reload_snippets(&mut self, show_errors: bool) {
+        self.snippets_read = true;
         match orbit_core::snippets::load(&self.snippets_path()) {
             Ok(list) => {
                 self.palette.set_snippets(&list);
@@ -20951,9 +21050,13 @@ impl OrbitApp {
         for ws in &self.workspaces {
             let records: Vec<_> = session_ids
                 .iter()
-                .filter(|sid| ws.sessions.iter().any(|s| s.id == **sid))
-                .filter_map(|sid| self.terminals.get(sid))
-                .flat_map(|t| t.blocks().blocks())
+                .filter_map(|sid| ws.sessions.iter().find(|s| s.id == *sid))
+                .flat_map(|session| match self.terminals.get(&session.id) {
+                    Some(term) => term.blocks().blocks(),
+                    // Closed before being restored: the saved commands are still the session's.
+                    None if self.startup_restore.contains(session.id) => &session.blocks[..],
+                    None => &[],
+                })
                 .filter_map(command_history::HistoryRecord::from_block)
                 .collect();
             if records.is_empty() {
@@ -20968,6 +21071,7 @@ impl OrbitApp {
     fn cleanup_sessions(&mut self, session_ids: &[SessionId]) {
         self.save_closed_session_history(session_ids);
         for &sid in session_ids {
+            self.startup_restore.forget(sid);
             self.cancel_dictation_for_session(sid);
             self.host.close(sid);
             self.terminals.remove(&sid);
@@ -21360,6 +21464,13 @@ impl OrbitApp {
     }
 
     fn sync_terminal_focus(&mut self) {
+        // During startup, the tab the user is looking at is restored before the others.
+        if self.startup_restore.window_ready() {
+            let shown = [self.detached_focused_session(), self.active_session_id()];
+            for sid in shown.into_iter().flatten() {
+                self.ensure_session_live(sid);
+            }
+        }
         let focused_session = if let Some(sid) = self.detached_focused_session() {
             Some(sid)
         } else if self.remote_tabs.active.is_some()
@@ -21681,6 +21792,7 @@ impl OrbitApp {
     }
 
     fn init_session_runtime(&mut self, session_id: SessionId, cwd: PathBuf) {
+        self.startup_restore.forget(session_id);
         self.api.opened(session_id);
         let size = self.last_grid_size;
         let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
@@ -21759,6 +21871,7 @@ impl OrbitApp {
         if bytes.is_empty() {
             return;
         }
+        self.ensure_session_live(session_id);
         self.note_user_input_for_ssh_blocks(session_id, bytes);
         self.write_system_to_pty(session_id, bytes);
     }
@@ -22222,6 +22335,7 @@ impl OrbitApp {
     /// Roda o comando do agente cadastrado `id` no terminal da sessao; sem ele, explica no
     /// proprio terminal. A conversa sempre comeca do zero (o Orbit nao conhece a CLI).
     fn start_custom_agent_runtime(&mut self, session_id: SessionId, id: &str, cwd: PathBuf) {
+        self.startup_restore.forget(session_id);
         let size = self.last_grid_size;
         let mut term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
         let agent = self
@@ -22273,7 +22387,13 @@ impl OrbitApp {
 
     fn rescan_agents(&mut self) {
         self.refresh_custom_agents();
-        self.detected_agents = detect_agents();
+        self.apply_detected_agents(detect_agents());
+    }
+
+    /// Stores the detected agents and keeps an existing choice selected in the launcher.
+    fn apply_detected_agents(&mut self, found: Vec<DetectedAgent>) {
+        self.startup_restore.mark_agents_ready();
+        self.detected_agents = found;
         self.palette.set_detected_agents(&self.detected_agents);
         let builtin_count = self.detected_agents.len();
         let custom_ok = |i: usize| {
@@ -22499,6 +22619,7 @@ impl OrbitApp {
         cwd: PathBuf,
         mode: LaunchMode,
     ) {
+        self.startup_restore.forget(session_id);
         let size = self.last_grid_size;
         let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
         self.terminals.insert(session_id, term);
@@ -22640,6 +22761,12 @@ impl OrbitApp {
         }) else {
             return;
         };
+        if self.startup_restore.contains(session_id) {
+            // Not restored since startup yet: it comes back with the new choice.
+            self.ensure_session_live(session_id);
+            self.persist_state();
+            return;
+        }
         self.host.close(session_id);
         self.terminals.remove(&session_id);
         self.agent_trackers.remove(&session_id);
@@ -24301,46 +24428,48 @@ impl OrbitApp {
     }
 
     fn refresh_active_workspace_links_state(&mut self) {
-        let Some((ws_id, ws_cwd, azure_cfg, project_links)) = self.active_workspace().map(|w| {
-            (
-                w.id,
-                w.cwd.clone(),
-                w.azure_devops.clone(),
-                w.project_links.clone(),
-            )
-        }) else {
-            self.active_link_context = WorkspaceLinkContext::default();
-            self.palette.set_project_links(&[]);
+        let Some((ws_id, cwd)) = self.active_workspace().map(|w| (w.id, w.cwd.clone())) else {
             self.palette.set_project_tasks(&[]);
+            self.show_workspace_links();
             return;
         };
+        let links = WorkspaceLinks {
+            remote: match self.workspace_remotes.get(&ws_id) {
+                Some(known) => known.clone(),
+                None => detect_git_remote_in_dir(&cwd),
+            },
+            branch: detect_git_branch_in_dir(&cwd),
+            tasks: orbit_core::detect_tasks(&cwd),
+        };
+        self.apply_workspace_links(ws_id, links);
+    }
 
-        let remote = self
-            .workspace_remotes
-            .entry(ws_id)
-            .or_insert_with(|| detect_git_remote_in_dir(&ws_cwd))
-            .clone();
-
-        self.workspace_git_branches
-            .insert(ws_id, detect_git_branch_in_dir(&ws_cwd));
-        self.palette
-            .set_project_tasks(&orbit_core::detect_tasks(&ws_cwd));
-
-        self.active_link_context =
-            WorkspaceLinkContext::from_workspace(&azure_cfg, remote.as_ref());
-
-        // Populate Command Palette with saved workspace links, or automatic GitHub suggestions
-        // when the workspace has no saved links yet.
-        if project_links.is_empty() {
-            if let Some(ref info) = remote {
-                self.palette
-                    .set_project_links(&suggested_github_links(info));
-            } else {
-                self.palette.set_project_links(&[]);
-            }
-        } else {
-            self.palette.set_project_links(&project_links);
+    /// Stores what was found in the folder of `ws_id`; the palette only changes if it is on screen.
+    fn apply_workspace_links(&mut self, ws_id: WorkspaceId, links: WorkspaceLinks) {
+        self.workspace_remotes.entry(ws_id).or_insert(links.remote);
+        self.workspace_git_branches.insert(ws_id, links.branch);
+        if self.active_workspace == ws_id {
+            self.palette.set_project_tasks(&links.tasks);
+            self.show_workspace_links();
         }
+    }
+
+    /// Links of the on-screen project from what is already known about it, without reading the disk.
+    fn show_workspace_links(&mut self) {
+        let Some(ws) = self.active_workspace() else {
+            self.active_link_context = WorkspaceLinkContext::default();
+            self.palette.set_project_links(&[]);
+            return;
+        };
+        let remote = self.workspace_remotes.get(&ws.id).and_then(Option::as_ref);
+        let context = WorkspaceLinkContext::from_workspace(&ws.azure_devops, remote);
+        // Saved workspace links, or automatic GitHub suggestions when there are none yet.
+        let links = match remote {
+            Some(info) if ws.project_links.is_empty() => suggested_github_links(info),
+            _ => ws.project_links.clone(),
+        };
+        self.active_link_context = context;
+        self.palette.set_project_links(&links);
     }
 
     fn mark_all_terminals_dirty(&mut self) {
@@ -28988,6 +29117,28 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn queue_orchestrator_rejects_an_unknown_workspace() {
+        let workspaces = [
+            Workspace::new("One", PathBuf::from("one")),
+            Workspace::new("Two", PathBuf::from("two")),
+        ];
+        let find = |id: &str| requested_workspace(&workspaces, id).map(|w| w.map(|w| w.id));
+        let second = workspaces[1].id;
+        assert_eq!(find(&second.to_string()), Ok(Some(second)));
+        // With no project in the request, the one on screen applies.
+        assert_eq!(find(""), Ok(None));
+        assert_eq!(find("  "), Ok(None));
+        for unknown in [uuid::Uuid::new_v4().to_string().as_str(), "not-an-id"] {
+            let err = find(unknown).unwrap_err();
+            assert_eq!(
+                err.code,
+                orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND
+            );
+            assert!(!err.message.is_empty());
+        }
+    }
+
     #[test]
     fn install_error_resets_update_phase_from_ready() {
         let file = std::env::temp_dir().join(format!("orbit-upd-{}", std::process::id()));

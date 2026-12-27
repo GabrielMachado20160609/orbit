@@ -174,7 +174,7 @@ impl OrbitApp {
         Ok(session_id)
     }
 
-    fn workspace_of(&self, sid: SessionId) -> Option<WorkspaceId> {
+    pub(super) fn workspace_of(&self, sid: SessionId) -> Option<WorkspaceId> {
         self.workspaces
             .iter()
             .find(|w| w.session(sid).is_some())

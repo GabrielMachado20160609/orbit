@@ -187,4 +187,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Notas e links", "Notes and links"),
     ("Configurações e temas", "Settings and themes"),
     ("Abrir Orquestrador", "Open Orchestrator"),
+    ("Restaurando…", "Restoring…"),
 ];

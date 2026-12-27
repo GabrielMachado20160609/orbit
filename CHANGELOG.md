@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Faster startup**: the window appears before the tabs are reopened. Terminals then come back one at a time, starting with the tab on screen; agent detection, Git, notes, Orchestrator history, icons and snippets are loaded in the background. `ORBIT_STARTUP_TRACE=1` prints the timing of each phase in the terminal.
+
+### Fixed
+- **Orchestrator**: a task sent from the phone to a project that no longer exists is rejected instead of running in the folder of the project on screen.
+- **Agent notes**: a reopened agent receives the notes linked to its own project, not those of the project on screen.
+
 ## [0.103.0] - 2026-12-26
 
 Atualize também o relay (`orbit-relay`) para receber o novo terminal em cores reais e o fluxo **Conversa | Terminal** para todos os agentes no celular e na versão web.

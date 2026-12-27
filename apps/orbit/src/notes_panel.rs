@@ -56,16 +56,23 @@ pub struct NotesPanel {
 }
 
 impl NotesPanel {
+    #[cfg(test)]
     pub fn new(vaults: &[PathBuf], open: bool) -> Self {
-        let index = VaultIndex::scan(vaults);
-        let expanded_folders = index.vaults().iter().cloned().collect();
+        let mut panel = Self::unscanned(open);
+        panel.rescan(vaults);
+        panel
+    }
+
+    /// Panel without reading the vaults: the index arrives through `set_initial_index`, or through
+    /// `rescan` if the user opens the notes before that.
+    pub fn unscanned(open: bool) -> Self {
         Self {
             open,
-            index,
+            index: VaultIndex::default(),
             search_query: String::new(),
             selected_tag: None,
             selected_vault: None,
-            expanded_folders,
+            expanded_folders: HashSet::new(),
             active_note_path: None,
             active_heading: None,
             active_content: String::new(),
@@ -212,9 +219,20 @@ impl NotesPanel {
             .cloned()
     }
 
+    /// Index read in the background at startup; ignored if a newer scan already arrived.
+    pub fn set_initial_index(&mut self, index: VaultIndex) {
+        if self.index.vaults().is_empty() {
+            self.replace_index(index);
+        }
+    }
+
     pub fn rescan(&mut self, vaults: &[PathBuf]) {
+        self.replace_index(VaultIndex::scan(vaults));
+    }
+
+    fn replace_index(&mut self, index: VaultIndex) {
         let known: Vec<PathBuf> = self.index.vaults().to_vec();
-        self.index = VaultIndex::scan(vaults);
+        self.index = index;
         // New vaults start expanded; folders the user collapsed stay collapsed.
         for root in self.index.vaults() {
             if !known.iter().any(|k| orbit_core::vault_paths_equal(k, root)) {
@@ -811,6 +829,18 @@ mod tests {
         panel.rescan(&[a.0.clone(), b.0.clone()]);
         let new_root = panel.index().vaults()[1].clone();
         assert!(panel.is_folder_expanded(&new_root));
+    }
+
+    #[test]
+    fn initial_index_never_replaces_a_newer_scan() {
+        let (a, b) = two_vaults();
+        let mut panel = NotesPanel::unscanned(false);
+        assert!(panel.index().notes().is_empty());
+        panel.set_initial_index(VaultIndex::scan(std::slice::from_ref(&a.0)));
+        let root = panel.index().vaults()[0].clone();
+        assert!(panel.is_folder_expanded(&root));
+        panel.set_initial_index(VaultIndex::scan(&[a.0.clone(), b.0.clone()]));
+        assert_eq!(panel.index().vaults().len(), 1);
     }
 
     #[test]
