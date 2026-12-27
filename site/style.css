@@ -181,7 +181,8 @@ html:not(.js) .tablist { display: none; }
 .dawn video { opacity: 0; }
 .dawn.is-live video { opacity: 1; }
 .get-head p { font-size: 1.25rem; margin-top: 1rem; color: #d9deea; }
-.get-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(2rem, 6vw, 6rem); margin-top: clamp(7rem, 14vw, 13rem); }
+.get-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.5rem clamp(1.5rem, 3.5vw, 3.5rem); margin-top: clamp(7rem, 14vw, 13rem); }
+@media (max-width: 1080px) { .get-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem 2.5rem; } }
 .os h3 { font-size: 1.75rem; font-stretch: 112%; letter-spacing: -.02em; }
 .os h3 small { font-size: 1rem; font-weight: 400; font-stretch: 100%; letter-spacing: 0; color: #d9deea; margin-left: .25rem; }
 .os ul { margin-top: 1.2rem; }

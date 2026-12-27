@@ -162,12 +162,18 @@
   /* ---------- sistema de quem visita ---------- */
   const rel = "https://github.com/cpracideli/orbit/releases/latest/download/";
   const ua = navigator.userAgent, phone = /Android|iPhone|iPad|Mobile/i.test(ua);
-  const os = phone ? "" : /Windows/i.test(ua) ? "windows" : /Linux|X11/i.test(ua) ? "linux" : "";
+  const os = phone ? "" : /Windows/i.test(ua) ? "windows" : /Macintosh|Mac OS X/i.test(ua) ? "macos" : /Linux|X11/i.test(ua) ? "linux" : "";
   if (os) {
     const a = $("[data-os-link]"), b = $("[data-os-other]");
-    a.textContent = os === "windows" ? "Download for Windows" : "Download for Linux";
-    a.href = rel + (os === "windows" ? "orbit-windows-x86_64-setup.exe" : "orbit-linux-x86_64.AppImage");
-    b.textContent = os === "windows" ? "Other formats and Linux" : "Other formats and Windows";
+    const map = {
+      windows: ["Download for Windows", "orbit-windows-x86_64-setup.exe", "Other formats, Linux and macOS"],
+      linux: ["Download for Linux", "orbit-linux-x86_64.AppImage", "Other formats, Windows and macOS"],
+      macos: ["Download for macOS", "orbit-macos-arm64.tar.gz", "Other formats, Windows and Linux"],
+    };
+    const [label, file, other] = map[os];
+    a.textContent = label;
+    a.href = rel + file;
+    b.textContent = other;
   }
 
   $$("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
@@ -182,6 +188,7 @@
   const items = [
     ["Download for Windows", "Installer", rel + "orbit-windows-x86_64-setup.exe", "get install exe setup"],
     ["Download for Linux", "AppImage", rel + "orbit-linux-x86_64.AppImage", "get install"],
+    ["Download for macOS", "Apple Silicon (.tar.gz)", rel + "orbit-macos-arm64.tar.gz", "get install mac macos apple silicon arm64 tar"],
     ["All formats", "Download", "#download", "deb rpm portable binary fedora ubuntu debian"],
     ["Agents and their states", "Section", "#agents", "claude codex antigravity github copilot opencode qwen"],
     ["Terminal, Git, editor and themes", "Section", "#features", "features blocks palette ssh autonomy voice lsp"],

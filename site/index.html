@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Orbit: one terminal for all your AI agents</title>
-<meta name="description" content="Orbit is a native terminal, written in Rust, for working with Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code. It shows which agent needs you and keeps an editor, Git and notes in the same window. Free and open source, for Windows and Linux.">
+<meta name="description" content="Orbit is a native terminal, written in Rust, for working with Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code. It shows which agent needs you and keeps an editor, Git and notes in the same window. Free and open source, for Windows, Linux and macOS.">
 <link rel="canonical" href="https://cpracideli.github.io/orbit/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="en_US">
 <meta property="og:site_name" content="Orbit">
 <meta property="og:title" content="Orbit: one terminal for all your AI agents">
-<meta property="og:description" content="See which agent needs you, on your computer and on your phone. Native, free and open source, for Windows and Linux.">
+<meta property="og:description" content="See which agent needs you, on your computer and on your phone. Native, free and open source, for Windows, Linux and macOS.">
 <meta property="og:url" content="https://cpracideli.github.io/orbit/">
 <meta property="og:image" content="https://cpracideli.github.io/orbit/media/og.jpg">
 <meta property="og:image:width" content="1200">
@@ -23,7 +23,7 @@
 <link rel="stylesheet" href="style.css">
 <script>document.documentElement.classList.add("js")</script>
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Orbit","operatingSystem":"Windows, Linux","applicationCategory":"DeveloperApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/licenses/MIT","url":"https://cpracideli.github.io/orbit/","downloadUrl":"https://github.com/cpracideli/orbit/releases/latest"}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Orbit","operatingSystem":"Windows, Linux, macOS","applicationCategory":"DeveloperApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/licenses/MIT","url":"https://cpracideli.github.io/orbit/","downloadUrl":"https://github.com/cpracideli/orbit/releases/latest"}
 </script>
 </head>
 <body>
@@ -284,6 +284,14 @@
         </ul>
         <div class="cmd"><code>chmod +x orbit-linux-x86_64.AppImage &amp;&amp; ./orbit-linux-x86_64.AppImage</code><button class="js-only" type="button" data-copy>Copy</button></div>
       </div>
+      <div class="os" data-os="macos">
+        <h3>macOS <small>Apple Silicon</small></h3>
+        <ul>
+          <li><a class="btn btn-light" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-macos-arm64.tar.gz">Get the .tar.gz</a><span>Prebuilt arm64 binary</span></li>
+        </ul>
+        <div class="cmd"><code>tar -xzf orbit-macos-arm64.tar.gz &amp;&amp; xattr -d com.apple.quarantine ./orbit &amp;&amp; ./orbit</code><button class="js-only" type="button" data-copy>Copy</button></div>
+        <p class="note">Unsigned Apple Silicon build; opens links in your system browser. Remove quarantine on first run if Gatekeeper prompts.</p>
+      </div>
     </div>
     <p class="get-foot">Every release includes <code>SHA256SUMS</code> and a GPG signature. <a class="link" href="https://github.com/cpracideli/orbit/releases">All releases and notes</a> · <a class="link" href="https://github.com/sponsors/cpracideli">Sponsor Orbit</a></p>
   </div>
@@ -298,7 +306,7 @@
       <details><summary>What works with GitHub Copilot, OpenCode and Qwen Code?</summary><p>Orbit opens all three in tabs, shows when they are working, waiting for you or finished, and brings each tab back to its conversation. Qwen Code conversations also open in the phone chat view and appear in past-conversation search (along with Copilot). You answer their requests in the tab: there is no permission card for them yet, and Orbit doesn’t read their usage or cost. Past OpenCode conversations are not in the search. The <a href="https://github.com/cpracideli/orbit/blob/main/docs/REMOTE.md#pedidos-dos-agentes">documentation</a> lists the versions and limits for each one.</p></details>
       <details><summary>How much does it cost?</summary><p>Nothing. Orbit is open source under the MIT license and has no sign-up. What you pay the agent providers stays between you and them. If Orbit saves you time, you can support development via <a href="https://github.com/sponsors/cpracideli">GitHub Sponsors</a>.</p></details>
       <details><summary>Does my data leave my computer?</summary><p>Orbit collects no telemetry and no crash reports. On its own, it only contacts GitHub: to check for a new version and, for projects hosted there, to read the checks on your pull requests through the <code>gh</code> you installed. You can turn both off. The agents talk to their own services, as they always do. Phone access is optional and end-to-end encrypted. The details are in the <a href="https://github.com/cpracideli/orbit/blob/main/PRIVACY.md">privacy policy</a>.</p></details>
-      <details><summary>Is there a macOS version?</summary><p>Not yet. There is no prebuilt macOS build.</p></details>
+      <details><summary>Is there a macOS version?</summary><p>Yes, for Apple Silicon (arm64). Download <code>orbit-macos-arm64.tar.gz</code> above. It opens links in your system browser (no embedded browser) and is unsigned, so remove quarantine with <code>xattr -d com.apple.quarantine ./orbit</code> on first run if Gatekeeper prompts.</p></details>
       <details><summary>How does it update?</summary><p>On Windows, and with the AppImage or the Linux binary, from inside the app. Before installing, Orbit checks the SHA-256 and the GPG signature. If you use the .deb or .rpm, you update through the package.</p></details>
       <details><summary>Is it built with Electron?</summary><p>No. It is 100% Rust, with a native interface built on Iced. The <a href="https://github.com/cpracideli/orbit">code is on GitHub</a>.</p></details>
     </div>
