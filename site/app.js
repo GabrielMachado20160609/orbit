@@ -188,6 +188,7 @@
     ["Orbit on your phone", "Section", "#phone", "remote mobile qr relay iphone android"],
     ["Questions", "Section", "#faq", "faq price free cost macos"],
     ["Code on GitHub", "Link", gh, "source repository"],
+    ["Sponsor Orbit", "Support", "https://github.com/sponsors/cpracideli", "donate sponsor support funding github sponsors"],
     ["Release notes", "Link", gh + "/releases", "what's new changelog versions"],
     ["Documentation", "Link", gh + "/blob/main/docs/README.md", "docs help"],
     ["Privacy policy", "Link", gh + "/blob/main/PRIVACY.md", "data telemetry"],
