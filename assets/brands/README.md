@@ -1,35 +1,35 @@
-# Marcas de outras empresas
+# Third-party brands
 
-Os arquivos desta pasta são marcas dos seus donos. Eles **não** fazem parte da licença MIT do
-Orbit: aparecem só para dizer qual agente está em cada aba. O Orbit não é feito, patrocinado
-nem endossado por essas empresas.
+The files in this folder are trademarks of their owners. They are **not** part of Orbit's MIT
+license: they appear only to say which agent is in each tab. Orbit is not made, sponsored or
+endorsed by these companies.
 
-| Arquivo | O que é | Origem | Regras |
+| File | What it is | Source | Rules |
 | --- | --- | --- | --- |
-| `claude-spark.svg` | Fagulha do Claude, em clay `#D97757` | Arquivo oficial `Claude Spark - Clay.svg`, do press kit da Anthropic (`anthropic.com/press-kit`, que baixa de `www-cdn.anthropic.com`), baixado em 23 de dezembro de 2026 e usado sem alteração | <https://www.anthropic.com/legal/trademark-guidelines> |
-| `antigravity-arch.svg` | Ícone oficial do Antigravity | Arquivo oficial `favicon.svg` do site do produto, <https://antigravity.google/favicon.svg>, baixado em 23 de dezembro de 2026 e usado sem alteração | <https://partnermarketinghub.withgoogle.com/brands/google/branding-guidelines/how-to-show-googles-brand/> |
-| `openai-blossom.svg` | Blossom da OpenAI, usado para o Codex | `OpenaiLogoRegularBoundingBox`, do pacote oficial `@openai/apps-sdk-ui` 0.2.2 (MIT, © 2025 OpenAI) | <https://openai.com/brand/> |
-| `github-copilot.svg` | Ícone oficial do GitHub Copilot | `icons/copilot-24.svg` do repositório oficial `@primer/octicons` (`github.com/primer/octicons`, MIT, © GitHub), baixado em 26 de dezembro de 2026 e usado sem alteração | <https://github.com/logos> |
-| `opencode-mark.svg` | Marca geométrica "O" do OpenCode | Derivada da marca oficial `packages/identity/mark.svg` e `mark-light.svg` do repositório oficial `anomalyco/opencode` (MIT), sem o quadrado de fundo para se integrar aos temas claro e escuro, baixada em 26 de dezembro de 2026 | <https://opencode.ai/brand> |
-| `qwen-code.png` | Ícone oficial do Qwen Code | `packages/chrome-extension/public/icons/icon-128.png` do repositório oficial `QwenLM/qwen-code` (Apache-2.0, © Qwen Team), reduzido para 96 px com fundo transparente em 26 de dezembro de 2026 | <https://github.com/QwenLM/qwen-code> |
+| `claude-spark.svg` | Claude spark, in clay `#D97757` | Official file `Claude Spark - Clay.svg`, from Anthropic's press kit (`anthropic.com/press-kit`, which downloads from `www-cdn.anthropic.com`), downloaded on December 23, 2026 and used unchanged | <https://www.anthropic.com/legal/trademark-guidelines> |
+| `antigravity-arch.svg` | Official Antigravity icon | Official file `favicon.svg` from the product site, <https://antigravity.google/favicon.svg>, downloaded on December 23, 2026 and used unchanged | <https://partnermarketinghub.withgoogle.com/brands/google/branding-guidelines/how-to-show-googles-brand/> |
+| `openai-blossom.svg` | OpenAI Blossom, used for Codex | `OpenaiLogoRegularBoundingBox`, from the official package `@openai/apps-sdk-ui` 0.2.2 (MIT, © 2025 OpenAI) | <https://openai.com/brand/> |
+| `github-copilot.svg` | Official GitHub Copilot icon | `icons/copilot-24.svg` from the official repository `@primer/octicons` (`github.com/primer/octicons`, MIT, © GitHub), downloaded on December 26, 2026 and used unchanged | <https://github.com/logos> |
+| `opencode-mark.svg` | OpenCode geometric "O" mark | Derived from the official mark `packages/identity/mark.svg` and `mark-light.svg` of the official repository `anomalyco/opencode` (MIT), without the background square so it fits the light and dark themes, downloaded on December 26, 2026 | <https://opencode.ai/brand> |
+| `qwen-code.png` | Official Qwen Code icon | `packages/chrome-extension/public/icons/icon-128.png` from the official repository `QwenLM/qwen-code` (Apache-2.0, © Qwen Team), resized to 96 px with a transparent background on December 26, 2026 | <https://github.com/QwenLM/qwen-code> |
 
-Conferido em 26 de dezembro de 2026.
+Checked on December 26, 2026.
 
-## Ao usar
+## When using them
 
-- **OpenAI:** só para falar de um produto da OpenAI, em preto ou branco, com espaço livre em
-  volta. Nada de tingir com a cor do estado do agente, cortar ou juntar a outro desenho. Usar o
-  logo é aceitar as regras da página acima.
-- **Claude:** a Anthropic pede autorização prévia para o uso das marcas dela e não permite
-  alterar cor, fonte ou proporção, nem sugerir endosso. O arquivo aqui é o oficial, inteiro,
-  só para identificar o Claude Code.
-- **Antigravity:** o Google pede autorização para usar ícones de produto. O desktop e o celular
-  mostram o logo oficial `antigravity-logo.png` do mesmo site
-  (<https://antigravity.google/assets/image/antigravity-logo.png>, fundo transparente), reduzido
-  para 96 px e embutido em base64 em `apps/orbit/src/icons.rs` e
-  `crates/orbit-relay/web/ui.js`; o `antigravity-arch.svg` desta pasta é o `favicon.svg` oficial,
-  guardado como fonte vetorial da mesma marca.
-- Nada de tingir com a cor do estado do agente, cortar ou juntar a outro desenho. O estado
-  (aguardando, terminou) aparece num ponto ao lado, nunca na cor da marca.
-- Ao trocar um arquivo, ajuste os três lugares: esta pasta, `Brand` (`apps/orbit/src/icons.rs`)
-  e `AGENT_MARKS` (`crates/orbit-relay/web/ui.js`), e registre a origem na tabela.
+- **OpenAI:** only to refer to an OpenAI product, in black or white, with clear space around it. No
+  tinting with the color of the agent state, cropping or combining with another drawing. Using the
+  logo means accepting the rules on the page above.
+- **Claude:** Anthropic requires prior permission to use its trademarks and does not allow changing
+  color, font or proportions, or suggesting endorsement. The file here is the official one, whole,
+  only to identify Claude Code.
+- **Antigravity:** Google requires permission to use product icons. Desktop and phone show the
+  official logo `antigravity-logo.png` from the same site
+  (<https://antigravity.google/assets/image/antigravity-logo.png>, transparent background), resized
+  to 96 px and embedded as base64 in `apps/orbit/src/icons.rs` and
+  `crates/orbit-relay/web/ui.js`; the `antigravity-arch.svg` in this folder is the official
+  `favicon.svg`, kept as the vector source of the same mark.
+- No tinting with the color of the agent state, cropping or combining with another drawing. The
+  state (waiting, finished) shows as a dot beside it, never in the brand color.
+- When replacing a file, update all three places: this folder, `Brand` (`apps/orbit/src/icons.rs`)
+  and `AGENT_MARKS` (`crates/orbit-relay/web/ui.js`), and record the source in the table.

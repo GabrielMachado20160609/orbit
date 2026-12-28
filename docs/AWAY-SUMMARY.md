@@ -1,4 +1,4 @@
-# While you were away (Enquanto você estava fora)
+# While you were away
 
 When you come back to Orbit after 15 minutes, a **Summary** tab opens with what the agents of every open project did in the meantime. If nothing happened, nothing opens.
 

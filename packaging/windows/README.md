@@ -1,35 +1,35 @@
-# Instalador do Orbit para Windows
+# Orbit installer for Windows
 
-`orbit.iss` gera o `orbit-windows-x86_64-setup.exe` com o [Inno Setup](https://jrsoftware.org/isinfo.php). Ele já vem na imagem Windows do GitHub Actions, gera um arquivo só, instala sem administrador, tem português e inglês e aceita atualização em silêncio.
+`orbit.iss` builds `orbit-windows-x86_64-setup.exe` with [Inno Setup](https://jrsoftware.org/isinfo.php). It already comes in the GitHub Actions Windows image, produces a single file, installs without administrator rights, offers Portuguese and English and supports silent updates.
 
-Cada release publica dois arquivos para Windows:
+Each release publishes two files for Windows:
 
-| Arquivo | Para quem | Como se atualiza |
+| File | For whom | How it updates |
 | --- | --- | --- |
-| `orbit-windows-x86_64-setup.exe` | instalação normal | baixa o instalador da versão nova e o roda em silêncio |
-| `orbit-windows-x86_64.exe` | portátil | troca o próprio executável |
+| `orbit-windows-x86_64-setup.exe` | regular installation | downloads the new version's installer and runs it silently |
+| `orbit-windows-x86_64.exe` | portable | replaces its own executable |
 
-O nome `orbit-windows-x86_64.exe` não pode mudar: é ele que as versões já instaladas e o winget procuram na release.
+The name `orbit-windows-x86_64.exe` must not change: it is what already installed versions and winget look for in the release.
 
-## O que o instalador faz
+## What the installer does
 
-- Instala só para o usuário atual, em `%LOCALAPPDATA%\Programs\Orbit`, sem pedir administrador. A pasta pode ser trocada.
-- Cria o atalho no menu Iniciar e, se a pessoa marcar, na área de trabalho.
-- Aparece em Configurações > Aplicativos instalados, com a versão certa depois de cada atualização.
-- Usa as mesmas configurações do portátil (`%APPDATA%\Orbit`).
-- Se os endereços `orbit://` já estavam ligados no app, eles passam a abrir a cópia instalada. Se não estavam, continuam desligados.
+- Installs for the current user only, in `%LOCALAPPDATA%\Programs\Orbit`, without asking for administrator rights. The folder can be changed.
+- Creates the Start menu shortcut and, if the person checks it, a desktop one.
+- Appears in Settings > Installed apps, with the right version after each update.
+- Uses the same settings as the portable build (`%APPDATA%\Orbit`).
+- If `orbit://` addresses were already enabled in the app, they start opening the installed copy. If not, they stay disabled.
 
-## O que a desinstalação faz
+## What uninstalling does
 
-- Pede para fechar o Orbit, se estiver aberto.
-- Remove o programa, os atalhos e o registro `orbit://`, se ele apontar para esta cópia.
-- Deixa as configurações em `%APPDATA%\Orbit` e os dados do navegador integrado em `orbit.exe.WebView2`, na pasta do programa. Para apagar tudo, remova as duas pastas.
+- Asks to close Orbit, if it is open.
+- Removes the program, the shortcuts and the `orbit://` registration, if it points to this copy.
+- Leaves the settings in `%APPDATA%\Orbit` and the built-in browser data in `orbit.exe.WebView2`, in the program folder. To erase everything, remove both folders.
 
-## Como o app sabe que foi instalado
+## How the app knows it was installed
 
-`installed_by_setup` (`apps/orbit/src/update_install.rs`) compara a pasta do executável com a que o instalador gravou no registro. Por isso o `AppId` do `orbit.iss` nunca pode mudar; um teste confere se os dois lados batem. A atualização confere o SHA-256 e a assinatura GPG da release antes de rodar o instalador, como já fazia com o portátil.
+`installed_by_setup` (`apps/orbit/src/update_install.rs`) compares the executable's folder with the one the installer wrote to the registry. That is why the `AppId` in `orbit.iss` must never change; a test checks that both sides match. The update verifies the release's SHA-256 and GPG signature before running the installer, as it already did with the portable build.
 
-## Gerar e testar
+## Building and testing
 
 ```powershell
 cargo build --release --package orbit
@@ -37,8 +37,8 @@ cargo build --release --package orbit
 # target\installer\orbit-windows-x86_64-setup.exe
 ```
 
-O job `Build Windows` do `ci.yml` gera o instalador em cada PR e roda `test-installer.ps1`: instala, abre, atualiza, desinstala e confere o que ficou.
+The `Build Windows` job in `ci.yml` builds the installer on every PR and runs `test-installer.ps1`: it installs, opens, updates, uninstalls and checks what is left.
 
-## Assinatura
+## Signing
 
-O instalador ainda não é assinado, então o Windows mostra o mesmo aviso do executável ("O Windows protegeu o computador"). Veja [docs/CODE-SIGNING.md](../../docs/CODE-SIGNING.md).
+The installer is not signed yet, so Windows shows the same warning as for the executable ("Windows protected your PC"). See [docs/CODE-SIGNING.md](../../docs/CODE-SIGNING.md).

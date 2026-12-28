@@ -1,38 +1,38 @@
-# Worktrees prontas para usar
+# Ready-to-use worktrees
 
-Uma worktree nova traz só o que está no git: falta o `.env` e faltam as dependências. O Orbit
-completa isso sozinho quando você:
+A new worktree brings only what is in git: `.env` and dependencies are missing. Orbit fills
+that in by itself when you:
 
-- abre um agente com **Isolar em worktree** ligado no iniciador (`Ctrl+Shift+A`, tecla `W`). Vale
-  também para os agentes que você cadastrou, e a branch leva o nome dele;
-- escolhe **Worktree própria** ao abrir um agente pelo celular ligado ao computador;
-- cria uma worktree no painel Git (`Ctrl+Shift+G`, aba Branches);
-- manda [a mesma tarefa a vários agentes](SAME-TASK.md);
-- roda uma tarefa no orquestrador, em cada subtarefa que mexe no código.
+- open an agent with **Isolate in a worktree** turned on in the launcher (`Ctrl+Shift+A`, key `W`).
+  This also applies to the agents you registered, and the branch carries the agent's name;
+- choose **Its own worktree** when opening an agent from a phone connected to the computer;
+- create a worktree in the Git panel (`Ctrl+Shift+G`, Branches tab);
+- send [the same task to several agents](SAME-TASK.md);
+- run a task in the orchestrator, for each subtask that touches code.
 
-## O que acontece
+## What happens
 
-1. **Copia arquivos locais** da pasta de onde a worktree saiu. Sem você mexer em nada:
-   `.env`, `.env.*`, `.envrc` e `.claude/settings.local.json`.
-2. **Roda um comando**, se você escolheu um para o projeto, num terminal próprio na worktree. O
-   agente abre ao mesmo tempo, sem esperar o comando terminar. No orquestrador não há terminal: a
-   subtarefa espera o comando, por até 10 minutos, e a saída aparece nela. Se ele falhar, a
-   subtarefa segue do mesmo jeito, com um aviso.
+1. **Copies local files** from the folder the worktree came from. Without you changing anything:
+   `.env`, `.env.*`, `.envrc` and `.claude/settings.local.json`.
+2. **Runs a command**, if you chose one for the project, in its own terminal in the worktree. The
+   agent opens at the same time, without waiting for the command to finish. The orchestrator has no
+   terminal: the subtask waits for the command, for up to 10 minutes, and the output shows up in it.
+   If it fails, the subtask goes on anyway, with a warning.
 
-O aviso no canto diz o que foi copiado e o que está rodando.
+The notice in the corner says what was copied and what is running.
 
-## Ajustar
+## Adjusting
 
-Em **Configurações > Agentes > Worktrees novas**, ou em **Mudar** no iniciador. As escolhas valem
-para o repositório do projeto aberto e para todas as worktrees dele.
+In **Settings > Agents > New worktrees**, or with **Change** in the launcher. The choices apply to
+the repository of the open project and to all of its worktrees.
 
-- **Copiar:** padrões separados por vírgula. Sem barra, valem para o nome do arquivo em qualquer
-  pasta; com barra, para o caminho desde a raiz. `*` vale por qualquer texto dentro de um nome.
-  Deixe vazio para não copiar nada.
-- **Rodar:** qualquer comando do seu shell. O Orbit sugere um pelo arquivo de travas do projeto
-  (`npm ci`, `pnpm install`, `uv sync`...), mas nada roda sem você aceitar.
+- **Copy:** comma-separated patterns. Without a slash, they match the file name in any folder;
+  with a slash, the path from the root. `*` matches any text within a name. Leave it empty to copy
+  nothing.
+- **Run:** any command of your shell. Orbit suggests one from the project's lock file
+  (`npm ci`, `pnpm install`, `uv sync`...), but nothing runs until you accept it.
 
-No `config.toml` fica assim:
+In `config.toml` it looks like this:
 
 ```toml
 [worktree_setup."/home/ana/loja"]
@@ -40,72 +40,73 @@ copy = ".env, config/*.local.json"
 command = "npm ci"
 ```
 
-## Cuidados
+## Precautions
 
-- Só entram arquivos que o git ignora. Um `.env` sem regra no `.gitignore` fica de fora, porque
-  um `git add .` do agente o levaria para o commit.
-- Um arquivo que já existe na worktree nunca é trocado. Arquivos com mais de 5 MB ficam de fora.
-- As escolhas ficam só no seu computador. O Orbit não lê comandos de um arquivo do projeto, então
-  um repositório baixado não consegue rodar nada por aqui.
-- No orquestrador o comando roda em `sh` (no Windows, em `cmd`), e não no shell que você escolheu
-  para os terminais.
-- Se você interromper uma subtarefa do orquestrador durante o preparo, ele roda de novo quando ela
-  for reexecutada. **Concluir** espera uma subtarefa que ainda usa a worktree.
+- Only files that git ignores are copied. A `.env` with no rule in `.gitignore` is left out,
+  because an agent's `git add .` would take it into the commit.
+- A file that already exists in the worktree is never replaced. Files over 5 MB are left out.
+- The choices stay only on your computer. Orbit does not read commands from a project file, so a
+  downloaded repository cannot run anything through this.
+- In the orchestrator the command runs in `sh` (on Windows, in `cmd`), not in the shell you chose
+  for terminals.
+- If you interrupt an orchestrator subtask during setup, setup runs again when the subtask is
+  rerun. **Finish** waits for a subtask that is still using the worktree.
 
-# Do commit ao fim da worktree
+# From commit to the end of the worktree
 
-A tela **Worktrees do projeto** mostra em que pé está cada worktree. Abra pela paleta ou pelo
-botão **Ver PRs e testes** no painel Git, aba Branches.
+The **Project worktrees** screen shows where each worktree stands. Open it from the palette or with
+the **See PRs and checks** button in the Git panel, Branches tab.
 
-Cada linha traz os commits que ainda não estão na branch principal, os arquivos sem commit, a aba
-aberta nela, o PR e o resultado dos testes. Com a tela aberta, ela se atualiza a cada 30 segundos.
+Each row shows the commits not yet in the main branch, the uncommitted files, the tab open in it,
+the PR and the test results. While the screen is open, it refreshes every 30 seconds.
 
-- **Pedir commit** e **Pedir correção** mandam o pedido ao agente daquela worktree. Ele entra na
-  [fila](QUEUE.md) e sai quando o agente estiver livre. A correção leva o número do PR e os nomes
-  dos testes que falharam.
-- **Criar PR** envia a branch e cria o PR com o título e o texto que você revisar. Arquivos sem
-  commit ficam fora, e a tela avisa.
-- **Concluir** tira a pasta, fecha as abas abertas nela e, quando nada se perde, tira também a
-  branch local. Fica em destaque quando o PR já foi mesclado.
+- **Ask to commit** and **Ask for a fix** send the request to that worktree's agent. It joins the
+  [queue](QUEUE.md) and goes when the agent is free. The fix request carries the PR number and the
+  names of the failed tests.
+- **Create PR** pushes the branch and creates the PR with the title and text you review.
+  Uncommitted files are left out, and the screen warns you.
+- **Finish** removes the folder, closes the tabs open in it and, when nothing is lost, also removes
+  the local branch. It is highlighted once the PR has been merged.
 
-O merge continua no GitHub: clique no nome do PR para abrir.
+The merge still happens on GitHub: click the PR name to open it.
 
-## Aviso quando os testes terminam
+## Notice when tests finish
 
-Com a tela fechada, o Orbit avisa quando os testes de um PR seu terminam. Vale para as branches
-que estão nas pastas e worktrees dos projetos abertos.
+With the screen closed, Orbit tells you when the tests of one of your PRs finish. This covers the
+branches in the folders and worktrees of the open projects.
 
-- **Passaram:** um aviso no canto.
-- **Falharam:** um cartão com os nomes dos testes, **Ver no GitHub** e, se houver um agente aberto
-  naquela pasta, **Pedir correção**.
+- **Passed:** a notice in the corner.
+- **Failed:** a card with the test names, **View on GitHub** and, if there is an agent open in that
+  folder, **Ask for a fix**.
 
-Com o Orbit fora de foco, sai também um aviso do sistema. O Orbit consulta o GitHub a cada 30
-segundos com testes rodando e a cada 3 minutos sem nenhum. Para desligar: **Configurações >
-Notificações > Notificar testes de PR**.
+With Orbit out of focus, a system notification goes out too. Orbit queries GitHub every 30 seconds
+while tests are running and every 3 minutes when none are. To turn it off: **Settings >
+Notifications > Notify PR checks**.
 
-## O que o Concluir nunca faz sem avisar
+## What Finish never does without warning
 
-- Com arquivos sem commit, o botão vira **Descartar e remover** e diz quantos são.
-- A branch só sai se os commits dela já estão na branch principal, ou se o PR dela foi mesclado
-  exatamente nesse commit (vale para squash). Senão ela fica, e a tela diz por quê.
-- `main`, `master`, `develop` e a branch no GitHub nunca saem por aqui.
-- Se a worktree mudar enquanto a tela está aberta, o Orbit para e mostra de novo.
-- Arquivos ignorados pelo git, como o `.env` copiado, saem junto com a pasta.
+- With uncommitted files, the button becomes **Discard and remove** and says how many there are.
+- The branch is only removed if its commits are already in the main branch, or if its PR was merged
+  exactly at that commit (which covers squash). Otherwise it stays, and the screen says why.
+- `main`, `master`, `develop` and the branch on GitHub are never removed from here.
+- If the worktree changes while the screen is open, Orbit stops and shows it again.
+- Files ignored by git, such as the copied `.env`, go away with the folder.
 
-## Pelo celular
+## From the phone
 
-No projeto, abra **Git** e **Worktrees**. Cada linha traz a branch, o PR, o resultado dos testes, os
-commits novos e o agente aberto nela; as que têm testes falhando vêm primeiro. A pasta principal
-aparece quando a branch dela tem um PR aberto. A tela se atualiza a cada 30 segundos.
+In the project, open **Git** and **Worktrees**. Each row shows the branch, the PR, the test results,
+the new commits and the agent open in it; those with failing tests come first. The main folder shows
+up when its branch has an open PR. The screen refreshes every 30 seconds.
 
-**Pedir correção** mostra o pedido inteiro antes de mandar e o põe na fila do agente daquela
-worktree. Cada commit aceita um pedido, então tocar duas vezes não repete. Sem agente na worktree, a
-tela diz que falta abrir um.
+**Ask for a fix** shows the whole request before sending it and puts it in the queue of that
+worktree's agent. Each commit accepts one request, so tapping twice does not repeat it. With no agent
+in the worktree, the screen says one needs to be opened.
 
-Criar o PR e concluir a worktree continuam no computador. O `orbit-server` ainda não tem esta tela.
+Creating the PR and finishing the worktree stay on the computer. `orbit-server` does not have this
+screen yet.
 
 ## GitHub CLI
 
-O PR e os testes vêm do [GitHub CLI](https://cli.github.com) (`gh`), com a conta que você já
-conectou nele. Sem ele, **Criar PR** envia a branch e abre a página do GitHub já preenchida, e
-**Concluir** funciona igual. Em outros serviços, o botão é **Enviar branch**.
+The PR and the tests come from the [GitHub CLI](https://cli.github.com) (`gh`), with the account you
+already connected to it. Without it, **Create PR** pushes the branch and opens the GitHub page
+already filled in, and **Finish** works the same. On other services, the button is **Push branch**.

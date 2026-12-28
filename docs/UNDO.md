@@ -41,6 +41,6 @@ Turn it off, or delete everything saved, in Settings > Agents > Undo requests (`
 
 ## How a request is delimited
 
-Claude Code tells Orbit through a hook before it starts, and waits up to 3 seconds for the copy. GitHub Copilot and OpenCode also tell Orbit when a request starts, in the versions listed in [REMOTE.md](REMOTE.md#pedidos-dos-agentes). For the other agents the request starts when you press Enter in the tab and ends when the screen goes quiet; the text comes from the conversation file of Codex and Qwen Code (in Qwen Code, after switching conversations inside the same tab with `/clear`, `/new`, `/reset` or `/resume`, later requests stay separate without text). An Enter that only answers the agent stays in the same request.
+Claude Code tells Orbit through a hook before it starts, and waits up to 3 seconds for the copy. GitHub Copilot and OpenCode also tell Orbit when a request starts, in the versions listed in [REMOTE.md](REMOTE.md#agent-requests). For the other agents the request starts when you press Enter in the tab and ends when the screen goes quiet; the text comes from the conversation file of Codex and Qwen Code (in Qwen Code, after switching conversations inside the same tab with `/clear`, `/new`, `/reset` or `/resume`, later requests stay separate without text). An Enter that only answers the agent stays in the same request.
 
 If Orbit closes in the middle of a request, the list runs up to when the tab opens again and nothing comes ticked.

@@ -1,77 +1,77 @@
-# Estudo: assinatura digital do orbit.exe (SmartScreen)
+# Study: digital signature for orbit.exe (SmartScreen)
 
-Status: proposta para decisão do Caio. Nada foi alterado no CI. A implementação vem depois da escolha.
+Status: proposal awaiting Caio's decision. Nothing was changed in CI. Implementation comes after the choice.
 
-## Situação atual
+## Current situation
 
-- O job `Build Windows (orbit.exe)` em `.github/workflows/ci.yml` gera um `orbit.exe` sem assinatura, e o job `release` publica esse arquivo como `orbit-windows-x86_64.exe`. O mesmo job empacota esse exe no instalador `orbit-windows-x86_64-setup.exe`, também sem assinatura. Ao adotar um certificado, assine primeiro o `orbit.exe` e depois o instalador.
-- O repositório é público e open source, com licença MIT (o arquivo `LICENSE` está na raiz desde o PR #19), e pertence a uma conta pessoal do GitHub (não a uma organização).
-- O envio ao Winget está em `packaging/winget/`: o PR inicial é aberto à mão e as versões seguintes saem automaticamente do CI (veja `packaging/winget/README.md`). O PR antigo, microsoft/winget-pkgs #504856, foi abandonado.
-- Sem assinatura, o Windows mostra "O Windows protegeu o computador" e a pessoa precisa clicar em "Executar assim mesmo". A reputação começa do zero a cada versão. No Windows 11 com Controle Inteligente de Aplicativos ligado, um executável sem assinatura e sem reputação pode ser bloqueado de vez.
+- The `Build Windows (orbit.exe)` job in `.github/workflows/ci.yml` produces an unsigned `orbit.exe`, and the `release` job publishes that file as `orbit-windows-x86_64.exe`. The same job packages this exe into the `orbit-windows-x86_64-setup.exe` installer, also unsigned. When adopting a certificate, sign `orbit.exe` first and then the installer.
+- The repository is public and open source, under the MIT license (the `LICENSE` file has been at the root since PR #19), and belongs to a personal GitHub account (not an organization).
+- The Winget submission is in `packaging/winget/`: the first PR is opened by hand and later versions go out automatically from CI (see `packaging/winget/README.md`). The old PR, microsoft/winget-pkgs #504856, was abandoned.
+- Without a signature, Windows shows "Windows protected your PC" and the person has to click "Run anyway". Reputation starts from zero with each version. On Windows 11 with Smart App Control on, an unsigned executable with no reputation can be blocked outright.
 
-## O que a assinatura resolve e o que não resolve
+## What signing solves and what it does not
 
-- Assinar não remove o aviso no primeiro dia. Segundo a documentação da Microsoft, um arquivo novo pode continuar com aviso até juntar reputação, o que leva semanas e centenas de instalações limpas. A diferença é que, com a mesma identidade assinando sempre, as versões seguintes herdam a reputação das anteriores.
-- Certificado EV não pula mais o SmartScreen desde 2024. Ele se comporta como OV, então pagar mais por EV só para evitar o aviso não compensa.
-- Desde junho de 2023 a chave privada de qualquer certificado OV ou EV precisa ficar em hardware (token USB ou HSM na nuvem). Para assinar no CI do GitHub, na prática a chave precisa estar num serviço de nuvem.
-- Só a Microsoft Store elimina o aviso por completo, porque a loja assina o pacote MSIX com a chave da Microsoft.
+- Signing does not remove the warning on day one. According to Microsoft's documentation, a new file can keep warning until it gathers reputation, which takes weeks and hundreds of clean installs. The difference is that, with the same identity always signing, later versions inherit the reputation of earlier ones.
+- An EV certificate has not skipped SmartScreen since 2024. It behaves like OV, so paying more for EV only to avoid the warning is not worth it.
+- Since June 2023 the private key of any OV or EV certificate has to live in hardware (USB token or cloud HSM). To sign in GitHub CI, in practice the key has to be in a cloud service.
+- Only the Microsoft Store removes the warning completely, because the store signs the MSIX package with Microsoft's key.
 
-## Comparação
+## Comparison
 
-Preços de lista consultados em dezembro de 2026, em dólar, sem impostos. Podem mudar.
+List prices checked in December 2026, in US dollars, before taxes. They can change.
 
-| Opção | Custo por ano | Pessoa física no Brasil | Assinatura no CI | Nome mostrado como editor |
+| Option | Cost per year | Individual in Brazil | Signing in CI | Name shown as publisher |
 |---|---|---|---|---|
-| Azure Artifact Signing (antigo Trusted Signing) | cerca de US$ 120 (US$ 9,99 por mês) | Não. Pessoa física só nos EUA e no Canadá; organizações só numa lista de países onde não encontrei o Brasil | Sim, ação oficial para GitHub Actions | Nome validado da pessoa ou empresa |
-| SSL.com IV (pessoa física) com eSigner | cerca de US$ 370 (certificado US$ 129 mais eSigner a partir de US$ 20 por mês com 20 assinaturas) | Sim, validação com documento oficial; a página não cita restrição de país | Sim, eSigner tem integração oficial com CI | Nome completo da pessoa |
-| DigiCert com KeyLocker | a partir de US$ 549 só o certificado OV, preço de revenda, mais KeyLocker; 1.000 assinaturas por ano incluídas | OV exige empresa | Sim | Nome da empresa |
-| Certum Open Source na nuvem (SimplySign) | cerca de US$ 58 | Sim, certificado de pessoa física com o prefixo "Open Source Developer" | Não oficialmente. O acesso à chave usa código gerado no aplicativo do celular, então o normal é assinar à mão | "Open Source Developer" e o nome da pessoa |
-| SignPath Foundation | grátis | Sim, para projeto open source aceito pela fundação | Sim, integração com GitHub Actions; cada versão precisa de aprovação manual no painel da SignPath | SignPath Foundation (o certificado é emitido em nome da fundação) |
-| Microsoft Store (MSIX) | grátis; a conta de desenvolvedor individual não tem taxa desde setembro de 2025 | Sim | Envio pelo Partner Center; a certificação de cada atualização leva alguns dias | Microsoft assina; a loja mostra o nome da conta |
-| Winget | grátis | Sim | Um PR no repositório winget-pkgs a cada versão, que dá para automatizar | Não assina nada |
+| Azure Artifact Signing (formerly Trusted Signing) | about US$ 120 (US$ 9.99 per month) | No. Individuals only in the US and Canada; organizations only in a list of countries where I did not find Brazil | Yes, official GitHub Actions action | Validated name of the person or company |
+| SSL.com IV (individual) with eSigner | about US$ 370 (certificate US$ 129 plus eSigner from US$ 20 per month with 20 signatures) | Yes, validation with an official document; the page mentions no country restriction | Yes, eSigner has official CI integration | The person's full name |
+| DigiCert with KeyLocker | from US$ 549 for the OV certificate alone, reseller price, plus KeyLocker; 1,000 signatures per year included | OV requires a company | Yes | Company name |
+| Certum Open Source in the cloud (SimplySign) | about US$ 58 | Yes, individual certificate with the "Open Source Developer" prefix | Not officially. Access to the key uses a code generated in the phone app, so the normal way is signing by hand | "Open Source Developer" and the person's name |
+| SignPath Foundation | free | Yes, for an open source project accepted by the foundation | Yes, GitHub Actions integration; each version needs manual approval in the SignPath dashboard | SignPath Foundation (the certificate is issued in the foundation's name) |
+| Microsoft Store (MSIX) | free; the individual developer account has had no fee since September 2025 | Yes | Submission through Partner Center; certification of each update takes a few days | Microsoft signs; the store shows the account name |
+| Winget | free | Yes | A PR to the winget-pkgs repository for each version, which can be automated | Signs nothing |
 
-## Burocracia de cada caminho
+## Paperwork for each path
 
-- **Azure Artifact Signing:** conta Azure com cartão, validação de identidade com documento e, para organização, número D-U-N-S, que pode levar semanas. Fora do alcance de uma pessoa física no Brasil hoje.
-- **SSL.com IV:** compra, envio de documento oficial, acordos assinados e uma ligação de confirmação. A empresa fala em 3 a 5 dias. Depois disso, cadastro no eSigner e um segredo TOTP guardado como secret do GitHub.
-- **DigiCert:** validação de empresa (CNPJ e verificação de endereço e telefone). Só faz sentido se o Orbit passar a ser publicado por uma empresa.
-- **Certum Open Source:** compra, envio de documento pessoal e ativação do SimplySign com o aplicativo de celular. Assinar no CI exige contornar o código do celular, o que não é um uso documentado pela Certum.
-- **SignPath Foundation:** pedido de adesão analisado pela fundação. As regras que li incluem: licença aprovada pela OSI sem dupla licença comercial (MIT serve); binário compilado a partir do código fonte no CI; todos os mantenedores com autenticação de dois fatores e papéis definidos (autor, revisor, aprovador); uma seção "Code signing policy" no site ou README do projeto citando a SignPath e a política de privacidade; aprovação manual de cada versão; metadados de nome e versão no executável. A fundação decide se aceita o projeto.
-- **Microsoft Store:** conta individual gratuita, empacotar o Orbit como MSIX (com `runFullTrust`, porque o app abre shells e lê arquivos do usuário), página da loja com descrição e classificação etária, e certificação a cada atualização. O verificador de atualização embutido (`update_check.rs` e `update_install.rs`) precisaria ficar desligado na versão da loja, porque a loja cuida disso.
-- **Winget:** manifesto YAML com URL e hash do executável do GitHub Release, enviado como PR ao winget-pkgs. O primeiro PR é manual e as versões seguintes saem do job `WinGet` do CI (`packaging/winget/README.md`). Não assina o binário. A instalação pelo winget não passa pelo navegador, mas não encontrei documentação dizendo que ela evita o SmartScreen ou o Controle Inteligente de Aplicativos, então isso precisa ser testado.
+- **Azure Artifact Signing:** Azure account with a card, identity validation with a document and, for an organization, a D-U-N-S number, which can take weeks. Out of reach for an individual in Brazil today.
+- **SSL.com IV:** purchase, submission of an official document, signed agreements and a confirmation call. The company says 3 to 5 days. After that, eSigner enrollment and a TOTP secret stored as a GitHub secret.
+- **DigiCert:** company validation (company registration number and verification of address and phone). Only makes sense if Orbit starts being published by a company.
+- **Certum Open Source:** purchase, submission of a personal document and activation of SimplySign with the phone app. Signing in CI requires working around the phone code, which is not a use documented by Certum.
+- **SignPath Foundation:** a membership request reviewed by the foundation. The rules I read include: an OSI-approved license without commercial dual licensing (MIT works); a binary built from source in CI; all maintainers with two-factor authentication and defined roles (author, reviewer, approver); a "Code signing policy" section on the project website or README citing SignPath and the privacy policy; manual approval of each version; name and version metadata in the executable. The foundation decides whether to accept the project.
+- **Microsoft Store:** free individual account, packaging Orbit as MSIX (with `runFullTrust`, because the app opens shells and reads user files), a store page with description and age rating, and certification on each update. The built-in update checker (`update_check.rs` and `update_install.rs`) would have to be turned off in the store version, because the store handles that.
+- **Winget:** YAML manifest with the URL and hash of the GitHub Release executable, sent as a PR to winget-pkgs. The first PR is manual and later versions come out of the CI `WinGet` job (`packaging/winget/README.md`). It does not sign the binary. Installing through winget does not go through the browser, but I found no documentation saying it avoids SmartScreen or Smart App Control, so that needs testing.
 
-## Recomendação
+## Recommendation
 
-1. **Pedir adesão à SignPath Foundation.** É o caminho viável agora: o projeto é open source, a licença MIT é aprovada pela OSI e já está declarada no arquivo `LICENSE`. É grátis e assina no GitHub Actions. O custo é organizacional: a seção de política de assinatura no README (que o ciclo mantém) e um clique de aprovação por versão. O editor mostrado no Windows será "SignPath Foundation", não o nome do Caio, o que também evita expor o nome completo no executável.
-2. **Se a SignPath recusar ou demorar:** SSL.com IV com eSigner, por volta de US$ 370 por ano, é o caminho pago mais simples que assina sem intervenção no CI. A Certum sai mais barata, mas obriga a assinar à mão a cada versão.
-3. **Em paralelo e de graça:** publicar no winget (manifesto e automação em `packaging/winget/`), e avaliar a Microsoft Store mais tarde, porque ela é a única opção que tira o aviso por completo, mas exige empacotar em MSIX e manter um build separado sem o atualizador próprio.
+1. **Apply to the SignPath Foundation.** It is the viable path now: the project is open source, the MIT license is OSI-approved and already declared in the `LICENSE` file. It is free and signs in GitHub Actions. The cost is organizational: the signing policy section in the README (which the cycle maintains) and one approval click per version. The publisher shown on Windows will be "SignPath Foundation", not Caio's name, which also avoids exposing the full name in the executable.
+2. **If SignPath refuses or takes long:** SSL.com IV with eSigner, around US$ 370 per year, is the simplest paid path that signs in CI without intervention. Certum is cheaper but forces signing by hand for every version.
+3. **In parallel and for free:** publish to winget (manifest and automation in `packaging/winget/`), and evaluate the Microsoft Store later, because it is the only option that removes the warning completely, but it requires packaging as MSIX and keeping a separate build without the built-in updater.
 
-Azure Artifact Signing seria a melhor relação custo e esforço se o Caio passar a publicar por uma empresa num dos países atendidos, ou se a Microsoft ampliar a lista de países.
+Azure Artifact Signing would be the best cost and effort trade-off if Caio starts publishing through a company in one of the supported countries, or if Microsoft widens the country list.
 
-## Checklist para pedir a SignPath Foundation
+## Checklist to apply to the SignPath Foundation
 
-- [x] Licença aprovada pela OSI, sem dupla licença comercial (MIT, arquivo `LICENSE`).
-- [x] Repositório público com o código fonte completo.
-- [x] Binário do Windows gerado a partir do código no GitHub Actions (job `Build Windows (orbit.exe)`).
-- [ ] Autenticação de dois fatores na conta do GitHub de cada mantenedor.
-- [x] Seção "Code signing policy" no README citando a SignPath Foundation, quem aprova as versões e a política de privacidade.
-- [x] Nome do produto e descrição nos metadados do `orbit.exe` (já gravados pelo `apps/orbit/build.rs` com `winresource`; a versão vem do Cargo.toml).
-- [ ] Enviar o formulário de adesão no site da SignPath Foundation.
+- [x] OSI-approved license, without commercial dual licensing (MIT, `LICENSE` file).
+- [x] Public repository with the complete source code.
+- [x] Windows binary built from the code on GitHub Actions (`Build Windows (orbit.exe)` job).
+- [ ] Two-factor authentication on each maintainer's GitHub account.
+- [x] "Code signing policy" section in the README citing the SignPath Foundation, who approves versions and the privacy policy.
+- [x] Product name and description in `orbit.exe` metadata (already written by `apps/orbit/build.rs` with `winresource`; the version comes from Cargo.toml).
+- [ ] Submit the membership form on the SignPath Foundation website.
 
-## O que muda no CI depois da escolha
+## What changes in CI after the choice
 
-- SignPath: um passo depois do build do Windows envia o `orbit.exe` como artefato para a SignPath (ação `signpath/github-action-submit-signing-request`), espera a aprovação e baixa o arquivo assinado antes do job `release`.
-- SSL.com: um passo com a ação oficial do eSigner no job do Windows, usando quatro secrets (usuário, senha, ID da credencial e segredo TOTP).
-- Em qualquer caso: carimbo de tempo (timestamp) na assinatura, para o executável continuar válido depois que o certificado vencer, e um passo de verificação com `signtool verify /pa`.
+- SignPath: a step after the Windows build sends `orbit.exe` as an artifact to SignPath (`signpath/github-action-submit-signing-request` action), waits for approval and downloads the signed file before the `release` job.
+- SSL.com: a step with the official eSigner action in the Windows job, using four secrets (user, password, credential ID and TOTP secret).
+- In either case: a timestamp on the signature, so the executable stays valid after the certificate expires, and a verification step with `signtool verify /pa`.
 
-## Fontes
+## Sources
 
-- Microsoft, opções de assinatura para apps Windows: https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options
-- Microsoft, reputação do SmartScreen: https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation
-- Relato de cadastro no Azure Artifact Signing (19/11/2026): https://www.williamjbowman.com/blog/2026/11/19/so-you-want-to-sign-up-for-azure-artifact-signing-formerly-trusted-signing/
-- SignPath Foundation, termos: https://signpath.org/terms
+- Microsoft, signing options for Windows apps: https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options
+- Microsoft, SmartScreen reputation: https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation
+- Account of signing up for Azure Artifact Signing (2026-11-19): https://www.williamjbowman.com/blog/2026/11/19/so-you-want-to-sign-up-for-azure-artifact-signing-formerly-trusted-signing/
+- SignPath Foundation, terms: https://signpath.org/terms
 - SSL.com, IV Code Signing: https://ssl.com/products/software-integrity/code-signing/iv/
-- SSL.com, preços do eSigner: https://ssl.com/guide/esigner-pricing-for-code-signing/
-- Custos de assinatura no CI por volume (julho de 2026): https://codenote.net/en/posts/windows-code-signing-ci-cost-per-signing-volume-2026/
-- Certum Open Source na nuvem: https://certum.store/open-source-code-signing-on-simplysign.html
-- Microsoft Store sem taxa para desenvolvedor individual (10/09/2025): https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/
+- SSL.com, eSigner pricing: https://ssl.com/guide/esigner-pricing-for-code-signing/
+- Signing costs in CI by volume (July 2026): https://codenote.net/en/posts/windows-code-signing-ci-cost-per-signing-volume-2026/
+- Certum Open Source in the cloud: https://certum.store/open-source-code-signing-on-simplysign.html
+- Microsoft Store with no fee for individual developers (2025-09-10): https://blogs.windows.com/windowsdeveloper/2025/09/10/free-developer-registration-for-individual-developers-on-microsoft-store/

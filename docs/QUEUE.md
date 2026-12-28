@@ -1,94 +1,92 @@
-# Fila de pedidos para os agentes
+# Request queue for agents
 
-Escreva o que vem depois enquanto os agentes trabalham. O Orbit manda um pedido por vez, quando
-um agente do projeto termina o que estava fazendo.
+Write what comes next while the agents work. Orbit sends one request at a time, when an agent of
+the project finishes what it was doing.
 
-## Como usar
+## How to use
 
-1. Abra a fila pela paleta (**Fila de pedidos**), pelo botão **Fila** na lista de agentes ou
-   pelo aviso `2 na fila` na barra de status.
-2. Escreva o pedido e aperte Enter. Shift+Enter quebra a linha.
-3. Em **Para**, escolha uma aba ou deixe em **Primeiro agente livre**. Com vários agentes no
-   mesmo projeto, cada um pega o próximo quando fica livre.
+1. Open the queue from the palette (**Request queue**), with the **Queue** button in the agent list
+   or from the `2 queued` notice in the status bar.
+2. Write the request and press Enter. Shift+Enter breaks the line.
+3. In **To**, pick a tab or leave **First free agent**. With several agents in the same project,
+   each takes the next one when it becomes free.
 
-Na lista dá para mudar a ordem, editar e apagar o que ainda não saiu. O que está rodando e o que
-terminou mostram em que aba e por quanto tempo.
+In the list you can reorder, edit and delete what has not gone out yet. What is running and what
+has finished show in which tab and for how long.
 
-## Pelo celular
+## From the phone
 
-Na tela do projeto, abaixo das abas abertas, o app do celular mostra a mesma fila: o que está
-rodando, o que espera e o que terminou. Dá para pôr um pedido, escolher o agente, tirar um que
-ainda não saiu, pausar e retomar. Na tela larga do navegador ela fica no painel **Fila**. Mudar a
-ordem e editar continuam só no computador.
+On the project screen, below the open tabs, the phone app shows the same queue: what is running,
+what is waiting and what has finished. You can add a request, choose the agent, remove one that has
+not gone out, pause and resume. On the wide browser screen it lives in the **Queue** panel.
+Reordering and editing are only on the computer.
 
-- Um pedido mostra o texto inteiro. Se a fila for grande demais para o relay, o app diz qual texto
-  foi cortado; no computador ele está inteiro.
-- Um pedido feito sem conexão aparece como "Enviando ao computador…" e vai quando ela voltar.
-  Tocar duas vezes, ou cair no meio do envio, não põe o pedido duas vezes.
-- Convidados de um link de compartilhamento não veem a fila.
-- Precisa do Orbit do computador e do relay atualizados. Com um dos dois antigo, a fila só não
-  aparece no celular.
+- A request shows its full text. If the queue is too big for the relay, the app says which text
+  was cut; on the computer it is complete.
+- A request made without a connection appears as "Sending to the computer…" and goes when the
+  connection is back. Tapping twice, or dropping in the middle of sending, does not add it twice.
+- Guests of a sharing link do not see the queue.
+- It requires an up to date computer Orbit and relay. With either one old, the queue just does not
+  show on the phone.
 
-## No Orbit Server
+## On Orbit Server
 
-O `orbit-server` tem a fila dele, com as mesmas regras, e ela anda com o seu computador desligado.
-Quem a mostra é o app do celular, ou o navegador, conectado ao servidor: abra um agente no projeto
-e escreva os pedidos. O app do computador ainda não mostra a fila de um servidor.
+`orbit-server` has its own queue, with the same rules, and it advances with your computer turned
+off. The phone app, or the browser, connected to the server shows it: open an agent in the project
+and write the requests. The desktop app does not show a server's queue yet.
 
-- **Depois de um reinício** a fila volta pausada, até você tocar em **Retomar**. Para ela seguir
-  sozinha, ponha `resume_queue_after_restart = true` no `config.toml` do servidor.
-- Mesmo com essa opção, ela espera por você em dois casos: se você tinha pausado, ou se um pedido
-  estava no meio. O Orbit não manda esse pedido de novo, porque parte dele pode já estar feita.
-- **Um pedido que parou no meio** continua na lista, marcado, mesmo depois de um reinício. Veja na
-  aba o que ficou pronto e então apague o pedido, ou toque em **Copiar para o campo** para mudar o
-  texto e mandar de novo.
-- **Perdeu um celular?** `orbit-server revoke` tira o acesso dele e pausa a fila, para você conferir
-  o que ele deixou esperando.
-- Se o servidor não conseguir gravar a fila, como com o disco cheio, nenhum pedido sai até ele
-  conseguir.
-- `orbit-server status` diz quantos pedidos esperam e se a fila está pausada.
-- O registro de acessos anota quando um pedido entra, sai para um agente ou é apagado, nunca o
-  texto dele.
+- **After a restart** the queue comes back paused, until you tap **Resume**. To make it carry on by
+  itself, set `resume_queue_after_restart = true` in the server's `config.toml`.
+- Even with that option, it waits for you in two cases: if you had paused it, or if a request was
+  in progress. Orbit does not send that request again, because part of it may already be done.
+- **A request that stopped halfway** stays in the list, marked, even after a restart. Check in the
+  tab what was done and then delete the request, or tap **Copy to the field** to change the text and
+  send it again.
+- **Lost a phone?** `orbit-server revoke` removes its access and pauses the queue, so you can check
+  what it left waiting.
+- If the server cannot write the queue, as with a full disk, no request goes out until it can.
+- `orbit-server status` says how many requests are waiting and whether the queue is paused.
+- The access log records when a request is added, goes to an agent or is deleted, never its text.
 
-## Quando um pedido sai
+## When a request goes out
 
-O agente precisa estar aberto no projeto da fila, parado e com o campo dele vazio. O Orbit
-espera quando:
+The agent needs to be open in the queue's project, idle and with its input field empty. Orbit waits
+when:
 
-- há uma permissão ou uma pergunta aberta: o Enter responderia no seu lugar;
-- você está escrevendo no agente: o pedido entraria no meio do seu texto.
+- there is an open permission or question: Enter would answer it for you;
+- you are typing in the agent: the request would land in the middle of your text.
 
-A tela da fila diz qual é o motivo.
+The queue screen says what the reason is.
 
-## Quando a fila pausa sozinha
+## When the queue pauses by itself
 
-- **Um agente parou no meio de um pedido**, por Esc ou erro. O que vinha depois
-  podia depender desse pedido, então a fila espera você olhar e clicar em **Retomar**.
-- **O Orbit foi reaberto.** Os pedidos que não saíram ficam guardados em `agent_queue.json`, na
-  pasta de configuração, e voltam pausados. O que já tinha saído está na conversa do agente.
+- **An agent stopped in the middle of a request**, through Esc or an error. What came next could
+  depend on that request, so the queue waits for you to look and click **Resume**.
+- **Orbit was reopened.** The requests that had not gone out are kept in `agent_queue.json`, in the
+  configuration folder, and come back paused. What had already gone out is in the agent's
+  conversation.
 
-## Limite de uso
+## Usage limit
 
-Quando o Claude Code chega ao limite de uso da assinatura, a fila espera e continua sozinha:
+When Claude Code reaches the subscription usage limit, the queue waits and carries on by itself:
 
-1. O pedido que estava rodando fica com o mesmo agente. O próprio Claude Code continua o trabalho
-   alguns minutos depois que o limite volta.
-2. Os outros agentes do Claude Code não recebem pedidos novos até lá, porque o limite é da conta.
-   Os agentes das outras CLIs seguem normalmente.
-3. Quando ele termina, sai o próximo pedido.
+1. The request that was running stays with the same agent. Claude Code itself continues the work a
+   few minutes after the limit resets.
+2. The other Claude Code agents get no new requests until then, because the limit belongs to the
+   account. Agents of the other CLIs carry on normally.
+3. When it finishes, the next request goes out.
 
-A tela e a barra de status mostram o horário da volta, quando a conta o informa. Deixe o Orbit aberto e o computador
-ligado.
+The screen and the status bar show the reset time, when the account reports it. Leave Orbit open and
+the computer on.
 
-A espera é do Claude Code, da versão 2.1.234 em diante. Esc no agente cancela, e **Continue
-automatically at usage limit** em `/config` desliga. Se o limite volta e o agente não continua em
-10 minutos, a fila pausa e avisa. Num limite que só volta em mais de um dia, como pode ser o da
-semana, o Claude Code pergunta o que fazer, e a fila espera a sua resposta.
+The waiting is Claude Code's, from version 2.1.234 on. Esc in the agent cancels it, and **Continue
+automatically at usage limit** in `/config` turns it off. If the limit resets and the agent does not
+continue within 10 minutes, the queue pauses and tells you. For a limit that only resets in more
+than a day, as the weekly one can, Claude Code asks what to do, and the queue waits for your answer.
 
-## Bom saber
+## Good to know
 
-- O Claude Code avisa quando termina. Nos outros agentes, o Orbit entende que o pedido acabou
-  quando a tela fica parada.
-- Comandos do agente também entram na fila: `/compact` ou `/clear` entre dois pedidos, por
-  exemplo.
-- A fila não abre agentes sozinha. Sem nenhum aberto, a tela oferece **Abrir agente**.
+- Claude Code reports when it finishes. For the other agents, Orbit considers the request done when
+  the screen goes still.
+- Agent commands can go in the queue too: `/compact` or `/clear` between two requests, for example.
+- The queue does not open agents by itself. With none open, the screen offers **Open agent**.

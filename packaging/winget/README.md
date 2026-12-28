@@ -1,59 +1,59 @@
-# Orbit no winget
+# Orbit on winget
 
-Pacote: `cpracideli.Orbit`, tipo `portable` (o próprio `orbit-windows-x86_64.exe` da release), comando `orbit`.
+Package: `cpracideli.Orbit`, type `portable` (the release's own `orbit-windows-x86_64.exe`), command `orbit`.
 
-A release também traz o instalador `orbit-windows-x86_64-setup.exe` ([packaging/windows](../windows/README.md)), mas o winget continua com o portátil: o endereço do arquivo não mudou e o `installers-regex` do envio automático ignora o instalador.
+The release also ships the installer `orbit-windows-x86_64-setup.exe` ([packaging/windows](../windows/README.md)), but winget stays with the portable build: the file address has not changed and the `installers-regex` of the automated submission ignores the installer.
 
-Depois de aceito, a instalação fica:
+Once accepted, installation looks like this:
 
 ```powershell
 winget install --id cpracideli.Orbit --exact
 winget upgrade --id cpracideli.Orbit --exact
 ```
 
-## Requisitos do winget-pkgs e como o Orbit cumpre
+## winget-pkgs requirements and how Orbit meets them
 
-| Requisito | Situação |
+| Requirement | Status |
 | --- | --- |
-| Manifesto no esquema 1.28.0 (o 1.12.0 ainda é aceito) em três arquivos: version, defaultLocale e installer | `generate.sh` gera os três no 1.28.0 |
-| `InstallerUrl` no endereço de release do próprio autor, com URL única por versão (sem link "latest") | `https://github.com/cpracideli/orbit/releases/download/vX.Y.Z/orbit-windows-x86_64.exe` |
-| `InstallerSha256` do arquivo publicado | calculado a partir do download |
-| Instalação silenciosa, sem interação | `portable`: o winget copia o exe e cria o comando `orbit`; não há instalador |
-| Tipo de instalador correto (um exe sem instalador é `portable`, não `exe`) | `InstallerType: portable` |
-| Política de privacidade, exigida porque o Orbit guarda histórico, arquivos e pareamento e pode transmitir dados pelo relay (política 1.5.1) | `PRIVACY.md`, em `PrivacyUrl` |
-| Licença e metadados corretos (política 1.1) | MIT, `LicenseUrl`, descrição curta e longa, até 16 tags |
-| Identificador único e um PR aberto por pacote e versão | `cpracideli.Orbit`; o PR antigo (#504856) precisa ser fechado antes do novo |
-| Moniker, se houver, deve apontar para um só pacote | sem `Moniker`: `orbit` já é usado por `aHash97.Orbit` e `vantoan1511.Orbit` |
-| CLA da Microsoft assinado pela conta que abre o PR | já assinado pela conta `cpracideli` |
-| Passar no antivírus e na instalação de teste do pipeline de validação | validado no CI deste repositório (job `Validate manifest`); o pipeline da Microsoft roda de novo no PR |
-| Assinatura de código | não é exigida pelo winget |
+| Manifest in schema 1.28.0 (1.12.0 is still accepted) in three files: version, defaultLocale and installer | `generate.sh` generates all three in 1.28.0 |
+| `InstallerUrl` at the author's own release address, with a unique URL per version (no "latest" link) | `https://github.com/cpracideli/orbit/releases/download/vX.Y.Z/orbit-windows-x86_64.exe` |
+| `InstallerSha256` of the published file | computed from the download |
+| Silent installation, no interaction | `portable`: winget copies the exe and creates the `orbit` command; there is no installer |
+| Correct installer type (an exe without an installer is `portable`, not `exe`) | `InstallerType: portable` |
+| Privacy policy, required because Orbit stores history, files and pairing data and can transmit data through the relay (policy 1.5.1) | `PRIVACY.md`, in `PrivacyUrl` |
+| Correct license and metadata (policy 1.1) | MIT, `LicenseUrl`, short and long description, up to 16 tags |
+| Unique identifier and one open PR per package and version | `cpracideli.Orbit`; the old PR (#504856) must be closed before the new one |
+| Moniker, if any, must point to a single package | no `Moniker`: `orbit` is already used by `aHash97.Orbit` and `vantoan1511.Orbit` |
+| Microsoft CLA signed by the account that opens the PR | already signed by the `cpracideli` account |
+| Pass the antivirus and test installation of the validation pipeline | validated in this repository's CI (`Validate manifest` job); Microsoft's pipeline runs again on the PR |
+| Code signing | not required by winget |
 
-O atualizador embutido percebe quando o Orbit roda de uma pasta do winget (`...\WinGet\Packages\...` ou `...\WinGet\Links\...`). Nesse caso ele não troca o executável, porque o winget passaria a recusar a atualização e a desinstalação seguintes (o hash deixa de bater). Em vez disso, copia `winget upgrade --id cpracideli.Orbit --exact` e avisa na barra de status.
+The built-in updater notices when Orbit runs from a winget folder (`...\WinGet\Packages\...` or `...\WinGet\Links\...`). In that case it does not replace the executable, because winget would then refuse the next update and uninstall (the hash no longer matches). Instead, it copies `winget upgrade --id cpracideli.Orbit --exact` and tells you in the status bar.
 
-## Primeira versão (PR manual)
+## First version (manual PR)
 
-O envio automático só funciona depois que uma versão estiver aceita no winget-pkgs, porque ele parte do manifesto existente.
+The automated submission only works after one version has been accepted into winget-pkgs, because it starts from the existing manifest.
 
 ```bash
 packaging/winget/generate.sh 0.71.0 winget-out
-# winget-out/manifests/c/cpracideli/Orbit/0.71.0/ tem os três arquivos
+# winget-out/manifests/c/cpracideli/Orbit/0.71.0/ has the three files
 ```
 
-Copie a pasta para o mesmo caminho num branch do fork `cpracideli/winget-pkgs` e abra o PR contra `microsoft/winget-pkgs:master` com o título `New package: cpracideli.Orbit version 0.71.0`. No Windows, dá para testar antes com `winget validate --manifest <pasta>` e, depois de `winget settings --enable LocalManifestFiles`, com `winget install --manifest <pasta>`. O job `Validate manifest` faz isso num Windows limpo a cada PR que mexe nesta pasta.
+Copy the folder to the same path in a branch of the `cpracideli/winget-pkgs` fork and open the PR against `microsoft/winget-pkgs:master` with the title `New package: cpracideli.Orbit version 0.71.0`. On Windows, you can test first with `winget validate --manifest <folder>` and, after `winget settings --enable LocalManifestFiles`, with `winget install --manifest <folder>`. The `Validate manifest` job does this on a clean Windows on every PR that touches this folder.
 
-## Versões seguintes (automático)
+## Following versions (automated)
 
-O job `WinGet` do `ci.yml` roda depois do job `GitHub Release` em cada tag `v*` e chama `.github/workflows/winget.yml`, que usa o [WinGet Releaser](https://github.com/vedantmgoyal9/winget-releaser) (Komac) para abrir o PR da nova versão a partir do fork. Ele pula sem falhar quando:
+The `WinGet` job in `ci.yml` runs after the `GitHub Release` job on each `v*` tag and calls `.github/workflows/winget.yml`, which uses [WinGet Releaser](https://github.com/vedantmgoyal9/winget-releaser) (Komac) to open the PR for the new version from the fork. It skips without failing when:
 
-- o segredo `WINGET_TOKEN` não existe;
-- a tag é pré-release (tem `-`, como `v1.0.0-rc.1`);
-- o pacote ainda não está no winget-pkgs.
+- the `WINGET_TOKEN` secret does not exist;
+- the tag is a pre-release (has `-`, such as `v1.0.0-rc.1`);
+- the package is not in winget-pkgs yet.
 
-Para reenviar uma versão: Actions > WinGet > Run workflow, com a tag.
+To resubmit a version: Actions > WinGet > Run workflow, with the tag.
 
-O que precisa existir, uma vez só:
+What needs to exist, just once:
 
-1. **Fork** `cpracideli/winget-pkgs` do `microsoft/winget-pkgs` (já existe).
-2. **Token clássico do GitHub** com apenas o escopo `public_repo`, guardado como segredo `WINGET_TOKEN` em Settings > Secrets and variables > Actions deste repositório. Token fino (fine-grained) não serve: o Komac não consegue abrir o PR com ele. O escopo `workflow` é opcional e só evita que a sincronização do fork falhe quando a Microsoft muda arquivos de workflow; sem ele, sincronize o fork pelo botão "Sync fork" quando o envio reclamar. Dê uma validade ao token e renove quando vencer.
+1. **Fork** `cpracideli/winget-pkgs` of `microsoft/winget-pkgs` (already exists).
+2. **Classic GitHub token** with only the `public_repo` scope, stored as the `WINGET_TOKEN` secret under Settings > Secrets and variables > Actions of this repository. A fine-grained token does not work: Komac cannot open the PR with it. The `workflow` scope is optional and only prevents the fork sync from failing when Microsoft changes workflow files; without it, sync the fork with the "Sync fork" button when the submission complains. Give the token an expiry and renew it when it lapses.
 
-Os PRs automáticos passam pelo mesmo pipeline de validação, então cada versão aparece no winget depois que ele termina.
+Automated PRs go through the same validation pipeline, so each version shows up on winget after it finishes.

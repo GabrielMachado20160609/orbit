@@ -1,30 +1,30 @@
-# Estudo: contraste AA em todos os temas
+# Study: AA contrast in every theme
 
-Status: aplicado com a opção C (recomendada). Orbit Dark usa muted `#808389` e secondary `#aeb0b5`; Orbit Light usa muted `#6a6d73` e secondary `#47494e`. Os temas semeados que o usuário não editou são migrados ao abrir o app.
+Status: applied with option C (recommended). Orbit Dark uses muted `#808389` and secondary `#aeb0b5`; Orbit Light uses muted `#6a6d73` and secondary `#47494e`. Seeded themes the user has not edited are migrated when the app opens.
 
-O teste `every_builtin_theme_meets_wcag_aa_for_text_on_all_text_backgrounds` (`crates/orbit-core/src/theme.rs`) exige 4.5:1 para primary, secondary e muted sobre root, chrome, sidebar, surface e input em todos os temas embutidos. As medições abaixo são do estudo original.
+The test `every_builtin_theme_meets_wcag_aa_for_text_on_all_text_backgrounds` (`crates/orbit-core/src/theme.rs`) requires 4.5:1 for primary, secondary and muted over root, chrome, sidebar, surface and input in every built-in theme. The measurements below are from the original study.
 
-## Resumo
+## Summary
 
-- Os quatro temas de terceiros (Nordic Frost, Midnight Plum, Solar Dusk, Warm Gruv) já passam em AA (4.5:1) para o texto muted em todas as superfícies onde ele aparece.
-- Orbit Dark e Orbit Light ficam abaixo de AA de propósito: o token `text_muted` (fg-3 do layout minimalista) mede 3.4 a 3.9 no escuro e 2.8 a 3.2 no claro.
-- Proponho três valores. A opção A é o menor ajuste que passa em todas as superfícies. A opção B dá uma folga para texto pequeno. A opção C passa como a A e também ajusta `text_secondary` para manter a distância visual entre os três níveis de texto.
-- Minha recomendação é a C, porque na A e na B o muted do tema claro fica quase igual ao secondary e a hierarquia some.
+- The four third-party themes (Nordic Frost, Midnight Plum, Solar Dusk, Warm Gruv) already pass AA (4.5:1) for muted text on every surface where it appears.
+- Orbit Dark and Orbit Light are below AA on purpose: the `text_muted` token (fg-3 of the minimalist layout) measures 3.4 to 3.9 in dark and 2.8 to 3.2 in light.
+- I propose three values. Option A is the smallest adjustment that passes on every surface. Option B leaves some margin for small text. Option C passes like A and also adjusts `text_secondary` to keep the visual distance between the three text levels.
+- My recommendation is C, because in A and B the light theme's muted ends up almost equal to secondary and the hierarchy disappears.
 
-## Como medi
+## How I measured
 
-Contraste WCAG 2.x (luminância relativa sRGB), com os valores resolvidos pelo `orbit-core` para cada tema embutido. O texto muted aparece em:
+WCAG 2.x contrast (sRGB relative luminance), with the values resolved by `orbit-core` for each built-in theme. Muted text appears on:
 
-- `bg_root` (painel de conteúdo, paleta, rótulos de grupo);
-- `bg_chrome` (barra superior e barra de status, via `status_bar_container`);
-- `bg_surface` (cartões, paleta);
-- `bg_input` (placeholder e ícone dos campos de texto).
+- `bg_root` (content panel, palette, group labels);
+- `bg_chrome` (top bar and status bar, through `status_bar_container`);
+- `bg_surface` (cards, palette);
+- `bg_input` (placeholder and icon of text fields).
 
-`bg_surface_alt` só aparece como fundo de botão em hover (o texto passa a `text_primary`), código inline e trilho de slider, então não entra na exigência para o muted.
+`bg_surface_alt` only appears as a button hover background (the text turns `text_primary`), inline code and slider track, so it is not part of the requirement for muted.
 
-## Medição atual
+## Current measurement
 
-| Tema | muted | root | chrome | surface | input |
+| Theme | muted | root | chrome | surface | input |
 |---|---|---|---|---|---|
 | Orbit Dark | #6c6f76 | 3.72 | 3.91 | 3.49 | 3.42 |
 | Orbit Light | #8d9096 | 3.20 | 2.78 | 3.20 | 2.83 |
@@ -33,99 +33,99 @@ Contraste WCAG 2.x (luminância relativa sRGB), com os valores resolvidos pelo `
 | Solar Dusk | #8ba1a3 | 6.05 | 5.72 | 4.78 | 6.43 |
 | Warm Gruv | #a89984 | 5.90 | 5.52 | 4.72 | 6.28 |
 
-O teste `all_six_builtin_themes_round_trip_toml_and_meet_contrast_targets` em `crates/orbit-core/src/theme.rs` já exige 4.5 nos quatro temas de terceiros e aceita 3.0 só no Orbit Dark e no Orbit Light.
+The test `all_six_builtin_themes_round_trip_toml_and_meet_contrast_targets` in `crates/orbit-core/src/theme.rs` already requires 4.5 in the four third-party themes and accepts 3.0 only in Orbit Dark and Orbit Light.
 
-## Opções
+## Options
 
-Todas as opções movem o muted na direção do secondary, sem mudar matiz. Os números são o pior caso entre root, chrome, surface e input.
+All options move muted toward secondary, without changing hue. The numbers are the worst case among root, chrome, surface and input.
 
-| Opção | Orbit Dark | Orbit Light | Pior caso escuro | Pior caso claro |
+| Option | Orbit Dark | Orbit Light | Worst case, dark | Worst case, light |
 |---|---|---|---|---|
-| Atual | muted #6c6f76 | muted #8d9096 | 3.42 | 2.78 |
-| A, mínima | muted #808389 | muted #6a6d73 | 4.53 | 4.51 |
-| B, com folga | muted #85878e | muted #65686e | 4.80 | 4.85 |
-| C, mínima com hierarquia | muted #808389, secondary #aeb0b5 | muted #6a6d73, secondary #47494e | 4.53 | 4.51 |
+| Current | muted #6c6f76 | muted #8d9096 | 3.42 | 2.78 |
+| A, minimal | muted #808389 | muted #6a6d73 | 4.53 | 4.51 |
+| B, with margin | muted #85878e | muted #65686e | 4.80 | 4.85 |
+| C, minimal with hierarchy | muted #808389, secondary #aeb0b5 | muted #6a6d73, secondary #47494e | 4.53 | 4.51 |
 
-Distância entre secondary e muted (contraste entre os dois), que mostra quanto a hierarquia se preserva:
+Distance between secondary and muted (contrast between the two), which shows how much of the hierarchy survives:
 
-| | Atual | A | B | C |
+| | Current | A | B | C |
 |---|---|---|---|---|
 | Orbit Dark | 2.00 | 1.51 | 1.42 | 1.75 |
 | Orbit Light | 1.97 | 1.22 | 1.13 | 1.74 |
 
-Na opção C o secondary do claro fica em 9.0 sobre o painel (antes 6.3) e o do escuro em 8.6 (antes 7.4). O primary não muda.
+In option C the light secondary reaches 9.0 over the panel (6.3 before) and the dark one 8.6 (7.4 before). Primary does not change.
 
-### O que cada opção custa
+### What each option costs
 
-- A: a mudança mais discreta no escuro. No claro, atalhos e rótulos ficam quase tão escuros quanto as descrições.
-- B: a mesma direção da A com cerca de 0.3 de margem, útil porque o muted é usado em 11.5 px (META) e o antialiasing reduz o contraste percebido. A hierarquia no claro fica ainda mais achatada.
-- C: passa em AA como a A e mantém três níveis legíveis. Mexe em dois tokens em vez de um, então muda um pouco mais a tela inteira (descrições e abas inativas ficam mais claras no escuro e mais escuras no claro).
+- A: the most discreet change in dark. In light, shortcuts and labels become almost as dark as descriptions.
+- B: the same direction as A with about 0.3 of margin, useful because muted is used at 11.5 px (META) and antialiasing lowers perceived contrast. The hierarchy in light gets even flatter.
+- C: passes AA like A and keeps three readable levels. It touches two tokens instead of one, so it changes a bit more of the whole screen (descriptions and inactive tabs get lighter in dark and darker in light).
 
-## Prévias
+## Previews
 
-Mesma cena em todas: paleta Ctrl+K aberta sobre o terminal, com atalhos, rótulos de grupo, rodapé de dicas e barra de status em muted. A barra de status aparece escurecida pelo fundo modal da paleta.
+The same scene in all of them: the Ctrl+K palette open over the terminal, with shortcuts, group labels, hint footer and status bar in muted. The status bar looks darkened by the palette's modal backdrop.
 
 ### Orbit Dark
 
-Atual
+Current
 
-![Orbit Dark atual](images/contrast-aa/orbit-dark-atual.png)
+![Orbit Dark, current](images/contrast-aa/orbit-dark-atual.png)
 
-![Detalhe atual](images/contrast-aa/orbit-dark-atual-detalhe.png)
+![Current, detail](images/contrast-aa/orbit-dark-atual-detalhe.png)
 
-Opção A
+Option A
 
-![Orbit Dark opção A](images/contrast-aa/orbit-dark-a.png)
+![Orbit Dark, option A](images/contrast-aa/orbit-dark-a.png)
 
-![Detalhe opção A](images/contrast-aa/orbit-dark-a-detalhe.png)
+![Option A, detail](images/contrast-aa/orbit-dark-a-detalhe.png)
 
-Opção B
+Option B
 
-![Orbit Dark opção B](images/contrast-aa/orbit-dark-b.png)
+![Orbit Dark, option B](images/contrast-aa/orbit-dark-b.png)
 
-![Detalhe opção B](images/contrast-aa/orbit-dark-b-detalhe.png)
+![Option B, detail](images/contrast-aa/orbit-dark-b-detalhe.png)
 
-Opção C
+Option C
 
-![Orbit Dark opção C](images/contrast-aa/orbit-dark-c.png)
+![Orbit Dark, option C](images/contrast-aa/orbit-dark-c.png)
 
-![Detalhe opção C](images/contrast-aa/orbit-dark-c-detalhe.png)
+![Option C, detail](images/contrast-aa/orbit-dark-c-detalhe.png)
 
 ### Orbit Light
 
-Atual
+Current
 
-![Orbit Light atual](images/contrast-aa/orbit-light-atual.png)
+![Orbit Light, current](images/contrast-aa/orbit-light-atual.png)
 
-![Detalhe atual](images/contrast-aa/orbit-light-atual-detalhe.png)
+![Current, detail](images/contrast-aa/orbit-light-atual-detalhe.png)
 
-Opção A
+Option A
 
-![Orbit Light opção A](images/contrast-aa/orbit-light-a.png)
+![Orbit Light, option A](images/contrast-aa/orbit-light-a.png)
 
-![Detalhe opção A](images/contrast-aa/orbit-light-a-detalhe.png)
+![Option A, detail](images/contrast-aa/orbit-light-a-detalhe.png)
 
-Opção B
+Option B
 
-![Orbit Light opção B](images/contrast-aa/orbit-light-b.png)
+![Orbit Light, option B](images/contrast-aa/orbit-light-b.png)
 
-![Detalhe opção B](images/contrast-aa/orbit-light-b-detalhe.png)
+![Option B, detail](images/contrast-aa/orbit-light-b-detalhe.png)
 
-Opção C
+Option C
 
-![Orbit Light opção C](images/contrast-aa/orbit-light-c.png)
+![Orbit Light, option C](images/contrast-aa/orbit-light-c.png)
 
-![Detalhe opção C](images/contrast-aa/orbit-light-c-detalhe.png)
+![Option C, detail](images/contrast-aa/orbit-light-c-detalhe.png)
 
-## Outros achados
+## Other findings
 
-- `fg-4` (números de linha e separadores de breadcrumb) mede 1.8 a 2.1. Separadores são decorativos e ficam fora da regra de texto. Números de linha carregam informação; se a meta for AA estrito, a saída é usar o muted neles e deixar o fg-4 só para separadores. Fica como decisão à parte.
-- O acento do Orbit Light sobre o chrome mede 4.48, logo abaixo de 4.5. Só importa onde o acento vira texto sobre a barra superior; dá para resolver junto, escurecendo o acento claro em um passo (#4560e6 para #405be0 passa em 4.8).
-- Solar Dusk: o acento como texto sobre `bg_surface` mede 4.12. Os outros temas de terceiros passam.
+- `fg-4` (line numbers and breadcrumb separators) measures 1.8 to 2.1. Separators are decorative and fall outside the text rule. Line numbers carry information; if the goal is strict AA, the way out is to use muted for them and keep fg-4 only for separators. That is a separate decision.
+- The Orbit Light accent over chrome measures 4.48, just below 4.5. It only matters where the accent becomes text on the top bar; it can be fixed at the same time by darkening the light accent one step (#4560e6 to #405be0 passes with 4.8).
+- Solar Dusk: the accent as text over `bg_surface` measures 4.12. The other third-party themes pass.
 
-## Depois da escolha
+## After the choice
 
-1. Trocar os valores em `builtin_orbit_dark` e `builtin_orbit_light` (`crates/orbit-core/src/theme.rs`) e nas constantes `DARK` e `LIGHT` de `apps/orbit/src/theme.rs`.
-2. Subir o mínimo do teste de contraste para 4.5 em todos os temas e incluir chrome e input na verificação.
-3. Migrar arquivos de tema já semeados que o usuário não editou, do mesmo jeito que `legacy_orbit_dark_v1` faz hoje.
-4. Navegação completa por teclado fica num PR separado, como pedido.
+1. Change the values in `builtin_orbit_dark` and `builtin_orbit_light` (`crates/orbit-core/src/theme.rs`) and in the `DARK` and `LIGHT` constants of `apps/orbit/src/theme.rs`.
+2. Raise the contrast test minimum to 4.5 in every theme and include chrome and input in the check.
+3. Migrate already seeded theme files the user has not edited, the same way `legacy_orbit_dark_v1` does today.
+4. Full keyboard navigation goes in a separate PR, as requested.
