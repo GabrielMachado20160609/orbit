@@ -8,6 +8,7 @@ members = [
     "crates/orbit-remote-client",
     "crates/orbit-relay",
     "crates/orbit-api",
+    "crates/orbit-update",
     "apps/orbit",
     "apps/orbit-server",
 ]
@@ -26,6 +27,7 @@ orbit-core = { path = "crates/orbit-core" }
 orbit-pty = { path = "crates/orbit-pty" }
 orbit-term = { path = "crates/orbit-term" }
 orbit-host = { path = "crates/orbit-host" }
+orbit-update = { path = "crates/orbit-update" }
 orbit-remote-client = { path = "crates/orbit-remote-client", default-features = false }
 alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }

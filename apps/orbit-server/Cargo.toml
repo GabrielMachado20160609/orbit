@@ -19,6 +19,7 @@ orbit-host.workspace = true
 orbit-pty.workspace = true
 orbit-remote-client = { workspace = true, features = ["client"] }
 orbit-term.workspace = true
+orbit-update.workspace = true
 qrcode = { version = "0.14", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
@@ -29,6 +30,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 trash.workspace = true
 uuid.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
 [dev-dependencies]
 base64 = "0.22"
+orbit-update = { workspace = true, features = ["test-support"] }
 orbit-relay = { path = "../../crates/orbit-relay" }
+
+# Its own `main`: the test program is also the server that gets updated.
+[[test]]
+name = "self_update"
+harness = false

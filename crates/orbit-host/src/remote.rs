@@ -46,6 +46,13 @@ const MAX_REMEMBERED_REQUESTS: usize = 256;
 /// Shortest time between two flow updates sent to the same device.
 pub const FLOW_PUSH_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
+/// What a device asks about the update of the host. It never says what to install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfUpdateRequest {
+    Check,
+    Start { interrupt_sessions: bool },
+}
+
 /// What a [`RemoteMessage::FlowStart`] asks for. It has no permission setting on purpose.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlowStartRequest {
@@ -611,6 +618,26 @@ fn session_metrics(sessions: Vec<SessionMetrics>) -> RemoteMessage {
 
 /// Contract the desktop app and `orbit-server` implement for the remote dispatcher.
 pub trait HostBackend {
+    /// `host_kind` of the `Hello`: `"server"` or `"desktop"`.
+    fn host_kind(&self) -> &'static str {
+        "server"
+    }
+
+    /// `app_version` of the `Hello`. Defaults to the compiled workspace version.
+    fn app_version(&self) -> String {
+        env!("CARGO_PKG_VERSION").to_string()
+    }
+
+    /// A paired device (never a guest) asked about updating this host. `None` when the owner
+    /// turned that off or the host does not support it: the device gets an error.
+    fn self_update(
+        &mut self,
+        _device_id: &str,
+        _request: SelfUpdateRequest,
+    ) -> Option<Vec<(String, RemoteMessage)>> {
+        None
+    }
+
     /// Name announced in the reply `Hello` (e.g. `"Orbit Desktop"` or `server_name`).
     fn device_name(&self) -> String;
     /// Optional capabilities announced in `Hello` (v2). Desktop leaves it empty; `orbit-server`
@@ -919,8 +946,8 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     version: PROTOCOL_VERSION,
                     device_name: backend.device_name(),
                     capabilities: backend.capabilities(),
-                    app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-                    host_kind: Some("server".to_string()),
+                    app_version: Some(backend.app_version()),
+                    host_kind: Some(backend.host_kind().to_string()),
                 },
             )])
         }
@@ -1583,12 +1610,34 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             let reply = session_metrics(backend.session_metrics());
             DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
         }
+        RemoteMessage::CheckSelfUpdate => self_update(backend, device_id, SelfUpdateRequest::Check),
+        RemoteMessage::StartSelfUpdate { interrupt_sessions } => self_update(
+            backend,
+            device_id,
+            SelfUpdateRequest::Start { interrupt_sessions },
+        ),
         other => DispatchOutcome::Unhandled(other),
     }
 }
 
 fn advertises<B: HostBackend>(backend: &B, capability: &str) -> bool {
     backend.capabilities().iter().any(|c| c == capability)
+}
+
+fn self_update<B: HostBackend>(
+    backend: &mut B,
+    device_id: &str,
+    request: SelfUpdateRequest,
+) -> DispatchOutcome {
+    DispatchOutcome::Handled(backend.self_update(device_id, request).unwrap_or_else(|| {
+        vec![(
+            device_id.to_string(),
+            RemoteMessage::Error {
+                code: error_codes::REMOTE_UPDATE_DISABLED.to_string(),
+                message: "Remote updates are turned off on this host.".to_string(),
+            },
+        )]
+    }))
 }
 
 fn queue_changed<B: HostBackend>(backend: &B, proto: &mut RemoteProtocolState) -> DispatchOutcome {
@@ -1656,6 +1705,8 @@ mod tests {
         paused: bool,
         flow: Option<FlowView>,
         capabilities: Vec<&'static str>,
+        /// Update requests that reached the host; `None` when it opted out.
+        updates: Option<Vec<(String, SelfUpdateRequest)>>,
         /// Flow control calls that reached the host.
         flow_calls: std::cell::RefCell<Vec<String>>,
     }
@@ -1677,12 +1728,24 @@ mod tests {
                 paused: false,
                 flow: None,
                 capabilities: Vec::new(),
+                updates: Some(Vec::new()),
                 flow_calls: Default::default(),
             }
         }
     }
 
     impl HostBackend for FakeBackend {
+        fn self_update(
+            &mut self,
+            device_id: &str,
+            request: SelfUpdateRequest,
+        ) -> Option<Vec<(String, RemoteMessage)>> {
+            self.updates
+                .as_mut()?
+                .push((device_id.to_string(), request));
+            Some(Vec::new())
+        }
+
         fn device_name(&self) -> String {
             "Orbit Test".to_string()
         }
@@ -1881,6 +1944,55 @@ mod tests {
 
         fn available_agents(&self) -> Vec<AgentKind> {
             self.agents.clone()
+        }
+    }
+
+    const UPDATE_MESSAGES: [RemoteMessage; 3] = [
+        RemoteMessage::CheckSelfUpdate,
+        RemoteMessage::StartSelfUpdate {
+            interrupt_sessions: false,
+        },
+        RemoteMessage::StartSelfUpdate {
+            interrupt_sessions: true,
+        },
+    ];
+
+    #[test]
+    fn guests_cannot_check_or_start_an_update() {
+        let mut backend = FakeBackend::new();
+        let mut proto = RemoteProtocolState::new();
+        let shared = backend.sess_id.to_string();
+        for message in UPDATE_MESSAGES {
+            assert_eq!(guest_decision(&message, &shared), GuestDecision::Deny);
+            let out = dispatch(&mut backend, &mut proto, "guest", Some(&shared), message);
+            assert!(matches!(
+                out.as_slice(),
+                [(_, RemoteMessage::Error { code, .. })] if code == error_codes::READ_ONLY
+            ));
+        }
+        assert_eq!(backend.updates, Some(Vec::new()));
+    }
+
+    #[test]
+    fn owners_reach_the_update_unless_the_host_opted_out() {
+        let mut backend = FakeBackend::new();
+        let mut proto = RemoteProtocolState::new();
+        for message in UPDATE_MESSAGES {
+            dispatch(&mut backend, &mut proto, "phone", None, message);
+        }
+        let start = |interrupt_sessions| SelfUpdateRequest::Start { interrupt_sessions };
+        assert_eq!(
+            backend.updates.take().unwrap(),
+            [SelfUpdateRequest::Check, start(false), start(true)]
+                .map(|request| ("phone".to_string(), request))
+        );
+        for message in UPDATE_MESSAGES {
+            let out = dispatch(&mut backend, &mut proto, "phone", None, message);
+            assert!(matches!(
+                out.as_slice(),
+                [(to, RemoteMessage::Error { code, .. })]
+                    if to == "phone" && code == error_codes::REMOTE_UPDATE_DISABLED
+            ));
         }
     }
 

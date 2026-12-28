@@ -266,16 +266,32 @@ handshake, up to 1024 pending codes on the relay.
 
 **Settings → Versions** in the web app lists Orbit Desktop, Orbit Server and Orbit
 Relay, each as **Up to date**, **Update vX.Y.Z** (links to the release) or
-**Unknown**. Nothing is updated automatically.
+**Unknown**. Nothing updates automatically on its own, without explicit owner
+action, but a paired owner connected to a host that advertises `remote_update`
+can start a verified remote self-update directly from **Settings → Versions**.
+Read-only guest share sessions never see remote update controls and are blocked
+by the host.
 
-- Desktop and server send their version inside the end-to-end encrypted `hello`,
-  so the relay does not see it. Hosts that predate this show **Version not
-  reported**. A host that is not connected shows the last version it reported.
+- Desktop and server send their version and capabilities inside the end-to-end
+  encrypted `hello`, so the relay does not see them. Hosts that predate this
+  show **Version not reported**. A host that is not connected shows the last
+  version it reported.
 - The relay asks GitHub for the latest release, at most once every 30 minutes
-  (**Check** allows one request per minute), and serves it at `GET /api/version`.
-  The phone never contacts GitHub for this, and the request carries only the
-  relay version in its `User-Agent`. If GitHub cannot be reached, the last known
-  answer is kept.
+  (**Check** allows one request per minute, and also asks the connected host to
+  run a direct update check), and serves it at `GET /api/version`. The phone
+  never contacts GitHub for this, and the request carries only the relay version
+  in its `User-Agent`. If GitHub cannot be reached, the last known answer is
+  kept.
+- Starting a remote update requires confirmation in the web app. If agents or
+  commands are active, the owner must explicitly opt in to interrupt them. On
+  Orbit Desktop, unsaved editor files always block the remote update until saved
+  locally. Installs that cannot update themselves (`winget`, system packages,
+  macOS, containers, or read-only server installs without the systemd helper)
+  show the manual update command or documentation link instead.
+- To opt out on a desktop or server host, set `ORBIT_NO_REMOTE_UPDATE=1` (turns
+  off remote self-updates only) or `ORBIT_NO_UPDATE_CHECK=1` (turns off all
+  GitHub release checks and remote updates). See [docs/SERVER.md](SERVER.md) for
+  the Linux `orbit-server` systemd helper setup.
 
 To update the relay, pull the new code or binary, then rebuild and restart it. The
 web directory must come from the same version.

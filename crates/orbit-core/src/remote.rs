@@ -108,6 +108,10 @@ pub mod capabilities {
     /// follows [`super::RemoteMessage::SessionMetrics`] while it watches the flow; the others get
     /// a whole [`super::RemoteMessage::FlowState`] instead.
     pub const SESSION_METRICS: &str = "session_metrics";
+    /// Host answers [`super::RemoteMessage::CheckSelfUpdate`] and
+    /// [`super::RemoteMessage::StartSelfUpdate`]. Sent even when this installation cannot update
+    /// itself, so that the client can say why; absent when the owner of the host opted out.
+    pub const REMOTE_UPDATE: &str = "remote_update";
 }
 
 /// Codes in the `error` field of the [`capabilities::FLOW_CONTROL`] replies.
@@ -222,6 +226,22 @@ pub mod error_codes {
     /// The worktree of [`super::RemoteMessage::StartAgent`] was not created, so no agent opened.
     /// The message says what Git answered.
     pub const WORKTREE_FAILED: &str = "worktree_failed";
+    /// The owner of the host turned off updates asked for by paired devices.
+    pub const REMOTE_UPDATE_DISABLED: &str = "remote_update_disabled";
+}
+
+/// Why a host cannot update itself ([`SelfUpdatePhase::Unsupported`]).
+pub mod self_update_reasons {
+    /// Installed by winget, which has to do the update.
+    pub const WINGET: &str = "winget";
+    /// Installed by the package manager of the system.
+    pub const SYSTEM_PACKAGE: &str = "system_package";
+    /// Runs in a container: the image has to be deployed again.
+    pub const CONTAINER: &str = "container";
+    /// The folder of the program does not accept writes.
+    pub const READ_ONLY: &str = "read_only";
+    /// No published file replaces this build.
+    pub const PLATFORM: &str = "platform";
 }
 
 /// Why a [`RemoteMessage::QueueAdd`] was refused.
@@ -801,6 +821,59 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     )
 }
 
+/// Where the update of a host is, for [`RemoteMessage::SelfUpdate`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfUpdateStatus {
+    pub current_version: String,
+    /// Version found or being installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
+    /// Agents that the restart would interrupt.
+    #[serde(default)]
+    pub active_agents: u32,
+    /// Commands that the restart would interrupt.
+    #[serde(default)]
+    pub active_commands: u32,
+    /// Files with changes that only the computer can save. They always block the update.
+    #[serde(default)]
+    pub unsaved_files: u32,
+    pub phase: SelfUpdatePhase,
+}
+
+/// Step of a [`SelfUpdateStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SelfUpdatePhase {
+    Idle,
+    Checking,
+    /// A newer version was found and this device may start it.
+    Available,
+    Downloading {
+        percent: u8,
+    },
+    Verifying,
+    /// The connection is about to drop. The version in the next `Hello` tells how it went.
+    Restarting,
+    UpToDate,
+    /// Active work or unsaved files; nothing was installed.
+    Blocked,
+    Unsupported {
+        /// One of [`self_update_reasons`].
+        reason: String,
+        /// Command that updates this installation, for the person to run on the host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+    Failed {
+        /// `offline`, `no_asset`, `signature`, `checksum`, `version_mismatch`, `disk`, `install`
+        /// or `rolled_back`.
+        code: String,
+    },
+    /// A step added by a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Application-layer messages exchanged end-to-end encrypted between the
 /// Orbit desktop app and paired mobile devices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -956,6 +1029,18 @@ pub enum RemoteMessage {
     },
     /// Reply to [`RemoteMessage::SetPush`]: whether notifications are on for this phone.
     PushSet { active: bool },
+    /// Asks the host to look for a newer version of itself. The answers are
+    /// [`RemoteMessage::SelfUpdate`]. The version found is kept for this device for 10 minutes.
+    CheckSelfUpdate,
+    /// Installs the version found by this device's last [`RemoteMessage::CheckSelfUpdate`] and
+    /// restarts the host. It carries no version or address: the host decides what to install.
+    StartSelfUpdate {
+        /// The person agreed to interrupt the agents and commands that are running.
+        #[serde(default)]
+        interrupt_sessions: bool,
+    },
+    /// Sent to the devices that checked or started an update, on every change.
+    SelfUpdate { status: SelfUpdateStatus },
     /// Asks for the agents' queue: the host answers with [`RemoteMessage::QueueState`] and sends
     /// it again whenever something changes, until the client disconnects.
     WatchQueue,
@@ -4664,5 +4749,111 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn self_update_messages_round_trip_on_protocol_v2() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let json = |message: &RemoteMessage| serde_json::to_value(message).unwrap();
+        assert_eq!(
+            json(&RemoteMessage::CheckSelfUpdate),
+            serde_json::json!({ "type": "check_self_update" })
+        );
+        assert_eq!(
+            json(&RemoteMessage::StartSelfUpdate {
+                interrupt_sessions: true
+            }),
+            serde_json::json!({ "type": "start_self_update", "interrupt_sessions": true })
+        );
+        // Work is only interrupted when the client says so, and nothing else in the message counts.
+        let start: RemoteMessage = serde_json::from_str(
+            r#"{"type":"start_self_update","url":"https://example.com/x","version":"9.9.9"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            start,
+            RemoteMessage::StartSelfUpdate {
+                interrupt_sessions: false
+            }
+        );
+        use SelfUpdatePhase::*;
+        for (phase, wire) in [
+            (Idle, serde_json::json!({ "kind": "idle" })),
+            (Checking, serde_json::json!({ "kind": "checking" })),
+            (Available, serde_json::json!({ "kind": "available" })),
+            (
+                Downloading { percent: 42 },
+                serde_json::json!({ "kind": "downloading", "percent": 42 }),
+            ),
+            (Verifying, serde_json::json!({ "kind": "verifying" })),
+            (Restarting, serde_json::json!({ "kind": "restarting" })),
+            (UpToDate, serde_json::json!({ "kind": "up_to_date" })),
+            (Blocked, serde_json::json!({ "kind": "blocked" })),
+            (
+                Unsupported {
+                    reason: self_update_reasons::WINGET.into(),
+                    command: Some("winget upgrade".into()),
+                },
+                serde_json::json!({
+                    "kind": "unsupported", "reason": "winget", "command": "winget upgrade"
+                }),
+            ),
+            (
+                Unsupported {
+                    reason: self_update_reasons::CONTAINER.into(),
+                    command: None,
+                },
+                serde_json::json!({ "kind": "unsupported", "reason": "container" }),
+            ),
+            (
+                Failed {
+                    code: "offline".into(),
+                },
+                serde_json::json!({ "kind": "failed", "code": "offline" }),
+            ),
+        ] {
+            let message = RemoteMessage::SelfUpdate {
+                status: SelfUpdateStatus {
+                    current_version: "0.104.0".into(),
+                    target_version: Some("0.105.0".into()),
+                    active_agents: 2,
+                    active_commands: 1,
+                    unsaved_files: 0,
+                    phase,
+                },
+            };
+            let value = json(&message);
+            assert_eq!(
+                value,
+                serde_json::json!({
+                    "type": "self_update",
+                    "status": {
+                        "current_version": "0.104.0",
+                        "target_version": "0.105.0",
+                        "active_agents": 2,
+                        "active_commands": 1,
+                        "unsaved_files": 0,
+                        "phase": wire,
+                    }
+                })
+            );
+            assert_eq!(
+                serde_json::from_value::<RemoteMessage>(value).unwrap(),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn a_self_update_phase_from_a_newer_host_is_unknown() {
+        let message: RemoteMessage = serde_json::from_str(
+            r#"{"type":"self_update","status":{"current_version":"9.0.0","phase":{"kind":"warming_up","detail":1}}}"#,
+        )
+        .unwrap();
+        let RemoteMessage::SelfUpdate { status } = message else {
+            panic!("expected a self update");
+        };
+        assert_eq!(status.phase, SelfUpdatePhase::Unknown);
+        assert_eq!((status.target_version, status.unsaved_files), (None, 0));
     }
 }

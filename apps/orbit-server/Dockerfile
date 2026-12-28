@@ -3,7 +3,7 @@
 # or installed; on the Oracle Always Free machine with Coolify, prefer the systemd unit in
 # `packaging/orbit-server.service`, running as the dedicated `orbit` user.
 
-FROM rust:1.86-bookworm AS builder
+FROM rust:1.88-bookworm AS builder
 WORKDIR /src
 COPY . .
 RUN cargo build --release --package orbit-server

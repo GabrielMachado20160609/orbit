@@ -1,7 +1,7 @@
 # Orbit Privacy Policy
 
 **Effective date:** December 23, 2026  
-**Applies to:** Orbit desktop application (`orbit`), Orbit Remote relay (`orbit-relay`), and the Orbit Remote mobile web app  
+**Applies to:** Orbit desktop application (`orbit`), Orbit Server (`orbit-server`), Orbit Remote relay (`orbit-relay`), and the Orbit Remote mobile web app  
 **Publisher:** Caio Pracideli ([https://github.com/cpracideli/orbit](https://github.com/cpracideli/orbit))
 
 ## Summary
@@ -59,7 +59,7 @@ When using the optional Orbit Remote mobile web app (PWA), the mobile device's X
 
 Orbit does **not** sell, rent, or share user data with the publisher or third parties. Outbound network connections occur only in the following cases:
 
-1. **Optional update check:** Orbit queries the public GitHub Releases API (`https://api.github.com/repos/cpracideli/orbit/releases/latest`) to check whether a newer version is available. On Windows, downloading an update binary happens only when you explicitly confirm installation.
+1. **Optional update check and verified self-update:** Orbit Desktop and `orbit-server` query the public GitHub Releases API (`https://api.github.com/repos/cpracideli/orbit/releases/latest`) to check whether a newer version is available. Checking for an update only queries the GitHub API and downloads nothing else. Only when you (or a paired owner via Orbit Remote) start an update does the host download the release binary, `SHA256SUMS`, and `SHA256SUMS.asc` from `https://github.com/cpracideli/orbit/releases/download/` and verifies the embedded PGP release key signature, `RELEASE_VERSION` binding, and SHA-256 checksum before installing. You can disable remote self-updates with `ORBIT_NO_REMOTE_UPDATE=1`, or disable all update checks and remote updates with `ORBIT_NO_UPDATE_CHECK=1`.
 2. **User-triggered link preview:** pressing `Shift+click` on an HTTP/HTTPS URL fetches preview metadata directly from that URL.
 3. **Optional Orbit Remote (disabled by default):** when configured, the desktop app opens outbound WebSocket (`WSS`) connections to the `orbit-relay` URL you specify. All terminal output, session state, commands, and approvals are **end-to-end encrypted** (`X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305`) between your desktop and paired mobile device.
 4. **Pull request checks:** for open projects hosted on GitHub, Orbit asks GitHub for the state of your pull requests through the GitHub CLI (`gh`) you installed and signed in to. Without `gh`, no request is made.
@@ -87,7 +87,8 @@ Orbit does **not** sell, rent, or share user data with the publisher or third pa
 
 You remain in full control of all optional features:
 
-- **Disable update checks:** set the environment variable `ORBIT_NO_UPDATE_CHECK=1`.
+- **Disable update checks:** set the environment variable `ORBIT_NO_UPDATE_CHECK=1` (disables both update checks and remote self-updates).
+- **Disable remote self-updates only:** set the environment variable `ORBIT_NO_REMOTE_UPDATE=1` on Orbit Desktop or `orbit-server`.
 - **Disable terminal scrollback persistence:** turn off **Restore scrollback** in **Settings > Terminal** (`restore_scrollback = false` in `config.toml`).
 - **Pull request checks:** turn off **Notify PR checks** in Settings, under Notifications (`notify_pr_checks = false` in `config.toml`).
 - **Request copies for undo:** turn off, or delete everything saved, in **Settings > Agents > Undo requests** (`request_undo = false` in `config.toml`).

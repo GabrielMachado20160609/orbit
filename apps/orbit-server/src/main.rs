@@ -19,7 +19,9 @@ use orbit_server::control::{
     follow_log, parse_log_args, parse_status_args, render_unicode_qr, sanitize_relay_url,
     send_control, status_error_json, ControlRequest, ControlResponse, StatusReport,
 };
-use orbit_server::server::{run_server, wait_for_shutdown_signal, RunOptions};
+use orbit_server::self_update::{self, UpdateOptions};
+use orbit_server::server::{run_server, wait_for_shutdown_signal, RunOptions, RunOutcome};
+use orbit_server::update_helper;
 use tokio::sync::oneshot;
 use tracing_subscriber::EnvFilter;
 
@@ -157,6 +159,7 @@ OPTIONS:
                  $RUNTIME_DIRECTORY/orbit-server.sock)
   -h, --help     Show this help and exit (code 0)"
         }
+        "apply-update" => update_helper::HELP,
         _ => return None,
     })
 }
@@ -189,7 +192,7 @@ fn resolve_help(args: &[String]) -> Option<Result<String, String>> {
                 "Usage: orbit-server {first} [command]. See `orbit-server --help`."
             )),
         }),
-        cmd if COMMANDS.contains(&cmd) => args[1..]
+        cmd if command_help(cmd).is_some() => args[1..]
             .iter()
             .any(|a| matches!(a.as_str(), "-h" | "--help"))
             .then(|| Ok(command_help(cmd).expect("known command").to_string())),
@@ -256,27 +259,52 @@ async fn main() {
                 .map(PathBuf::from)
                 .unwrap_or_else(default_state_dir);
 
-            match ServerConfig::load(&config_path) {
-                Ok(config) => {
-                    let (tx, rx) = oneshot::channel();
-                    tokio::spawn(async move {
-                        wait_for_shutdown_signal().await;
-                        let _ = tx.send(());
-                    });
-                    run_server(
-                        RunOptions {
-                            config,
-                            state_dir,
-                            socket_path,
-                            skip_root_check: false,
-                        },
-                        rx,
-                    )
-                    .await
+            let run_result: Result<RunOutcome, String> = async {
+                orbit_server::security::ensure_not_root()?;
+                // Capture the executable path at boot: after an in-place rename, Linux reports
+                // a path ending in " (deleted)".
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("failed to locate executable: {e}"))?;
+                let boot = match self_update::boot(&state_dir, &exe, env!("CARGO_PKG_VERSION")) {
+                    Some(boot) => boot,
+                    None => {
+                        eprintln!(
+                            "orbit-server: new version failed to confirm; restoring previous binary"
+                        );
+                        let err = self_update::exec_again(&exe);
+                        eprintln!("orbit-server: failed to exec previous binary: {err}");
+                        std::process::exit(75);
+                    }
+                };
+                let config = ServerConfig::load(&config_path)?;
+                let update = UpdateOptions::new(exe.clone(), config_path, &state_dir, boot);
+                let (tx, rx) = oneshot::channel();
+                tokio::spawn(async move {
+                    wait_for_shutdown_signal().await;
+                    let _ = tx.send(());
+                });
+                let outcome = run_server(
+                    RunOptions {
+                        config,
+                        state_dir,
+                        socket_path,
+                        skip_root_check: false,
+                        update: Some(update),
+                    },
+                    rx,
+                )
+                .await?;
+                if outcome == RunOutcome::Restart {
+                    let err = self_update::exec_again(&exe);
+                    eprintln!("orbit-server: failed to exec updated binary: {err}");
+                    std::process::exit(75);
                 }
-                Err(e) => Err(e),
+                Ok(outcome)
             }
+            .await;
+            run_result.map(|_| ())
         }
+        "apply-update" => update_helper::run().await,
         "pair" => match send_control(&socket_path, ControlRequest::Pair).await {
             Ok(ControlResponse::Pair {
                 code,
@@ -368,6 +396,7 @@ async fn main() {
                         uptime_secs,
                         queue_waiting,
                         queue_pause,
+                        version: _,
                     }) => {
                         println!("Server:       {server_name}");
                         println!(
@@ -719,11 +748,24 @@ mod tests {
             &["run"][..],
             &["status", "--json"][..],
             &["log", "--lines", "10"][..],
+            &["apply-update"][..],
             &["restart"][..],
             &["restart", "--help"][..],
             &["--version"][..],
         ] {
             assert!(resolve_help(&args(parts)).is_none(), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn apply_update_help_resolves() {
+        for parts in [
+            &["apply-update", "--help"][..],
+            &["apply-update", "-h"][..],
+            &["help", "apply-update"][..],
+        ] {
+            let text = resolve_help(&args(parts)).unwrap().unwrap();
+            assert_eq!(text, update_helper::HELP, "{parts:?}");
         }
     }
 }

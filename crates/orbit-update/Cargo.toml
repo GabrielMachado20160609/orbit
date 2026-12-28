@@ -1,0 +1,29 @@
+[package]
+name = "orbit-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Finds, verifies and installs Orbit releases (shared by the desktop app and orbit-server)"
+
+[features]
+# Local release source and generated signing keys. Only dev-dependencies turn it on, so a release
+# build has no way to trust another key or another address.
+test-support = ["dep:rand"]
+
+[dependencies]
+orbit-core.workspace = true
+pgp = "0.22"
+rand = { version = "0.8", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+rand = "0.8"

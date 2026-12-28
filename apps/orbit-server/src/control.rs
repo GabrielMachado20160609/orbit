@@ -66,6 +66,10 @@ pub enum ControlResponse {
         /// Why the request queue stopped (`asked`, `restored`, `interrupted`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queue_pause: Option<String>,
+        /// Version of the running server, which may differ from the one of the installed file.
+        /// `apply-update` waits for it. Not part of `status --json`, whose fields are fixed.
+        #[serde(default)]
+        version: String,
     },
     Log {
         lines: Vec<String>,
@@ -119,6 +123,7 @@ impl StatusReport {
                 uptime_secs,
                 queue_waiting,
                 queue_pause,
+                version: _,
             } => Some(Self {
                 schema_version: STATUS_JSON_SCHEMA_VERSION,
                 server_name: server_name.clone(),
@@ -540,6 +545,7 @@ mod tests {
             uptime_secs: 42,
             queue_waiting: 5,
             queue_pause: queue_pause.map(str::to_string),
+            version: "0.105.0".to_string(),
         }
     }
 

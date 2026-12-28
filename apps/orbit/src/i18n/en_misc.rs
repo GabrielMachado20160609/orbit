@@ -2,32 +2,24 @@
 
 pub const ENTRIES: &[(&str, &str)] = &[
     (
-        "Chave de verificação da atualização inválida",
-        "Invalid update verification key",
+        "Os arquivos assinados são de outra versão; instalação cancelada",
+        "The signed files belong to another version; installation canceled",
+    ),
+    (
+        "Não foi possível instalar a atualização; baixe a nova versão manualmente",
+        "Could not install the update; download the new version manually",
     ),
     (
         "Assinatura da atualização inválida; instalação cancelada",
-        "Invalid update signature; installation cancelled",
-    ),
-    (
-        "Falha ao baixar a verificação da atualização",
-        "Failed to download the update verification files",
+        "Invalid update signature; installation canceled",
     ),
     (
         "Atualização sem assinatura publicada; baixe manualmente",
         "No signed update published; download it manually",
     ),
     (
-        "Plataforma sem atualização automática",
-        "This platform has no automatic update",
-    ),
-    (
         "Checksum da atualização não confere; instalação cancelada",
-        "Update checksum mismatch; installation cancelled",
-    ),
-    (
-        "Verificação da atualização sem entrada para este arquivo",
-        "Update verification has no entry for this file",
+        "Update checksum mismatch; installation canceled",
     ),
     (
         "Tudo salvo, sem agentes ativos",
@@ -87,40 +79,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Installed from a package: close Orbit and run the copied dnf command in a terminal",
     ),
     (
-        "Arquivo baixado pequeno demais para ser o Orbit",
-        "Downloaded file is too small to be Orbit",
-    ),
-    (
-        "Tamanho do arquivo baixado difere do publicado",
-        "Downloaded file size differs from the published one",
-    ),
-    (
-        "O arquivo baixado não confere com o código SHA-256 publicado na versão",
-        "The downloaded file does not match the SHA-256 code published with the release",
-    ),
-    (
-        "Arquivo baixado não é um executável válido",
-        "Downloaded file is not a valid executable",
-    ),
-    (
-        "Falha ao preparar o download",
-        "Failed to prepare the download",
-    ),
-    (
         "Falha de rede ao baixar a atualização",
         "Network error while downloading the update",
-    ),
-    (
-        "Servidor respondeu {status} ao baixar a atualizacao",
-        "Server answered {status} while downloading the update",
-    ),
-    (
-        "Não foi possível criar o arquivo temporário",
-        "Could not create the temporary file",
-    ),
-    (
-        "Conexão interrompida durante o download",
-        "Connection interrupted during the download",
     ),
     (
         "Não foi possível gravar o arquivo temporário",
@@ -141,14 +101,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "Atualização automática disponível apenas no Windows",
         "Automatic update is only available on Windows",
-    ),
-    (
-        "Não foi possível localizar o executável atual",
-        "Could not find the current executable",
-    ),
-    (
-        "Arquivo da atualização não encontrado",
-        "Update file not found",
     ),
     (
         "Não foi possível preparar o script de atualização",

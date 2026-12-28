@@ -21,7 +21,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Aguardando você", "Waiting for you"),
     ("Arquivo não encontrado: {raw_path}", "File not found: {raw_path}"),
     ("Atualizar", "Update"),
-    ("Atualização baixada em {name}; instalação automática só no Windows", "Update downloaded to {name}; automatic install is Windows only"),
     ("Bloco sem saída", "Block has no output"),
     ("Caminho absoluto copiado", "Absolute path copied"),
     ("Caminho relativo copiado", "Relative path copied"),

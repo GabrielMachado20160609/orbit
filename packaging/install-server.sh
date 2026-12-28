@@ -4,8 +4,12 @@
 # signature, sample config.toml, and systemd unit.
 #
 # Usage: sudo bash packaging/install-server.sh [version]
+#        sudo bash packaging/install-server.sh --update-helper-only
 #   version is optional (e.g. 0.89.0 or v0.89.0); without it, the latest
 #   release is used. It can also come from the ORBIT_VERSION variable.
+#   --update-helper-only installs only the root systemd update helper units
+#   (orbit-server-update.path and .service) without touching an existing
+#   orbit-server.service, config.toml, or binary.
 #
 # Safe to run twice: it does not overwrite an existing config.toml and keeps
 # the previous binary as orbit-server.anterior.
@@ -18,7 +22,10 @@ BIN_PATH="/usr/local/bin/orbit-server"
 CONFIG_DIR="/etc/orbit-server"
 CONFIG_PATH="$CONFIG_DIR/config.toml"
 UNIT_PATH="/etc/systemd/system/orbit-server.service"
+UPDATE_PATH_UNIT="/etc/systemd/system/orbit-server-update.path"
+UPDATE_SERVICE_UNIT="/etc/systemd/system/orbit-server-update.service"
 PROJECTS_DIR="/home/orbit/projects"
+UPDATE_HELPER_ONLY=0
 
 die() {
     echo "error: $*" >&2
@@ -27,34 +34,28 @@ die() {
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     echo "Usage: sudo bash packaging/install-server.sh [version]"
+    echo "       sudo bash packaging/install-server.sh --update-helper-only"
     echo "  version is optional (e.g. 0.89.0); without it, the latest release is installed."
+    echo "  --update-helper-only  installs only the systemd update helper units without overwriting orbit-server.service."
     exit 0
+fi
+
+if [[ "${1:-}" == "--update-helper-only" ]]; then
+    if [[ $# -gt 1 ]]; then
+        die "--update-helper-only does not take additional arguments."
+    fi
+    UPDATE_HELPER_ONLY=1
 fi
 
 [[ "$(uname -s)" == "Linux" ]] || die "this installer only supports Linux."
 [[ $EUID -eq 0 ]] || die "run with sudo: sudo bash packaging/install-server.sh"
 
-case "$(uname -m)" in
-    aarch64 | arm64) ASSET="orbit-server-linux-arm64" ;;
-    x86_64 | amd64) ASSET="orbit-server-linux-x86_64" ;;
-    *) die "unsupported architecture: $(uname -m) (expected arm64 or x86_64)." ;;
-esac
-
-VERSION="${1:-${ORBIT_VERSION:-}}"
-if [[ -n "$VERSION" ]]; then
-    BASE_URL="https://github.com/$REPO/releases/download/v${VERSION#v}"
-else
-    BASE_URL="https://github.com/$REPO/releases/latest/download"
-fi
-
-command -v gpg >/dev/null || die "gpg was not found; install gnupg to verify the release signature."
-command -v sha256sum >/dev/null || die "sha256sum was not found; install coreutils."
 if command -v curl >/dev/null; then
     download() { curl -fsSL -o "$2" "$1"; }
 elif command -v wget >/dev/null; then
     download() { wget -q -O "$2" "$1"; }
 else
-    die "neither curl nor wget was found; install one of them to download the release."
+    download() { die "neither curl nor wget was found; install one of them to download the release."; }
 fi
 
 # Repository files: use the local ones when the script runs from a clone;
@@ -75,6 +76,49 @@ fetch_repo_file() {
         download "$RAW_BASE/$1" "$2" || die "could not download $1 from $RAW_BASE."
     fi
 }
+
+install_update_helper() {
+    fetch_repo_file "packaging/orbit-server-update.path" "$TMP_DIR/orbit-server-update.path"
+    fetch_repo_file "packaging/orbit-server-update.service" "$TMP_DIR/orbit-server-update.service"
+    install -m 0644 "$TMP_DIR/orbit-server-update.path" "$UPDATE_PATH_UNIT"
+    install -m 0644 "$TMP_DIR/orbit-server-update.service" "$UPDATE_SERVICE_UNIT"
+}
+
+if [[ $UPDATE_HELPER_ONLY -eq 1 ]]; then
+    [[ -x "$BIN_PATH" ]] || die "$BIN_PATH was not found; install orbit-server first."
+    install_update_helper
+    if command -v systemctl >/dev/null; then
+        systemctl daemon-reload
+        systemctl enable --now orbit-server-update.path
+    fi
+    echo "Update helper units installed at $UPDATE_PATH_UNIT and $UPDATE_SERVICE_UNIT."
+    echo "Existing $UNIT_PATH and $CONFIG_PATH were not modified."
+    echo "No published release up to v0.108.0 includes apply-update: on those versions, update the"
+    echo "orbit-server binary first (docs/SERVER.md, Manual update). Restarting an older published"
+    echo "build does not enable remote updates and drops active sessions."
+    echo "A build that supports remote updates detects the helper on the next update check,"
+    echo "without a restart."
+    exit 0
+fi
+
+case "$(uname -m)" in
+    aarch64 | arm64) ASSET="orbit-server-linux-arm64" ;;
+    x86_64 | amd64) ASSET="orbit-server-linux-x86_64" ;;
+    *) die "unsupported architecture: $(uname -m) (expected arm64 or x86_64)." ;;
+esac
+
+VERSION="${1:-${ORBIT_VERSION:-}}"
+if [[ -n "$VERSION" ]]; then
+    BASE_URL="https://github.com/$REPO/releases/download/v${VERSION#v}"
+else
+    BASE_URL="https://github.com/$REPO/releases/latest/download"
+fi
+
+command -v gpg >/dev/null || die "gpg was not found; install gnupg to verify the release signature."
+command -v sha256sum >/dev/null || die "sha256sum was not found; install coreutils."
+if ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
+    die "neither curl nor wget was found; install one of them to download the release."
+fi
 
 echo "Downloading $ASSET from $BASE_URL ..."
 download "$BASE_URL/$ASSET" "$TMP_DIR/$ASSET" || die "failed to download $ASSET."
@@ -146,10 +190,12 @@ EOF
 fi
 
 install -m 0644 "$TMP_DIR/orbit-server.service" "$UNIT_PATH"
+install_update_helper
 if command -v systemctl >/dev/null; then
     systemctl daemon-reload
 fi
 echo "Unit installed at $UNIT_PATH (service not started)."
+echo "Update helper units installed at $UPDATE_PATH_UNIT and $UPDATE_SERVICE_UNIT."
 
 cat <<EOF
 
@@ -161,7 +207,7 @@ Next steps (docs/SERVER.md):
        claude login   # and codex login, agy auth login
        exit
   3. Start the service:
-       sudo systemctl enable --now orbit-server
+       sudo systemctl enable --now orbit-server orbit-server-update.path
        sudo systemctl status orbit-server
   4. Pair a device:
        sudo -u $SERVICE_USER ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server pair

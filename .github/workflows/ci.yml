@@ -415,6 +415,9 @@ jobs:
           fpr=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
           test "$fpr" = "ABAF67223F22E2EAF7543702F2D581D8563F8510"
           cd release-assets
+          # The signature covers SHA256SUMS, whose file names carry no version. This signed line binds
+          # the set to its tag, so that the updater refuses an old set served under a newer one.
+          printf '%s\n' "${GITHUB_REF_NAME#v}" > RELEASE_VERSION
           sha256sum $(ls | grep -v '^SHA256SUMS') > SHA256SUMS
           printf '%s' "$ORBIT_GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
             --passphrase-fd 0 --local-user "$fpr" --detach-sign --armor --output SHA256SUMS.asc SHA256SUMS

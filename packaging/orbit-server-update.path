@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for verified Orbit Server update requests
+Documentation=https://github.com/cpracideli/orbit/blob/main/docs/SERVER.md
+
+[Path]
+PathExists=/var/lib/orbit-server/update/request
+Unit=orbit-server-update.service
+
+[Install]
+WantedBy=multi-user.target

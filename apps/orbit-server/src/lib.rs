@@ -3,5 +3,7 @@
 pub mod config;
 pub mod control;
 pub mod security;
+pub mod self_update;
 pub mod server;
 pub mod state;
+pub mod update_helper;

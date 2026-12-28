@@ -1,20 +1,15 @@
-//! Download e instalacao da nova versao (Windows e Linux x86_64).
+//! Installs a new version of the desktop app (Windows and Linux x86_64).
 //!
-//! O download e validado (tamanho, SHA-256 publicado pelo GitHub, cabecalho PE/ELF)
-//! antes de qualquer troca. A troca e feita por um script `.cmd` desanexado que espera
-//! o app sair: no portatil ele substitui o executavel, na copia instalada roda o
-//! instalador novo em silencio.
+//! `orbit_update` downloads and verifies the file, next to what it replaces. On Linux the swap is
+//! an atomic rename. On Windows a detached `.cmd` waits for the app to close: it replaces the
+//! portable executable, or runs the new installer silently on an installed copy.
 
-use std::io::{Read, Write};
-
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crate::i18n::{tr, trf};
+use orbit_core::remote::self_update_reasons;
+use orbit_update::{Progress, Release, Staged, UpdateError};
 
-/// Abaixo disso o arquivo nao pode ser um executavel valido do Orbit.
-const MIN_EXE_SIZE: u64 = 1024 * 1024;
+use crate::i18n::{from_english, tr, trf};
 
 /// Identificador do Orbit no repositorio do winget.
 pub const WINGET_PACKAGE_ID: &str = "cpracideli.Orbit";
@@ -131,7 +126,7 @@ pub fn is_system_package_path(path: &Path) -> bool {
 /// O executavel `target` nao pode ser trocado pelo proprio Orbit: esta num pacote
 /// do sistema ou a pasta nao aceita escrita.
 pub fn needs_package_manager_for(target: &Path) -> bool {
-    is_system_package_path(target) || check_dir_writable(target).is_err()
+    is_system_package_path(target) || !target.parent().is_some_and(orbit_update::is_dir_writable)
 }
 
 /// No Linux, o Orbit nao consegue trocar o proprio executavel (pacote do sistema ou
@@ -141,7 +136,7 @@ pub fn needs_package_manager_for(target: &Path) -> bool {
 pub fn linux_needs_package_manager() -> bool {
     static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHE.get_or_init(|| {
-        linux_target()
+        install_target()
             .map(|target| needs_package_manager_for(&target))
             .unwrap_or(false)
     })
@@ -172,220 +167,72 @@ pub fn package_update_plan(needs_package_manager: bool, dnf_repo_present: bool) 
     }
 }
 
-/// Chave publica GPG usada para assinar os releases (fingerprint ABAF67223F22E2EAF7543702F2D581D8563F8510).
-const RELEASE_KEY: &str = include_str!("release_key.asc");
-/// Limite para os arquivos pequenos de verificacao (SHA256SUMS e assinatura).
-const MAX_VERIFY_FILE: u64 = 64 * 1024;
-
-/// Confere a assinatura GPG destacada de `sums` com a chave publica embutida no app.
-pub fn verify_release_signature(sums: &[u8], sig_armored: &str) -> Result<(), String> {
-    use pgp::composed::{Deserializable, DetachedSignature, SignedPublicKey};
-    let invalid = || tr("Assinatura da atualização inválida; instalação cancelada").to_string();
-    let (key, _) = SignedPublicKey::from_string(RELEASE_KEY)
-        .map_err(|_| tr("Chave de verificação da atualização inválida").to_string())?;
-    let (sig, _) = DetachedSignature::from_string(sig_armored).map_err(|_| invalid())?;
-    sig.verify(&key, sums).map_err(|_| invalid())
+/// What the local interface says about a failed update.
+pub fn error_text(error: UpdateError) -> &'static str {
+    match error {
+        UpdateError::Offline => tr("Falha de rede ao baixar a atualização"),
+        UpdateError::NoAsset => tr("Atualização sem assinatura publicada; baixe manualmente"),
+        UpdateError::Signature => tr("Assinatura da atualização inválida; instalação cancelada"),
+        UpdateError::Checksum => tr("Checksum da atualização não confere; instalação cancelada"),
+        UpdateError::VersionMismatch => {
+            from_english("The signed files belong to another version; installation canceled")
+        }
+        UpdateError::Disk => tr("Não foi possível gravar o arquivo temporário"),
+        UpdateError::Install | UpdateError::RolledBack => {
+            from_english("Could not install the update; download the new version manually")
+        }
+    }
 }
 
-/// SHA-256 (minusculo) que o SHA256SUMS lista para `asset`.
-fn sums_line_sha256(sums: &str, asset: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?.trim_start_matches('*');
-        (name == asset && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
-            .then(|| hash.to_ascii_lowercase())
+/// Why this copy cannot replace itself when a paired device asks, with the command that updates
+/// it when there is one.
+pub fn remote_unsupported() -> Option<(&'static str, Option<String>)> {
+    unsupported_reason(&Installation {
+        winget: installed_by_winget(),
+        has_asset: crate::update_check::platform_target().is_some(),
+        target: install_target().ok().as_deref(),
+        dnf_repo: Path::new(DNF_REPO_FILE).exists(),
     })
 }
 
-/// Baixa um arquivo pequeno de verificacao (https, com limite de tamanho).
-fn fetch_small(url: &str) -> Result<Vec<u8>, String> {
-    let failed = || tr("Falha ao baixar a verificação da atualização").to_string();
-    if !url.starts_with("https://") {
-        return Err(failed());
-    }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| failed())?;
-    let resp = client.get(url).send().map_err(|_| failed())?;
-    if !resp.status().is_success() {
-        return Err(failed());
-    }
-    let mut buf = Vec::new();
-    resp.take(MAX_VERIFY_FILE + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| failed())?;
-    if buf.len() as u64 > MAX_VERIFY_FILE {
-        return Err(failed());
-    }
-    Ok(buf)
+struct Installation<'a> {
+    winget: bool,
+    has_asset: bool,
+    target: Option<&'a Path>,
+    dnf_repo: bool,
 }
 
-/// Autentica o SHA-256 publicado pelo GitHub: a assinatura GPG tem de valer sobre o
-/// SHA256SUMS da release e a linha do arquivo nele tem de bater com `expected_hex`.
-pub fn verify_download(
-    checksums: Option<&crate::update_check::ChecksumAssets>,
-    expected_hex: &str,
-) -> Result<(), String> {
-    let assets = checksums
-        .ok_or_else(|| tr("Atualização sem assinatura publicada; baixe manualmente").to_string())?;
-    let asset = crate::update_check::platform_asset_name()
-        .ok_or_else(|| tr("Plataforma sem atualização automática").to_string())?;
-    let sums = fetch_small(&assets.sums_url)?;
-    let sig = fetch_small(&assets.sig_url)?;
-    let sig = String::from_utf8(sig)
-        .map_err(|_| tr("Assinatura da atualização inválida; instalação cancelada").to_string())?;
-    verify_release_signature(&sums, &sig)?;
-    let sums = String::from_utf8(sums)
-        .map_err(|_| tr("Checksum da atualização não confere; instalação cancelada").to_string())?;
-    let listed = sums_line_sha256(&sums, asset).ok_or_else(|| {
-        tr("Verificação da atualização sem entrada para este arquivo").to_string()
-    })?;
-    if listed != expected_hex.to_ascii_lowercase() {
-        return Err(tr("Checksum da atualização não confere; instalação cancelada").into());
+fn unsupported_reason(installation: &Installation) -> Option<(&'static str, Option<String>)> {
+    if installation.winget {
+        return Some((self_update_reasons::WINGET, Some(winget_upgrade_command())));
     }
-    Ok(())
-}
-
-/// Caminho temporario do executavel baixado.
-pub fn download_path(version: &str) -> PathBuf {
-    let safe: String = version
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
-        .collect();
-    let ext = if cfg!(windows) { "exe" } else { "bin" };
-    std::env::temp_dir().join(format!("orbit-update-{safe}.{ext}"))
-}
-
-/// Cabecalho PE: os dois primeiros bytes sao "MZ".
-pub fn looks_like_pe(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"MZ")
-}
-
-/// Cabecalho ELF: `\x7fELF`.
-pub fn looks_like_elf(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"\x7fELF")
-}
-
-/// Valida o arquivo baixado.
-pub fn validate_download(len: u64, head: &[u8], expected_size: Option<u64>) -> Result<(), String> {
-    if len < MIN_EXE_SIZE {
-        return Err(tr("Arquivo baixado pequeno demais para ser o Orbit").into());
-    }
-    if let Some(expected) = expected_size {
-        if expected != len {
-            return Err(tr("Tamanho do arquivo baixado difere do publicado").into());
-        }
-    }
-    let ok = if cfg!(windows) {
-        looks_like_pe(head)
-    } else {
-        looks_like_elf(head)
+    let Some(target) = installation.target else {
+        return Some((self_update_reasons::PLATFORM, None));
     };
-    if !ok {
-        return Err(tr("Arquivo baixado não é um executável válido").into());
+    if is_system_package_path(target) {
+        let command = installation.dnf_repo.then(dnf_upgrade_command);
+        return Some((self_update_reasons::SYSTEM_PACKAGE, command));
     }
-    Ok(())
+    if !installation.has_asset {
+        return Some((self_update_reasons::PLATFORM, None));
+    }
+    let writable = target.parent().is_some_and(orbit_update::is_dir_writable);
+    (!writable).then_some((self_update_reasons::READ_ONLY, None))
 }
 
-/// Baixa `url` para `dest` (bloqueante; chame em thread propria).
-/// `progress(baixado, total)` e chamado conforme os dados chegam.
-pub fn download_blocking(
-    url: &str,
-    dest: &Path,
-    expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
-    progress: impl Fn(u64, Option<u64>),
-) -> Result<(), String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| tr("Falha ao preparar o download").to_string())?;
-    let mut resp = client
-        .get(url)
-        .send()
-        .map_err(|_| tr("Falha de rede ao baixar a atualização").to_string())?;
-    if !resp.status().is_success() {
-        return Err(trf(
-            "Servidor respondeu {status} ao baixar a atualizacao",
-            &[("status", &resp.status().as_u16())],
-        ));
-    }
-    let total = resp.content_length().or(expected_size);
-    let result = write_stream(
-        &mut resp,
-        dest,
-        total,
-        expected_size,
-        expected_sha256,
-        &progress,
-    );
-    if result.is_err() {
-        let _ = std::fs::remove_file(dest);
-    }
-    result
-}
-
-fn write_stream(
-    reader: &mut impl Read,
-    dest: &Path,
-    total: Option<u64>,
-    expected_size: Option<u64>,
-    expected_sha256: Option<&str>,
-    progress: &impl Fn(u64, Option<u64>),
-) -> Result<(), String> {
-    let mut file = std::fs::File::create(dest)
-        .map_err(|_| tr("Não foi possível criar o arquivo temporário").to_string())?;
-    let mut buf = [0u8; 64 * 1024];
-    let mut done = 0u64;
-    let mut head = Vec::with_capacity(4);
-    let mut hasher = Sha256::new();
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|_| tr("Conexão interrompida durante o download").to_string())?;
-        if n == 0 {
-            break;
-        }
-        if head.len() < 4 {
-            head.extend_from_slice(&buf[..n.min(4 - head.len())]);
-        }
-        hasher.update(&buf[..n]);
-        file.write_all(&buf[..n])
-            .map_err(|_| tr("Não foi possível gravar o arquivo temporário").to_string())?;
-        done += n as u64;
-        progress(done, total);
-    }
-    file.flush()
-        .map_err(|_| tr("Não foi possível gravar o arquivo temporário").to_string())?;
-    validate_download(done, &head, expected_size)?;
-    if let Some(expected) = expected_sha256 {
-        if !sha256_matches(&hasher.finalize(), expected) {
-            return Err(tr(
-                "O arquivo baixado não confere com o código SHA-256 publicado na versão",
-            )
-            .into());
+/// File that the update replaces: the AppImage, when there is one, or the running executable.
+fn install_target() -> Result<PathBuf, UpdateError> {
+    if cfg!(target_os = "linux") {
+        if let Some(path) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(path));
         }
     }
-    Ok(())
-}
-
-/// Compara o SHA-256 calculado com o hex publicado (maiúsculas ou minúsculas).
-fn sha256_matches(actual: &[u8], expected_hex: &str) -> bool {
-    let expected = expected_hex.trim();
-    expected.len() == actual.len() * 2
-        && actual
-            .iter()
-            .zip(expected.as_bytes().chunks(2))
-            .all(|(byte, pair)| {
-                std::str::from_utf8(pair)
-                    .ok()
-                    .and_then(|h| u8::from_str_radix(h, 16).ok())
-                    == Some(*byte)
-            })
+    // Remembered from the first call: after a swap, Linux answers a path ending in " (deleted)".
+    static EXE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().ok())
+        .as_deref()
+        .map(normalize_windows_path)
+        .ok_or(UpdateError::Install)
 }
 
 /// Remove o prefixo verbatim `\\?\` que `current_exe()` pode devolver no Windows e que
@@ -419,36 +266,31 @@ fn with_windows_line_endings(script: &str) -> String {
     script.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
-/// Confirma que da para gravar na pasta do executavel (cria e apaga um arquivo).
-fn check_dir_writable(exe: &Path) -> Result<(), String> {
-    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    let probe = dir.join(format!(".orbit-write-test-{}", std::process::id()));
-    let ok = std::fs::write(&probe, b"x").is_ok();
-    let _ = std::fs::remove_file(&probe);
-    if ok {
-        Ok(())
+fn no_permission(target: &Path) -> String {
+    let dir = target.parent().unwrap_or(target);
+    trf(
+        "Sem permissão para gravar em {path}; baixe a nova versão manualmente",
+        &[("path", &dir.display())],
+    )
+}
+
+/// Swaps the program for `staged` and arranges for it to open again. The caller saves everything
+/// first and closes the app right after.
+pub fn install(staged: &Staged) -> Result<(), String> {
+    let target = install_target().map_err(error_text)?;
+    if cfg!(windows) {
+        install_on_windows(staged, target)
     } else {
-        Err(trf(
-            "Sem permissão para gravar em {path}; baixe a nova versão manualmente",
-            &[("path", &dir.display())],
-        ))
+        install_on_linux(staged, &target)
     }
 }
 
-/// Dispara a troca do executavel. O chamador deve fechar o app em seguida.
-pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
-    if !cfg!(windows) {
-        return install_on_linux(new_exe);
+fn install_on_windows(staged: &Staged, current: PathBuf) -> Result<(), String> {
+    if !current.parent().is_some_and(orbit_update::is_dir_writable) {
+        return Err(no_permission(&current));
     }
-    let current = std::env::current_exe()
-        .map(|p| normalize_windows_path(&p))
-        .map_err(|_| tr("Não foi possível localizar o executável atual").to_string())?;
-    let new_exe = normalize_windows_path(new_exe);
-    if !new_exe.is_file() {
-        return Err(tr("Arquivo da atualização não encontrado").into());
-    }
-    check_dir_writable(&current)?;
-    let script = std::env::temp_dir().join("orbit-update.cmd");
+    staged.verify_again().map_err(error_text)?;
+    let script = std::env::temp_dir().join(format!("orbit-update-{}.cmd", uuid::Uuid::new_v4()));
     let body = if installed_by_setup() {
         setup_update_script()
     } else {
@@ -456,47 +298,20 @@ pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
     };
     std::fs::write(&script, body)
         .map_err(|_| tr("Não foi possível preparar o script de atualização").to_string())?;
-    spawn_detached(&script, &[current, new_exe])
+    spawn_detached(&script, &[current, normalize_windows_path(staged.path())])
 }
 
-/// Executavel a substituir no Linux: o AppImage, se houver, senao o binario atual.
-#[cfg(unix)]
-fn linux_target() -> Result<PathBuf, String> {
-    if let Some(p) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(p));
-    }
-    std::env::current_exe()
-        .map_err(|_| tr("Não foi possível localizar o executável atual").to_string())
-}
-
-/// Troca o binario no lugar (rename atomico na mesma pasta) e relanca o app.
-#[cfg(unix)]
-fn install_on_linux(new_exe: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if !new_exe.is_file() {
-        return Err(tr("Arquivo da atualização não encontrado").into());
-    }
-    let target = linux_target()?;
-    let staged = target.with_extension("update-new");
-    let result = (|| -> std::io::Result<()> {
-        std::fs::copy(new_exe, &staged)?;
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
-        // Linux permite renomear sobre um executavel em uso.
-        std::fs::rename(&staged, &target)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staged);
-        return Err(trf(
-            "Sem permissão para gravar em {path}; baixe a nova versão manualmente",
-            &[("path", &target.display())],
-        ));
-    }
-    let _ = std::fs::remove_file(new_exe);
-    // Espera o processo atual sair antes de abrir a nova versao.
+#[cfg(target_os = "linux")]
+fn install_on_linux(staged: &Staged, target: &Path) -> Result<(), String> {
+    orbit_update::install_unix::replace(staged, target, false).map_err(|error| match error {
+        UpdateError::Install => no_permission(target),
+        other => error_text(other).to_string(),
+    })?;
+    // Waits for this process to leave before opening the new version.
     std::process::Command::new("sh")
         .arg("-c")
         .arg("sleep 1; exec \"$0\"")
-        .arg(&target)
+        .arg(target)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -505,8 +320,8 @@ fn install_on_linux(new_exe: &Path) -> Result<(), String> {
         .map_err(|_| tr("Não foi possível reiniciar o Orbit").to_string())
 }
 
-#[cfg(not(unix))]
-fn install_on_linux(_new_exe: &Path) -> Result<(), String> {
+#[cfg(not(target_os = "linux"))]
+fn install_on_linux(_staged: &Staged, _target: &Path) -> Result<(), String> {
     Err(tr("Atualização automática indisponível nesta plataforma").into())
 }
 
@@ -540,52 +355,27 @@ fn spawn_detached(_script: &Path, _args: &[PathBuf]) -> Result<(), String> {
     Err(tr("Atualização automática disponível apenas no Windows").into())
 }
 
-/// Roda o download numa thread propria e entrega eventos por canal.
+/// What the download thread tells the interface.
 #[derive(Debug, Clone)]
 pub enum DownloadEvent {
-    Progress(u8),
-    Done(PathBuf),
-    Failed(String),
+    Progress(Progress),
+    Done(Staged),
+    Failed(UpdateError),
 }
 
-pub fn download_stream(
-    url: String,
-    version: String,
-    expected_size: Option<u64>,
-    expected_sha256: Option<String>,
-    checksums: Option<crate::update_check::ChecksumAssets>,
-) -> impl iced::futures::Stream<Item = DownloadEvent> {
+/// Downloads and verifies on its own thread, next to the file that will be replaced.
+pub fn download_stream(release: Release) -> impl iced::futures::Stream<Item = DownloadEvent> {
     let (tx, rx) = iced::futures::channel::mpsc::unbounded();
     std::thread::spawn(move || {
-        let dest = download_path(&version);
-        let last = std::cell::Cell::new(255u8);
-        let tx_p = tx.clone();
-        let res = download_blocking(
-            &url,
-            &dest,
-            expected_size,
-            expected_sha256.as_deref(),
-            |done, total| {
-                let pct = match total {
-                    Some(t) if t > 0 => ((done.saturating_mul(100)) / t).min(100) as u8,
-                    _ => 0,
-                };
-                if pct != last.get() {
-                    last.set(pct);
-                    let _ = tx_p.unbounded_send(DownloadEvent::Progress(pct));
-                }
-            },
-        )
-        .and_then(|()| {
-            // O SHA-256 do GitHub ja bateu; agora a assinatura GPG da release precisa valer.
-            let expected = expected_sha256.as_deref().unwrap_or_default();
-            verify_download(checksums.as_ref(), expected).inspect_err(|_| {
-                let _ = std::fs::remove_file(&dest);
+        let result = install_target().and_then(|target| {
+            let dir = target.parent().ok_or(UpdateError::Install)?;
+            crate::update_check::updater().download(&release, dir, |progress| {
+                let _ = tx.unbounded_send(DownloadEvent::Progress(progress));
             })
         });
-        let _ = tx.unbounded_send(match res {
-            Ok(()) => DownloadEvent::Done(dest),
-            Err(e) => DownloadEvent::Failed(e),
+        let _ = tx.unbounded_send(match result {
+            Ok(staged) => DownloadEvent::Done(staged),
+            Err(error) => DownloadEvent::Failed(error),
         });
     });
     rx
@@ -594,77 +384,6 @@ pub fn download_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pe_header_detection() {
-        assert!(looks_like_pe(b"MZ\x90\x00"));
-        assert!(!looks_like_pe(b"<html>"));
-        assert!(!looks_like_pe(b"M"));
-        assert!(!looks_like_pe(b""));
-    }
-
-    #[test]
-    fn validation_rules() {
-        let big = 2 * 1024 * 1024;
-        let magic: &[u8] = if cfg!(windows) { b"MZ" } else { b"\x7fELF" };
-        assert!(validate_download(big, magic, None).is_ok());
-        assert!(validate_download(big, magic, Some(big)).is_ok());
-        assert!(validate_download(100, magic, None).is_err());
-        assert!(validate_download(big, magic, Some(big + 1)).is_err());
-        assert!(validate_download(big, b"<h", None).is_err());
-    }
-
-    #[test]
-    fn stream_rejects_small_and_non_pe_and_reports_progress() {
-        let dir = std::env::temp_dir().join(format!("orbit-upd-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let dest = dir.join("a.exe");
-
-        let mut data = vec![0u8; 2 * 1024 * 1024];
-        let magic: &[u8] = if cfg!(windows) { b"MZ" } else { b"\x7fELF" };
-        data[..magic.len()].copy_from_slice(magic);
-        let seen = std::cell::Cell::new(0u64);
-        let r = write_stream(
-            &mut &data[..],
-            &dest,
-            Some(data.len() as u64),
-            Some(data.len() as u64),
-            None,
-            &|d, _| seen.set(d),
-        );
-        assert!(r.is_ok(), "{r:?}");
-        assert_eq!(seen.get(), data.len() as u64);
-
-        let html = b"<html>not found</html>".to_vec();
-        assert!(write_stream(&mut &html[..], &dest, None, None, None, &|_, _| {}).is_err());
-
-        // Com o SHA-256 publicado: o certo passa (maiúsculas ou minúsculas), outro falha.
-        let digest: String = Sha256::digest(&data)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        for good in [digest.clone(), digest.to_ascii_uppercase()] {
-            let r = write_stream(&mut &data[..], &dest, None, None, Some(&good), &|_, _| {});
-            assert!(r.is_ok(), "{r:?}");
-        }
-        let mut tampered = data.clone();
-        tampered[100] ^= 1;
-        let r = write_stream(
-            &mut &tampered[..],
-            &dest,
-            None,
-            None,
-            Some(&digest),
-            &|_, _| {},
-        );
-        assert!(r.is_err());
-        assert!(!sha256_matches(&Sha256::digest(&data), &digest[..62]));
-        assert!(!sha256_matches(
-            &Sha256::digest(&data),
-            &format!("{}zz", &digest[..62])
-        ));
-        std::fs::remove_dir_all(&dir).ok();
-    }
 
     #[test]
     fn portable_script_waits_swaps_and_reopens() {
@@ -702,12 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn elf_header_detection() {
-        assert!(looks_like_elf(b"\x7fELF\x02"));
-        assert!(!looks_like_elf(b"MZ"));
-    }
-
-    #[test]
     fn system_package_paths_and_dnf_command() {
         assert!(is_system_package_path(Path::new("/usr/bin/orbit")));
         assert!(!is_system_package_path(Path::new(
@@ -722,10 +435,8 @@ mod tests {
     fn writable_dir_check_accepts_open_and_rejects_missing_dir() {
         let dir = std::env::temp_dir().join(format!("orbit-wr-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(check_dir_writable(&dir.join("orbit")).is_ok());
         assert!(!needs_package_manager_for(&dir.join("orbit")));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(check_dir_writable(&dir.join("orbit")).is_err());
         assert!(needs_package_manager_for(&dir.join("orbit")));
     }
 
@@ -816,53 +527,48 @@ mod tests {
             .find_map(|l| l.trim().strip_prefix("AppId={"))
             .unwrap();
         assert!(SETUP_UNINSTALL_KEY.ends_with(&format!("\\{id}_is1")));
-        assert!(
-            iss.contains(crate::update_check::WINDOWS_SETUP_ASSET_NAME.trim_end_matches(".exe"))
-        );
+        assert!(iss.contains(
+            orbit_update::AssetTarget::DesktopWindowsSetup
+                .asset_name()
+                .trim_end_matches(".exe")
+        ));
     }
 
     #[test]
-    fn download_path_is_sanitized() {
-        let p = download_path("../0.26.0");
-        assert_eq!(p.parent(), Some(std::env::temp_dir().as_path()));
-        assert!(p
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("orbit-update-"));
-    }
-}
-
-#[cfg(test)]
-mod verify_tests {
-    use super::*;
-
-    const SUMS: &str = include_str!("testdata/SHA256SUMS");
-    const SIG: &str = include_str!("testdata/SHA256SUMS.asc");
-
-    #[test]
-    fn accepts_release_signed_with_embedded_key() {
-        assert!(verify_release_signature(SUMS.as_bytes(), SIG).is_ok());
-    }
-
-    #[test]
-    fn rejects_tampered_checksums() {
-        let tampered = SUMS.replace("f20016f9", "00000000");
-        assert!(verify_release_signature(tampered.as_bytes(), SIG).is_err());
-    }
-
-    #[test]
-    fn rejects_garbage_signature() {
-        assert!(verify_release_signature(SUMS.as_bytes(), "nao e uma assinatura").is_err());
-    }
-
-    #[test]
-    fn finds_hash_for_asset_only() {
-        let hash = "f20016f9c8e33305c3a0852765315044b623200c9f8d7a96e635c0901f169cb5";
+    fn remote_updates_say_why_they_are_not_possible() {
+        let dir = orbit_update::testing::TempDir::new();
+        let own = dir.path().join("orbit");
+        let missing = dir.path().join("missing").join("orbit");
+        let case = |winget, has_asset, target, dnf_repo| {
+            unsupported_reason(&Installation {
+                winget,
+                has_asset,
+                target,
+                dnf_repo,
+            })
+        };
+        let package = Some(Path::new("/usr/bin/orbit"));
+        assert_eq!(case(false, true, Some(&own), true), None);
         assert_eq!(
-            sums_line_sha256(SUMS, "orbit-linux-x86_64").as_deref(),
-            Some(hash)
+            case(true, true, Some(&own), false),
+            Some(("winget", Some(winget_upgrade_command())))
         );
-        assert_eq!(sums_line_sha256(SUMS, "orbit-windows-x86_64.exe"), None);
+        assert_eq!(
+            case(false, true, package, true),
+            Some(("system_package", Some(dnf_upgrade_command())))
+        );
+        assert_eq!(
+            case(false, true, package, false),
+            Some(("system_package", None))
+        );
+        assert_eq!(
+            case(false, true, Some(&missing), false),
+            Some(("read_only", None))
+        );
+        assert_eq!(
+            case(false, false, Some(&own), false),
+            Some(("platform", None))
+        );
+        assert_eq!(case(false, true, None, false), Some(("platform", None)));
     }
 }

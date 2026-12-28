@@ -6,7 +6,9 @@
 # Usage: sudo bash packaging/uninstall-server.sh [--purge] [--yes] [--dry-run]
 #   --purge    also deletes the configuration (/etc/orbit-server), the state
 #              (/var/lib/orbit-server: identity, paired devices, push and
-#              queue). Without --purge, both are left intact for a reinstall.
+#              queue) and the update helper state
+#              (/var/lib/orbit-server-update). Without --purge, they are left
+#              intact for a reinstall.
 #   --yes, -y  does not ask (non-interactive confirmation). With --purge, the
 #              combination --purge --yes confirms the deletion.
 #   --dry-run  only shows the plan; stops and deletes nothing.
@@ -27,7 +29,7 @@ DRY_RUN=0
 
 usage() {
     echo "Usage: sudo bash packaging/uninstall-server.sh [--purge] [--yes] [--dry-run]"
-    echo "  --purge    also deletes /etc/orbit-server and /var/lib/orbit-server"
+    echo "  --purge    also deletes /etc/orbit-server, /var/lib/orbit-server and /var/lib/orbit-server-update"
     echo "  --yes, -y  does not ask (with --purge, confirms the deletion)"
     echo "  --dry-run  only shows the plan; stops and deletes nothing"
 }
@@ -69,12 +71,17 @@ fi
 # Nothing here comes from an argument: only these known places are deleted.
 BIN_PATH="$ROOT/usr/local/bin/orbit-server"
 BIN_BACKUP="$ROOT/usr/local/bin/orbit-server.anterior"
+BIN_PREVIOUS="$ROOT/usr/local/bin/orbit-server.previous"
 UNIT_PATH="$ROOT/etc/systemd/system/orbit-server.service"
+UPDATE_PATH_UNIT="$ROOT/etc/systemd/system/orbit-server-update.path"
+UPDATE_SERVICE_UNIT="$ROOT/etc/systemd/system/orbit-server-update.service"
 DROPIN_DIR="$ROOT/etc/systemd/system/orbit-server.service.d"
 DROPIN_PATH="$DROPIN_DIR/claude.conf"
 WANTS_LINK="$ROOT/etc/systemd/system/multi-user.target.wants/orbit-server.service"
+UPDATE_WANTS_LINK="$ROOT/etc/systemd/system/multi-user.target.wants/orbit-server-update.path"
 CONFIG_DIR="$ROOT/etc/orbit-server"
 STATE_DIR="$ROOT/var/lib/orbit-server"
+UPDATE_STATE_DIR="$ROOT/var/lib/orbit-server-update"
 RUNTIME_DIR="$ROOT/run/orbit-server"
 
 [[ "$(uname -s)" == "Linux" ]] || die "this uninstaller only supports Linux."
@@ -101,6 +108,7 @@ fi
 if [[ $PURGE -eq 1 ]]; then
     refuse_symlink "$CONFIG_DIR" "the configuration directory"
     refuse_symlink "$STATE_DIR" "the state directory"
+    refuse_symlink "$UPDATE_STATE_DIR" "the update helper state directory"
 fi
 refuse_symlink "$RUNTIME_DIR" "the runtime directory"
 
@@ -122,13 +130,17 @@ else
     echo "  systemctl was not found; only the files will be removed"
 fi
 show_path "$UNIT_PATH" "remove unit"
+show_path "$UPDATE_PATH_UNIT" "remove update helper path unit"
+show_path "$UPDATE_SERVICE_UNIT" "remove update helper service unit"
 show_path "$DROPIN_PATH" "remove known drop-in"
 show_path "$BIN_PATH" "remove binary"
 show_path "$BIN_BACKUP" "remove previous binary (rollback)"
+show_path "$BIN_PREVIOUS" "remove previous binary backup (self-update rollback)"
 show_path "$RUNTIME_DIR" "remove runtime directory (socket)"
 if [[ $PURGE -eq 1 ]]; then
     show_path "$CONFIG_DIR" "DELETE configuration (--purge)"
     show_path "$STATE_DIR" "DELETE state (--purge): identity, devices, push, queue"
+    show_path "$UPDATE_STATE_DIR" "DELETE update helper state (--purge)"
 else
     echo "  keep: $CONFIG_DIR (configuration; use --purge to delete)"
     echo "  keep: $STATE_DIR (state; use --purge to delete)"
@@ -159,6 +171,8 @@ fi
 
 # Stop and disable the service before removing the unit and the binary.
 if [[ -z "$ROOT" ]] && command -v systemctl >/dev/null; then
+    systemctl stop orbit-server-update.path orbit-server-update.service >/dev/null 2>&1 || true
+    systemctl disable orbit-server-update.path >/dev/null 2>&1 || true
     if systemctl is-active --quiet orbit-server; then
         echo "Stopping the orbit-server service ..."
         systemctl stop orbit-server || die "could not stop the service; nothing was removed."
@@ -187,6 +201,8 @@ remove_file() {
 }
 
 remove_file "$UNIT_PATH" "the unit"
+remove_file "$UPDATE_PATH_UNIT" "update helper path unit"
+remove_file "$UPDATE_SERVICE_UNIT" "update helper service unit"
 remove_file "$DROPIN_PATH" "the drop-in"
 # The drop-in directory is only removed if empty: other people's drop-ins stay.
 if [[ -d "$DROPIN_DIR" && ! -L "$DROPIN_DIR" ]]; then
@@ -209,13 +225,26 @@ if [[ -L "$WANTS_LINK" ]]; then
     esac
 fi
 
+if [[ -L "$UPDATE_WANTS_LINK" ]]; then
+    case "$(readlink "$UPDATE_WANTS_LINK")" in
+        "$UPDATE_PATH_UNIT" | ../orbit-server-update.path | /etc/systemd/system/orbit-server-update.path)
+            rm -f -- "$UPDATE_WANTS_LINK"
+            echo "Removed: $UPDATE_WANTS_LINK"
+            ;;
+        *)
+            echo "Kept (points elsewhere): $UPDATE_WANTS_LINK -> $(readlink "$UPDATE_WANTS_LINK")"
+            ;;
+    esac
+fi
+
 if [[ -z "$ROOT" ]] && command -v systemctl >/dev/null; then
     systemctl daemon-reload || true
-    systemctl reset-failed orbit-server >/dev/null 2>&1 || true
+    systemctl reset-failed orbit-server orbit-server-update.path orbit-server-update.service >/dev/null 2>&1 || true
 fi
 
 remove_file "$BIN_PATH" "the binary"
 remove_file "$BIN_BACKUP" "the previous binary"
+remove_file "$BIN_PREVIOUS" "previous binary backup"
 
 # Runtime is ephemeral (socket): systemd already removes it on stop; it is only
 # left over if the service ran outside systemd. Symlinks were refused above.
@@ -227,9 +256,9 @@ else
 fi
 
 remove_dir_purge() {
-    # $1 = exact expected path, $2 = description. rm -rf only on these two.
+    # $1 = exact expected path, $2 = description. rm -rf only on these three.
     case "$1" in
-        "$ROOT/etc/orbit-server" | "$ROOT/var/lib/orbit-server") ;;
+        "$ROOT/etc/orbit-server" | "$ROOT/var/lib/orbit-server" | "$ROOT/var/lib/orbit-server-update") ;;
         *) die "unexpected path for --purge: $1" ;;
     esac
     refuse_symlink "$1" "$2"
@@ -246,6 +275,7 @@ remove_dir_purge() {
 if [[ $PURGE -eq 1 ]]; then
     remove_dir_purge "$CONFIG_DIR" "the configuration directory"
     remove_dir_purge "$STATE_DIR" "the state directory"
+    remove_dir_purge "$UPDATE_STATE_DIR" "the update helper state directory"
 else
     echo "Kept: $CONFIG_DIR and $STATE_DIR (a reinstall reuses them; --purge deletes them)."
 fi

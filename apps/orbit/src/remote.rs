@@ -678,6 +678,24 @@ impl RemoteState {
         )
     }
 
+    /// Sends every message, giving up after `limit`: what comes next cannot wait for a slow relay.
+    pub fn send_within(&self, messages: Vec<(String, RemoteMessage)>, limit: Duration) -> Task<()> {
+        let Some(handle) = self.handle.clone() else {
+            return Task::done(());
+        };
+        Task::perform(
+            async move {
+                let _ = tokio::time::timeout(limit, async {
+                    for (device_id, message) in messages {
+                        let _ = handle.0.send(&device_id, message).await;
+                    }
+                })
+                .await;
+            },
+            |()| (),
+        )
+    }
+
     /// Runs a blocking handler on a background thread and sends every resulting
     /// [`RemoteMessage`] in order to `device_id`, keeping the UI responsive.
     pub fn run_and_send_tasks<F>(&self, device_id: String, work: F) -> Task<RemoteMsg>

@@ -12,7 +12,6 @@ default = ["browser"]
 browser = ["dep:tao", "dep:wry"]
 
 [dependencies]
-pgp = "0.22"
 base64 = "0.22"
 chrono.workspace = true
 iced.workspace = true
@@ -30,14 +29,13 @@ orbit-host.workspace = true
 orbit-pty.workspace = true
 orbit-remote-client = { workspace = true, features = ["client"] }
 orbit-term.workspace = true
+orbit-update.workspace = true
 rfd.workspace = true
 tokio = { version = "1", features = ["time"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# Confere o SHA-256 publicado pelo GitHub antes de instalar uma atualização.
-sha2 = "0.10"
 # Mesma versao que o `resvg` do iced (feature `svg`): valida o XML e le o tamanho na previa.
 usvg = { version = "0.42", default-features = false }
 trash.workspace = true
@@ -61,6 +59,7 @@ wry = { version = "0.58", optional = true }
 winresource = "0.1"
 
 [dev-dependencies]
+orbit-update = { workspace = true, features = ["test-support"] }
 # So para o medidor de desempenho do grid (teste ignorado `bench_draw_terminal`).
 iced_tiny_skia = "0.13"
 tiny-skia = "0.11"

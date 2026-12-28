@@ -1,143 +1,179 @@
-# Política de segurança
+# Security Policy
 
-## Reportar uma falha
+## Reporting a vulnerability
 
-Não abra uma issue pública nem divulgue detalhes de uma falha de segurança
-antes de ela ser corrigida. Use o relatório privado de vulnerabilidades do
-GitHub (*private vulnerability reporting*): na aba **Security** deste
-repositório, escolha **Report a vulnerability**, ou acesse
-<https://github.com/cpracideli/orbit/security/advisories/new>.
+Do not open a public issue or disclose details of a security vulnerability
+before it is fixed. Use GitHub's private vulnerability reporting: open the
+**Security** tab of this repository and choose **Report a vulnerability**, or
+go to <https://github.com/cpracideli/orbit/security/advisories/new>.
 
-Se o botão não aparecer ou o link não abrir, abra uma issue pedindo apenas um
-contato privado, sem nenhum detalhe da falha.
+If the button does not appear or the link does not open, open an issue asking
+only for a private contact, without any details of the vulnerability.
 
-No relatório, inclua o que ajudar a reproduzir e a medir o impacto:
+In your report, include what helps reproduce and assess the impact:
 
-- descrição da falha e do impacto esperado;
-- versão do Orbit (e do `orbit-relay` ou `orbit-server`, se envolvidos) ou o
-  commit testado;
-- passos para reproduzir, com uma prova de conceito mínima quando possível;
-- sistema operacional e como o relay ou o servidor estavam configurados.
+- description of the vulnerability and expected impact;
+- version of Orbit (and `orbit-relay` or `orbit-server`, if involved) or the
+  commit tested;
+- steps to reproduce, with a minimal proof of concept when possible;
+- operating system and how the relay or server was configured.
 
-Não inclua segredos reais no relatório: chaves privadas, o conteúdo de
-`remote.json`, `identity.json` ou `devices.json`, imagens de QR de pareamento,
-links de pareamento completos nem tokens de outros serviços. Teste apenas na
-sua própria instalação e nos seus próprios aparelhos.
+Do not include real secrets in the report: private keys, the contents of
+`remote.json`, `identity.json`, or `devices.json`, pairing QR images, full
+pairing links, or tokens from other services. Test only on your own
+installation and your own devices.
 
-## Versões suportadas
+## Supported versions
 
-Mantenha o Orbit, o `orbit-relay` e o `orbit-server` atualizados: correções de
-segurança são publicadas em novas versões, e versões antigas podem não receber
-correção retroativa. Ao atualizar um servidor, publique antes o `orbit-relay`
-da mesma versão, porque é ele que entrega o app do celular.
+Keep Orbit, `orbit-relay`, and `orbit-server` up to date: security fixes are
+published in new releases, and older releases may not receive backports. When
+updating a server, deploy `orbit-relay` of the same version first, because it
+serves the web app.
 
-## Modelo de segurança (resumo)
+## Security model (summary)
 
-Este é um resumo fiel do modelo descrito em [docs/REMOTE.md](docs/REMOTE.md)
-(Orbit Remote, relay e app do celular) e em [docs/SERVER.md](docs/SERVER.md)
-(Orbit Server). Os detalhes, as ameaças consideradas e os limites estão nesses
-documentos; em caso de divergência, valem eles e o código.
+This is a summary of the model documented in [docs/REMOTE.md](docs/REMOTE.md)
+(Orbit Remote, relay, and mobile web app) and [docs/SERVER.md](docs/SERVER.md)
+(Orbit Server). Details, threat assumptions, and limits live in those
+documents; if anything differs, those documents and the code take precedence.
 
-### Conexões e relay
+### Connections and relay
 
-- O desktop e o `orbit-server` só fazem conexões de saída (`wss://`) para o
-  `orbit-relay`. Nenhuma porta é aberta no computador e o servidor não abre
-  nenhum listener TCP, então o acesso remoto funciona atrás de NAT ou firewall
-  que permita HTTPS.
-- O relay só repassa envelopes cifrados. Ele autentica as pontas por prova de
-  posse da chave estática X25519, controla códigos de pareamento de uso único,
-  limites e rate limit, mas nunca recebe chaves de sessão nem texto claro. O
-  estado do relay fica só em memória.
-- Um relay malicioso ou comprometido não lê o conteúdo das mensagens e não
-  consegue parear um dispositivo próprio, porque não conhece o segredo de
-  pareamento. Ele pode negar serviço, derrubar conexões e ver metadados (IPs,
-  horários, tamanhos e ids públicos).
-- O relay escuta HTTP/WebSocket puro e espera um proxy reverso terminando o TLS
-  na frente. Não exponha o relay sem HTTPS.
+- Desktop and `orbit-server` only open outbound connections (`wss://`) to
+  `orbit-relay`. No port is opened on the desktop and the server opens no TCP
+  listener, so remote access works behind NAT or firewalls that allow HTTPS.
+- The relay only forwards encrypted envelopes. It authenticates peers by proof
+  of possession of their static X25519 key, enforces single-use pairing codes,
+  limits, and rate limits, and never receives session keys or plaintext. Relay
+  state lives in memory only.
+- A malicious or compromised relay cannot read message contents and cannot pair
+  its own device, because it does not know the pairing secret. It can deny
+  service, drop connections, and observe metadata (IPs, timestamps, sizes, and
+  public IDs).
+- The relay speaks plain HTTP/WebSocket and expects a reverse proxy terminating
+  TLS in front of it. Do not expose the relay without HTTPS.
 
-### Criptografia e pareamento
+### Cryptography and pairing
 
-- A sessão entre o computador e o celular é cifrada de ponta a ponta com
-  X25519, HKDF-SHA256 e ChaCha20-Poly1305, com chaves por direção, dados
-  associados ligados à sessão e contador monotônico, o que protege contra
-  replay e reordenação.
-- Desktop, servidor e celular têm cada um uma chave estática X25519; o id
-  público é um hash da chave pública.
-- O pareamento usa um código de 8 caracteres de uso único, com expiração curta
-  (5 minutos por padrão), mais um `pairing_secret` aleatório de 32 bytes que só
-  existe na memória do computador e no QR exibido na tela. O segredo nunca é
-  enviado ao relay: ele vai no fragmento (`#`) da URL, que o navegador não envia
-  em requisições HTTP. Quem só vê o código, sem o segredo do QR, não consegue
-  parear; a oferta é consumida a cada tentativa.
-- Quem fotografar o QR enquanto ele está na tela pode parear antes de você. Não
-  compartilhe a imagem do QR nem cole a URL completa de pareamento em chats ou
-  encurtadores. A lista de dispositivos pareados mostra nome e data, e
-  **Revogar** remove o acesso na hora.
-- Cada par computador + celular tem um número de segurança de 16 dígitos,
-  calculado das duas chaves públicas, para conferência opcional nos dois
-  aparelhos. Números diferentes indicam chaves trocadas no caminho: esqueça o
-  computador e pareie de novo.
-- Um link de compartilhamento de aba cria um convidado somente leitura. É o
-  computador quem garante isso, não o app web: o convidado só pode listar e
-  assinar aquela sessão, e qualquer outra ação volta com o erro `read_only`. O
-  link vale uma vez, expira junto com o código de pareamento e o acesso termina
-  sozinho depois de 8 horas, ao fechar a aba ou ao revogar.
+- Sessions between host and phone are end-to-end encrypted with X25519,
+  HKDF-SHA256, and ChaCha20-Poly1305, using per-direction keys, session-bound
+  associated data, and a monotonic counter to protect against replay and
+  reordering.
+- Desktop, server, and phone each hold a static X25519 key; the public ID is a
+  hash of the public key.
+- Pairing uses a single-use 8-character code with short expiration (5 minutes
+  by default) plus a random 32-byte `pairing_secret` kept only in host memory
+  and in the QR code shown on screen. The secret is never sent to the relay: it
+  travels in the URL fragment (`#`), which browsers do not send in HTTP
+  requests. Seeing the code without the QR secret is not enough to pair, and
+  the offer is consumed on each attempt.
+- Anyone who photographs the QR code while it is on screen can pair before you.
+  Do not share QR images or paste full pairing URLs into chats or URL
+  shorteners. The paired devices list shows name and date, and **Revoke**
+  removes access immediately.
+- Each host + phone pair has a 16-digit safety number derived from both public
+  keys for optional comparison on both devices. Different numbers indicate
+  substituted keys: forget the host and pair again.
+- A tab share link creates a read-only guest. The host enforces this, not the
+  web app: the guest can only list and subscribe to that session, and any other
+  action returns `read_only`. The link is single-use, expires with the pairing
+  code, and guest access ends automatically after 8 hours, when the tab closes,
+  or upon revocation.
 
-### Chaves e arquivos locais
+### Local keys and files
 
-- No desktop, `remote.json` guarda a chave privada e os dispositivos pareados,
-  com permissão `0600` no Linux e no macOS. Quem ler esse arquivo pode se
-  passar pelo desktop perante dispositivos já pareados. Proteja a conta do
-  sistema; para resetar a identidade, apague o arquivo e pareie todos os
-  aparelhos de novo.
-- No `orbit-server`, `identity.json`, `devices.json` e `push.json` são criados
-  com permissão `0600`, e o servidor recusa iniciar se estiverem mais abertos.
-  Guarde cópias de segurança fora da máquina, criptografadas.
-- A identidade do celular fica no IndexedDB do navegador. A trava local do app
-  web é só uma proteção de conveniência daquele navegador.
-- Arquivos enviados pelo celular caem numa pasta `uploads` própria, com nome
-  escolhido pelo computador, e somem depois de 7 dias ou quando a pasta passa
-  de 500 MB. Convidados somente leitura não enviam arquivos.
+- On desktop, `remote.json` stores the private key and paired devices with
+  `0600` permissions on Linux and macOS. Anyone who can read that file can
+  impersonate the desktop to already paired devices. Protect the OS account; to
+  reset the identity, delete the file and pair all devices again.
+- On `orbit-server`, `identity.json`, `devices.json`, and `push.json` are
+  created with `0600` permissions, and the server refuses to start if they are
+  more permissive. Keep encrypted backups off the machine.
+- The phone identity lives in browser IndexedDB. The web app's local lock is a
+  convenience layer for that browser only.
+- Files uploaded from the phone land in a dedicated `uploads` folder with
+  host-chosen filenames and are removed after 7 days or when the folder exceeds
+  500 MB. Read-only guests cannot upload files.
 
 ### Orbit Server
 
-- O pareamento só pode ser gerado localmente, rodando `orbit-server pair` na
-  própria máquina, por um socket Unix `0600` acessível apenas pelo mesmo
-  usuário. Nenhuma mensagem remota cria pareamento.
-- O servidor recusa iniciar como root (`UID == 0`). Rode-o com um usuário
-  dedicado, fora do grupo `docker`.
-- Caminhos de workspaces, arquivos e notas têm os symlinks resolvidos e são
-  rejeitados fora de `allowed_roots`, do workspace ou do vault. Nas mensagens
-  remotas de skills, agentes e conversas, nenhum caminho vem do celular: ele
-  devolve um id da lista e o host relê as pastas para achar o item.
-- O `access.log` registra pareamento, revogação, conexões e abertura e
-  fechamento de sessões, e nunca grava conteúdo de terminal.
-- A unidade systemd de exemplo aplica, entre outros, `NoNewPrivileges=yes`,
-  `ProtectSystem=strict`, `ProtectHome=read-only` e `PrivateTmp=yes`.
+- Pairing can only be generated locally by running `orbit-server pair` on the
+  machine itself over a `0600` Unix socket accessible only to the same user. No
+  remote message can create a pairing.
+- The server refuses to start as root (`UID == 0`). Run it under a dedicated
+  user outside the `docker` group.
+- Workspace, file, and note paths resolve symlinks and are rejected outside
+  `allowed_roots`, the workspace, or the vault. Remote messages for skills,
+  agents, and conversations never accept arbitrary paths from the phone: the
+  phone returns a listed ID and the host re-reads its directories.
+- `access.log` records pairing, revocation, connections, session opening and
+  closing, and remote update checks/starts/results; it never logs terminal
+  content.
+- The example systemd unit applies `NoNewPrivileges=yes`,
+  `ProtectSystem=strict`, `ProtectHome=read-only`, and `PrivateTmp=yes`, among
+  other hardening options.
 
-### App do celular e notificações
+### Self-update and release verification
 
-- O app web (PWA) é servido pelo relay: quem controlar o relay controla o
-  JavaScript entregue ao navegador e, com isso, poderia trocar o código que
-  guarda a identidade do aparelho. Use sempre o seu próprio `orbit-relay`,
-  mantido atualizado e sob HTTPS.
-- As bibliotecas de criptografia e as fontes do app web são servidas
-  localmente pelo relay; nada é carregado de CDN.
-- As notificações push saem do próprio computador, direto ao serviço de push do
-  navegador, com o texto cifrado para o aparelho. O serviço de push vê o
-  endereço do aparelho, o instante, o tamanho e um código que identifica a aba;
-  o relay não vê nada. Só aparelhos pareados recebem, e revogar um dispositivo
-  remove a inscrição dele.
+- **PGP + SHA-256 verification:** both Orbit Desktop and `orbit-server` verify
+  downloaded releases fail-closed using the project's embedded PGP public key
+  ([docs/release-key.asc](docs/release-key.asc)) over `SHA256SUMS.asc` and
+  `SHA256SUMS`, require the binary's SHA-256 to match the signed checksum
+  line, enforce a 256 MiB size cap, and validate the executable header (ELF +
+  target architecture on Linux, PE on Windows). The process that downloads the
+  release also requires the SHA-256 to match GitHub's asset digest; the root
+  helper (`orbit-server apply-update`, below) verifies only against the
+  PGP-signed `SHA256SUMS`.
+- **Fixed HTTPS origin:** the repository (`cpracideli/orbit`) and release
+  download prefix (`https://github.com/cpracideli/orbit/releases/download/v<version>/`)
+  are compile-time constants, and redirects must remain HTTPS. Paired devices
+  send only intent (`check_self_update` / `start_self_update`)—never a URL,
+  version, asset name, channel, or path.
+- **No downgrade or replay:** only strictly newer, non-prerelease versions are
+  accepted. `SHA256SUMS` includes a signed `RELEASE_VERSION` entry bound to the
+  release tag, preventing an older signed release from being replayed under a
+  newer tag.
+- **Root systemd helper without symlinks (`orbit-server`):** on standard
+  systemd installs where `/usr/local/bin/orbit-server` is root-owned,
+  `orbit-server-update.service` runs `orbit-server apply-update` as root with
+  `PrivateNetwork=yes` and `NoNewPrivileges=yes`. It treats the unprivileged
+  server's spool directory (`/var/lib/orbit-server/update`) as untrusted: it
+  opens directories and files with `O_NOFOLLOW` (rejecting symlinks, pipes, and
+  unexpected directories), caps read sizes, copies the binary into a root-only
+  directory, repeats the full PGP + SHA-256 + `RELEASE_VERSION` + `--version`
+  verification on its own copy, and automatically restores
+  `orbit-server.previous` if the restarted service does not report the new
+  version.
+- **Guest block and opt-out:** read-only guest sessions are denied
+  `CheckSelfUpdate` and `StartSelfUpdate`. On desktop, unsaved editor files
+  always block remote updates. Setting `ORBIT_NO_REMOTE_UPDATE=1` (or
+  `ORBIT_NO_UPDATE_CHECK=1`) disables remote self-updates.
 
-### O que este modelo não promete
+### Mobile web app and notifications
 
-- Um aparelho pareado tem acesso amplo aos terminais e agentes daquele
-  computador, inclusive responder pedidos de permissão dos agentes. Permita
-  apenas aparelhos seus e revogue na hora um aparelho perdido. Permitir um
-  pedido vale só para aquele pedido; regras permanentes só se criam no
-  terminal.
-- O relay pode negar serviço e observar metadados, como descrito acima, e quem
-  controla o relay controla o código do app web.
-- Quem lê os arquivos de identidade (`remote.json`, `identity.json`) ou
-  controla a conta do sistema operacional onde o Orbit roda está fora do
-  alcance deste modelo.
+- The web app (PWA) is served by the relay: whoever controls the relay controls
+  the JavaScript delivered to the browser and could replace the code holding
+  the device identity. Always run your own `orbit-relay`, kept up to date and
+  behind HTTPS.
+- Cryptography libraries and web fonts are served locally by the relay; nothing
+  is loaded from a CDN.
+- Push notifications are sent directly from the host to the browser's push
+  service, encrypted for the device. The push service sees the device endpoint,
+  time, size, urgency, and a tab code; the relay sees nothing. Only paired
+  devices receive notifications, and revoking a device removes its
+  subscription.
+
+### What this model does not promise
+
+- A paired owner device has broad access to terminals and agents on that host,
+  including answering agent permission prompts and initiating verified remote
+  updates. Pair only your own devices and revoke a lost device immediately.
+  Allowing an agent prompt applies only to that request; permanent rules are
+  only created in the terminal.
+- Because the release signing key is stored as a GitHub Actions secret, release
+  signatures protect against relay, network, and mirror tampering, not against
+  a full compromise of the GitHub repository itself.
+- The relay can deny service and observe metadata as described above, and
+  whoever controls the relay controls the web app code.
+- Anyone who can read the identity files (`remote.json`, `identity.json`) or
+  controls the OS account running Orbit is outside the scope of this model.

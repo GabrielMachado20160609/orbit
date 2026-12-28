@@ -128,13 +128,17 @@ sudo -u orbit cp -n /home/orbit/.claude.json /home/orbit/.claude/.claude.json
 
 ### 5. Install and start the `systemd` service
 
-Copy [`packaging/orbit-server.service`](../packaging/orbit-server.service), adjust
-`ReadWritePaths=` if you have other project folders, and enable it:
+Copy [`packaging/orbit-server.service`](../packaging/orbit-server.service) and the root update
+helper units ([`packaging/orbit-server-update.path`](../packaging/orbit-server-update.path) and
+[`packaging/orbit-server-update.service`](../packaging/orbit-server-update.service)), adjust
+`ReadWritePaths=` if you have other project folders, and enable them:
 
 ```bash
 sudo cp packaging/orbit-server.service /etc/systemd/system/orbit-server.service
+sudo cp packaging/orbit-server-update.path /etc/systemd/system/orbit-server-update.path
+sudo cp packaging/orbit-server-update.service /etc/systemd/system/orbit-server-update.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now orbit-server
+sudo systemctl enable --now orbit-server orbit-server-update.path
 sudo systemctl status orbit-server
 ```
 
@@ -147,6 +151,76 @@ The unit already applies `NoNewPrivileges=yes`, `ProtectSystem=strict`, `Protect
 Do it with the agents idle: the restart closes the terminals. The tabs come back, and Claude Code
 resumes the conversation, but whatever an agent was doing at that moment stops halfway. Publish the
 `orbit-relay` of the same version first, because it is what delivers the phone app.
+
+### Remote updates from the Relay PWA
+
+Paired owners can check for and install a newer release from **Settings › Versions** in the Relay
+web app when connected to `orbit-server`. Read-only guest sessions cannot check for or trigger
+updates.
+
+Because the documented systemd service runs unprivileged as `orbit` with `ProtectSystem=strict` and
+a root-owned binary at `/usr/local/bin/orbit-server`, remote updates use a dedicated root systemd
+helper:
+
+- **`orbit-server-update.path`** watches `/var/lib/orbit-server/update/request`.
+- **`orbit-server-update.service`** runs `/usr/local/bin/orbit-server apply-update` as root with
+  `PrivateNetwork=yes`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, and
+  `ReadWritePaths=/usr/local/bin -/var/lib/orbit-server/update`.
+- `orbit-server` downloads and verifies the release (`SHA256SUMS.asc`, `SHA256SUMS`,
+  `RELEASE_VERSION`, SHA-256, ELF header, `--version`, and `check-config`) into
+  `/var/lib/orbit-server/update/` and then writes `request`.
+- `orbit-server apply-update` removes `request` first, treats the spool directory as untrusted
+  (opening files with `O_NOFOLLOW`, rejecting symlinks/pipes/directories, and capping sizes),
+  copies the payload into `/usr/local/bin`, repeats the full PGP + SHA-256 + `RELEASE_VERSION` +
+  version-increase + `--version` verification on its own copy, saves
+  `/usr/local/bin/orbit-server.previous`, atomically replaces `/usr/local/bin/orbit-server`, and
+  restarts `orbit-server.service`.
+- **Automatic rollback:** after restarting, `apply-update` waits up to 30 seconds for
+  `orbit-server status --json` to report the new version. If it does not come up on the new
+  version, the helper restores `/usr/local/bin/orbit-server.previous`, restarts `orbit-server`, and
+  writes `rolled_back` to `/var/lib/orbit-server-update/result.json`.
+
+**Enabling remote updates on an existing systemd install:** if the server was installed before the
+helper existed, install only the helper units without touching `orbit-server.service`,
+`/etc/orbit-server/config.toml`, or the binary:
+
+```bash
+sudo bash packaging/install-server.sh --update-helper-only
+```
+
+No published release up to v0.108.0 includes `apply-update`, so on those versions you must update
+the `orbit-server` binary first (see [Manual update](#manual-update)); only then can
+`--update-helper-only` take effect without a restart. Restarting an older published build does not
+enable remote updates and only drops active sessions (terminals and agents). A build that supports
+remote updates detects the helper on the next update check, without a restart.
+
+**Other deployment modes:**
+
+- **Writable binary directory (in-place mode):** if `orbit-server` runs from a directory writable
+  by its own user (for example, a standalone or user-owned install without the root helper), it
+  verifies the binary, runs `--version` and `check-config`, saves `orbit-server.previous`, writes
+  `update-pending.json`, replaces the binary atomically, shuts down gracefully, and `exec`s the new
+  binary with the same PID. The update is confirmed after connecting to the relay or after 60
+  seconds of uptime; on the 3rd unconfirmed boot, it automatically restores
+  `orbit-server.previous`.
+- **Containers:** remote self-update is always disabled inside containers (`container`) because
+  in-container binary changes are lost on redeploy. Update by redeploying the container image.
+- **Read-only installs without the helper:** the PWA reports `read_only` and links here so you can
+  install the helper units (`--update-helper-only`) or update manually.
+
+**Disabling remote updates:** set `ORBIT_NO_REMOTE_UPDATE=1` (disables remote self-updates from
+paired devices) or `ORBIT_NO_UPDATE_CHECK=1` (disables all GitHub release checks and remote
+updates) in a systemd drop-in and restart the service:
+
+```bash
+sudo mkdir -p /etc/systemd/system/orbit-server.service.d
+printf '[Service]\nEnvironment=ORBIT_NO_REMOTE_UPDATE=1\n' \
+  | sudo tee /etc/systemd/system/orbit-server.service.d/no-remote-update.conf
+sudo systemctl daemon-reload
+sudo systemctl restart orbit-server
+```
+
+### Manual update
 
 ```bash
 # 1. Keep the current version, so you can go back
@@ -171,14 +245,20 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 Step 3 adds the new line to the service without touching the file you adjusted in step 5 of the
 installation. Paired devices stay valid.
 
-**To roll back:**
+### Manual rollback
+
+Remote self-updates save the replaced binary at `/usr/local/bin/orbit-server.previous`, while
+manual updates and `install-server.sh` save it at `/usr/local/bin/orbit-server.anterior`:
 
 ```bash
-sudo install -m 0755 /usr/local/bin/orbit-server.anterior /usr/local/bin/orbit-server
-sudo rm -f /etc/systemd/system/orbit-server.service.d/claude.conf
+# Use orbit-server.previous after a remote self-update, or orbit-server.anterior after a manual update
+sudo install -m 0755 /usr/local/bin/orbit-server.previous /usr/local/bin/orbit-server
 sudo systemctl daemon-reload
 sudo systemctl restart orbit-server
 ```
+
+If you are rolling back across the 0.84.0 Claude Code drop-in change, also remove
+`/etc/systemd/system/orbit-server.service.d/claude.conf` before restarting.
 
 A version without the queue ignores `agent_queue.json` and the `resume_queue_after_restart`
 option. The requests are kept and reappear when you update again.
@@ -228,13 +308,17 @@ service's own messages (relay connection, warnings) are in the systemd journal:
 `sudo journalctl -u orbit-server -f`.
 
 For scripts, `orbit-server status --json` emits a single JSON object
-(`schema_version: 1`) with the same data as the text status (`server_name`,
-`relay_url` (without userinfo, query or fragment), `desktop_id`,
+(`schema_version: 1`) with the same data as the text status (`version`,
+`server_name`, `relay_url` (without userinfo, query or fragment), `desktop_id`,
 `connected_to_relay`, `workspaces`, `sessions`, `connected_devices`,
 `queue_waiting`, `queue_pause` (`null` when the queue is not paused) and
 `uptime_secs`), with no keys, tokens or pairing code. If the server does not
 respond, stdout carries `{"schema_version": 1, "error": "..."}` and the process
 exits with a non-zero code.
+
+`orbit-server apply-update` is the root-only helper command invoked by
+`orbit-server-update.service` during a remote self-update; it is not meant to be
+run manually.
 
 ## Leaving requests for the agents
 
@@ -298,8 +382,9 @@ Keep safely (off the machine, encrypted):
 ## Uninstalling
 
 The script [`packaging/uninstall-server.sh`](../packaging/uninstall-server.sh) stops and disables
-the service and removes the systemd unit and the binary (including the rollback
-`orbit-server.anterior`), asking for confirmation first:
+the service and update helper units and removes the systemd units and the binary (including the
+rollback backups `orbit-server.anterior` and `orbit-server.previous`), asking for confirmation
+first:
 
 ```bash
 sudo bash packaging/uninstall-server.sh            # keeps config and state

@@ -30,7 +30,7 @@ use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 use orbit_host::queue::screen_asks_choice;
 use orbit_host::remote::{
     dispatch_or_passthrough, AgentReport, DispatchOutcome, HostBackend, RemoteProtocolState,
-    StartOptions,
+    SelfUpdateRequest, StartOptions,
 };
 use orbit_host::remote_input::{Plan, RemoteInputPacer};
 use orbit_host::spec::{builtin_agent_spec, shell_spec, BuiltinAgentLaunch};
@@ -55,6 +55,7 @@ pub(crate) use queue::StoredQueue;
 use crate::config::ServerConfig;
 use crate::control::{ControlRequest, ControlResponse};
 use crate::security::AccessLog;
+use crate::self_update::{Next, SelfUpdate, UpdateOptions};
 use crate::state::{
     load_devices, load_or_create_identity, load_push_targets, load_scrollback, load_sessions,
     save_devices, save_push_targets, save_scrollbacks, save_sessions, PersistedServerState,
@@ -134,6 +135,9 @@ struct RuntimeCore {
     queue: queue::ServerQueue,
     flow: flow::FlowPublisher,
     conversations: conversations::PhoneConversations,
+    /// `None` when this server does not take updates from a phone.
+    updates: Option<SelfUpdate>,
+    version: String,
 }
 
 impl RuntimeCore {
@@ -174,6 +178,8 @@ impl RuntimeCore {
             queue: queue::ServerQueue::default(),
             flow: flow::FlowPublisher::default(),
             conversations: conversations::PhoneConversations::default(),
+            updates: None,
+            version: env!("CARGO_PKG_VERSION").to_string(),
         };
         core.restore_workspaces_and_sessions();
         core.restore_queue();
@@ -538,6 +544,29 @@ impl RuntimeCore {
             .collect()
     }
 
+    /// What an update would interrupt.
+    fn running_work(&self) -> orbit_update::Work {
+        let mut work = orbit_update::Work::default();
+        for (id, _) in self.host.iter() {
+            match self.trackers.get(&id) {
+                Some(tracker) if !tracker.is_finished() => work.agents += 1,
+                Some(_) => {}
+                None if self.shell_is_busy(id) => work.commands += 1,
+                None => {}
+            }
+        }
+        work
+    }
+
+    /// The shell has a child, so something runs in it, even in the background.
+    fn shell_is_busy(&self, id: SessionId) -> bool {
+        let Some(pid) = self.host.get(id).and_then(|session| session.pid()) else {
+            return false;
+        };
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+            .is_ok_and(|children| !children.trim().is_empty())
+    }
+
     /// Writes now what the pacer released and schedules the Enter left for later.
     fn run_input_plan(&mut self, sid: SessionId, plan: Plan) {
         if !plan.write.is_empty() {
@@ -743,12 +772,16 @@ struct ServerBackend<'a> {
 }
 
 impl HostBackend for ServerBackend<'_> {
+    fn app_version(&self) -> String {
+        self.core.version.clone()
+    }
+
     fn device_name(&self) -> String {
         self.core.config.server_name.clone()
     }
 
     fn capabilities(&self) -> Vec<String> {
-        vec![
+        let mut list = vec![
             capabilities::SERVER.to_string(),
             capabilities::PUSH.to_string(),
             capabilities::RESIZE.to_string(),
@@ -768,7 +801,25 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::AGENT_OPTIONS.to_string(),
             capabilities::CHAT.to_string(),
             capabilities::FLOW.to_string(),
-        ]
+        ];
+        if self.core.updates.is_some() {
+            list.push(capabilities::REMOTE_UPDATE.to_string());
+        }
+        list
+    }
+
+    fn self_update(
+        &mut self,
+        device_id: &str,
+        request: SelfUpdateRequest,
+    ) -> Option<Vec<(String, RemoteMessage)>> {
+        let work = self.core.running_work();
+        // The answer goes out on the next tick, together with everything else that changed.
+        self.core
+            .updates
+            .as_mut()?
+            .request(device_id, request, work);
+        Some(Vec::new())
     }
 
     fn workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
@@ -1394,18 +1445,36 @@ pub struct RunOptions {
     pub socket_path: PathBuf,
     /// Tests may run in containers/special environments; the CLI always requires `false`.
     pub skip_root_check: bool,
+    /// Updates asked for by a phone. `None` turns them off.
+    pub update: Option<UpdateOptions>,
 }
+
+/// Why [`run_server`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOutcome {
+    Stopped,
+    /// A new version is in place and takes over with [`crate::self_update::exec_again`].
+    Restart,
+}
+
+/// Limit for telling the phones about the restart before it happens.
+const RESTART_NOTICE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Runs the main `orbit-server` loop until `shutdown` signals the end.
 pub async fn run_server(
     opts: RunOptions,
     mut shutdown: oneshot::Receiver<()>,
-) -> Result<(), String> {
+) -> Result<RunOutcome, String> {
     if !opts.skip_root_check {
         crate::security::ensure_not_root()?;
     }
     opts.config.validate()?;
     let mut core = RuntimeCore::boot(opts.config.clone(), opts.state_dir.clone())?;
+    if let Some(update) = opts.update.clone() {
+        core.version = update.current_version.clone();
+        core.updates = SelfUpdate::new(update, &opts.state_dir, core.access_log.clone());
+    }
+    let mut outcome = RunOutcome::Stopped;
 
     #[cfg(unix)]
     let control_listener = crate::control::bind_control_socket(&opts.socket_path)?;
@@ -1545,6 +1614,11 @@ pub async fn run_server(
                 if core.dirty {
                     core.persist_all();
                 }
+                if tick_updates(&mut core, relay_handle.as_ref()).await {
+                    info!("new version installed; restarting");
+                    outcome = RunOutcome::Restart;
+                    break;
+                }
             }
             _ = persist_tick.tick() => {
                 core.persist_all();
@@ -1564,6 +1638,9 @@ pub async fn run_server(
                         relay_handle = Some(handle);
                         relay_events = Some(rx);
                         reconnect_attempt = 0;
+                        if let Some(updates) = core.updates.as_mut() {
+                            updates.confirm();
+                        }
                     }
                     Err(err) => {
                         let wait = (1u64 << reconnect_attempt.min(5)).min(MAX_BACKOFF_SECS);
@@ -1604,7 +1681,31 @@ pub async fn run_server(
         let _ = tokio::time::timeout(Duration::from_secs(1), ctrl_stop_tx.closed()).await;
         let _ = std::fs::remove_file(&opts.socket_path);
     }
-    Ok(())
+    Ok(outcome)
+}
+
+/// Moves the update forward and tells the phones. `true` when the new version has to start.
+async fn tick_updates(core: &mut RuntimeCore, relay: Option<&DesktopHandle>) -> bool {
+    let Some(mut updates) = core.updates.take() else {
+        return false;
+    };
+    let (messages, next) = updates.tick(
+        || core.running_work(),
+        |device| relay.is_some() && core.proto.connected_devices().contains(device),
+    );
+    if let Some(relay) = relay {
+        let send_all = async {
+            for (device, message) in messages {
+                let _ = relay.send(&device, message).await;
+            }
+        };
+        let _ = tokio::time::timeout(RESTART_NOTICE_TIMEOUT, send_all).await;
+    }
+    if let Next::HandOver(staged) = &next {
+        updates.hand_over(staged);
+    }
+    core.updates = Some(updates);
+    next == Next::Restart
 }
 
 #[cfg(unix)]
@@ -1708,6 +1809,7 @@ async fn handle_control_request(
             uptime_secs: core.started_at.elapsed().as_secs(),
             queue_waiting: core.queue.list.waiting_count(),
             queue_pause: core.queue.list.pause().map(|p| p.code().to_string()),
+            version: core.version.clone(),
         },
         // `follow: true` is served in the connection task (serve_log_follow); only the single
         // response gets here.

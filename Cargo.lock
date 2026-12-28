@@ -5082,14 +5082,13 @@ dependencies = [
  "orbit-remote-client",
  "orbit-server",
  "orbit-term",
- "pgp",
+ "orbit-update",
  "qrcode",
  "regex",
  "reqwest",
  "rfd",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "syntect",
  "sysinfo",
  "tao",
@@ -5216,7 +5215,9 @@ dependencies = [
  "orbit-relay",
  "orbit-remote-client",
  "orbit-term",
+ "orbit-update",
  "qrcode",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tokio",
@@ -5237,6 +5238,22 @@ dependencies = [
  "orbit-core",
  "orbit-pty",
  "regex",
+]
+
+[[package]]
+name = "orbit-update"
+version = "0.108.0"
+dependencies = [
+ "libc",
+ "orbit-core",
+ "pgp",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

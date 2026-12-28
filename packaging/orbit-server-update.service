@@ -1,0 +1,21 @@
+[Unit]
+Description=Apply verified Orbit Server update
+Documentation=https://github.com/cpracideli/orbit/blob/main/docs/SERVER.md
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/orbit-server apply-update
+TimeoutStartSec=120
+
+# Root-owned state directory for result.json (mode 0755 so the orbit user can read it).
+StateDirectory=orbit-server-update
+StateDirectoryMode=0755
+
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/usr/local/bin -/var/lib/orbit-server/update

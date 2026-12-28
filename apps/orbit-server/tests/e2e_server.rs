@@ -78,6 +78,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
                 state_dir: state_clone,
                 socket_path: sock_clone,
                 skip_root_check: true,
+                update: None,
             },
             srv_shutdown_rx,
         )

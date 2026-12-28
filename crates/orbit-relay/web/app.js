@@ -102,6 +102,7 @@ import { PhoneWorktrees, fixRequest, renderWorktrees } from "./worktrees.js";
 import { PhoneLibrary, renderDeleteSheet, renderLibrary, renderLibraryGroups } from "./library.js";
 import { PhoneConversations, renderConversationResults, renderConversations } from "./conversations.js";
 import { DiffReview, renderCommentSheet, renderDiffLines, renderReviewBar, renderSendSheet } from "./review.js";
+import { SelfUpdateController, renderSelfUpdatePanel } from "./self-update.js";
 import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -150,6 +151,14 @@ const state = {
   releaseReadAt: 0,
   releaseRequest: 0,
   releaseChecking: false,
+  selfUpdate: new SelfUpdateController({
+    send: (message) => {
+      if (!connected() || !hasRemoteUpdate()) return false;
+      sendApp(message);
+      return true;
+    },
+    onChange: () => render(),
+  }),
   queue: new PhoneQueue({
     send: (message) => {
       if (!connected()) return false;
@@ -914,6 +923,7 @@ function dropSocket(socket) {
   state.socket = null;
   state.session = null;
   state.offlineAt = Date.now();
+  state.selfUpdate?.onDisconnect();
   return true;
 }
 
@@ -950,6 +960,7 @@ async function switchDesktop(desktop) {
   state.conversations.clear();
   state.chat.clear();
   state.flow.clear();
+  state.selfUpdate?.clear(false);
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -977,6 +988,7 @@ async function forgetDesktop(id) {
     state.library.clear();
     state.conversations.clear();
     state.flow.clear();
+    state.selfUpdate?.clear(false);
     state.desktop = null;
     state.workspaces = [];
     selectProject(null);
@@ -1241,6 +1253,11 @@ function hasSessionMetrics() {
   return !readOnly() && hasCapability(state.hostCapabilities, "session_metrics");
 }
 
+/** Host remote self-update support (`remote_update` capability, owner sessions only). */
+function hasRemoteUpdate() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "remote_update");
+}
+
 /** Whether the Flow view is currently visible on screen. */
 function flowVisible() {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return false;
@@ -1406,6 +1423,9 @@ function handleRemoteMessage(message) {
           state.desktops = state.desktops.map((item) => (item.id === state.desktop.id ? { ...item, ...state.desktop } : item));
           saveDesktop().catch(() => {});
         }
+        if (!readOnly()) {
+          state.selfUpdate?.onHello({ appVersion: reportedVersion, capable: hasRemoteUpdate() });
+        }
       }
       refreshVersionInfo();
       if (canUpload()) {
@@ -1464,6 +1484,9 @@ function handleRemoteMessage(message) {
         render();
       }
       break;
+    case "self_update":
+      if (!readOnly()) state.selfUpdate?.onStatus(message);
+      break;
     case "workspaces": {
       state.workspaces = message.workspaces ?? [];
       greetHost();
@@ -1520,6 +1543,10 @@ function handleRemoteMessage(message) {
     case "error":
       if (message.code === "approval_not_found") {
         showToast(t("Esse pedido já foi respondido"));
+        break;
+      }
+      if (message.code === "remote_update_disabled") {
+        if (!readOnly()) state.selfUpdate?.onDisabled();
         break;
       }
       state.error = message.code === "note_changed"
@@ -3582,27 +3609,74 @@ function renderVersionsSection() {
     server: { label: "Orbit Server", iconName: "terminal" },
     relay: { label: "Orbit Relay", iconName: "orbit" },
   };
+  const activeKind = state.desktop
+    ? (state.desktop.hostKind === "server" || !desktopOnlyAreas(state.hostCapabilities) ? "server" : "desktop")
+    : null;
+  const su = state.selfUpdate;
+  const guest = readOnly();
+  const remoteCapable = connected() && hasRemoteUpdate();
+
   const items = rows.map((row) => {
     const { label, iconName } = meta[row.kind];
+    const isActiveHost = Boolean(!guest && state.desktop && row.kind === activeKind);
+    const isRestarting = Boolean(isActiveHost && su?.isRestarting());
+    const effectiveVersion = isActiveHost && su?.updatedVersion ? su.updatedVersion : row.version;
+
     let detail;
-    if (row.version) detail = `v${row.version}`;
+    if (effectiveVersion) detail = `v${effectiveVersion}`;
     else if (row.kind === "relay") detail = t("Indisponível");
     else if (!row.paired) detail = t("Não pareado");
     else detail = row.live ? t("Versão não informada") : t("Não conectado");
     if (row.hostName) detail += ` · ${row.hostName}`;
-    if (row.version && !row.live) detail += ` · ${t("última conhecida")}`;
-    let pill = "";
-    if (row.status === "update") {
-      const pillText = t("Atualizar v{0}", escapeHtml(row.latestVersion));
-      pill = row.latestUrl
-        ? `<a class="ver-pill update" href="${escapeHtml(row.latestUrl)}" target="_blank" rel="noopener noreferrer">${pillText}</a>`
-        : `<span class="ver-pill update">${pillText}</span>`;
-    } else if (row.status === "current") {
-      pill = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
-    } else if (row.paired) {
-      pill = `<span class="ver-pill unknown">${row.version ? t("Não verificado") : t("Desconhecida")}</span>`;
+    if (effectiveVersion && (!row.live || isRestarting)) detail += ` · ${t("última conhecida")}`;
+
+    let right = "";
+    let extra = "";
+    let panelHtml = "";
+
+    const renderPassivePill = () => {
+      if (row.status === "update") {
+        const pillText = t("Atualizar v{0}", escapeHtml(row.latestVersion));
+        return row.latestUrl
+          ? `<a class="ver-pill update" href="${escapeHtml(row.latestUrl)}" target="_blank" rel="noopener noreferrer">${pillText}</a>`
+          : `<span class="ver-pill update">${pillText}</span>`;
+      }
+      if (row.status === "current") return `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+      if (row.paired) return `<span class="ver-pill unknown">${effectiveVersion ? t("Não verificado") : t("Desconhecida")}</span>`;
+      return "";
+    };
+
+    if (isActiveHost && su && (isRestarting || remoteCapable || su.disabled || su.updatedVersion)) {
+      panelHtml = renderSelfUpdatePanel({
+        controller: su,
+        hostName: row.hostName,
+        hostKind: row.kind,
+        latestUrl: row.latestUrl,
+        fallbackVersion: row.latestVersion,
+      });
+      const target = su.targetVersion || row.latestVersion;
+      const hasUpdate = row.status === "update" || su.phase.kind === "available" || su.phase.kind === "blocked";
+      if (su.updatedVersion) {
+        right = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+      } else if (isRestarting || su.isBusy() || su.confirmOpen || su.phase.kind === "unsupported" || su.disabled) {
+        right = "";
+      } else if (su.phase.kind === "up_to_date") {
+        right = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+      } else if (hasUpdate || su.phase.kind === "checking" || su.phase.kind === "failed") {
+        const checking = su.phase.kind === "checking";
+        right = `<button class="text-button accent upd-go" data-action="self-update-ask"${checking ? " disabled" : ""}>${checking ? t("Verificando…") : t("Atualizar agora")}</button>`;
+        if (target) extra = `<span class="upd-avail ver-hint">${t("v{0} disponível", escapeHtml(target))}</span>`;
+      } else {
+        right = renderPassivePill();
+      }
+    } else {
+      right = renderPassivePill();
+      if (isActiveHost && row.live && state.hostGreeted && !remoteCapable) {
+        extra = `<span class="upd-avail upd-sub" data-upd-unavailable>${row.kind === "server" ? t("Atualizações remotas indisponíveis neste servidor.") : t("Atualizações remotas indisponíveis neste computador.")}</span>`;
+      }
     }
-    return `<div class="setting-row" data-version-row="${row.kind}">${icon(iconName)}<span class="session-copy"><strong>${label}</strong><small class="mono">${escapeHtml(detail)}</small></span>${pill}</div>`;
+
+    return `<div class="setting-row" data-version-row="${row.kind}">${icon(iconName)}<span class="session-copy"><strong>${label}</strong><small class="mono">${escapeHtml(detail)}</small>${extra}</span>${right}</div>${panelHtml}`;
   }).join("");
   return `<section class="section" data-section="versions">
       <div class="section-head">
@@ -4781,6 +4855,35 @@ function bindEvents() {
   app.querySelectorAll('[data-action="check-versions"]').forEach((button) => {
     button.addEventListener("click", () => {
       if (!state.releaseChecking) fetchVersionInfo({ refresh: true });
+      if (connected() && hasRemoteUpdate() && !state.selfUpdate?.isBusy()) {
+        state.selfUpdate.check({ openConfirm: false });
+      }
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-ask"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (connected() && hasRemoteUpdate()) state.selfUpdate?.check({ openConfirm: true });
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-cancel"]').forEach((button) => {
+    button.addEventListener("click", () => state.selfUpdate?.cancelConfirm());
+  });
+  app.querySelectorAll('[data-action="self-update-interrupt"]').forEach((input) => {
+    input.addEventListener("change", (event) => {
+      state.selfUpdate?.setInterruptChecked(Boolean(event.target.checked));
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-start"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (connected() && hasRemoteUpdate()) state.selfUpdate?.start();
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-copy"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      const cmd = state.selfUpdate?.phase?.command;
+      if (!cmd) return;
+      // Report "Copied" only when the clipboard really took the command.
+      navigator.clipboard?.writeText(cmd).then(() => state.selfUpdate?.markCopied()).catch(() => {});
     });
   });
   app.querySelectorAll('[data-action="force-reload"]').forEach((button) => {

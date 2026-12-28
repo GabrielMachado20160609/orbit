@@ -429,6 +429,39 @@
     .ver-check-btn { min-height: 30px; padding: 0 4px; font-size: 13px; }
     .ver-check-btn:disabled { opacity: .55; cursor: default; }
 
+    /* Remote self-update panel */
+    .upd-go { flex: none; white-space: nowrap; padding: 0 4px; }
+    .upd-go:disabled { opacity: .55; cursor: default; }
+    .upd-avail { display: block; margin-top: 2px; font-size: 12.5px; }
+    .safety-check + .setting-row::before { content: ""; position: absolute; left: 15px; right: 0; top: 0; height: 1px; background: var(--line); }
+    .upd-panel { padding-top: 12px; animation: upd-in 160ms ease-out; }
+    @keyframes upd-in { from { opacity: 0; } }
+    .upd-panel p { margin: 0 0 6px; line-height: 1.45; }
+    .upd-panel p:last-child { margin-bottom: 0; }
+    .upd-panel .safety-actions { flex-wrap: wrap; margin: 0 -8px -6px 0; }
+    .upd-panel .text-button:disabled { opacity: .42; cursor: not-allowed; }
+    .upd-ask { color: var(--fg); }
+    .upd-warn { color: var(--ver-warn-fg); }
+    .upd-status { color: var(--fg); font-weight: 500; }
+    .upd-status.ok { color: var(--ver-ok-fg); }
+    .upd-status.err { color: var(--err); }
+    .upd-status.warn { color: var(--ver-warn-fg); }
+    .upd-sub { color: var(--fg-3); font-size: 12.5px; }
+    .upd-optin { display: flex; align-items: center; gap: 8px; margin: 6px 0 8px; font-size: 13.5px; color: var(--fg-2); cursor: pointer; user-select: none; }
+    .upd-optin input[type="checkbox"] { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--err); cursor: pointer; }
+    .upd-bar { height: 4px; margin: 2px 0 6px; border-radius: 999px; background: var(--sel); overflow: hidden; }
+    .upd-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 120ms linear; }
+    .upd-bar.busy > span { width: 34%; animation: upd-slide 1.3s ease-in-out infinite; }
+    @keyframes upd-slide { from { transform: translateX(-100%); } to { transform: translateX(295%); } }
+    .upd-cmd { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); margin-top: 6px; }
+    .upd-cmd code { flex: 1; min-width: 0; padding: 8px 0; color: var(--fg); font-size: 12.5px; overflow-wrap: anywhere; }
+    .upd-cmd .text-button { flex: none; padding: 0 8px; }
+    .upd-link { padding: 0; margin: -4px 0 -10px; text-decoration: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .upd-panel, .upd-bar.busy > span { animation: none; }
+      .upd-bar.busy > span { width: 100%; opacity: .45; }
+    }
+
     /* Agent screen */
     .agent-form { display: flex; flex-direction: column; gap: 16px; }
     .agent-form label, .agent-place { display: flex; flex-direction: column; gap: 7px; color: var(--fg-3); font-size: 13px; font-weight: 600; }
