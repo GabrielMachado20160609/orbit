@@ -91,6 +91,11 @@ fn needs_scroll(text: &str, line_chars: usize) -> bool {
         > CARD_LINES
 }
 
+/// One click may only allow what the card shows whole. A question is answered, not allowed.
+fn offers_approval(ask: &agent_hooks::Ask) -> bool {
+    !ask.cut && ask.kind != AskKind::Question
+}
+
 /// O arquivo de uma edição ou o endereço de uma página: o trecho mostra o que muda, e esta linha, onde.
 fn card_subject(ask: &agent_hooks::Ask) -> Option<&str> {
     let repeated = ask.detail.is_empty() || ask.detail.starts_with(&ask.summary);
@@ -689,7 +694,7 @@ impl OrbitApp {
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
-        } else if ask.kind != AskKind::Question {
+        } else if offers_approval(ask) {
             let allow = if ask.kind == AskKind::Plan {
                 tr("Aprovar")
             } else {
@@ -803,6 +808,21 @@ mod tests {
         assert!(card_text(&long).ends_with("\n20") && !long.cut);
         assert!(needs_scroll(card_text(&long), CARD_LINE_CHARS));
         assert!(needs_scroll(&"x".repeat(1_000), CARD_LINE_CHARS));
+    }
+
+    #[test]
+    fn a_multi_line_command_is_shown_whole_before_it_can_be_allowed() {
+        let command = "cargo build\ncargo test\nrm -rf target/release";
+        let bash = ask("Bash", json!({ "command": command }));
+        assert_eq!(card_text(&bash), command, "every line is on the card");
+        assert!(offers_approval(&bash));
+    }
+
+    #[test]
+    fn a_cut_request_cannot_be_allowed() {
+        let bash = ask("Bash", json!({"command": "echo safe\n".repeat(20_000)}));
+        assert!(bash.cut, "the request is larger than the card holds");
+        assert!(!offers_approval(&bash));
     }
 
     #[test]

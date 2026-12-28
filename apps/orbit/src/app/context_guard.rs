@@ -18,6 +18,7 @@ const KEEP_HANDOVERS: StdDuration = StdDuration::from_secs(7 * 24 * 60 * 60);
 #[derive(Debug, Clone)]
 pub enum Msg {
     Compact,
+    CompactSession(SessionId),
     ContinueClean(SessionId),
     /// The handover is written: open the clean tab.
     Ready(Box<CleanStart>),
@@ -211,6 +212,7 @@ impl OrbitApp {
     pub(super) fn handle_context_guard(&mut self, msg: Msg) -> Task<Message> {
         match msg {
             Msg::Compact => self.compact_agent_context(),
+            Msg::CompactSession(sid) => self.compact_session_context(sid),
             Msg::ContinueClean(sid) => return self.continue_clean(sid),
             Msg::Ready(start) => self.open_clean_tab(*start),
             Msg::Dismiss(sid) => {
@@ -225,6 +227,11 @@ impl OrbitApp {
         let Some(sid) = self.active_session_id() else {
             return;
         };
+        self.compact_session_context(sid);
+    }
+
+    /// Sends a specific agent session the compact command of its own CLI, only while it is idle.
+    pub(super) fn compact_session_context(&mut self, sid: SessionId) {
         let Some(kind) = self.session_ref(sid).and_then(|s| s.agent_kind) else {
             self.block_notice =
                 Some(tr("Abra uma aba de agente para compactar o contexto").to_string());

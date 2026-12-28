@@ -124,7 +124,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **While you were away**: coming back after a while, one screen shows the agents waiting for you, what finished and what it cost. See [docs/AWAY-SUMMARY.md](docs/AWAY-SUMMARY.md).
 - **Live run flow** (`Ctrl+Shift+L`) for Claude tabs: the request, its tools, subagents and reply as a tree you can zoom, filter and open step by step, read live from the local transcript.
 - **Timeline view** of the same run, so the slow step stands out.
-- **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
+- **Flow (model orchestrator)**: one screen for tasks, the step graph, agents, context and spend. AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
 - **Autonomy levels**: choose what agents may do without asking: ask for everything (default), safe read-only, your own rules or full auto. Questions, plan approvals and leaving the sandbox always need you.
 - **Fix, review and test with an agent**: send editor diagnostics to an agent, or ask for a review or tests from the editor, explorer and Git views.
 - **Voice** (`Ctrl+Shift+M`): each agent's own voice mode where it has one, and dictation in any terminal and in the composer; named environment profiles, and Claude defaults for model, advisor and permissions.

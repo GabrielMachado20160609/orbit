@@ -25,7 +25,7 @@ impl ToolTabKind {
         match self {
             Self::Notes => "Notas",
             Self::Browser => "Navegador",
-            Self::Orchestrator => "Orquestrador",
+            Self::Orchestrator => "Flow",
             Self::Git => "Git",
             Self::AgentMap => "Órbita",
             Self::Away => "Resumo",
@@ -1988,12 +1988,12 @@ mod tests {
         for kind in [
             ToolTabKind::Notes,
             ToolTabKind::Browser,
-            ToolTabKind::Orchestrator,
             ToolTabKind::AgentMap,
             ToolTabKind::Away,
         ] {
             assert!(crate::i18n::has_english(kind.title()), "{:?}", kind.title());
         }
+        assert_eq!(ToolTabKind::Orchestrator.title(), "Flow");
         assert!(crate::i18n::has_english("Arquivo"));
     }
 }

@@ -11,18 +11,29 @@ impl OrbitApp {
             orbit_host::flow_view::asks(&self.approvals.pending, |sid| self.session_tab_title(sid)),
             self.orchestrator.flow_summary(),
             &self.orchestrator.history,
-            self.flow_agents(Utc::now()),
+            self.flow_agents(Utc::now(), true),
             orbit_host::flow_view::queue(&self.queue.list),
         )
     }
 
+    /// The parts of [`Self::remote_flow_view`] that decide the activity rail badge.
+    pub(super) fn flow_badge_view(&self) -> FlowView {
+        FlowView::build(
+            orbit_host::flow_view::asks(&self.approvals.pending, |sid| self.session_tab_title(sid)),
+            self.orchestrator.flow_summary(),
+            &[],
+            self.flow_agents(Utc::now(), false),
+            Vec::new(),
+        )
+    }
+
     pub(super) fn remote_session_metrics(&self) -> Vec<SessionMetrics> {
-        let agents = self.flow_agents(Utc::now()).into_iter();
+        let agents = self.flow_agents(Utc::now(), true).into_iter();
         agents.filter_map(|agent| agent.metrics).collect()
     }
 
     /// Agents that are running, in the order of the tabs.
-    fn flow_agents(&self, now: DateTime<Utc>) -> Vec<FlowAgentSummary> {
+    fn flow_agents(&self, now: DateTime<Utc>, with_metrics: bool) -> Vec<FlowAgentSummary> {
         let sessions = self
             .workspaces
             .iter()
@@ -35,7 +46,8 @@ impl OrbitApp {
                 }
                 let kind = self.session_active_agent(sid).map(AgentKind::id);
                 let (session_id, workspace_id) = (sid.to_string(), workspace.to_string());
-                let metrics = self.agent_usage.get(&sid).map(|usage| {
+                let usage = self.agent_usage.get(&sid).filter(|_| with_metrics);
+                let metrics = usage.map(|usage| {
                     SessionMetrics::new(&session_id, &workspace_id, kind)
                         .with_usage(usage, self.config.usage.context_warn_pct, now)
                         .with_cost_usd(self.usage_history.tab_cost(sid).map(|(usd, _)| usd))

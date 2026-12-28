@@ -14,17 +14,27 @@ use iced::widget::text_editor;
 use iced::{
     alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
+use orbit_core::flow::FlowRunSummary;
 use orbit_core::orchestrator_advisor::{advisor_graph, AdvisorPoint};
 use orbit_core::orchestrator_history::{history_dir, OrchestratorRunRecord};
 use orbit_core::{
     format_duration, AgentKind, OrchestratorProvider, PlanSubtask, SubtaskRun, SubtaskState,
+    TaskTier,
 };
 pub use orbit_host::flow_runner::{
     advisor_call_index, advisor_node_id, FlowRunner, Phase, RunnerConfig, FAKE_PLAN_ENV,
 };
 
-use crate::i18n::tr;
+use crate::i18n::{from_english, tr};
 use crate::theme::ThemeTokens;
+
+/// Active tab of the Flow right-side inspector.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FlowInspectorTab {
+    #[default]
+    Economy,
+    Step,
+}
 
 /// Provider choice shown in the MANUAL pick lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +85,9 @@ pub struct OrchestratorState {
     /// Messages sent while the orchestrator was busy; they run in order when it finishes.
     pub queued: Vec<QueuedTask>,
     pub selected: Option<String>,
+    pub inspector_tab: FlowInspectorTab,
+    /// On a narrow window the inspector replaces the cockpit while this is set.
+    pub details_open: bool,
     pub summary_content: text_editor::Content,
     /// Summary currently in `summary_content`.
     shown_summary: Option<String>,
@@ -117,6 +130,8 @@ impl OrchestratorState {
             task_input: String::new(),
             queued: Vec::new(),
             selected: None,
+            inspector_tab: FlowInspectorTab::Economy,
+            details_open: false,
             summary_content: text_editor::Content::new(),
             shown_summary: None,
             graph_view: GraphView::FIT,
@@ -269,6 +284,38 @@ impl OrchestratorState {
         let id = self.selected.as_ref()?;
         self.plan.as_ref()?.subtasks.iter().find(|t| &t.id == id)
     }
+
+    /// Summary of the run on screen: the live one, or the stored record of a past run that is
+    /// open read-only ([`FlowRunner::flow_summary`] leaves that case out).
+    pub fn displayed_summary(&self) -> Option<FlowRunSummary> {
+        match &self.viewing {
+            Some(id) => self.history.iter().find(|r| &r.id == id).map(Into::into),
+            None => self.flow_summary(),
+        }
+    }
+
+    /// Resolves the provider [`AgentKind`] for a subtask, from either the live config or the
+    /// summary of a viewed past run.
+    pub fn subtask_agent_kind(&self, id: &str, tier: TaskTier) -> AgentKind {
+        if let Some(cfg) = &self.cfg {
+            return cfg.resolve_model(id, tier).0;
+        }
+        if let Some(summary) = self.displayed_summary() {
+            if let Some(kind) = summary
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| n.provider.as_deref())
+                .and_then(AgentKind::from_id)
+            {
+                return kind;
+            }
+            if let Some(kind) = AgentKind::from_id(&summary.provider) {
+                return kind;
+            }
+        }
+        AgentKind::Claude
+    }
 }
 
 pub fn state_color(state: SubtaskState, t: &ThemeTokens) -> Color {
@@ -282,13 +329,31 @@ pub fn state_color(state: SubtaskState, t: &ThemeTokens) -> Color {
     }
 }
 
-/// One node as drawn on the graph.
+/// Format micro-dollars (1 USD = 1,000,000) as a compact USD label (`$0.28`).
+pub fn format_cost_micros(micros: u64) -> String {
+    let usd = micros as f64 / 1_000_000.0;
+    if usd < 0.01 && micros > 0 {
+        "<$0.01".to_string()
+    } else {
+        format!("${usd:.2}")
+    }
+}
+
+/// One node as drawn on the Flow graph canvas.
 pub struct GraphNode {
     pub id: String,
     pub title: String,
-    /// Short model label (no effort suffix), shown on the second line.
-    pub model: String,
-    /// Formatted duration, drawn right-aligned on the title line.
+    /// Provider brand shown in the 28x28 rounded badge.
+    pub kind: AgentKind,
+    /// Secondary line below the title (`Provider · model`).
+    pub subtitle: String,
+    /// Worktree, diff, or read-only context line.
+    pub worktree: String,
+    /// Tier bars shown on the bottom-left (`None` for advisor nodes).
+    pub tier: Option<TaskTier>,
+    /// Right-aligned footer metric (cost when known, otherwise duration or status).
+    pub footer_right: String,
+    /// Formatted duration shown in the timeline lanes.
     pub duration: Option<String>,
     pub state: SubtaskState,
     /// Advisor call (ADVISOR mode), drawn with an accent outline.
@@ -443,10 +508,10 @@ pub struct GraphCanvas<Message> {
     pub on_view: fn(GraphView) -> Message,
 }
 
-pub const NODE_W: f32 = 196.0;
-pub const NODE_H: f32 = 60.0;
-const COL_GAP: f32 = 56.0;
-const ROW_GAP: f32 = 26.0;
+pub const NODE_W: f32 = 224.0;
+pub const NODE_H: f32 = 104.0;
+const COL_GAP: f32 = 40.0;
+const ROW_GAP: f32 = 20.0;
 const FIT_BTN: Size = Size {
     width: 84.0,
     height: 22.0,
@@ -463,6 +528,11 @@ impl<Message> GraphCanvas<Message> {
         on_view: fn(GraphView) -> Message,
     ) -> Option<Self> {
         let plan = st.plan.as_ref()?;
+        let summary = st.displayed_summary();
+        let node_summaries: HashMap<&str, &orbit_core::flow::FlowNodeSummary> = summary
+            .as_ref()
+            .map(|s| s.nodes.iter().map(|n| (n.id.as_str(), n)).collect())
+            .unwrap_or_default();
         let index: HashMap<&str, usize> = plan
             .subtasks
             .iter()
@@ -475,22 +545,65 @@ impl<Message> GraphCanvas<Message> {
             .map(|t| {
                 let run = st.runs.iter().find(|r| r.id == t.id);
                 let state = run.map_or(SubtaskState::Pending, |r| r.state);
+                let kind = st.subtask_agent_kind(&t.id, t.tier);
+                let model = short_model(&st.model_label(&t.id, t.tier));
+                let provider_short = short_provider_name(kind);
+                let subtitle = if model.is_empty() {
+                    provider_short.to_string()
+                } else {
+                    format!("{provider_short} · {model}")
+                };
+                let flow_node = node_summaries.get(t.id.as_str()).copied();
+                let worktree = node_worktree_label(t.changes_code, flow_node);
+                let duration = run.and_then(|r| r.elapsed(now)).map(format_duration);
+                let cost_micros = flow_node.map_or(0, |n| n.cost_micros);
+                let footer_right = if cost_micros > 0 {
+                    format_cost_micros(cost_micros)
+                } else if let Some(d) = &duration {
+                    d.clone()
+                } else if state == SubtaskState::Pending {
+                    from_english("queued").to_string()
+                } else {
+                    String::new()
+                };
                 GraphNode {
                     id: t.id.clone(),
                     title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
-                    model: short_model(&st.model_label(&t.id, t.tier)),
-                    duration: run.and_then(|r| r.elapsed(now)).map(format_duration),
+                    kind,
+                    subtitle,
+                    worktree,
+                    tier: Some(t.tier),
+                    footer_right,
+                    duration,
                     state,
                     advisor: false,
                 }
             })
-            .chain(st.advisor_calls.iter().enumerate().map(|(i, c)| GraphNode {
-                id: advisor_node_id(i),
-                title: tr("Conselheiro").to_string(),
-                model: format!("{} · {}", tr(c.point.short_name()), short_model(&c.model)),
-                duration: c.elapsed(now).map(format_duration),
-                state: c.state,
-                advisor: true,
+            .chain(st.advisor_calls.iter().enumerate().map(|(i, c)| {
+                let id = advisor_node_id(i);
+                let duration = c.elapsed(now).map(format_duration);
+                let cost = st
+                    .usage_of(&id)
+                    .cost_usd
+                    .map(orbit_core::flow::usd_to_micros)
+                    .unwrap_or(0);
+                let footer_right = if cost > 0 {
+                    format_cost_micros(cost)
+                } else {
+                    duration.clone().unwrap_or_default()
+                };
+                GraphNode {
+                    id,
+                    title: crate::i18n::from_english("Advisor").to_string(),
+                    kind: c.kind,
+                    subtitle: format!("{} · {}", tr(c.point.short_name()), short_model(&c.model)),
+                    worktree: from_english("advisor · read-only").to_string(),
+                    tier: Some(TaskTier::Heavy),
+                    footer_right,
+                    duration,
+                    state: c.state,
+                    advisor: true,
+                }
             }))
             .collect();
         let calls: Vec<(AdvisorPoint, Option<String>)> = st
@@ -593,6 +706,7 @@ impl<Message> GraphCanvas<Message> {
                         selected: self.selected == Some(b.node),
                         start: b.start,
                         end: b.end,
+                        duration_label: n.duration.clone().unwrap_or_default(),
                     }
                 })
                 .collect(),
@@ -875,8 +989,9 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
 impl<Message> GraphCanvas<Message> {
     fn draw_graph(&self, frame: &mut Frame, rects: &[Rectangle]) {
         let t = self.tokens;
-        // Edges: Bézier from the right edge of the dependency to the left
-        // edge of the dependent. Edges into a running node are dashed accent.
+        // Edges: Bézier from the right center of the dependency to the left center of the
+        // dependent. Active edges (into running or attention nodes) are dashed accent; done edges
+        // are muted `fg4`.
         for &(from, to) in &self.edges {
             let (a, b) = (rects[from], rects[to]);
             let p0 = Point::new(a.x + a.width, a.y + a.height / 2.0);
@@ -886,15 +1001,19 @@ impl<Message> GraphCanvas<Message> {
                 p.move_to(p0);
                 p.bezier_curve_to(Point::new(p0.x + dx, p0.y), Point::new(p1.x - dx, p1.y), p1);
             });
-            let active = self.nodes[to].state == SubtaskState::Running;
-            let mut stroke = Stroke::default().with_width(1.5).with_color(if active {
+            let to_state = self.nodes[to].state;
+            let active = matches!(to_state, SubtaskState::Running | SubtaskState::Attention);
+            let color = if active {
                 t.accent
+            } else if to_state == SubtaskState::Done {
+                t.fg4
             } else {
                 t.line2
-            });
+            };
+            let mut stroke = Stroke::default().with_width(1.5).with_color(color);
             if active {
                 stroke.line_dash = LineDash {
-                    segments: &[4.0, 4.0],
+                    segments: &[5.0, 6.0],
                     offset: self.dash_offset,
                 };
             }
@@ -902,42 +1021,141 @@ impl<Message> GraphCanvas<Message> {
         }
 
         for (i, (node, r)) in self.nodes.iter().zip(rects).enumerate() {
-            let alpha = if node.state == SubtaskState::Pending {
-                0.55
-            } else {
-                1.0
-            };
+            let pending = node.state == SubtaskState::Pending;
+            let alpha = if pending { 0.68 } else { 1.0 };
             let selected = self.selected == Some(i);
-            let shape = CanvasPath::rounded_rectangle(r.position(), r.size(), 10.0.into());
-            frame.fill(&shape, fade(t.raised, alpha));
+
+            // Soft outer halo on selected or running nodes (matching the Flow v2 prototype).
+            if node.state == SubtaskState::Running {
+                let glow = CanvasPath::rounded_rectangle(
+                    Point::new(r.x - 2.0, r.y - 2.0),
+                    Size::new(r.width + 4.0, r.height + 4.0),
+                    14.0.into(),
+                );
+                frame.stroke(
+                    &glow,
+                    Stroke::default()
+                        .with_width(3.0)
+                        .with_color(fade(t.accent, 0.14)),
+                );
+            }
+            if selected {
+                let halo = CanvasPath::rounded_rectangle(
+                    Point::new(r.x - 2.0, r.y - 2.0),
+                    Size::new(r.width + 4.0, r.height + 4.0),
+                    14.0.into(),
+                );
+                frame.stroke(
+                    &halo,
+                    Stroke::default().with_width(3.0).with_color(t.accent_tint),
+                );
+            }
+
+            let shape = CanvasPath::rounded_rectangle(r.position(), r.size(), 12.0.into());
+            frame.fill(&shape, t.raised);
             let (ring, width) = if selected {
                 (t.accent, 1.5)
+            } else if node.state == SubtaskState::Attention {
+                (t.warning, 1.25)
             } else if node.advisor {
-                (fade(t.accent, 0.3 * alpha), 1.0)
+                (fade(t.accent, 0.35 * alpha), 1.0)
             } else {
-                (fade(t.line2, alpha), 1.0)
+                (t.line2, 1.0)
             };
-            frame.stroke(&shape, Stroke::default().with_width(width).with_color(ring));
-            frame.fill(
-                &CanvasPath::circle(Point::new(r.x + 16.0, r.y + 21.0), 3.0),
-                fade(state_color(node.state, &t), alpha),
+            let mut border_stroke = Stroke::default().with_width(width).with_color(ring);
+            if pending && !selected {
+                border_stroke.line_dash = LineDash {
+                    segments: &[4.0, 4.0],
+                    offset: 0,
+                };
+            }
+            frame.stroke(&shape, border_stroke);
+
+            // Row 1: 28x28 rounded brand badge + title + subtitle + status dot.
+            let badge_pos = Point::new(r.x + 12.0, r.y + 11.0);
+            let badge = CanvasPath::rounded_rectangle(badge_pos, Size::new(28.0, 28.0), 8.0.into());
+            frame.fill(&badge, fade(t.sel, alpha));
+            crate::icons::draw_agent_brand(
+                frame,
+                node.kind,
+                Rectangle::new(
+                    Point::new(badge_pos.x + 5.5, badge_pos.y + 5.5),
+                    Size::new(17.0, 17.0),
+                ),
+                t.is_light,
             );
-            // Title (shortened when a duration shares the line).
-            let max_title = if node.duration.is_some() { 17 } else { 24 };
+
             frame.fill_text(canvas::Text {
-                content: truncate_chars(&node.title, max_title),
-                position: Point::new(r.x + 27.0, r.y + 21.0),
+                content: truncate_chars(&node.title, 20),
+                position: Point::new(r.x + 49.0, r.y + 18.0),
                 color: fade(t.text_primary, alpha),
                 size: Pixels(13.0),
                 font: self.ui_font,
                 vertical_alignment: alignment::Vertical::Center,
                 ..canvas::Text::default()
             });
-            if let Some(d) = &node.duration {
+            frame.fill_text(canvas::Text {
+                content: truncate_chars(&node.subtitle, 24),
+                position: Point::new(r.x + 49.0, r.y + 33.5),
+                color: fade(t.text_muted, alpha),
+                size: Pixels(11.0),
+                font: self.ui_font,
+                vertical_alignment: alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+
+            // Status dot on the top-right, with soft ring for active/attention states.
+            let dot_center = Point::new(r.x + r.width - 15.5, r.y + 25.0);
+            let dot_color = state_color(node.state, &t);
+            if matches!(node.state, SubtaskState::Running | SubtaskState::Attention) {
+                frame.fill(&CanvasPath::circle(dot_center, 6.5), fade(dot_color, 0.18));
+            }
+            frame.fill(&CanvasPath::circle(dot_center, 3.5), fade(dot_color, alpha));
+
+            // Row 2: worktree / diff summary in mono.
+            frame.fill_text(canvas::Text {
+                content: truncate_chars(&node.worktree, 30),
+                position: Point::new(r.x + 12.0, r.y + 59.0),
+                color: fade(t.text_muted, alpha),
+                size: Pixels(11.0),
+                font: self.mono_font,
+                vertical_alignment: alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+
+            // Row 3: 3-bar tier signal indicator + tier label on left; cost/duration on right.
+            let footer_y = r.y + r.height - 17.0;
+            if let Some(tier) = node.tier {
+                let lit = match tier {
+                    TaskTier::Light => 1,
+                    TaskTier::Standard => 2,
+                    TaskTier::Heavy => 3,
+                };
+                let bar_heights = [4.0_f32, 6.5, 9.0];
+                let base_y = footer_y + 4.5;
+                for (idx, h) in bar_heights.iter().enumerate() {
+                    let bar_color = if idx < lit { t.text_secondary } else { t.fg4 };
+                    frame.fill_rectangle(
+                        Point::new(r.x + 12.0 + idx as f32 * 5.0, base_y - *h),
+                        Size::new(3.0, *h),
+                        fade(bar_color, alpha),
+                    );
+                }
                 frame.fill_text(canvas::Text {
-                    content: d.clone(),
-                    position: Point::new(r.x + r.width - 12.0, r.y + 21.0),
-                    color: fade(t.text_muted, alpha),
+                    content: tr(tier.display_name()).to_string(),
+                    position: Point::new(r.x + 31.0, footer_y),
+                    color: fade(t.text_secondary, alpha),
+                    size: Pixels(11.5),
+                    font: self.ui_font,
+                    vertical_alignment: alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
+            }
+            if !node.footer_right.is_empty() {
+                frame.fill_text(canvas::Text {
+                    content: node.footer_right.clone(),
+                    position: Point::new(r.x + r.width - 12.0, footer_y),
+                    color: fade(t.text_secondary, alpha),
                     size: Pixels(11.5),
                     font: self.mono_font,
                     horizontal_alignment: alignment::Horizontal::Right,
@@ -945,16 +1163,89 @@ impl<Message> GraphCanvas<Message> {
                     ..canvas::Text::default()
                 });
             }
-            frame.fill_text(canvas::Text {
-                content: node.model.clone(),
-                position: Point::new(r.x + 27.0, r.y + 41.0),
-                color: fade(t.text_muted, alpha),
-                size: Pixels(11.5),
-                font: self.mono_font,
-                vertical_alignment: alignment::Vertical::Center,
-                ..canvas::Text::default()
-            });
         }
+    }
+}
+
+/// Short display name for a provider inside compact Flow node cards.
+pub fn short_provider_name(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "Claude",
+        AgentKind::Codex => "Codex",
+        AgentKind::Agy => "Antigravity",
+        AgentKind::Copilot => "Copilot",
+        AgentKind::OpenCode => "OpenCode",
+        AgentKind::Qwen => "Qwen",
+    }
+}
+
+/// Compact worktree / diff / commit line shown in the middle of a Flow node card.
+fn node_worktree_label(
+    changes_code: bool,
+    flow_node: Option<&orbit_core::flow::FlowNodeSummary>,
+) -> String {
+    if let Some(node) = flow_node {
+        if node.files_changed > 0 || node.additions > 0 || node.deletions > 0 {
+            let mut line = format!(
+                "{} {} · +{} -{}",
+                node.files_changed,
+                if node.files_changed == 1 {
+                    from_english("file")
+                } else {
+                    from_english("files")
+                },
+                node.additions,
+                node.deletions
+            );
+            if let Some(commit) = &node.commit {
+                let short: String = commit.chars().take(7).collect();
+                if !short.is_empty() {
+                    line.push_str(&format!(" · {short}"));
+                }
+            }
+            return line;
+        }
+        if let Some(commit) = &node.commit {
+            let short: String = commit.chars().take(7).collect();
+            if !short.is_empty() {
+                return format!("worktree · {short}");
+            }
+        }
+    }
+    if changes_code {
+        from_english("git worktree (isolated)").to_string()
+    } else {
+        from_english("main (read-only)").to_string()
+    }
+}
+
+/// Subtle 24px dot-grid background shared by the empty/overview Flow canvas.
+pub struct DotGridCanvas {
+    pub dot_color: Color,
+}
+
+impl<Message> canvas::Program<Message> for DotGridCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let mut y = 12.0;
+        while y < bounds.height {
+            let mut x = 12.0;
+            while x < bounds.width {
+                frame.fill_rectangle(Point::new(x, y), Size::new(1.2, 1.2), self.dot_color);
+                x += 24.0;
+            }
+            y += 24.0;
+        }
+        vec![frame.into_geometry()]
     }
 }
 
@@ -967,6 +1258,7 @@ pub struct WfRow {
     pub selected: bool,
     pub start: Duration,
     pub end: Duration,
+    pub duration_label: String,
 }
 
 /// Waterfall timeline drawn inside a vertical `Scrollable`; the canvas is as
@@ -1037,7 +1329,8 @@ impl<Message> canvas::Program<Message> for WaterfallCanvas<Message> {
         let t = self.tokens;
         let mut frame = Frame::new(renderer, bounds.size());
         let x0 = WF_PAD + WF_LABEL_W;
-        let track_w = (bounds.width - x0 - WF_PAD).max(1.0);
+        let time_col_w = 64.0;
+        let track_w = (bounds.width - x0 - time_col_w - WF_PAD).max(1.0);
         for (row, bar) in self.rows.iter().enumerate() {
             let cy = WF_TOP + row as f32 * WF_ROW + WF_ROW / 2.0;
             frame.fill_text(canvas::Text {
@@ -1046,20 +1339,46 @@ impl<Message> canvas::Program<Message> for WaterfallCanvas<Message> {
                 color: if bar.selected {
                     t.text_primary
                 } else {
-                    t.text_muted
+                    t.text_secondary
                 },
-                size: Pixels(11.0),
+                size: Pixels(11.5),
                 font: self.mono_font,
                 vertical_alignment: alignment::Vertical::Center,
                 ..canvas::Text::default()
             });
+            // Full-width subtle pill track matching the Flow v2 lanes.
+            let track = CanvasPath::rounded_rectangle(
+                Point::new(x0, cy - WF_BAR_H / 2.0),
+                Size::new(track_w, WF_BAR_H),
+                3.0.into(),
+            );
+            frame.fill(&track, t.sel);
+
             let (x, w) = waterfall_span(bar.start, bar.end, self.total, x0, track_w);
+            let bar_color = if bar.state == SubtaskState::Done {
+                fade(state_color(bar.state, &t), 0.7)
+            } else {
+                state_color(bar.state, &t)
+            };
             let shape = CanvasPath::rounded_rectangle(
                 Point::new(x, cy - WF_BAR_H / 2.0),
                 Size::new(w, WF_BAR_H),
                 3.0.into(),
             );
-            frame.fill(&shape, state_color(bar.state, &t));
+            frame.fill(&shape, bar_color);
+
+            if !bar.duration_label.is_empty() {
+                frame.fill_text(canvas::Text {
+                    content: bar.duration_label.clone(),
+                    position: Point::new(bounds.width - WF_PAD, cy),
+                    color: t.text_muted,
+                    size: Pixels(11.0),
+                    font: self.mono_font,
+                    horizontal_alignment: alignment::Horizontal::Right,
+                    vertical_alignment: alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
+            }
         }
         vec![frame.into_geometry()]
     }
@@ -1356,6 +1675,33 @@ mod tests {
     }
 
     #[test]
+    fn past_run_opened_read_only_keeps_its_summary_and_provider() {
+        let plan = write_plan(
+            "viewing",
+            r#"{"subtasks":[{"id":"a","prompt":"p","tier":"light"}]}"#,
+        );
+        let dir = std::env::temp_dir().join(format!("orbit-orch-viewing-{}", std::process::id()));
+        let mut st = state_in(dir.clone());
+        let mut cfg = fake_cfg("exit 0", &plan);
+        cfg.kind = AgentKind::Codex;
+        st.start(cfg, "t".into(), Vec::new());
+        wait_until(&mut st, |s| !s.is_active());
+        let record = st.history.first().cloned().expect("stored run");
+
+        st.open_record(&record, Instant::now());
+
+        assert!(st.flow_summary().is_none());
+        let summary = st.displayed_summary().expect("viewed run");
+        assert_eq!(summary.id, record.id);
+        assert_eq!(
+            st.subtask_agent_kind("a", TaskTier::Light),
+            AgentKind::Codex
+        );
+        let _ = std::fs::remove_file(plan);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn stop_kills_running_and_skips_pending() {
         let plan = write_plan(
             "stop",
@@ -1601,7 +1947,7 @@ mod tests {
         assert_eq!(graph.nodes.len(), 5);
         assert_eq!(graph.levels, [1, 2, 0, 0, 3]);
         assert!(graph.nodes[2..].iter().all(|n| n.advisor));
-        assert_eq!(graph.nodes[3].model, "falha · opus");
+        assert_eq!(graph.nodes[3].subtitle, "falha · opus");
         assert!(graph.edges.contains(&(1, 4)) && graph.edges.contains(&(3, 0)));
         let wf = graph.waterfall().unwrap();
         assert_eq!(wf.rows[0].id, advisor_node_id(0));

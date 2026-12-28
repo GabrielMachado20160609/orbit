@@ -918,10 +918,10 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
     },
     StaticCommand {
         command: Command::OpenOrchestrator,
-        title: "Abrir Orquestrador",
+        title: "Abrir Flow",
         category: "Agents",
         shortcut: None,
-        keywords: "orquestrador orchestrator tarefa task planejar plan dividir etapas execucoes runs paralelo advisor",
+        keywords: "flow orquestrador orchestrator tarefa task planejar plan dividir etapas execucoes runs paralelo advisor",
     },
     StaticCommand {
         command: Command::OpenGitArea,

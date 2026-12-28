@@ -25,6 +25,7 @@ mod env_settings;
 mod explorer_menu;
 mod first_run;
 mod floating;
+mod flow_panel;
 mod launch_configs;
 mod output_cards;
 mod phone_agent;
@@ -70,7 +71,7 @@ use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
 use orbit_core::context_guard::ContextHealth;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry, LspSeverity};
-use orbit_core::orchestrator_advisor::{AdvisorSettings, Role, Usage};
+use orbit_core::orchestrator_advisor::{AdvisorSettings, Usage};
 use orbit_core::{
     build_ai_vault_context, decode_orbit_note_url, delete_user_theme, detect_agents,
     detect_git_remote_in_dir, duplicate_theme, export_theme, import_themes_from_path,
@@ -133,9 +134,7 @@ use crate::links::{
 };
 use crate::note_cells;
 use crate::notes_panel::NotesPanel;
-use crate::orchestrator_ui::{
-    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunTarget, RunnerConfig,
-};
+use crate::orchestrator_ui::{OrchestratorState, Phase, ProviderPick, RunTarget, RunnerConfig};
 use crate::palette::{
     mention_for_path, BrowseSection, Command, CommandPalette, FileAction, FileActionTarget,
     PaletteGroup,
@@ -972,6 +971,11 @@ pub enum Message {
     OrchestratorOpenRun(String),
     OrchestratorNew,
     OrchestratorSummaryAction(text_editor::Action),
+    FlowInspectorTab(crate::orchestrator_ui::FlowInspectorTab),
+    FlowTick,
+    FlowToggleHistory,
+    FlowToggleDetails,
+    FlowFocusSession(SessionId),
     CloseAgentPicker,
     RescanAgents,
     AgentPickerMoveSelection(isize),
@@ -2090,6 +2094,13 @@ impl OrbitApp {
             // The focused pane first.
             startup_restore.prioritize(&Vec::from_iter(tabs.active_session()));
         }
+        let mut initial_activity = ActivityItem::Sessions;
+        if flow_panel::should_open_flow_on_startup(first_run) {
+            if let Some(tabs) = workspace_tabs.get_mut(&active_workspace_id) {
+                tabs.open_tool_tab(ToolTabKind::Orchestrator);
+                initial_activity = ActivityItem::Orchestrator;
+            }
+        }
         startup_trace.mark("projects and tabs");
         let workspace_counter = workspaces.len().max(1);
         let session_counter = total_sessions.max(1);
@@ -2160,7 +2171,7 @@ impl OrbitApp {
             icon_menu: None,
             resolved_env: HashMap::new(),
             claude_dirs: HashMap::new(),
-            active_activity: ActivityItem::Sessions,
+            active_activity: initial_activity,
             sidebar_visible: false,
             inspector_visible: false,
             focus_mode: FocusModeState::default(),
@@ -2690,6 +2701,9 @@ impl OrbitApp {
                 iced::time::every(StdDuration::from_millis(120)).map(|_| Message::OrchestratorTick),
             );
         }
+        if self.flow_needs_cache_tick() {
+            subs.push(iced::time::every(StdDuration::from_secs(1)).map(|_| Message::FlowTick));
+        }
         // Outside clients of Orbit see all tabs at once, never a partial set.
         let restored = self.startup_restore.is_done();
         if restored && self.api_enabled() {
@@ -2770,14 +2784,15 @@ impl OrbitApp {
                 }
             }
             Message::WelcomeMoveFocus(delta) => {
-                const WELCOME_ACTIONS: isize = 3;
+                const WELCOME_ACTIONS: isize = 4;
                 self.welcome_focus =
                     ((self.welcome_focus as isize + delta).rem_euclid(WELCOME_ACTIONS)) as usize;
             }
             Message::WelcomeActivate => {
                 let message = match self.welcome_focus {
-                    0 => Message::BrowseNewWorkspaceFolder(true),
-                    1 => Message::NewTab,
+                    0 => Message::ActivitySelect(ActivityItem::Orchestrator),
+                    1 => Message::BrowseNewWorkspaceFolder(true),
+                    2 => Message::NewTab,
                     _ => Message::OpenAgentPicker,
                 };
                 return self.update(message);
@@ -3333,6 +3348,8 @@ impl OrbitApp {
             }
             Message::OrchestratorSelect(id) => {
                 self.orchestrator.selected = Some(id);
+                self.orchestrator.inspector_tab = crate::orchestrator_ui::FlowInspectorTab::Step;
+                self.orchestrator.details_open = true;
             }
             Message::OrchestratorGraphView(v) => {
                 self.orchestrator.graph_view = v;
@@ -3369,12 +3386,30 @@ impl OrbitApp {
             }
             Message::OrchestratorNew => {
                 self.orchestrator.reset();
+                self.orchestrator.inspector_tab = crate::orchestrator_ui::FlowInspectorTab::Economy;
             }
             Message::OrchestratorSummaryAction(action) => {
                 // Read-only: allow selection/scroll, never edits.
                 if !action.is_edit() {
                     self.orchestrator.summary_content.perform(action);
                 }
+            }
+            Message::FlowInspectorTab(tab) => {
+                self.orchestrator.inspector_tab = tab;
+            }
+            Message::FlowTick => {
+                // Triggers a redraw so live prompt-cache countdowns tick once per second.
+            }
+            Message::FlowToggleDetails => {
+                self.orchestrator.details_open = !self.orchestrator.details_open;
+            }
+            Message::FlowToggleHistory => {
+                self.orchestrator.details_open = false;
+                self.active_activity = ActivityItem::Orchestrator;
+                self.sidebar_visible = !self.sidebar_visible;
+            }
+            Message::FlowFocusSession(sid) => {
+                self.focus_session_anywhere(sid);
             }
             Message::SetBlockDensity(density) => {
                 if self.config.block_density != density {
@@ -5939,6 +5974,9 @@ impl OrbitApp {
 
         if same {
             self.sidebar_visible = !self.sidebar_visible;
+        } else if item == ActivityItem::Orchestrator {
+            // Keep the Flow cockpit full-width by default; a second click toggles run history.
+            self.sidebar_visible = false;
         } else if item != ActivityItem::Browser {
             self.sidebar_visible = true;
         }
@@ -7327,11 +7365,19 @@ impl OrbitApp {
     /// Item aceso na coluna de ícones. O navegador e a Órbita não têm lateral própria: fora da aba
     /// deles, o que aparece é a lista de sessões.
     fn shown_activity(&self) -> ActivityItem {
+        if self.tool_tab_active(ToolTabKind::Orchestrator) && !self.sidebar_visible {
+            return ActivityItem::Orchestrator;
+        }
         match self.active_activity {
             ActivityItem::Browser if !self.tool_tab_active(ToolTabKind::Browser) => {
                 ActivityItem::Sessions
             }
             ActivityItem::AgentMap if !self.tool_tab_active(ToolTabKind::AgentMap) => {
+                ActivityItem::Sessions
+            }
+            ActivityItem::Orchestrator
+                if !self.tool_tab_active(ToolTabKind::Orchestrator) && !self.sidebar_visible =>
+            {
                 ActivityItem::Sessions
             }
             item => item,
@@ -7424,11 +7470,11 @@ impl OrbitApp {
 
         let mut top_group = Column::new()
             .push(activity_slot(
-                Icon::Orbit,
-                tr("Órbita: os agentes de todos os projetos"),
-                is_active(ActivityItem::AgentMap),
-                Message::ActivitySelect(ActivityItem::AgentMap),
-                self.agent_map_badge(),
+                Icon::Flow,
+                "Flow",
+                is_active(ActivityItem::Orchestrator),
+                Message::ActivitySelect(ActivityItem::Orchestrator),
+                self.flow_activity_badge(),
             ))
             .push(activity_slot(
                 Icon::Terminal,
@@ -7462,11 +7508,11 @@ impl OrbitApp {
         }
         let top_group = top_group
             .push(activity_slot(
-                Icon::GitFork,
-                tr("Orquestrador e Agentes"),
-                is_active(ActivityItem::Orchestrator),
-                Message::ActivitySelect(ActivityItem::Orchestrator),
-                None,
+                Icon::Orbit,
+                crate::i18n::from_english("Orbit map: the agents of every project"),
+                is_active(ActivityItem::AgentMap),
+                Message::ActivitySelect(ActivityItem::AgentMap),
+                self.agent_map_badge(),
             ))
             .push(activity_slot(
                 Icon::Globe,
@@ -10865,7 +10911,7 @@ impl OrbitApp {
                 match kind {
                     ToolTabKind::Notes => self.view_notes_stage(),
                     ToolTabKind::Browser => self.view_browser_panel(),
-                    ToolTabKind::Orchestrator => self.view_orchestrator_tab(),
+                    ToolTabKind::Orchestrator => self.view_flow_tab(),
                     ToolTabKind::AgentMap => self.view_agent_map(),
                     ToolTabKind::Away => self.view_away(),
                     ToolTabKind::Git => self
@@ -11145,6 +11191,8 @@ impl OrbitApp {
         // Todo tipo de aba tem seu ícone, para a fileira ler como abas e não como texto solto.
         let kind_icon = if let Some(agent) = self.tab_active_agent(tab) {
             Some(icons::agent_icon(agent))
+        } else if tab.tool_kind() == Some(ToolTabKind::Orchestrator) {
+            Some(Icon::Flow)
         } else if tab.file_id().is_some() {
             Some(Icon::FileCode)
         } else if tab.is_terminal() {
@@ -11416,451 +11464,6 @@ impl OrbitApp {
         .into()
     }
 
-    fn view_orchestrator_tab(&self) -> Element<'_, Message> {
-        let tokens = self.active_tokens;
-        let orch = &self.orchestrator;
-        let now = Instant::now();
-        let providers = orchestrator_providers(&self.detected_agents);
-        let active =
-            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
-                .cloned();
-        let available: Vec<_> = providers.iter().filter(|p| p.available).collect();
-        let can_run = RunnerConfig::resolve(active.as_ref(), PathBuf::from(".")).is_some();
-
-        // Header: title + status line (dot + phase · progress · time).
-        let (dot_color, status_line) = match &orch.phase {
-            Phase::Idle => match &active {
-                Some(p) if self.config.orchestrator_mode == OrchestratorMode::Manual => (
-                    tokens.fg4,
-                    trf("Modo manual · planeja com {name}", &[("name", &p.name)]),
-                ),
-                Some(_) if self.config.orchestrator_mode == OrchestratorMode::Advisor => {
-                    let s = self.advisor_settings();
-                    (
-                        tokens.fg4,
-                        trf(
-                            "Modo Advisor · executor {executor} · conselheiro {advisor} · até {limit} chamadas",
-                            &[
-                                ("executor", &crate::advisor_settings::entry_label(&s.executor)),
-                                ("advisor", &crate::advisor_settings::entry_label(&s.advisor)),
-                                ("limit", &s.call_limit()),
-                            ],
-                        ),
-                    )
-                }
-                Some(p) => (
-                    tokens.fg4,
-                    trf("Pronto para executar com {name}", &[("name", &p.name)]),
-                ),
-                None if can_run => (tokens.fg4, tr("Modo de simulacao (plano fixo)").to_string()),
-                None => (
-                    tokens.fg4,
-                    tr("Instale um agente CLI para iniciar tarefas").to_string(),
-                ),
-            },
-            Phase::Planning if orch.advisor_reviewing_plan() => (
-                tokens.accent,
-                tr("Conselheiro revisando o plano").to_string(),
-            ),
-            Phase::Planning => (
-                tokens.accent,
-                trf(
-                    "Planejando com {name}",
-                    &[(
-                        "name",
-                        &orch
-                            .cfg
-                            .as_ref()
-                            .map_or(tr("o agente"), |c| c.provider_name.as_str()),
-                    )],
-                ),
-            ),
-            Phase::Review => (
-                tokens.accent,
-                trf(
-                    "Revise o plano · {count} etapas · escolha o modelo de cada uma",
-                    &[("count", &orch.runs.len())],
-                ),
-            ),
-            Phase::Error(_) => (tokens.danger, tr("Falha no planejamento").to_string()),
-            phase => {
-                let (done, total) = orch.progress();
-                let label = match phase {
-                    Phase::Running => tr("Em andamento").to_string(),
-                    Phase::Stopped => tr("Interrompido").to_string(),
-                    _ => tr(orbit_core::overall_status(&orch.runs).display_name()).to_string(),
-                };
-                let color = match phase {
-                    Phase::Running => tokens.accent,
-                    Phase::Stopped => tokens.warning,
-                    _ if orch
-                        .runs
-                        .iter()
-                        .all(|r| r.state == orbit_core::SubtaskState::Done) =>
-                    {
-                        tokens.success
-                    }
-                    _ => tokens.danger,
-                };
-                let mut line = trf(
-                    "{label} · {done} de {total} etapas concluídas",
-                    &[("label", &label), ("done", &done), ("total", &total)],
-                );
-                if orch.is_advisor() {
-                    let (used, limit) = orch.advisor_budget();
-                    line.push_str(&trf(
-                        " · conselheiro {used} de {limit}",
-                        &[("used", &used), ("limit", &limit)],
-                    ));
-                }
-                if let Some(d) = orch.elapsed(now) {
-                    line.push_str(&format!(" · {}", orbit_core::format_duration(d)));
-                }
-                (color, line)
-            }
-        };
-        let title = if orch.task.is_empty() {
-            tr("Orquestrador").to_string()
-        } else {
-            orch.task.clone()
-        };
-        let title_col = column![
-            text(title)
-                .size(18)
-                .font(tokens.font_semibold())
-                .color(tokens.text_primary)
-                .wrapping(Wrapping::None),
-            row![
-                container(Space::new(6, 6)).style(theme::status_dot(dot_color, 6.0)),
-                ui_text(status_line, tokens)
-                    .size(12)
-                    .color(tokens.text_muted),
-            ]
-            .spacing(7)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(6)
-        .width(Length::Fill);
-
-        let selector: Element<'_, Message> = match &active {
-            Some(p) => button(
-                row![
-                    ui_text(p.name.clone(), tokens)
-                        .size(12)
-                        .color(tokens.text_secondary),
-                    icons::icon(Icon::ChevronDown, 12.0, tokens.text_muted),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 6])
-            .style(theme::chrome_ghost_button)
-            .on_press(Message::ToggleOrchestratorMenu)
-            .into(),
-            None => ui_text(tr("Nenhum agente encontrado no PATH"), tokens)
-                .size(12)
-                .color(tokens.text_muted)
-                .into(),
-        };
-        let mode = self.config.orchestrator_mode;
-        let busy_now = orch.is_active();
-        let seg = |m: OrchestratorMode| -> Element<'_, Message> {
-            let on = mode == m;
-            button(ui_text(m.display_name(), tokens).size(12).color(if on {
-                tokens.text_primary
-            } else {
-                tokens.text_muted
-            }))
-            .padding([4, 10])
-            .style(theme::explorer_row_button(on))
-            .on_press_maybe((!busy_now).then_some(Message::OrchestratorSetMode(m)))
-            .into()
-        };
-        let segmented = row![
-            seg(OrchestratorMode::Auto),
-            seg(OrchestratorMode::Manual),
-            seg(OrchestratorMode::Advisor)
-        ]
-        .spacing(2)
-        .align_y(Alignment::Center);
-        // ADVISOR: models live in Configurações > Orquestrador.
-        let advisor_link: Element<'_, Message> = if mode == OrchestratorMode::Advisor {
-            button(
-                row![
-                    icons::icon(Icon::Settings, 12.0, tokens.text_muted),
-                    ui_text(tr("Modelos do Advisor"), tokens)
-                        .size(12)
-                        .color(tokens.text_secondary),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 6])
-            .style(theme::chrome_ghost_button)
-            .on_press(Message::OrchestratorOpenSettings)
-            .into()
-        } else {
-            Space::new(0, 0).into()
-        };
-        let header = row![
-            title_col,
-            column![segmented, selector, advisor_link]
-                .spacing(6)
-                .align_x(Alignment::End)
-        ]
-        .spacing(12)
-        .align_y(Alignment::Start);
-
-        let mut body = column![header].spacing(14).width(Length::Fill);
-        if self.orchestrator_menu_open && !available.is_empty() {
-            let mut list = column![].spacing(2).align_x(Alignment::End);
-            for p in &available {
-                let is_active = active.as_ref().is_some_and(|a| a.id == p.id);
-                let color = if is_active {
-                    tokens.accent
-                } else {
-                    tokens.text_secondary
-                };
-                list = list.push(
-                    button(ui_text(p.name.clone(), tokens).size(12).color(color))
-                        .padding([5, 8])
-                        .style(theme::chrome_ghost_button)
-                        .on_press(Message::OrchestratorProviderSelected(p.id.clone())),
-                );
-            }
-            body = body.push(
-                container(list)
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Right),
-            );
-        }
-
-        // Task row: discreet input + primary action (or Parar while active).
-        let busy = orch.is_active();
-        let reviewing = orch.phase == Phase::Review;
-        let placeholder = if busy && !reviewing {
-            tr("Envie outra mensagem: ela entra na fila")
-        } else {
-            tr("Descreva a tarefa para o orquestrador")
-        };
-        let mut input = text_input(placeholder, &orch.task_input)
-            .size(13)
-            .padding([8, 10])
-            .font(tokens.font_regular())
-            .style(theme::command_input_style);
-        if !reviewing {
-            input = input
-                .id(text_input::Id::new(ORCHESTRATOR_INPUT))
-                .on_input(Message::OrchestratorTaskInput)
-                .on_submit(Message::OrchestratorStart);
-        }
-        let action: Element<'_, Message> = if orch.phase == Phase::Review {
-            row![
-                button(ui_text(tr("Descartar"), tokens).size(12))
-                    .padding([8, 14])
-                    .style(theme::secondary_button)
-                    .on_press(Message::OrchestratorStop),
-                button(ui_text(tr("Executar"), tokens).size(12))
-                    .padding([8, 14])
-                    .style(theme::primary_button)
-                    .on_press(Message::OrchestratorConfirm),
-            ]
-            .spacing(8)
-            .into()
-        } else if busy {
-            row![
-                button(ui_text(tr("Enviar"), tokens).size(12))
-                    .padding([8, 14])
-                    .style(theme::primary_button)
-                    .on_press_maybe(
-                        (!orch.task_input.trim().is_empty()).then_some(Message::OrchestratorStart)
-                    ),
-                button(
-                    row![
-                        icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                        ui_text(tr("Parar"), tokens).size(12),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 14])
-                .style(theme::secondary_button)
-                .on_press(Message::OrchestratorStop),
-            ]
-            .spacing(8)
-            .into()
-        } else {
-            let enabled = can_run && !orch.task_input.trim().is_empty();
-            let btn = button(ui_text(tr("Planejar e executar"), tokens).size(12))
-                .padding([8, 14])
-                .style(theme::primary_button)
-                .on_press_maybe(enabled.then_some(Message::OrchestratorStart));
-            if can_run {
-                btn.into()
-            } else {
-                tooltip(
-                    btn,
-                    container(ui_text(tr("Instale claude, codex ou agy no PATH"), tokens).size(11))
-                        .padding([4, 8])
-                        .style(theme::tooltip_box),
-                    tooltip::Position::Bottom,
-                )
-                .into()
-            }
-        };
-        if !orch.queued.is_empty() {
-            let mut queue = column![ui_text(tr("Na fila"), tokens)
-                .size(11)
-                .color(tokens.text_muted)]
-            .spacing(4);
-            for (idx, msg) in orch.queued.iter().enumerate() {
-                let preview: String = msg.text.chars().take(90).collect();
-                queue = queue.push(
-                    row![
-                        ui_text(format!("{}. {preview}", idx + 1), tokens)
-                            .size(12)
-                            .width(Length::Fill),
-                        button(ui_text("×", tokens).size(12))
-                            .padding([0, 6])
-                            .style(theme::bare_button)
-                            .on_press(Message::OrchestratorUnqueue(idx)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                );
-            }
-            body = body.push(queue);
-        }
-        body = body.push(row![input, action].spacing(8).align_y(Alignment::Center));
-        if let Some(ws) = self
-            .active_workspace()
-            .filter(|w| !w.linked_vaults.is_empty())
-        {
-            let names: Vec<String> = ws.linked_vaults.iter().map(|v| vault_label(v)).collect();
-            body = body.push(
-                row![
-                    icons::icon(Icon::Link, 11.0, tokens.text_muted),
-                    ui_text(
-                        trf("Referência: {names}", &[("names", &names.join(", "))]),
-                        tokens
-                    )
-                    .size(11)
-                    .color(tokens.text_muted),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        }
-        if !can_run {
-            body = body.push(
-                ui_text(
-                    tr("Nenhum provider disponivel: instale claude, codex ou agy no PATH."),
-                    tokens,
-                )
-                .size(12)
-                .color(tokens.warning),
-            );
-        }
-        if let Phase::Error(e) = &orch.phase {
-            body = body.push(
-                ui_text(
-                    trf("Não foi possível planejar: {err}", &[("err", e)]),
-                    tokens,
-                )
-                .size(12)
-                .color(tokens.danger),
-            );
-        }
-
-        if mode == OrchestratorMode::Manual && matches!(orch.phase, Phase::Idle | Phase::Error(_)) {
-            body = body.push(self.view_orchestrator_profile());
-        }
-
-        let graph = GraphCanvas::from_state(
-            orch,
-            tokens,
-            tokens.font_medium(),
-            crate::terminal::FONT_REGULAR,
-            now,
-            Message::OrchestratorSelect,
-            Message::OrchestratorGraphView,
-        );
-        let center: Element<'_, Message> = match graph {
-            Some(g) => {
-                let waterfall = g.waterfall();
-                let mut col = column![iced::widget::Canvas::new(g)
-                    .width(Length::Fill)
-                    .height(Length::Fill)]
-                .spacing(10)
-                .height(Length::Fill);
-                if let Some(w) = waterfall {
-                    let h = w.visible_height();
-                    let ch = w.content_height();
-                    col = col.push(horizontal_rule(1).style(theme::hairline_rule));
-                    col = col.push(
-                        scrollable(
-                            iced::widget::Canvas::new(w)
-                                .width(Length::Fill)
-                                .height(Length::Fixed(ch)),
-                        )
-                        .height(Length::Fixed(h))
-                        .style(theme::subtle_scrollbar),
-                    );
-                }
-                if orch.summary.is_some() {
-                    col = col.push(
-                        column![
-                            text(tr("Resumo"))
-                                .size(12)
-                                .font(tokens.font_medium())
-                                .color(tokens.text_muted),
-                            container(
-                                text_editor(&orch.summary_content)
-                                    .on_action(Message::OrchestratorSummaryAction)
-                                    .font(crate::terminal::FONT_REGULAR)
-                                    .size(12)
-                                    .padding(10)
-                                    .height(Length::Fixed(170.0)),
-                            )
-                            .width(Length::Fill),
-                        ]
-                        .spacing(6),
-                    );
-                }
-                col.into()
-            }
-            None => {
-                let msg = match &orch.phase {
-                    Phase::Planning => tr("Dividindo a tarefa em etapas..."),
-                    _ => tr("Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possível."),
-                };
-                container(ui_text(msg, tokens).size(12).color(tokens.text_muted))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .into()
-            }
-        };
-        body = body.push(center);
-
-        let main = container(body.height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding([20, 24]);
-
-        match self.view_orchestrator_inspector() {
-            Some(inspector) => row![
-                main,
-                vertical_rule(1).style(theme::hairline_rule),
-                inspector
-            ]
-            .height(Length::Fill)
-            .into(),
-            None => main.into(),
-        }
-    }
-
     /// MANUAL tier table: one line per tier with provider and model pickers.
     fn view_orchestrator_profile(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
@@ -11981,353 +11584,6 @@ impl OrbitApp {
         ]
         .align_y(Alignment::Center)
         .into()
-    }
-
-    /// "Consumo por papel" block (ADVISOR mode).
-    fn view_orchestrator_usage(&self) -> Option<Element<'_, Message>> {
-        let orch = &self.orchestrator;
-        if !orch.is_advisor() {
-            return None;
-        }
-        let tokens = self.active_tokens;
-        let (used, limit) = orch.advisor_budget();
-        let mut col = column![ui_text(tr("Consumo por papel"), tokens)
-            .size(12)
-            .color(tokens.text_muted)]
-        .spacing(8);
-        for role in [Role::Executor, Role::Advisor] {
-            col = col.push(self.orchestrator_kv(
-                tr(role.display_name()),
-                usage_label(orch.usage_for(role)),
-                false,
-            ));
-        }
-        col = col.push(self.orchestrator_kv(
-            tr("Chamadas"),
-            trf("{used} de {limit}", &[("used", &used), ("limit", &limit)]),
-            false,
-        ));
-        Some(col.into())
-    }
-
-    /// Inspector of an advisor node.
-    fn view_advisor_inspector(&self, id: &str) -> Option<Element<'_, Message>> {
-        let tokens = self.active_tokens;
-        let orch = &self.orchestrator;
-        let call = orch.advisor_call(id)?;
-        let now = Instant::now();
-        let mut details = column![
-            self.orchestrator_kv("Status", tr(call.state.display_name()).to_string(), false),
-            self.orchestrator_kv(
-                tr("Momento"),
-                tr(call.point.display_name()).to_string(),
-                false
-            ),
-        ]
-        .spacing(10);
-        if let Some(title) = call.subtask.as_deref().and_then(|sid| {
-            orch.runs
-                .iter()
-                .find(|r| r.id == sid)
-                .map(|r| r.title.clone())
-        }) {
-            details = details.push(self.orchestrator_kv(tr("Etapa"), title, false));
-        }
-        details = details
-            .push(self.orchestrator_kv("Provider", call.kind.display_name().to_string(), false))
-            .push(self.orchestrator_kv(tr("Modelo"), call.model.clone(), true))
-            .push(
-                self.orchestrator_kv(
-                    tr("Duração"),
-                    call.elapsed(now)
-                        .map_or("-".to_string(), orbit_core::format_duration),
-                    false,
-                ),
-            )
-            .push(self.orchestrator_kv(tr("Consumo"), usage_label(orch.usage_of(id)), false));
-        let mut col = column![
-            row![
-                container(Space::new(7, 7))
-                    .style(theme::status_dot(state_color(call.state, &tokens), 7.0)),
-                text(tr("Conselheiro"))
-                    .size(15)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            details,
-        ]
-        .spacing(18);
-        if let Some(outcome) = &call.outcome {
-            col = col.push(
-                column![
-                    ui_text(tr("Resultado"), tokens)
-                        .size(12)
-                        .color(tokens.text_muted),
-                    ui_text(outcome.clone(), tokens)
-                        .size(13)
-                        .color(tokens.text_secondary),
-                ]
-                .spacing(6),
-            );
-        }
-        if let Some(usage) = self.view_orchestrator_usage() {
-            col = col.push(usage);
-        }
-        let tail = orbit_core::tail_lines(&call.output_tail, 14);
-        col = col.push(
-            column![
-                ui_text(tr("Última saída"), tokens)
-                    .size(12)
-                    .color(tokens.text_muted),
-                scrollable(
-                    text(if tail.is_empty() {
-                        tr("(sem saída ainda)").to_string()
-                    } else {
-                        tail
-                    })
-                    .size(12)
-                    .font(crate::terminal::FONT_REGULAR)
-                    .color(tokens.text_secondary),
-                )
-                .height(Length::Fill),
-            ]
-            .spacing(6)
-            .height(Length::Fill),
-        );
-        col = col.push(self.view_orchestrator_footer());
-        Some(
-            container(col.height(Length::Fill))
-                .width(Length::Fixed(300.0))
-                .height(Length::Fill)
-                .padding([20, 22])
-                .into(),
-        )
-    }
-
-    fn view_orchestrator_inspector(&self) -> Option<Element<'_, Message>> {
-        let tokens = self.active_tokens;
-        let orch = &self.orchestrator;
-        if let Some(id) = orch
-            .selected
-            .as_deref()
-            .filter(|id| orch.advisor_call(id).is_some())
-        {
-            return self.view_advisor_inspector(id);
-        }
-        let run = orch.selected_run()?;
-        let sub = orch.selected_subtask()?;
-        let now = Instant::now();
-        let kv = |k: &'static str, v: String, mono: bool| -> Element<'_, Message> {
-            let value = text(v).size(13).color(tokens.text_primary).font(if mono {
-                crate::terminal::FONT_REGULAR
-            } else {
-                tokens.font_regular()
-            });
-            row![
-                ui_text(k, tokens)
-                    .size(12)
-                    .color(tokens.text_muted)
-                    .width(Length::Fixed(84.0)),
-                value,
-            ]
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let mut status = tr(run.state.display_name()).to_string();
-        if let Some(code) = run.exit_code {
-            status.push_str(&format!(" (exit {code})"));
-        }
-        let duration = run
-            .elapsed(now)
-            .map_or("-".to_string(), orbit_core::format_duration);
-        let reason = if orch.is_advisor() {
-            tr("Modo Advisor: toda etapa roda no executor.").to_string()
-        } else if sub.reason.trim().is_empty() {
-            trf(
-                "Tier {tier} definido pelo planejador.",
-                &[("tier", &tr(sub.tier.display_name()))],
-            )
-        } else {
-            sub.reason.clone()
-        };
-        let tail = orbit_core::tail_lines(&run.output_tail, 14);
-        let editable =
-            orch.phase == Phase::Review && orch.cfg.as_ref().is_some_and(|c| c.manual.is_some());
-        let mut details = column![kv("Status", status, false)].spacing(10);
-        if editable {
-            let cfg = orch.cfg.as_ref();
-            let (kind, model) = cfg.map_or(
-                (
-                    AgentKind::Claude,
-                    orbit_core::model_for(AgentKind::Claude, sub.tier),
-                ),
-                |c| c.resolve_model(&sub.id, sub.tier),
-            );
-            let sid = sub.id.clone();
-            let sid2 = sub.id.clone();
-            let label = |k: &'static str| {
-                ui_text(k, tokens)
-                    .size(12)
-                    .color(tokens.text_muted)
-                    .width(Length::Fixed(84.0))
-            };
-            let provider_pick = pick_list(
-                self.manual_provider_picks(),
-                Some(ProviderPick { kind }),
-                move |p| Message::OrchestratorOverrideProvider(sid.clone(), p),
-            )
-            .text_size(12)
-            .padding([5, 8])
-            .width(Length::Fill)
-            .style(theme::settings_pick_list);
-            let model_pick = pick_list(orbit_core::model_options(kind), Some(model), move |m| {
-                Message::OrchestratorOverrideModel(sid2.clone(), m)
-            })
-            .text_size(12)
-            .padding([5, 8])
-            .width(Length::Fill)
-            .style(theme::settings_pick_list);
-            details = details
-                .push(row![label("Provider"), provider_pick].align_y(Alignment::Center))
-                .push(row![label(tr("Modelo")), model_pick].align_y(Alignment::Center));
-            if orch
-                .cfg
-                .as_ref()
-                .and_then(|c| c.override_for(&sub.id))
-                .is_some()
-            {
-                details = details.push(
-                    button(ui_text(tr("Restaurar padrão do perfil"), tokens).size(12))
-                        .padding([6, 12])
-                        .style(theme::sel_button)
-                        .on_press(Message::OrchestratorOverrideClear(sub.id.clone())),
-                );
-            }
-        } else {
-            details = details
-                .push(kv(
-                    "Provider",
-                    orch.subtask_provider_name(&sub.id, sub.tier),
-                    false,
-                ))
-                .push(kv(tr("Modelo"), orch.model_label(&sub.id, sub.tier), true));
-        }
-        details = details
-            .push(kv("Tier", tr(sub.tier.display_name()).to_string(), false))
-            .push(kv(tr("Duração"), duration, false));
-        if orch.is_advisor() {
-            details = details.push(kv(
-                tr("Consumo"),
-                usage_label(orch.usage_of(&sub.id)),
-                false,
-            ));
-        }
-        let deps = orch.dependency_titles(&sub.id);
-        if !deps.is_empty() {
-            details = details.push(kv(tr("Depende de"), deps.join(", "), false));
-        }
-        let attempts = orch.attempt_count(&sub.id);
-        if attempts > 1 {
-            details = details.push(kv(tr("Tentativas"), attempts.to_string(), false));
-        }
-        let mut col = column![
-            row![
-                container(Space::new(7, 7))
-                    .style(theme::status_dot(state_color(run.state, &tokens), 7.0)),
-                text(run.title.clone())
-                    .size(15)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            details,
-            column![
-                ui_text(tr("Por que este modelo"), tokens)
-                    .size(12)
-                    .color(tokens.text_muted),
-                ui_text(reason, tokens)
-                    .size(13)
-                    .color(tokens.text_secondary),
-            ]
-            .spacing(6),
-        ]
-        .spacing(18);
-        if let Some(usage) = self.view_orchestrator_usage() {
-            col = col.push(usage);
-        }
-        if sub.changes_code {
-            col = col.push(
-                ui_text(tr("Altera código: executa em git worktree isolado"), tokens)
-                    .size(12)
-                    .color(tokens.text_muted),
-            );
-        }
-        col = col.push(
-            column![
-                ui_text(tr("Última saída"), tokens)
-                    .size(12)
-                    .color(tokens.text_muted),
-                scrollable(
-                    text(if tail.is_empty() {
-                        tr("(sem saída ainda)").to_string()
-                    } else {
-                        tail
-                    })
-                    .size(12)
-                    .font(crate::terminal::FONT_REGULAR)
-                    .color(tokens.text_secondary),
-                )
-                .height(Length::Fill),
-            ]
-            .spacing(6)
-            .height(Length::Fill),
-        );
-        let footer = self.view_orchestrator_footer();
-        if let Some(hint) = orch.skipped_hint(&sub.id) {
-            col = col.push(ui_text(hint, tokens).size(12).color(tokens.text_muted));
-        }
-        let node_action: Option<(Icon, &'static str, Message)> = if orch.can_stop_node(&sub.id) {
-            Some((
-                Icon::Interrupt,
-                tr("Parar etapa"),
-                Message::OrchestratorStopNode(sub.id.clone()),
-            ))
-        } else if orch.can_rerun_node(&sub.id) {
-            Some((
-                Icon::Refresh,
-                tr("Reexecutar etapa"),
-                Message::OrchestratorRerunNode(sub.id.clone()),
-            ))
-        } else {
-            None
-        };
-        if let Some((icon, label, msg)) = node_action {
-            col = col.push(
-                button(
-                    row![
-                        icons::icon(icon, 12.0, tokens.text_primary),
-                        ui_text(label, tokens).size(12),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([7, 12])
-                .width(Length::Fill)
-                .style(theme::secondary_button)
-                .on_press(msg),
-            );
-        }
-        col = col.push(footer);
-        Some(
-            container(col.height(Length::Fill))
-                .width(Length::Fixed(300.0))
-                .height(Length::Fill)
-                .padding([20, 22])
-                .into(),
-        )
     }
 
     /// Pergunta, na faixa abaixo do cabeçalho, se a análise de código pode rodar na pasta.
@@ -14431,6 +13687,12 @@ impl OrbitApp {
         };
 
         let start_rows = [
+            (
+                Icon::Flow,
+                "Flow",
+                None,
+                Message::ActivitySelect(ActivityItem::Orchestrator),
+            ),
             (
                 Icon::FolderOpen,
                 tr("Abrir pasta"),
@@ -21571,7 +20833,7 @@ impl OrbitApp {
             let icon = match (tab.tool_kind(), self.tab_active_agent(tab)) {
                 (Some(ToolTabKind::Notes), _) => Icon::FileMarkdown,
                 (Some(ToolTabKind::Browser), _) => Icon::Globe,
-                (Some(ToolTabKind::Orchestrator), _) => Icon::Agent,
+                (Some(ToolTabKind::Orchestrator), _) => Icon::Flow,
                 (Some(ToolTabKind::Git), _) => Icon::GitBranch,
                 (Some(ToolTabKind::AgentMap), _) => Icon::Orbit,
                 (Some(ToolTabKind::Away), _) => Icon::History,
@@ -28627,7 +27889,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::ToggleBrowser => Icon::Globe,
         Command::ToggleGit | Command::ToggleGitBlame => Icon::GitBranch,
         Command::OpenGitArea => Icon::GitCommit,
-        Command::OpenOrchestrator => Icon::GitFork,
+        Command::OpenOrchestrator => Icon::Flow,
         Command::ToggleExplorer => Icon::FolderTree,
         _ => return None,
     })

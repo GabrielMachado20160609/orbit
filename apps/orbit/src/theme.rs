@@ -2319,7 +2319,7 @@ pub fn settings_row_slider(accent: Color) -> impl Fn(&Theme, slider::Status) -> 
     }
 }
 
-/// Barrinha da cor do tipo no detalhe de um passo do fluxo.
+/// Colored bar next to a step in the trace flow detail view.
 pub fn flow_kind_bar(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(color)),
@@ -2328,6 +2328,162 @@ pub fn flow_kind_bar(color: Color) -> impl Fn(&Theme) -> container::Style {
             ..Border::default()
         },
         ..Default::default()
+    }
+}
+
+/// Flow command card (`raised` fill, 1px `line2` border, 12px radius).
+pub fn flow_command_card(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.raised)),
+        border: Border {
+            color: t.line2,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Frameless text input embedded inside [`flow_command_card`].
+pub fn flow_command_input(theme: &Theme, _status: text_input::Status) -> text_input::Style {
+    let t = tokens_from_theme(theme);
+    text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        icon: t.text_muted,
+        placeholder: t.text_muted,
+        value: t.text_primary,
+        selection: t.accent_tint,
+    }
+}
+
+/// Workflow preset button in the Flow command card row 2.
+pub fn flow_preset_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if active {
+                Some(Background::Color(t.accent_tint))
+            } else if hovered {
+                Some(Background::Color(t.hover))
+            } else {
+                None
+            },
+            text_color: if active {
+                t.accent
+            } else if hovered {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Attention / approval card inside the Flow Economy inspector (`warning` 10% tint).
+pub fn flow_ask_card(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(with_alpha(t.warning, 0.10))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Monospace command box inside [`flow_ask_card`].
+pub fn flow_code_box(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.bg_root)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// 28x28 rounded brand container (`sel` background, 8px radius).
+pub fn flow_brand_badge(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.sel)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Progress bar track (`sel`, 3px radius).
+pub fn flow_progress_track(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.sel)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 3.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Progress bar fill (`color`, 3px radius).
+pub fn flow_progress_fill(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 3.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Interactive card on the Flow overview canvas (open agent or recent run).
+pub fn flow_overview_card(accent_border: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hovered {
+                t.bg_surface_alt
+            } else {
+                t.raised
+            })),
+            text_color: t.text_primary,
+            border: Border {
+                color: if accent_border || hovered {
+                    t.accent
+                } else {
+                    t.line2
+                },
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        }
     }
 }
 

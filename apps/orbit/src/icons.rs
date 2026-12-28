@@ -86,8 +86,10 @@ pub enum Icon {
     Orbit,
     /// Submodulo: caixa.
     Package,
-    /// Projeto de um Orbit Server (remoto).
+    /// Project hosted on a remote Orbit Server.
     Cloud,
+    /// Two connected workflow nodes (Flow view).
+    Flow,
 }
 
 /// Marca oficial de um agente. As regras de cada uma estão em `assets/brands/README.md`: elas não
@@ -310,6 +312,18 @@ pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     }
 }
 
+/// Draw the official brand mark of an agent directly into an Iced canvas [`Frame`].
+pub fn draw_agent_brand(
+    frame: &mut Frame,
+    kind: orbit_core::AgentKind,
+    area: Rectangle,
+    light: bool,
+) {
+    if let Some(brand) = Brand::of(agent_icon(kind)) {
+        brand.draw(frame, area, light);
+    }
+}
+
 #[cfg(test)]
 pub const ALL_ICONS: &[Icon] = &[
     Icon::Terminal,
@@ -382,6 +396,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Orbit,
     Icon::Package,
     Icon::Cloud,
+    Icon::Flow,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -1507,7 +1522,23 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&outline, stroke);
                 frame.stroke(&inner, stroke);
             }
-            // Têm marca oficial, desenhada acima.
+            Icon::Flow => {
+                // Two rounded workflow nodes connected by an L-curve (24->16 grid).
+                let top_node =
+                    Path::rounded_rectangle(p(2.0, 2.0), sz(4.7, 4.7), (1.3 * scale).into());
+                let bottom_node =
+                    Path::rounded_rectangle(p(9.3, 9.3), sz(4.7, 4.7), (1.3 * scale).into());
+                let connector = Path::new(|b| {
+                    b.move_to(p(6.7, 4.35));
+                    b.line_to(p(9.3, 4.35));
+                    b.quadratic_curve_to(p(11.3, 4.35), p(11.3, 6.35));
+                    b.line_to(p(11.3, 9.3));
+                });
+                frame.stroke(&top_node, stroke);
+                frame.stroke(&bottom_node, stroke);
+                frame.stroke(&connector, stroke);
+            }
+            // Official brand marks, drawn above.
             Icon::AgentClaude
             | Icon::AgentCodex
             | Icon::AgentAgy
@@ -1651,7 +1682,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 70);
+        assert_eq!(ALL_ICONS.len(), 71);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
