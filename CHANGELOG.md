@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.106.0] - 2026-12-28
+
 ### Added
 - **Flow over Remote** (protocol only, no new screen yet): paired devices can follow one view of what needs you, the Orchestrator runs, the open agents and the queue, updated at most once per second. The desktop also reports the context, prompt cache and cost of each agent. Older clients and hosts keep working, and share links never receive it.
 
