@@ -52,11 +52,42 @@
       });
       scene.draw(now, t / 1000, states);
       if (!shown++) canvas.classList.add("is-ready");
-      const w = stage.clientWidth, h = canvas.clientHeight, open = clamp((now - .44) / .03) * clamp((.86 - now) / .03);
-      scene.labels.forEach((l, i) => {
-        const x = l.x * w, y = l.far ? (l.y - l.r) * h - tags[i].offsetHeight - 10 : (l.y + l.r) * h + (i === 0 ? 12 + alert[0] * l.r * h * .6 : 12), half = tags[i].offsetWidth / 2, inside = x > half + 8 && x < w - half - 8 && y < h - 50;
-        tags[i].style.opacity = inside ? l.on * open : 0;
-        tags[i].style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateX(-50%)`;
+      const w = stage.clientWidth, h = canvas.clientHeight, tall = w / Math.max(1, h) < .95, open = clamp((now - .44) / .03) * clamp((.86 - now) / .03);
+      const boxes = scene.labels.map((l, i) => {
+        const gap = tall ? 6 : 12, th = tags[i].offsetHeight, half = tags[i].offsetWidth / 2;
+        const x = l.x * w, y = l.far ? (l.y - l.r) * h - th - (tall ? 6 : 10) : (l.y + l.r) * h + (i === 0 ? gap + alert[0] * l.r * h * .6 : gap);
+        return { x, y, half, th, far: l.far, on: l.on, ok: x > half + 8 && x < w - half - 8 && y < h - 50 };
+      });
+      if (tall && open > .01) {
+        const minY = header.offsetHeight + 8, maxY = h - 56;
+        for (let pass = 0; pass < 3; pass++) {
+          for (let i = 0; i < boxes.length; i++) {
+            const a = boxes[i]; if (!a.ok || a.on < .05) continue;
+            for (let j = i + 1; j < boxes.length; j++) {
+              const b = boxes[j]; if (!b.ok || b.on < .05) continue;
+              const ox = (a.half + b.half + 8) - Math.abs(a.x - b.x);
+              const oy = ((a.th + b.th) / 2 + 4) - Math.abs((a.y + a.th / 2) - (b.y + b.th / 2));
+              if (ox > 0 && oy > 0) {
+                if (oy <= ox * .85) {
+                  const dy = oy / 2, dir = (a.y + a.th / 2) <= (b.y + b.th / 2) ? -1 : 1;
+                  a.y += dir * dy; b.y -= dir * dy;
+                } else {
+                  const dx = ox / 2, dir = a.x <= b.x ? -1 : 1;
+                  a.x += dir * dx; b.x -= dir * dx;
+                }
+              }
+            }
+          }
+          boxes.forEach((b) => {
+            if (!b.ok) return;
+            b.x = Math.min(w - b.half - 8, Math.max(b.half + 8, b.x));
+            b.y = Math.min(maxY - b.th, Math.max(minY, b.y));
+          });
+        }
+      }
+      boxes.forEach((b, i) => {
+        tags[i].style.opacity = b.ok ? b.on * open : 0;
+        tags[i].style.transform = `translate(${b.x.toFixed(1)}px, ${b.y.toFixed(1)}px) translateX(-50%)`;
       });
       // too slow for this machine: draw fewer pixels
       if (shown > 5) { slow += dt; if (++count === 12) { if (slow / 12 > 42 && scene.quality > .15) { scene.quality *= .62; scene.resize(); } slow = count = 0; } }
