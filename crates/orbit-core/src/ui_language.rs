@@ -1,8 +1,8 @@
-//! Idioma da interface: preferência salva em `config.toml` e detecção do idioma do sistema.
+//! Interface language: the preference saved in `config.toml` and system language detection.
 
 use serde::{Deserialize, Serialize};
 
-/// Idioma em que a interface é exibida.
+/// Language the interface is shown in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
     Portuguese,
@@ -12,7 +12,7 @@ pub enum Language {
 impl Language {
     pub const ALL: [Self; 2] = [Self::Portuguese, Self::English];
 
-    /// Nome do idioma escrito nele mesmo, como aparece no seletor.
+    /// The language's name written in that language, as shown in the picker.
     pub fn native_name(self) -> &'static str {
         match self {
             Self::Portuguese => "Português",
@@ -20,10 +20,10 @@ impl Language {
         }
     }
 
-    /// Idioma de uma etiqueta de localidade (`pt_BR.UTF-8`, `en-US`, `pt`).
+    /// Language of a locale tag (`pt_BR.UTF-8`, `en-US`, `pt`).
     ///
-    /// Português para `pt*`; qualquer outra localidade conhecida usa inglês, que é a
-    /// língua comum mais próxima. `None` quando a etiqueta está vazia ou é `C`/`POSIX`.
+    /// Portuguese for `pt*`; any other known locale uses English, the closest common
+    /// language. `None` when the tag is empty or is `C`/`POSIX`.
     pub fn from_locale(locale: &str) -> Option<Self> {
         let tag = locale.trim();
         let lang = tag
@@ -39,13 +39,13 @@ impl Language {
     }
 }
 
-/// Preferência de idioma em `config.toml` (`language = "system" | "pt" | "en"`).
+/// Language preference in `config.toml` (`language = "system" | "pt" | "en"`).
 ///
-/// Um valor desconhecido (de uma versão futura, por exemplo) vira `system` em vez de
-/// impedir a leitura do resto da configuração.
+/// An unknown value (from a future version, for example) becomes `system` instead of
+/// preventing the rest of the configuration from being read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UiLanguage {
-    /// Segue o idioma do sistema; português quando não dá para detectar.
+    /// Follows the system language; English when it cannot be detected.
     #[default]
     System,
     Portuguese,
@@ -72,7 +72,7 @@ impl UiLanguage {
         *self == Self::System
     }
 
-    /// Valor gravado em `config.toml`.
+    /// Value written to `config.toml`.
     pub fn config_value(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -81,7 +81,7 @@ impl UiLanguage {
         }
     }
 
-    /// Lê o valor de `config.toml`, aceitando também etiquetas como `pt-BR` ou `en_US`.
+    /// Reads the `config.toml` value, also accepting tags such as `pt-BR` or `en_US`.
     pub fn from_config_value(raw: &str) -> Self {
         let value = raw.trim();
         if value.eq_ignore_ascii_case("system") {
@@ -96,30 +96,30 @@ impl UiLanguage {
         }
     }
 
-    /// Idioma efetivo, com o idioma do sistema já detectado (`system_locale`).
+    /// Effective language, given the detected system language (`system_locale`).
     pub fn resolve(self, system_locale: Option<&str>) -> Language {
         match self {
             Self::Portuguese => Language::Portuguese,
             Self::English => Language::English,
             Self::System => system_locale
                 .and_then(Language::from_locale)
-                .unwrap_or(Language::Portuguese),
+                .unwrap_or(Language::English),
         }
     }
 }
 
-/// Localidade da interface do sistema, quando dá para descobrir.
+/// Locale of the system interface, when it can be found.
 pub fn system_locale() -> Option<String> {
     detect_system_locale().filter(|locale| !locale.trim().is_empty())
 }
 
-/// Primeira localidade definida entre as variáveis padrão do POSIX, na ordem de prioridade.
+/// First locale set among the standard POSIX variables, in priority order.
 pub fn locale_from_env(get: impl Fn(&str) -> Option<String>) -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
         .into_iter()
         .filter_map(&get)
         .map(|value| {
-            // LANGUAGE aceita uma lista ("pt_BR:en"); vale a primeira.
+            // LANGUAGE accepts a list ("pt_BR:en"); the first one wins.
             value.split(':').next().unwrap_or_default().to_string()
         })
         .find(|value| Language::from_locale(value).is_some())
@@ -132,7 +132,7 @@ fn detect_system_locale() -> Option<String> {
     let value: Vec<u16> = "LocaleName\0".encode_utf16().collect();
     let mut buf = [0u16; 85];
     let mut size: u32 = std::mem::size_of_val(&buf) as u32;
-    // SAFETY: os ponteiros apontam para locais vivos e do tamanho informado; só leitura.
+    // SAFETY: the pointers refer to live locals of the stated size; read only.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -209,9 +209,12 @@ mod tests {
             UiLanguage::System.resolve(Some("pt_BR")),
             Language::Portuguese
         );
-        // Sem idioma detectável, mantém o português de antes.
-        assert_eq!(UiLanguage::System.resolve(None), Language::Portuguese);
-        assert_eq!(UiLanguage::System.resolve(Some("C")), Language::Portuguese);
+        // Without a detectable language, fall back to English.
+        for locale in [None, Some("C"), Some("POSIX"), Some("C.UTF-8")] {
+            assert_eq!(UiLanguage::System.resolve(locale), Language::English);
+        }
+        // An explicit choice does not depend on detection.
+        assert_eq!(UiLanguage::Portuguese.resolve(None), Language::Portuguese);
     }
 
     #[test]
@@ -244,7 +247,7 @@ mod tests {
         let old: crate::AppConfig = toml::from_str(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
         )
-        .expect("config sem idioma");
+        .expect("config without a language");
         assert_eq!(old.language, UiLanguage::System);
         let text = toml::to_string(&crate::AppConfig::default()).unwrap();
         assert!(!text.contains("language"), "{text}");
@@ -257,12 +260,12 @@ mod tests {
         assert!(text.contains("language = \"en\""), "{text}");
         let back: crate::AppConfig = toml::from_str(&text).unwrap();
         assert_eq!(back.language, UiLanguage::English);
-        // Valor desconhecido de uma versão futura não pode impedir a leitura do resto.
+        // An unknown value from a future version must not prevent reading the rest.
         let unknown = toml::from_str::<crate::AppConfig>(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\nlanguage = \"fr\"\n",
         );
         assert_eq!(
-            unknown.expect("idioma desconhecido").language,
+            unknown.expect("unknown language").language,
             UiLanguage::System
         );
         assert_eq!(

@@ -1553,7 +1553,7 @@ mod tests {
             ]}"#,
         );
         // Subtask 1 only succeeds once the advisor's guidance is in its prompt.
-        let script = r#"case "$ORBIT_SUBTASK_PROMPT" in *"Orientacao do conselheiro"*) echo ok;; *) if [ "$ORBIT_SUBTASK_ID" = 1 ]; then echo erro; exit 1; fi; echo '{"type":"result","usage":{"input_tokens":100,"output_tokens":20},"total_cost_usd":0.01}';; esac"#;
+        let script = r#"case "$ORBIT_SUBTASK_PROMPT" in *"Advisor guidance"*) echo ok;; *) if [ "$ORBIT_SUBTASK_ID" = 1 ]; then echo erro; exit 1; fi; echo '{"type":"result","usage":{"input_tokens":100,"output_tokens":20},"total_cost_usd":0.01}';; esac"#;
         let dir = std::env::temp_dir().join(format!("orbit-orch-adv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = state_in(dir);

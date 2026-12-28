@@ -27,7 +27,7 @@ fn default_calls() -> u32 {
     DEFAULT_ADVISOR_CALLS
 }
 
-/// Models used by ADVISOR mode (Configurações > Orquestrador).
+/// Models used by ADVISOR mode (Settings > Orchestrator).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdvisorSettings {
     /// Cheap model that plans and runs every subtask.
@@ -252,14 +252,14 @@ pub fn plan_json(plan: &Plan) -> String {
 /// run (the same JSON format the planner uses).
 pub fn plan_review_prompt(task: &str, plan: &Plan) -> String {
     format!(
-        "Voce e o conselheiro de um orquestrador de agentes de codigo. Um modelo mais barato \
-(o executor) planejou a tarefa abaixo e vai executar cada subtarefa. Revise o plano: corrija \
-dependencias, junte ou divida subtarefas quando isso evitar retrabalho, deixe cada prompt \
-autossuficiente e marque changes_code corretamente. Mantenha o plano enxuto.\n\n\
-Tarefa:\n{task}\n\n\
-Plano do executor:\n{}\n\n\
-Responda SOMENTE com o JSON do plano final, sem texto antes ou depois e sem cercas de codigo, \
-no mesmo formato: {{\"subtasks\":[{{\"id\":\"1\",\"title\":\"...\",\"prompt\":\"...\",\
+        "You are the advisor of a coding agent orchestrator. A cheaper model (the executor) \
+planned the task below and will run each subtask. Review the plan: fix dependencies, merge or \
+split subtasks when that avoids rework, make every prompt self-contained and set changes_code \
+correctly. Keep the plan lean and write its text in the same language as the task.\n\n\
+Task:\n{task}\n\n\
+Executor's plan:\n{}\n\n\
+Reply ONLY with the JSON of the final plan, with no text before or after it and no code fences, \
+in the same format: {{\"subtasks\":[{{\"id\":\"1\",\"title\":\"...\",\"prompt\":\"...\",\
 \"tier\":\"light|standard|heavy\",\"reason\":\"...\",\"depends_on\":[],\"changes_code\":false}}]}}",
         plan_json(plan)
     )
@@ -277,12 +277,13 @@ pub fn reviewed_plan(original: Plan, advisor_text: &str) -> (Plan, bool) {
 /// Ask for guidance on a subtask that failed twice on the executor.
 pub fn failure_prompt(task: &str, subtask: &PlanSubtask, output_tail: &str) -> String {
     format!(
-        "Voce e o conselheiro de um orquestrador de agentes de codigo. A subtarefa abaixo falhou \
-duas vezes no executor (um modelo mais barato). Leia a saida, diga em poucas linhas a causa \
-provavel e escreva instrucoes objetivas para a proxima tentativa do executor. Nao execute nada.\n\n\
-Tarefa geral:\n{task}\n\n\
-Subtarefa {} ({}):\n{}\n\n\
-Ultimas linhas das tentativas:\n{output_tail}",
+        "You are the advisor of a coding agent orchestrator. The subtask below failed twice on \
+the executor (a cheaper model). Read the output, state the likely cause in a few lines and write \
+concrete instructions for the executor's next attempt, in the same language as the task. Do not \
+run anything.\n\n\
+Overall task:\n{task}\n\n\
+Subtask {} ({}):\n{}\n\n\
+Last lines of the attempts:\n{output_tail}",
         subtask.id, subtask.title, subtask.prompt
     )
 }
@@ -290,7 +291,7 @@ Ultimas linhas das tentativas:\n{output_tail}",
 /// Subtask prompt for the attempt that follows the advisor's guidance.
 pub fn with_advice(prompt: &str, advice: &str) -> String {
     format!(
-        "{prompt}\n\nAs tentativas anteriores falharam. Orientacao do conselheiro:\n{}",
+        "{prompt}\n\nThe previous attempts failed. Advisor guidance:\n{}",
         advice.trim()
     )
 }
@@ -298,11 +299,12 @@ pub fn with_advice(prompt: &str, advice: &str) -> String {
 /// Ask the advisor to write the final result from the subtasks' outputs.
 pub fn consolidate_prompt(task: &str, results_md: &str) -> String {
     format!(
-        "Voce e o conselheiro de um orquestrador de agentes de codigo. As subtarefas da tarefa \
-abaixo terminaram. Escreva em Markdown o resultado consolidado para o usuario: o que foi feito, \
-o que falhou e o que ainda falta, em poucas linhas. Use so o que esta nas saidas.\n\n\
-Tarefa:\n{task}\n\n\
-Saidas das subtarefas:\n{results_md}"
+        "You are the advisor of a coding agent orchestrator. The subtasks of the task below have \
+finished. Write the consolidated result for the user in Markdown, in the same language as the \
+task: what was done, what failed and what is still missing, in a few lines. Use only what is in \
+the outputs.\n\n\
+Task:\n{task}\n\n\
+Subtask outputs:\n{results_md}"
     )
 }
 
@@ -445,8 +447,8 @@ mod tests {
         assert_eq!(u.output_tokens, 350);
         assert_eq!(u.cost_usd, Some(0.0412));
         assert!(parse_usage_line(r#"{"type":"assistant","message":{}}"#).is_none());
-        assert!(parse_usage_line("texto qualquer com result").is_none());
-        assert!(parse_usage_line(r#"{"type":"result","result":"sem uso"}"#).is_none());
+        assert!(parse_usage_line("any text with result").is_none());
+        assert!(parse_usage_line(r#"{"type":"result","result":"no usage"}"#).is_none());
     }
 
     #[test]
@@ -492,9 +494,9 @@ mod tests {
         let original =
             parse_plan(r#"{"subtasks":[{"id":"1","title":"A","prompt":"p","tier":"light"}]}"#)
                 .unwrap();
-        let prompt = plan_review_prompt("tarefa", &original);
+        let prompt = plan_review_prompt("task", &original);
         assert!(prompt.contains("\"id\":\"1\""));
-        let (same, used) = reviewed_plan(original.clone(), "nao sei");
+        let (same, used) = reviewed_plan(original.clone(), "I don't know");
         assert!(!used);
         assert_eq!(same, original);
         let better = r#"{"subtasks":[{"id":"1","title":"A","prompt":"p","tier":"light"},
@@ -506,8 +508,9 @@ mod tests {
 
     #[test]
     fn advice_is_appended_to_the_subtask_prompt() {
-        let p = with_advice("Rode os testes", "  Instale a dependencia antes.\n");
-        assert!(p.starts_with("Rode os testes"));
-        assert!(p.ends_with("Instale a dependencia antes."));
+        let p = with_advice("Run the tests", "  Install the dependency first.\n");
+        assert!(p.starts_with("Run the tests"));
+        assert!(p.contains("Advisor guidance:"));
+        assert!(p.ends_with("Install the dependency first."));
     }
 }

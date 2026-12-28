@@ -1,8 +1,9 @@
-//! IA no bloco: explicar por que um comando falhou e gerar um comando a partir de uma descrição.
+//! AI on a block: explain why a command failed and generate a command from a description.
 //!
-//! Usa a CLI local do `claude` ou do `codex` em modo não interativo, numa thread separada.
-//! O Orbit não guarda chaves: a CLI usa o login que já existe na máquina. A saída enviada para
-//! explicação passa pelo mascaramento de segredos antes de sair do app.
+//! Uses the local `claude` or `codex` CLI in non-interactive mode, on a separate thread.
+//! Orbit stores no keys: the CLI uses the login already present on the machine. Output sent for
+//! explanation goes through secret masking before leaving the app. Prompts are written in English
+//! and ask for the answer in the interface language.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,23 +21,23 @@ use iced::{event, Alignment, Element, Event, Font, Length, Task};
 use orbit_core::{AgentKind, BlockId, SessionId};
 
 use crate::block_markdown::mask_secrets;
-use crate::i18n::{tr, trf};
+use crate::i18n::{language, tr, trf, Language};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
 
-/// Linhas finais da saída mandadas para explicação (o erro costuma estar no fim).
+/// Trailing output lines sent for explanation (the error is usually at the end).
 const MAX_OUTPUT_LINES: usize = 60;
-/// Limite de caracteres da saída mandada, também contado do fim.
+/// Character limit for the output sent, also counted from the end.
 const MAX_OUTPUT_CHARS: usize = 4_000;
-/// Tempo máximo de espera pela CLI antes de desistir.
+/// Longest wait for the CLI before giving up.
 const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 
 const INPUT_ID: &str = "orbit-block-ai-input";
 
-/// CLIs aceitas, na ordem de preferência (todas rodam com ferramentas desativadas ou sandbox somente leitura).
+/// Accepted CLIs, in order of preference (all run with tools disabled or a read-only sandbox).
 pub const PROVIDERS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
 
-/// Escolhe a primeira CLI aceita que está instalada.
+/// Picks the first accepted CLI that is installed.
 pub fn pick_provider<'a>(
     available: impl IntoIterator<Item = (AgentKind, &'a Path)>,
 ) -> Option<(AgentKind, PathBuf)> {
@@ -49,8 +50,8 @@ pub fn pick_provider<'a>(
     })
 }
 
-/// Argumentos e entrada padrão para uma pergunta única, sem abrir interface interativa e sem
-/// permitir execução de ferramentas pela CLI.
+/// Arguments and standard input for a one-shot question, without opening an interactive interface
+/// and without letting the CLI run tools.
 pub fn headless_invocation(kind: AgentKind, prompt: &str) -> (Vec<String>, Option<Vec<u8>>) {
     match kind {
         AgentKind::Claude => (
@@ -77,13 +78,13 @@ pub fn headless_invocation(kind: AgentKind, prompt: &str) -> (Vec<String>, Optio
     }
 }
 
-/// Argumentos para uma pergunta única (atalho para testes e compatibilidade).
+/// Arguments for a one-shot question (shortcut for tests and compatibility).
 #[cfg(test)]
 pub fn headless_args(kind: AgentKind, prompt: &str) -> Vec<String> {
     headless_invocation(kind, prompt).0
 }
 
-/// Executa uma pergunta única na CLI de forma síncrona (usada pelo subcomando `orbit ask`).
+/// Runs a one-shot question on the CLI synchronously (used by the `orbit ask` subcommand).
 pub fn run_cli_oneshot(
     kind: AgentKind,
     program: &Path,
@@ -95,7 +96,15 @@ pub fn run_cli_oneshot(
     run_cli(program, &args, env, stdin_bytes.as_deref(), cwd, &|| true)
 }
 
-/// Pergunta para explicar um comando que falhou. A saída vai com segredos mascarados.
+/// Name of the interface language, as written in the prompts.
+fn reply_language() -> &'static str {
+    match language() {
+        Language::Portuguese => "Brazilian Portuguese",
+        Language::English => "English",
+    }
+}
+
+/// Prompt to explain a failed command. The output is sent with secrets masked.
 pub fn explain_prompt(
     command: &str,
     output: &str,
@@ -107,30 +116,28 @@ pub fn explain_prompt(
     let (masked_out, _) = mask_secrets(&clean_text(output.trim_end()));
     let (tail, omitted) = tail_lines(&masked_out, MAX_OUTPUT_LINES, MAX_OUTPUT_CHARS);
 
-    let mut prompt = String::from(tr(
-        "Explique em português, em no máximo 6 linhas curtas e sem títulos, por que este \
-         comando de terminal falhou e o que fazer para resolver. Se a solução for outro \
-         comando, mostre o comando numa linha própria. Não execute nada.\n\n",
-    ));
+    let mut prompt = format!(
+        "Explain why this terminal command failed and what to do to fix it, in at most 6 short \
+         lines and without headings. If the fix is another command, show the command on its own \
+         line. Do not run anything. Reply in {}.\n\n",
+        reply_language()
+    );
     match exit_code {
-        Some(code) => prompt.push_str(&trf("Código de saída: {code}\n", &[("code", &code)])),
-        None => prompt.push_str(tr("Sem código de saída\n")),
+        Some(code) => prompt.push_str(&format!("Exit code: {code}\n")),
+        None => prompt.push_str("No exit code\n"),
     }
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
-        prompt.push_str(&trf("Pasta: {path}\n", &[("path", &clean_text(cwd))]));
+        prompt.push_str(&format!("Folder: {}\n", clean_text(cwd)));
     }
-    prompt.push_str(tr("\nComando:\n```\n"));
+    prompt.push_str("\nCommand:\n```\n");
     prompt.push_str(&masked_cmd);
     prompt.push_str("\n```\n");
     if tail.is_empty() {
-        prompt.push_str(tr("\nO comando não produziu saída."));
+        prompt.push_str("\nThe command produced no output.");
     } else {
-        prompt.push_str(tr("\nSaída"));
+        prompt.push_str("\nOutput");
         if omitted > 0 {
-            prompt.push_str(&trf(
-                " (últimas linhas; {omitted} anteriores omitidas)",
-                &[("omitted", &omitted)],
-            ));
+            prompt.push_str(&format!(" (last lines; {omitted} earlier lines omitted)"));
         }
         prompt.push_str(":\n```\n");
         prompt.push_str(&tail);
@@ -140,7 +147,7 @@ pub fn explain_prompt(
     prompt
 }
 
-/// Pergunta para explicar o que um comando faz antes de rodar (ou de um bloco).
+/// Prompt to explain what a command does before running it (or the command of a block).
 pub fn explain_command_prompt(
     command: &str,
     shell: &str,
@@ -148,24 +155,24 @@ pub fn explain_command_prompt(
     vault_context: Option<&str>,
 ) -> String {
     let (masked_cmd, _) = mask_secrets(&clean_text(command.trim()));
-    let mut prompt = trf(
-        "Explique em português, de forma clara e curta (no máximo 8 linhas, sem títulos), \
-         o que este comando de {shell} faz, o efeito de cada flag principal e qualquer risco \
-         ou efeito colateral antes de executar. Não execute nada.\n\n",
-        &[("shell", &shell)],
+    let mut prompt = format!(
+        "Explain clearly and briefly (at most 8 lines, without headings) what this {shell} command \
+         does, the effect of each main flag, and any risk or side effect before running it. Do not \
+         run anything. Reply in {}.\n\n",
+        reply_language()
     );
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
-        prompt.push_str(&trf("Pasta: {path}\n", &[("path", &clean_text(cwd))]));
+        prompt.push_str(&format!("Folder: {}\n", clean_text(cwd)));
     }
-    prompt.push_str(tr("\nComando:\n```\n"));
+    prompt.push_str("\nCommand:\n```\n");
     prompt.push_str(&masked_cmd);
     prompt.push_str("\n```");
     append_vault_context(&mut prompt, vault_context);
     prompt
 }
 
-/// Pergunta para analisar e resumir a saída de qualquer bloco (com ou sem erro) e sugerir
-/// o próximo passo. A saída vai com segredos mascarados.
+/// Prompt to analyze and summarize the output of any block (failed or not) and suggest the next
+/// step. The output is sent with secrets masked.
 pub fn analyze_output_prompt(
     command: &str,
     output: &str,
@@ -177,29 +184,27 @@ pub fn analyze_output_prompt(
     let (masked_out, _) = mask_secrets(&clean_text(output.trim_end()));
     let (tail, omitted) = tail_lines(&masked_out, MAX_OUTPUT_LINES, MAX_OUTPUT_CHARS);
 
-    let mut prompt = String::from(tr(
-        "Analise e resuma em português, em no máximo 7 linhas curtas e sem títulos, \
-         a saída deste comando de terminal: destaque os pontos importantes, possíveis alertas \
-         e, se houver um próximo comando útil, mostre-o numa linha própria. Não execute nada.\n\n",
-    ));
+    let mut prompt = format!(
+        "Analyze and summarize the output of this terminal command in at most 7 short lines and \
+         without headings: highlight the key points and possible warnings and, if there is a useful \
+         next command, show it on its own line. Do not run anything. Reply in {}.\n\n",
+        reply_language()
+    );
     if let Some(code) = exit_code {
-        prompt.push_str(&trf("Código de saída: {code}\n", &[("code", &code)]));
+        prompt.push_str(&format!("Exit code: {code}\n"));
     }
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
-        prompt.push_str(&trf("Pasta: {path}\n", &[("path", &clean_text(cwd))]));
+        prompt.push_str(&format!("Folder: {}\n", clean_text(cwd)));
     }
-    prompt.push_str(tr("\nComando:\n```\n"));
+    prompt.push_str("\nCommand:\n```\n");
     prompt.push_str(&masked_cmd);
     prompt.push_str("\n```\n");
     if tail.is_empty() {
-        prompt.push_str(tr("\nO comando não produziu saída."));
+        prompt.push_str("\nThe command produced no output.");
     } else {
-        prompt.push_str(tr("\nSaída"));
+        prompt.push_str("\nOutput");
         if omitted > 0 {
-            prompt.push_str(&trf(
-                " (últimas linhas; {omitted} anteriores omitidas)",
-                &[("omitted", &omitted)],
-            ));
+            prompt.push_str(&format!(" (last lines; {omitted} earlier lines omitted)"));
         }
         prompt.push_str(":\n```\n");
         prompt.push_str(&tail);
@@ -209,7 +214,7 @@ pub fn analyze_output_prompt(
     prompt
 }
 
-/// Anotações de referência do projeto (vaults mapeados), quando houver.
+/// Appends the project's reference notes (mapped vaults), when there are any.
 fn append_vault_context(prompt: &mut String, vault_context: Option<&str>) {
     if let Some(ctx) = vault_context.map(str::trim).filter(|c| !c.is_empty()) {
         prompt.push_str("\n\n");
@@ -217,31 +222,27 @@ fn append_vault_context(prompt: &mut String, vault_context: Option<&str>) {
     }
 }
 
-/// Pergunta para transformar uma descrição num único comando de shell.
+/// Prompt to turn a description into a single shell command.
 pub fn generate_prompt(
     description: &str,
     shell: &str,
     cwd: Option<&str>,
     vault_context: Option<&str>,
 ) -> String {
-    let mut prompt = trf(
-        "Responda apenas com um único comando de {shell} que faça o pedido abaixo, numa linha só, \
-         sem explicação, sem comentários e sem blocos de código. Não execute nada.\n",
-        &[("shell", &shell)],
+    let mut prompt = format!(
+        "Reply with only a single {shell} command that does the request below, on one line, with no \
+         explanation, no comments and no code blocks. Do not run anything.\n"
     );
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
-        prompt.push_str(&trf("Pasta atual: {path}\n", &[("path", &clean_text(cwd))]));
+        prompt.push_str(&format!("Current folder: {}\n", clean_text(cwd)));
     }
-    prompt.push_str(&trf(
-        "Pedido: {request}",
-        &[("request", &clean_text(description.trim()))],
-    ));
+    prompt.push_str(&format!("Request: {}", clean_text(description.trim())));
     append_vault_context(&mut prompt, vault_context);
     prompt
 }
 
-/// Tira o comando da resposta: ignora cercas de código, crases e um `$ ` inicial, e fica com a
-/// primeira linha útil. `None` se a resposta não tiver nada aproveitável.
+/// Extracts the command from the reply: ignores code fences, backticks and a leading `$ `, and
+/// keeps the first useful line. `None` if the reply has nothing usable.
 pub fn parse_command(reply: &str) -> Option<String> {
     let cleaned = clean_text(reply);
     let line = cleaned
@@ -253,13 +254,13 @@ pub fn parse_command(reply: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.to_string())
 }
 
-/// Remove sequências ANSI e caracteres de controle, mantendo quebras de linha e tabs.
+/// Removes ANSI sequences and control characters, keeping line breaks and tabs.
 pub fn clean_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\x1b' {
-            // CSI: ESC [ ... letra final; OSC: ESC ] ... BEL ou ESC \.
+            // CSI: ESC [ ... final letter; OSC: ESC ] ... BEL or ESC \.
             match chars.peek() {
                 Some('[') => {
                     chars.next();
@@ -294,8 +295,8 @@ pub fn clean_text(text: &str) -> String {
     out.replace("\r\n", "\n")
 }
 
-/// Últimas `max_lines` linhas (e no máximo `max_chars` caracteres); devolve também quantas
-/// linhas ficaram de fora.
+/// Last `max_lines` lines (and at most `max_chars` characters); also returns how many lines
+/// were left out.
 fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> (String, usize) {
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
@@ -304,7 +305,7 @@ fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> (String, usize)
     if kept.chars().count() > max_chars {
         let skip = kept.chars().count() - max_chars;
         let cut: String = kept.chars().skip(skip).collect();
-        // Começa numa linha inteira.
+        // Start on a whole line.
         let cut = match cut.find('\n') {
             Some(i) => cut[i + 1..].to_string(),
             None => cut,
@@ -315,8 +316,8 @@ fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> (String, usize)
     (kept, omitted)
 }
 
-/// What the user asked in plain language on a prompt line written as `# pedido`.
-/// `None` for anything else, a bare `#`, a `#? comando` explain request, or a shebang (`#!`).
+/// What the user asked in plain language on a prompt line written as `# request`.
+/// `None` for anything else, a bare `#`, a `#? command` explain request, or a shebang (`#!`).
 pub fn prompt_request(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix('#')?;
     if !rest.starts_with([' ', '\t']) {
@@ -326,7 +327,7 @@ pub fn prompt_request(line: &str) -> Option<String> {
     (!request.is_empty()).then(|| request.to_string())
 }
 
-/// Command to explain typed at the prompt as `#? comando`.
+/// Command to explain typed at the prompt as `#? command`.
 pub fn prompt_explain_request(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix("#?")?;
     if !rest.starts_with([' ', '\t']) {
@@ -336,7 +337,7 @@ pub fn prompt_explain_request(line: &str) -> Option<String> {
     (!command.is_empty()).then(|| command.to_string())
 }
 
-/// Shell usado no pedido de geração: o configurado, senão o do sistema.
+/// Shell named in the generation request: the configured one, otherwise the system's.
 pub fn shell_label(configured: Option<&str>) -> String {
     let raw = configured
         .map(str::to_string)
@@ -357,7 +358,7 @@ pub fn shell_label(configured: Option<&str>) -> String {
     }
 }
 
-/// Roda a CLI e devolve a saída padrão. Para se `still_wanted` virar falso ou o tempo acabar.
+/// Runs the CLI and returns standard output. Stops if `still_wanted` turns false or time runs out.
 fn run_cli(
     program: &Path,
     args: &[String],
@@ -366,11 +367,11 @@ fn run_cli(
     cwd: Option<&Path>,
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<String, String> {
-    // Atalho `.cmd` do npm no Windows: roda o Node direto, porque o prompt tem quebras
-    // de linha e a biblioteca padrão não as passa a um `.cmd`.
+    // npm `.cmd` shim on Windows: run Node directly, because the prompt has line breaks and
+    // the standard library does not pass them to a `.cmd`.
     let (direct, direct_args) = orbit_pty::direct_program(program, args.to_vec());
     let mut cmd = Process::new(direct);
-    // Perfil de ambiente do projeto (Configurações > Agentes), ex.: Microsoft Foundry.
+    // Project environment profile (Settings > Agents), e.g. Microsoft Foundry.
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.args(direct_args)
         .stdin(if stdin_bytes.is_some() {
@@ -432,7 +433,7 @@ fn run_cli(
         if !still_wanted() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Cancelado".into());
+            return Err("Cancelled".into());
         }
         if started.elapsed() > CLI_TIMEOUT {
             let _ = child.kill();
@@ -462,7 +463,7 @@ fn run_cli(
     })
 }
 
-/// O que o painel está fazendo.
+/// What the panel is doing.
 #[derive(Debug, Clone)]
 enum Mode {
     Explain {
@@ -503,7 +504,7 @@ pub enum Msg {
     Noop,
 }
 
-/// O que o app deve fazer depois de uma mensagem.
+/// What the app must do after a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     None,
@@ -521,12 +522,12 @@ pub struct BlockAi {
     provider: Option<(AgentKind, PathBuf)>,
     cwd: Option<PathBuf>,
     shell: String,
-    /// Anotações dos vaults mapeados ao projeto, anexadas aos prompts (opcional).
+    /// Notes from the vaults mapped to the project, appended to prompts (optional).
     vault_context: Option<String>,
-    /// Variáveis do perfil de ambiente do projeto.
+    /// Variables of the project's environment profile.
     session_env: Vec<(String, String)>,
     input: String,
-    /// Descrição que gerou o comando mostrado; mudar o texto pede um novo comando.
+    /// Description that produced the command shown; changing the text requests a new one.
     asked: String,
     phase: Option<Phase>,
     generation: u64,
@@ -538,17 +539,17 @@ impl BlockAi {
         self.open
     }
 
-    /// Define as anotações de referência do projeto usadas na próxima pergunta.
+    /// Sets the project reference notes used by the next question.
     pub fn set_vault_context(&mut self, context: Option<String>) {
         self.vault_context = context;
     }
 
-    /// Define as variáveis de ambiente do projeto usadas na próxima pergunta.
+    /// Sets the project environment variables used by the next question.
     pub fn set_session_env(&mut self, env: Vec<(String, String)>) {
         self.session_env = env;
     }
 
-    /// Abre a explicação de um bloco que falhou e já manda a pergunta.
+    /// Opens the explanation of a failed block and sends the question right away.
     #[allow(clippy::too_many_arguments)]
     pub fn open_explain(
         &mut self,
@@ -577,7 +578,7 @@ impl BlockAi {
         self.ask(prompt)
     }
 
-    /// Abre a análise e resumo da saída de qualquer bloco e já manda a pergunta.
+    /// Opens the analysis and summary of any block's output and sends the question right away.
     #[allow(clippy::too_many_arguments)]
     pub fn open_analyze(
         &mut self,
@@ -606,7 +607,7 @@ impl BlockAi {
         self.ask(prompt)
     }
 
-    /// Abre a explicação de um comando (se `initial_command` vier preenchido, consulta na hora).
+    /// Opens a command explanation (queries right away when `initial_command` is given).
     pub fn open_explain_command(
         &mut self,
         provider: Option<(AgentKind, PathBuf)>,
@@ -638,7 +639,7 @@ impl BlockAi {
         text_input::focus(text_input::Id::new(INPUT_ID))
     }
 
-    /// Abre o pedido de comando para o terminal `session`.
+    /// Opens the command request for terminal `session`.
     pub fn open_generate(
         &mut self,
         provider: Option<(AgentKind, PathBuf)>,
@@ -1022,7 +1023,7 @@ impl BlockAi {
     }
 }
 
-/// Teclas do painel aberto.
+/// Keys of the open panel.
 pub fn key_msg(event: &Event, _status: event::Status) -> Option<Msg> {
     let Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) = event else {
         return None;
@@ -1033,7 +1034,7 @@ pub fn key_msg(event: &Event, _status: event::Status) -> Option<Msg> {
     }
 }
 
-/// Roda `f` numa thread dedicada e devolve o resultado sem bloquear a UI.
+/// Runs `f` on a dedicated thread and returns the result without blocking the UI.
 async fn run_blocking<T, F>(f: F) -> Option<T>
 where
     T: Send + 'static,
@@ -1076,14 +1077,14 @@ mod tests {
 
     #[test]
     fn headless_args_ask_once() {
-        let (claude_args, claude_stdin) = headless_invocation(AgentKind::Claude, "oi");
+        let (claude_args, claude_stdin) = headless_invocation(AgentKind::Claude, "hi");
         assert_eq!(
             claude_args,
             ["-p", "--tools", "", "--output-format", "text"]
         );
-        assert_eq!(claude_stdin.as_deref(), Some(b"oi".as_slice()));
-        assert_eq!(headless_args(AgentKind::Agy, "oi"), ["-p", "oi"]);
-        let (codex_args, codex_stdin) = headless_invocation(AgentKind::Codex, "oi");
+        assert_eq!(claude_stdin.as_deref(), Some(b"hi".as_slice()));
+        assert_eq!(headless_args(AgentKind::Agy, "hi"), ["-p", "hi"]);
+        let (codex_args, codex_stdin) = headless_invocation(AgentKind::Codex, "hi");
         assert_eq!(
             codex_args,
             [
@@ -1094,7 +1095,7 @@ mod tests {
                 "-"
             ]
         );
-        assert_eq!(codex_stdin.as_deref(), Some(b"oi".as_slice()));
+        assert_eq!(codex_stdin.as_deref(), Some(b"hi".as_slice()));
     }
 
     #[test]
@@ -1146,26 +1147,29 @@ mod tests {
         assert!(exp.contains("bash"));
         let ana = analyze_output_prompt("ls", &format!("ok {token}"), Some(0), None, None);
         assert!(!ana.contains(&token));
-        assert!(ana.contains("Código de saída: 0"));
+        assert!(ana.contains("Exit code: 0"));
+        // Tests run with the interface in Portuguese.
+        assert!(ana.contains("Reply in Brazilian Portuguese."));
+        assert!(exp.contains("Reply in Brazilian Portuguese."));
     }
 
     #[test]
     fn explain_prompt_masks_secrets_and_keeps_the_tail() {
         let mut output = String::new();
         for i in 0..100 {
-            output.push_str(&format!("linha {i}\n"));
+            output.push_str(&format!("line {i}\n"));
         }
-        // Token falso montado em tempo de execução para não parecer segredo no código.
+        // Fake token built at run time so it does not look like a secret in the source.
         let token = format!("ghp_{}", "x".repeat(36));
-        output.push_str(&format!("erro: token {token} recusado\n"));
+        output.push_str(&format!("error: token {token} rejected\n"));
         let prompt = explain_prompt("git push", &output, Some(1), Some("/tmp/repo"), None);
-        assert!(prompt.contains("Código de saída: 1"));
-        assert!(prompt.contains("Pasta: /tmp/repo"));
+        assert!(prompt.contains("Exit code: 1"));
+        assert!(prompt.contains("Folder: /tmp/repo"));
         assert!(prompt.contains("git push"));
         assert!(!prompt.contains(&token));
-        assert!(prompt.contains("recusado"));
-        assert!(!prompt.contains("linha 0\n"));
-        assert!(prompt.contains("anteriores omitidas"));
+        assert!(prompt.contains("rejected"));
+        assert!(!prompt.contains("line 0\n"));
+        assert!(prompt.contains("earlier lines omitted"));
     }
 
     #[test]
@@ -1198,17 +1202,17 @@ mod tests {
     #[test]
     fn prompt_request_needs_a_hash_and_a_space() {
         assert_eq!(
-            prompt_request("# listar arquivos grandes").as_deref(),
-            Some("listar arquivos grandes")
+            prompt_request("# list large files").as_deref(),
+            Some("list large files")
         );
         assert_eq!(
-            prompt_request("  #   achar portas  ").as_deref(),
-            Some("achar portas")
+            prompt_request("  #   find ports  ").as_deref(),
+            Some("find ports")
         );
         assert_eq!(prompt_request("#!/bin/bash"), None);
         assert_eq!(prompt_request("#"), None);
         assert_eq!(prompt_request("# "), None);
-        assert_eq!(prompt_request("ls # comentário"), None);
+        assert_eq!(prompt_request("ls # comment"), None);
         assert_eq!(prompt_request("#tag"), None);
     }
 
@@ -1224,13 +1228,13 @@ mod tests {
         let mut ai = BlockAi::default();
         let _ = ai.open_generate(None, session, None, "bash".into());
         ai.provider = Some((AgentKind::Claude, PathBuf::from("claude")));
-        let _ = ai.update(Msg::Input("listar arquivos".into()));
+        let _ = ai.update(Msg::Input("list files".into()));
         let _ = ai.update(Msg::Submit);
         assert_eq!(ai.phase, Some(Phase::Running));
         let gen = ai.generation;
         let _ = ai.update(Msg::Finished(gen, Ok("```\nls -la\n```".into())));
         assert_eq!(ai.phase, Some(Phase::Done("ls -la".into())));
-        // Enter com o mesmo texto insere o comando.
+        // Enter with the same text inserts the command.
         let (out, _) = ai.update(Msg::Submit);
         assert_eq!(out, Outcome::Insert(session, "ls -la".into()));
         assert!(!ai.is_open());
@@ -1238,17 +1242,17 @@ mod tests {
 
     #[test]
     fn prompts_carry_vault_context_only_when_given() {
-        let ctx = "## Anotações de referência (Obsidian)\n- /vault";
-        let with = explain_prompt("ls", "erro", Some(2), None, Some(ctx));
+        let ctx = "## Reference notes (Obsidian)\n- /vault";
+        let with = explain_prompt("ls", "error", Some(2), None, Some(ctx));
         assert!(with.ends_with(ctx));
         assert_eq!(
-            explain_prompt("ls", "erro", Some(2), None, None),
-            explain_prompt("ls", "erro", Some(2), None, Some("   "))
+            explain_prompt("ls", "error", Some(2), None, None),
+            explain_prompt("ls", "error", Some(2), None, Some("   "))
         );
-        let gen = generate_prompt("listar", "bash", None, Some(ctx));
-        assert!(gen.contains("Pedido: listar"));
+        let gen = generate_prompt("list", "bash", None, Some(ctx));
+        assert!(gen.contains("Request: list"));
         assert!(gen.ends_with(ctx));
-        assert!(!generate_prompt("listar", "bash", None, None).contains("Obsidian"));
+        assert!(!generate_prompt("list", "bash", None, None).contains("Obsidian"));
     }
 
     #[test]
@@ -1296,13 +1300,13 @@ mod tests {
         assert_eq!(echoed, Ok("via-stdin".into()));
         let err = run_cli(
             &sh,
-            &["-c".into(), "echo nao logado >&2; exit 3".into()],
+            &["-c".into(), "echo not logged in >&2; exit 3".into()],
             &[],
             None,
             None,
             &|| true,
         );
-        assert_eq!(err, Err("nao logado".into()));
+        assert_eq!(err, Err("not logged in".into()));
         let cancelled = run_cli(
             &sh,
             &["-c".into(), "sleep 5".into()],
@@ -1311,6 +1315,6 @@ mod tests {
             None,
             &|| false,
         );
-        assert_eq!(cancelled, Err("Cancelado".into()));
+        assert_eq!(cancelled, Err("Cancelled".into()));
     }
 }

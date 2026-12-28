@@ -38,7 +38,7 @@ test("translations keep the values and are safe inside attributes", () => {
   }
 });
 
-test("translate fills the values and falls back to Portuguese", () => {
+test("translate fills the values and keeps untranslated phrases", () => {
   assert.equal(translate("en", "Voltar"), "Back");
   assert.equal(translate("pt", "Voltar"), "Voltar");
   assert.equal(translate("en", "{0} · {1} abas", ["$&", 0]), "$& · 0 tabs");
@@ -52,6 +52,8 @@ test("the language follows the browser unless one is picked", () => {
   assert.equal(browserLanguage("en-US"), "en");
   assert.equal(browserLanguage("ptx"), "en");
   assert.equal(browserLanguage(undefined), "en");
+  assert.equal(browserLanguage(""), "en");
+  assert.equal(browserLanguage("de-DE"), "en");
   assert.equal(languageMode("en"), "en");
   assert.equal(languageMode("fr"), "system");
   assert.equal(languageMode(null), "system");

@@ -90,7 +90,7 @@ pub fn model_for(provider: AgentKind, tier: TaskTier) -> ModelChoice {
         (AgentKind::Agy, TaskTier::Light) => choice("gemini-omni-1.2-flash", Some("low")),
         (AgentKind::Agy, TaskTier::Standard) => choice("gemini-omni-1.2-flash", Some("medium")),
         (AgentKind::Agy, TaskTier::Heavy) => choice("gemini-omni-1.2-flash", Some("high")),
-        // `auto` deixa a CLI escolher; no OpenCode e no Qwen vale o modelo da configuração deles.
+        // `auto` lets the CLI choose; OpenCode and Qwen Code use the model from their own config.
         (AgentKind::Copilot | AgentKind::OpenCode | AgentKind::Qwen, _) => choice(AUTO_MODEL, None),
     }
 }
@@ -218,7 +218,6 @@ pub fn headless_command(
     (PathBuf::from(provider.binary()), args)
 }
 
-/// Prompt (PT-BR) asking the planner for a JSON-only decomposition.
 /// Append the project's reference-vault context (see `build_ai_vault_context`) to a prompt,
 /// capped at `max_chars` characters of context. No-op when there is no context.
 pub fn with_vault_context(prompt: &str, context: Option<&str>, max_chars: usize) -> String {
@@ -231,6 +230,7 @@ pub fn with_vault_context(prompt: &str, context: Option<&str>, max_chars: usize)
     }
 }
 
+/// Prompt asking the planner for a JSON-only decomposition of `task`.
 pub fn planning_prompt(task: &str, providers: &[OrchestratorProvider]) -> String {
     let available: Vec<String> = providers
         .iter()
@@ -238,24 +238,25 @@ pub fn planning_prompt(task: &str, providers: &[OrchestratorProvider]) -> String
         .map(|p| format!("- {} ({})", p.name, p.id))
         .collect();
     let list = if available.is_empty() {
-        "- (nenhum)".to_string()
+        "- (none)".to_string()
     } else {
         available.join("\n")
     };
     format!(
-        "Voce e o planejador de um orquestrador de agentes de codigo. \
-Decomponha a tarefa abaixo em subtarefas independentes ou encadeadas.\n\n\
-Tarefa:\n{task}\n\n\
-Providers disponiveis:\n{list}\n\n\
-Classifique cada subtarefa em um tier:\n\
-- light: consulta ou teste simples.\n\
-- standard: implementacao com especificacao clara.\n\
-- heavy: arquitetura, debug ou trabalho multi-etapa.\n\n\
-Responda SOMENTE com JSON valido, sem texto antes ou depois e sem cercas de codigo, neste formato:\n\
-{{\"subtasks\":[{{\"id\":\"1\",\"title\":\"...\",\"prompt\":\"...\",\"tier\":\"light|standard|heavy\",\"reason\":\"<motivo curto do tier>\",\"depends_on\":[],\"changes_code\":false}}]}}\n\n\
-Regras: ids unicos e nao vazios; depends_on lista ids de outras subtarefas (sem ciclos); \
-cada prompt deve ser autossuficiente; \
-\"changes_code\": true|false -- true quando a subtarefa altera arquivos do repositorio."
+        "You are the planner of a coding agent orchestrator. \
+Break the task below into independent or chained subtasks.\n\n\
+Task:\n{task}\n\n\
+Available providers:\n{list}\n\n\
+Classify each subtask into a tier:\n\
+- light: a simple lookup or test.\n\
+- standard: implementation with a clear specification.\n\
+- heavy: architecture, debugging or multi-step work.\n\n\
+Reply ONLY with valid JSON, with no text before or after it and no code fences, in this format:\n\
+{{\"subtasks\":[{{\"id\":\"1\",\"title\":\"...\",\"prompt\":\"...\",\"tier\":\"light|standard|heavy\",\"reason\":\"<short reason for the tier>\",\"depends_on\":[],\"changes_code\":false}}]}}\n\n\
+Rules: ids are unique and not empty; depends_on lists ids of other subtasks (no cycles); \
+each prompt must be self-contained; \
+write the title, prompt and reason values in the same language as the task; \
+\"changes_code\": true|false -- true when the subtask changes files in the repository."
     )
 }
 
@@ -563,11 +564,12 @@ mod tests {
             available,
         };
         let ps = [mk(AgentKind::Claude, true), mk(AgentKind::Codex, false)];
-        let p = planning_prompt("migrar o banco", &ps);
-        assert!(p.contains("migrar o banco"));
+        let p = planning_prompt("migrate the database", &ps);
+        assert!(p.contains("migrate the database"));
         assert!(p.contains("Claude Code (claude)"));
         assert!(!p.contains("Codex CLI"));
-        assert!(p.contains("SOMENTE"));
+        assert!(p.contains("Reply ONLY with valid JSON"));
+        assert!(p.contains("same language as the task"));
         assert!(p.contains("light|standard|heavy"));
         assert!(p.contains("\"changes_code\": true|false"));
     }
@@ -592,13 +594,13 @@ mod tests {
         let json = plan_json(&[st("a", "standard", "")]);
         let fenced = format!("```json\n{json}\n```");
         assert_eq!(parse_plan(&fenced).unwrap().subtasks[0].id, "a");
-        let around = format!("Aqui esta o plano:\n{json}\nEspero ajudar!");
+        let around = format!("Here is the plan:\n{json}\nHope this helps!");
         assert_eq!(parse_plan(&around).unwrap().subtasks.len(), 1);
     }
 
     #[test]
     fn rejects_bad_plans() {
-        assert_eq!(parse_plan("sem json"), Err(PlanError::NoJson));
+        assert_eq!(parse_plan("no json here"), Err(PlanError::NoJson));
         assert_eq!(parse_plan(r#"{"subtasks":[]}"#), Err(PlanError::Empty));
         let dup = plan_json(&[st("1", "light", ""), st("1", "light", "")]);
         assert_eq!(parse_plan(&dup), Err(PlanError::DuplicateId("1".into())));
@@ -637,10 +639,10 @@ mod tests {
 
     #[test]
     fn with_vault_context_appends_capped_context_only_when_present() {
-        assert_eq!(with_vault_context("tarefa", None, 100), "tarefa");
-        assert_eq!(with_vault_context("tarefa", Some("  "), 100), "tarefa");
-        let out = with_vault_context("tarefa", Some("## Notas\n- a"), 100);
-        assert_eq!(out, "tarefa\n\n## Notas\n- a");
+        assert_eq!(with_vault_context("task", None, 100), "task");
+        assert_eq!(with_vault_context("task", Some("  "), 100), "task");
+        let out = with_vault_context("task", Some("## Notes\n- a"), 100);
+        assert_eq!(out, "task\n\n## Notes\n- a");
         let capped = with_vault_context("t", Some(&"ação ".repeat(50)), 20);
         assert_eq!(capped.chars().count(), "t\n\n".len() + 20);
         assert!(capped.ends_with('…'));

@@ -1,10 +1,10 @@
-//! Subcomando `orbit ask`: lê entrada do pipe (opcional), mascara segredos e consulta a CLI
-//! local de IA sem abrir janela gráfica e sem permitir execução de ferramentas.
+//! `orbit ask` subcommand: reads piped input (optional), masks secrets and queries the local AI
+//! CLI without opening a window and without allowing tool execution.
 //!
-//! Exemplos:
-//!   `git diff | orbit ask "resuma as mudanças"`
-//!   `kubectl get pods | orbit ask --format json "liste os pods com erro"`
-//!   `orbit ask --no-stdin --format markdown "explique git rebase --onto"`
+//! Examples:
+//!   `git diff | orbit ask "summarize the changes"`
+//!   `kubectl get pods | orbit ask --format json "list the pods with errors"`
+//!   `orbit ask --no-stdin --format markdown "explain git rebase --onto"`
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
@@ -15,9 +15,9 @@ use crate::block_ai;
 use crate::block_markdown::mask_secrets;
 use crate::i18n;
 
-/// Limite de leitura bruta do stdin (256 KiB) antes de mascarar e manter o final.
+/// Raw stdin read limit (256 KiB) before masking and keeping the end.
 const MAX_READ_BYTES: usize = 256 * 1024;
-/// Limite de caracteres mantidos do fim do stdin no prompt (onde costumam estar os erros).
+/// Characters kept from the end of stdin in the prompt (where errors usually are).
 const MAX_PROMPT_STDIN_CHARS: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,10 +79,10 @@ pub fn parse_args(args: &[String]) -> Result<Option<AskArgs>, String> {
                 }
                 "-f" | "--format" => {
                     let val = args.get(i + 1).ok_or_else(|| {
-                        "falta valor para --format (text|markdown|json)".to_string()
+                        "missing value for --format (text|markdown|json)".to_string()
                     })?;
                     format = OutputFormat::parse(val).ok_or_else(|| {
-                        format!("formato inválido '{val}'; use text, markdown ou json")
+                        format!("invalid format '{val}'; use text, markdown or json")
                     })?;
                     i += 2;
                     continue;
@@ -90,7 +90,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<AskArgs>, String> {
                 "-p" | "--provider" => {
                     let val = args
                         .get(i + 1)
-                        .ok_or_else(|| "falta valor para --provider (claude|codex)".to_string())?;
+                        .ok_or_else(|| "missing value for --provider (claude|codex)".to_string())?;
                     provider = Some(parse_provider(val)?);
                     i += 2;
                     continue;
@@ -98,7 +98,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<AskArgs>, String> {
                 _ if arg.starts_with("--format=") => {
                     let val = &arg["--format=".len()..];
                     format = OutputFormat::parse(val).ok_or_else(|| {
-                        format!("formato inválido '{val}'; use text, markdown ou json")
+                        format!("invalid format '{val}'; use text, markdown or json")
                     })?;
                     i += 1;
                     continue;
@@ -110,9 +110,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<AskArgs>, String> {
                     continue;
                 }
                 _ if arg.starts_with('-') => {
-                    return Err(format!(
-                        "opção desconhecida '{arg}' (use `orbit ask --help`)"
-                    ));
+                    return Err(format!("unknown option '{arg}' (see `orbit ask --help`)"));
                 }
                 _ => {}
             }
@@ -134,7 +132,7 @@ fn parse_provider(raw: &str) -> Result<AgentKind, String> {
         "claude" => Ok(AgentKind::Claude),
         "codex" => Ok(AgentKind::Codex),
         other => Err(format!(
-            "provedor '{other}' não suportado; use claude ou codex"
+            "unsupported provider '{other}'; use claude or codex"
         )),
     }
 }
@@ -145,8 +143,8 @@ pub fn usage() -> &'static str {
      and queries the local AI CLI in read-only mode without opening the Orbit window."
 }
 
-/// Mascara segredos no texto inteiro *antes* de cortar e mantém o final (onde costumam estar os
-/// erros) dentro de `max_chars`.
+/// Masks secrets in the whole text *before* cutting, and keeps the end (where errors usually
+/// are) within `max_chars`.
 pub fn sanitize_and_tail(raw: &str, max_chars: usize) -> (String, bool) {
     let cleaned = block_ai::clean_text(raw);
     let (masked, _) = mask_secrets(cleaned.trim_end());
@@ -199,7 +197,7 @@ pub fn build_prompt(question: &str, stdin_text: Option<&str>, format: OutputForm
     prompt
 }
 
-/// Remove eventuais cercas ` ```json ` e valida o JSON quando `--format json` foi pedido.
+/// Strips ` ```json ` fences, if any, and validates the JSON when `--format json` was requested.
 pub fn validate_json_reply(reply: &str) -> Result<String, String> {
     let trimmed = reply.trim();
     let candidate = if let Some(rest) = trimmed.strip_prefix("```") {
@@ -209,7 +207,7 @@ pub fn validate_json_reply(reply: &str) -> Result<String, String> {
         trimmed
     };
     serde_json::from_str::<serde_json::Value>(candidate)
-        .map_err(|e| format!("a resposta não é um JSON válido: {e}"))?;
+        .map_err(|e| format!("the reply is not valid JSON: {e}"))?;
     Ok(candidate.to_string())
 }
 
@@ -224,7 +222,7 @@ fn read_piped_stdin() -> Result<Option<String>, String> {
     loop {
         let n = lock
             .read(&mut chunk)
-            .map_err(|e| format!("não foi possível ler stdin: {e}"))?;
+            .map_err(|e| format!("could not read stdin: {e}"))?;
         if n == 0 {
             break;
         }
@@ -248,20 +246,20 @@ fn resolve_provider(preferred: Option<AgentKind>) -> Result<(AgentKind, PathBuf)
         return available
             .into_iter()
             .find(|(k, _)| *k == want)
-            .ok_or_else(|| format!("CLI '{}' não encontrada no PATH.", want.binary()));
+            .ok_or_else(|| format!("CLI '{}' not found on PATH.", want.binary()));
     }
     block_ai::pick_provider(available.iter().map(|(k, p)| (*k, p.as_path())))
-        .ok_or_else(|| "nenhuma CLI de IA encontrada (instale claude ou codex).".to_string())
+        .ok_or_else(|| "no AI CLI found (install claude or codex).".to_string())
 }
 
-/// Aplica o idioma e devolve as variáveis do perfil de ambiente para a CLI de IA.
+/// Applies the language and returns the environment profile variables for the AI CLI.
 fn load_orbit_runtime_prefs() -> Vec<(String, String)> {
     let config_dir = orbit_core::resolve_config_dir();
     let storage = OrbitStorage::new(&config_dir);
     let config = storage.load_config();
     i18n::apply_preference(config.language);
-    // Num terminal do Orbit as variáveis do projeto já vieram herdadas: o perfil ativo
-    // não passa por cima delas.
+    // In an Orbit terminal the project variables are already inherited: the active profile
+    // does not override them.
     if std::env::var_os("ORBIT_SESSION").is_some() {
         return Vec::new();
     }
@@ -272,8 +270,8 @@ fn load_orbit_runtime_prefs() -> Vec<(String, String)> {
     env_profiles::resolve(profile, |id| secrets.read(id)).vars
 }
 
-/// No Windows, o binário usa `windows_subsystem = "windows"`: anexar ao console pai garante que
-/// `stdout`/`stderr` apareçam quando chamado interativamente de PowerShell/cmd.
+/// On Windows the binary uses `windows_subsystem = "windows"`: attaching to the parent console
+/// makes `stdout`/`stderr` show up when run interactively from PowerShell or cmd.
 #[cfg(windows)]
 fn attach_parent_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
@@ -297,7 +295,7 @@ fn write_stdout_line(text: &str) -> Result<(), String> {
     }
 }
 
-/// Executa `orbit ask` quando o primeiro argumento é `ask`. Devolve `None` caso contrário.
+/// Runs `orbit ask` when the first argument is `ask`. Returns `None` otherwise.
 pub fn run_from_args(args: &[String]) -> Option<Result<(), String>> {
     let parsed = match parse_args(args) {
         Ok(Some(p)) => p,
@@ -322,7 +320,7 @@ pub fn run_from_args(args: &[String]) -> Option<Result<(), String>> {
     };
     if parsed.question.is_empty() && stdin_text.is_none() {
         return Some(Err(format!(
-            "informe uma pergunta ou envie texto por pipe.\n{}",
+            "provide a question or pipe in some text.\n{}",
             usage()
         )));
     }
@@ -371,8 +369,8 @@ mod tests {
             "--format",
             "json",
             "--provider=codex",
-            "liste",
-            "erros",
+            "list",
+            "errors",
         ]))
         .unwrap()
         .unwrap();
@@ -380,14 +378,14 @@ mod tests {
         assert!(parsed.no_stdin);
         assert_eq!(parsed.format, OutputFormat::Json);
         assert_eq!(parsed.provider, Some(AgentKind::Codex));
-        assert_eq!(parsed.question, "liste erros");
+        assert_eq!(parsed.question, "list errors");
     }
 
     #[test]
     fn rejects_invalid_format_provider_or_option() {
-        assert!(parse_args(&s(&["orbit", "ask", "--format", "xml", "oi"])).is_err());
-        assert!(parse_args(&s(&["orbit", "ask", "--provider", "opencode", "oi"])).is_err());
-        assert!(parse_args(&s(&["orbit", "ask", "--wat", "oi"])).is_err());
+        assert!(parse_args(&s(&["orbit", "ask", "--format", "xml", "hi"])).is_err());
+        assert!(parse_args(&s(&["orbit", "ask", "--provider", "opencode", "hi"])).is_err());
+        assert!(parse_args(&s(&["orbit", "ask", "--wat", "hi"])).is_err());
     }
 
     #[test]

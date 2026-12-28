@@ -1,16 +1,17 @@
-// Idioma do app. As frases ficam no código em português, como no desktop: `t("Voltar")`. O inglês
-// vem de en.js. Trocar de idioma recarrega a página, então o idioma não muda com ela aberta.
+// App language. English is the default and fallback; Portuguese is used when picked or when the
+// browser asks for it. Phrases are Portuguese keys in the code, as on the desktop: `t("Voltar")`,
+// with English in en.js. Changing the language reloads the page, so it never changes while open.
 
 import { EN } from "./en.js";
 
 const LANGUAGE_KEY = "orbit-language";
 
-/** "system", "pt" ou "en", como guardado pelos Ajustes. */
+/** "system", "pt" or "en", as stored by Settings. */
 export function languageMode(value) {
   return value === "pt" || value === "en" ? value : "system";
 }
 
-/** Idioma de um navegador: português se for a primeira escolha dele, senão inglês. */
+/** A browser's language: Portuguese if it is the first choice, otherwise English. */
 export function browserLanguage(tag) {
   return /^pt\b/i.test(tag ?? "") ? "pt" : "en";
 }
@@ -27,12 +28,12 @@ export function saveLanguageMode(mode) {
   try {
     localStorage.setItem(LANGUAGE_KEY, languageMode(mode));
   } catch {
-    // Sem armazenamento o app segue o navegador.
+    // Without storage the app follows the browser.
   }
 }
 
 function currentLanguage() {
-  // Fora do navegador (testes) vale o texto original.
+  // Outside a browser (tests) the source phrases are used as written.
   if (typeof document === "undefined") return "pt";
   const mode = savedLanguageMode();
   return mode === "system" ? browserLanguage(navigator.language) : mode;
@@ -40,7 +41,7 @@ function currentLanguage() {
 
 export const language = currentLanguage();
 
-/** A frase em `lang`, com `{0}`, `{1}`… trocados pelos valores. Sem tradução, sai em português. */
+/** The phrase in `lang`, with `{0}`, `{1}`… replaced by the values. Untranslated phrases come out as written. */
 export function translate(lang, text, values = []) {
   const phrase = (lang === "en" && Object.hasOwn(EN, text)) ? EN[text] : text;
   return values.length ? phrase.replace(/\{(\d)\}/g, (all, index) => values[index] ?? all) : phrase;
