@@ -155,9 +155,9 @@ jobs:
           "ORBIT_VERSION=$version" >> $env:GITHUB_ENV
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc /Qp "/DAppVersion=$version" packaging\windows\orbit.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
           & $iscc /Qp /DAppVersion=9999.0.0 /DCompress=zip/1 /DOutputName=orbit-update-test packaging\windows\orbit.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
       - name: Install, update and uninstall
         shell: pwsh
