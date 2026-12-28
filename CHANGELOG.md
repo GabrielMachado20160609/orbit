@@ -7,17 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.108.0] - 2026-12-28
+
 ### Added
-- **Squad mode (engine)**: set `orchestrator_mode = "squad"` to give each Flow step a role, spread the steps over the installed agent CLIs and have another CLI review the code. A review that asks for changes reopens the step, at most twice. The planner also receives a short structural index of the repository. Screens to configure it come later.
+- **Flow on desktop**: the Orchestrator tab is now **Flow**, one screen with the task input, the step graph with its timeline, open agents and recent runs, and a side inspector with what needs you, the prompt cache countdown, context health (with **Compact** and **Continue clean**), spend and the selected step. It opens by default on new installs and is one click away on existing ones, without changing your open tabs. On narrow windows the inspector moves behind **Details** and the controls wrap, and a request is only approved from a card that shows it whole.
+- **Squad mode (engine)**: set `orchestrator_mode = "squad"` to give each Flow step a role, spread the steps over the installed agent CLIs and have another CLI review the code. A review that asks for changes reopens the step and reruns stale dependents (up to two rounds by default). Includes Flow budgets (steps, tokens and cost) enforced before each step and a bounded structural index of the repository cached by `HEAD` for the planner. Screens to configure it come later.
+
+### Changed
+- **Flow icon and name**: the activity rail icon shows a badge when something needs you or a run is active, and the command palette entry is now **Open Flow**.
+
+### Fixed
+- **Website**: prevented sunrise glare from washing out text in the download section.
 
 ## [0.107.0] - 2026-12-28
 
 ### Added
-- **Flow on desktop**: the Orchestrator tab is now **Flow**, one screen with the task input, the step graph with its timeline, open agents and recent runs, and a side inspector with what needs you, the prompt cache countdown, context health (with **Compact** and **Continue clean**), spend and the selected step. It opens by default on new installs and is one click away on existing ones, without changing your open tabs. On narrow windows the inspector moves behind **Details** and the controls wrap, and a request is only approved from a card that shows it whole.
 - **Flow view in the Relay web app** (read-only): paired devices connected to a host with the `flow` capability now show the live Flow screen with pending attention items, Orchestrator runs with parallel step grouping and read-only step inspection, open agents with live context/prompt-cache/cost metrics (`session_metrics`), and the request queue. Flow is the default home on new installs and one tap away on existing installs; hosts without the `flow` capability keep the previous interface.
 
 ### Changed
-- **Flow icon and name**: the activity rail icon shows a badge when something needs you or a run is active, and the command palette entry is now **Open Flow**.
 - **Remaining Portuguese strings**: core messages (Git, Azure DevOps, agents, notes and remote replies) are now English until a language is chosen, and the whole `orbit-server` command line (help, errors, logs) is in English, so Orbit Server no longer answers in Portuguese; the web app manifest, the release version check and the WinGet workflow messages are in English too.
 
 ### Fixed
