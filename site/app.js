@@ -222,6 +222,7 @@
     ["Download for Windows", "Installer", rel + "orbit-windows-x86_64-setup.exe", "get install exe setup windows"],
     ["Download for Linux", "AppImage", rel + "orbit-linux-x86_64.AppImage", "get install linux appimage"],
     ["Download for macOS", "Apple Silicon (.tar.gz)", rel + "orbit-macos-arm64.tar.gz", "get install mac macos apple silicon arm64 tar"],
+    ["Benchmarks & Rust performance", "Page", "benchmarks.html", "speed performance rust throughput memory latency reflow size"],
     ["Download & verify guide", "Page", "download.html", "deb rpm dnf portable binary gpg sha256 build source"],
     ["Sponsor & funding roadmap", "Page", "sponsor.html", "donate sponsor support relay server ios android native apps"],
     ["Sponsor on GitHub", "Support", "https://github.com/sponsors/cpracideli", "donate sponsor support funding github sponsors"],

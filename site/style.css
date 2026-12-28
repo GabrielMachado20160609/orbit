@@ -238,6 +238,32 @@ html:not(.js) .tablist { display: none; }
 .commit-list dt { font-weight: 600; font-size: 1.0625rem; }
 .commit-list dd { margin-top: .35rem; color: var(--ink-2); font-size: .9688rem; }
 
+/* ---------- benchmarks ---------- */
+.bench-band code, .sub-hero code, .sub-section p code { overflow-wrap: anywhere; }
+.bench-band .nowrap, .sub-hero .nowrap { white-space: nowrap; }
+.bench-band { padding-block: clamp(3.5rem, 7vw, 6rem); border-top: 1px solid var(--night-line); }
+.bench-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.25rem; margin-top: 2.4rem; }
+.bench-card { padding: 1.4rem; border-radius: 14px; background: rgb(17 20 29 / .78); border: 1px solid var(--night-line); display: flex; flex-direction: column; gap: .45rem; min-width: 0; }
+.bench-label { font-size: .875rem; font-weight: 500; color: var(--sky); }
+.bench-val { font-family: "Archivo", system-ui, sans-serif; font-weight: 700; font-stretch: 112%; font-size: clamp(1.85rem, 1.3rem + 1.5vw, 2.5rem); line-height: 1.05; letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: #fff; margin-top: .15rem; }
+.bench-val small { font-size: .52em; font-weight: 500; color: #c7d1ee; margin-left: .18rem; }
+.bench-card p { color: var(--ink-2); font-size: .9rem; line-height: 1.45; margin-top: .2rem; }
+.bench-foot { margin-top: 1.4rem; font-size: .875rem; color: var(--night-2); }
+.bench-meta { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1.6rem; }
+.bench-chip { display: inline-flex; align-items: center; gap: .4rem; padding: .36rem .78rem; border-radius: 999px; background: rgb(17 20 29 / .9); border: 1px solid var(--night-line); font-size: .8125rem; color: #d3d9e8; font-variant-numeric: tabular-nums; }
+.bench-chip code { font-size: .78rem; color: var(--sky); }
+.bench-bars { display: grid; gap: 1.15rem; margin-top: 2rem; }
+.bench-row { padding: 1.15rem 1.3rem; border-radius: 12px; background: rgb(17 20 29 / .78); border: 1px solid var(--night-line); display: grid; gap: .55rem; }
+.bench-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.bench-row-head strong { font-size: 1rem; font-weight: 600; color: #fff; }
+.bench-row-num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9375rem; font-weight: 600; color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bench-row-num span { color: var(--night-2); font-weight: 400; font-size: .84rem; margin-left: .4rem; }
+.bench-track { height: 8px; border-radius: 999px; background: rgb(255 255 255 / .08); overflow: hidden; }
+.bench-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #6b84ff, #9db4ff); width: var(--pct, 50%); }
+.bench-fill.is-ok { background: linear-gradient(90deg, #37a976, #6ee0a8); }
+.bench-row-note { color: var(--ink-2); font-size: .875rem; line-height: 1.45; }
+.bench-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin-top: 2rem; }
+
 /* ---------- perguntas ---------- */
 .faq { padding-block: clamp(4.5rem, 9vw, 8rem); }
 .faq-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.1fr); gap: 1.5rem clamp(2rem, 4vw, 4rem); }
@@ -273,9 +299,12 @@ html:not(.js) .tablist { display: none; }
 /* ---------- telas menores ---------- */
 @media (max-width: 62rem) {
   .kbtn kbd { display: none; }
-  .top, .top-links { gap: 1rem; }
-  .flow-grid, .more, .faq-grid, .sponsor-head, .verify-grid, .commit-list { grid-template-columns: 1fr; }
+  .top { gap: .7rem; }
+  .top-links { gap: .75rem; font-size: .875rem; }
+  .btn-small { padding: .5rem .85rem; font-size: .875rem; }
+  .flow-grid, .more, .faq-grid, .sponsor-head, .verify-grid, .commit-list, .bench-two { grid-template-columns: 1fr; }
   .roadmap-grid { grid-template-columns: 1fr; }
+  .bench-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .flow-text p { max-width: 60ch; }
   .more h3 { max-width: none; }
   .phone-grid { grid-template-columns: 1fr; }
@@ -307,6 +336,7 @@ html:not(.js) .tablist { display: none; }
   .brands img { width: 18px; height: 18px; }
   .tag b { font-size: .8125rem; } .tag i { font-size: .75rem; }
   .more dl { grid-template-columns: 1fr; gap: 1.2rem; }
+  .bench-grid { grid-template-columns: 1fr; }
   .get-grid { grid-template-columns: minmax(0, 1fr); margin-top: 7rem; gap: 3.5rem; }
   .dawn { aspect-ratio: auto; height: 37rem; top: -6.5rem; }
   .dawn img, .dawn video { object-position: 72% 50%; }

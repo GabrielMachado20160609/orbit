@@ -38,6 +38,7 @@
     <a href="#agents">Agents</a>
     <a href="#features">Features</a>
     <a href="#phone">Phone</a>
+    <a href="benchmarks.html">Benchmarks</a>
     <a href="download.html">Install</a>
     <a href="sponsor.html">Sponsor</a>
     <a href="https://github.com/cpracideli/orbit">GitHub</a>
@@ -260,6 +261,44 @@
   </div>
 </section>
 
+<section class="bench-band" id="benchmarks">
+  <div class="wrap">
+    <div class="sponsor-head">
+      <div>
+        <h2>Built in Rust. Measured, not claimed.</h2>
+      </div>
+      <p>No Electron, no Node.js runtime, no bloated browser process per tab. Every number below comes from reproducible <code class="nowrap">--release</code> runs of Orbit’s Rust crates and signed release builds.</p>
+    </div>
+    <div class="bench-grid">
+      <article class="bench-card">
+        <span class="bench-label">24-bit ANSI streaming</span>
+        <div class="bench-val">68.4<small>MiB/s</small></div>
+        <p>519k Truecolor lines/s into a 10k-line scrollback grid; 108.4 MiB/s JSONL transcript parsing.</p>
+      </article>
+      <article class="bench-card">
+        <span class="bench-label">10k-line regex search</span>
+        <div class="bench-val">0.79<small>ms</small></div>
+        <p>Sub-millisecond scrollback search and 5.14 ms full window reflow — under 1/3 of a 60 fps frame.</p>
+      </article>
+      <article class="bench-card">
+        <span class="bench-label">Relay idle memory</span>
+        <div class="bench-val">5.6<small>MiB</small></div>
+        <p><code>orbit-relay</code> boots to HTTP 200 in 3.8 ms and compresses 8k scrollback lines by 1,029×.</p>
+      </article>
+      <article class="bench-card">
+        <span class="bench-label">Desktop installer</span>
+        <div class="bench-val">16.7<small>MiB</small></div>
+        <p>Windows setup 16.7 MiB, Linux <code>.deb</code> 16.6 MiB, macOS arm64 18.5 MiB — single native binary.</p>
+      </article>
+    </div>
+    <p class="bench-foot">Measured on Orbit v0.103.0 (<code>rustc 1.100.1</code>, Linux ARM64 Neoverse-N1, median of 5–11 release runs).</p>
+    <div class="sponsor-actions">
+      <a class="btn" href="benchmarks.html">See full benchmarks &amp; methodology</a>
+      <a class="link" href="benchmarks.html#reproduce">Run on your machine</a>
+    </div>
+  </div>
+</section>
+
 <section class="get" id="download">
   <div class="dawn" data-dawn aria-hidden="true">
     <img src="media/amanhecer.jpg" alt="" width="1600" height="900" loading="lazy" decoding="async">
@@ -358,6 +397,7 @@
   <div class="wrap">
     <nav aria-label="Footer">
       <a href="https://github.com/cpracideli/orbit">GitHub</a>
+      <a href="benchmarks.html">Benchmarks</a>
       <a href="download.html">Download guide</a>
       <a href="sponsor.html">Sponsor</a>
       <a href="https://github.com/cpracideli/orbit/releases">Releases</a>

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orbit Benchmarks — Real Rust performance, reproducible locally</title>
+<meta name="description" content="Measured release-mode benchmarks for Orbit's native Rust terminal engine, scrollback search, reflow, transcript parser, relay memory, and binary footprint.">
+<link rel="canonical" href="https://cpracideli.github.io/orbit/benchmarks.html">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#05070b">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.classList.add("js")</script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+
+<header class="top top-static" id="top">
+  <a class="brand" href="./" aria-label="Orbit, home">
+    <svg viewBox="0 0 100 100" width="30" height="30" aria-hidden="true"><path fill="currentColor" d="M 85.35 2.17 C 80.14 2.83 74.96 4.57 68.34 7.93 L 64.92 9.67 L 63.46 9.18 C 50.35 4.67 35.06 7.29 23.79 15.96 C 10.18 26.46 4.32 43.40 8.34 60.55 L 8.85 62.71 L 7.32 65.23 C -0.62 78.40 -2.09 89.06 3.28 94.43 C 12.03 103.20 34.86 94.71 59.59 73.52 L 62.32 71.15 L 63.32 71.39 C 68.48 72.64 72.93 68.24 72.03 62.79 L 71.88 61.91 L 74.24 59.38 C 96.25 35.74 105.43 13.48 96.58 5.21 C 94.06 2.85 89.59 1.64 85.35 2.17 Z M 90.86 8.30 C 100.08 11.76 89.69 35.10 69.51 56.21 L 67.87 57.93 L 66.89 57.60 C 61.99 56.04 56.99 60.74 58.09 65.88 L 58.34 67.13 L 56.66 68.59 C 36.29 86.43 13.73 96.46 7.36 90.55 C 4.90 88.28 5.21 82.81 8.16 75.84 C 9.16 73.48 11.27 69.43 11.48 69.43 C 11.56 69.43 12.17 70.39 12.85 71.56 C 15.74 76.58 21.04 82.38 25.27 85.16 C 25.94 85.59 29.08 84.10 35.29 80.41 C 37.81 78.91 37.75 78.98 36.68 78.50 C 34.36 77.46 30.47 74.38 28.40 71.93 C 15.57 56.93 18.93 32.11 35.10 22.42 C 51.19 12.79 71.66 20.61 77.64 38.67 C 77.91 39.53 78.18 40.35 78.24 40.51 C 78.44 41.11 83.30 33.89 86.02 28.96 L 86.74 27.66 L 85.55 25.90 C 82.42 21.21 77.64 16.58 72.91 13.65 C 71.17 12.56 71.11 12.68 74.20 11.31 C 81.52 8.09 87.46 7.01 90.86 8.30 Z M 32.23 34.38 L 29.79 36.84 L 36.39 43.34 C 40.00 46.91 42.97 49.92 42.97 50.02 C 42.97 50.12 40.02 53.14 36.43 56.74 L 29.88 63.28 L 32.29 65.68 L 34.67 68.07 L 43.71 59.02 L 52.73 50.00 L 43.69 40.96 L 34.67 31.93 L 32.23 34.38 Z M 91.31 43.32 C 88.77 47.27 82.32 55.41 79.08 58.79 C 78.36 59.57 78.05 60.10 77.64 61.33 C 74.41 71.09 66.68 78.42 57.01 80.84 C 55.21 81.29 55.10 81.35 52.25 83.50 C 49.20 85.78 43.34 89.73 41.25 90.92 C 39.79 91.76 39.79 91.80 41.07 92.09 C 45.31 93.01 51.89 93.22 55.96 92.60 C 75.10 89.63 89.55 75.29 92.52 56.33 C 93.11 52.58 92.89 42.62 92.21 42.21 C 92.13 42.15 91.74 42.66 91.31 43.32 Z"/></svg>
+    <span>Orbit</span>
+  </a>
+  <nav class="top-links" aria-label="Sections">
+    <a href="./#agents">Agents</a>
+    <a href="./#features">Features</a>
+    <a href="./#phone">Phone</a>
+    <a href="benchmarks.html" aria-current="page">Benchmarks</a>
+    <a href="download.html">Install</a>
+    <a href="sponsor.html">Sponsor</a>
+    <a href="https://github.com/cpracideli/orbit">GitHub</a>
+  </nav>
+  <button class="kbtn js-only" type="button" data-palette aria-haspopup="dialog"><span class="kbtn-wide">Search <kbd>Ctrl K</kbd></span><span class="kbtn-narrow">Menu</span></button>
+  <a class="btn btn-small" href="download.html">Download</a>
+</header>
+
+<main id="content" tabindex="-1">
+  <section class="sub-hero">
+    <div class="wrap">
+      <p class="eyebrow">100% Native Rust · Zero Electron</p>
+      <h1>Measured performance, reproducible on your machine</h1>
+      <p class="lead">Running multiple AI coding agents at once means streaming megabytes of colored logs, searching deep scrollback, resizing panes, and parsing JSONL transcripts continuously. Every number below comes from real <code class="nowrap">--release</code> builds of Orbit — nothing estimated.</p>
+      <div class="bench-meta" aria-label="Measurement environment">
+        <span class="bench-chip">Release <code>v0.103.0</code></span>
+        <span class="bench-chip">Commit <code>0cf0d46</code></span>
+        <span class="bench-chip">Compiler <code>rustc 1.100.1</code></span>
+        <span class="bench-chip">CPU <code>ARM64 Neoverse-N1 (4 vCPU)</code></span>
+        <span class="bench-chip">OS <code>Linux --release</code></span>
+      </div>
+      <div class="sponsor-actions">
+        <a class="btn" href="#reproduce">Run on your machine</a>
+        <a class="link" href="download.html">Download Orbit</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="sub-section" id="throughput">
+    <div class="wrap">
+      <h2>Streaming &amp; parser throughput</h2>
+      <p>Single-threaded release throughput measured on a modest cloud ARM64 core (median of 5 runs after warmup). Modern desktop x86_64 and Apple Silicon M-series CPUs typically run even faster.</p>
+      <div class="bench-bars">
+        <div class="bench-row">
+          <div class="bench-row-head">
+            <strong>Agent JSONL transcript parser (<code>orbit-core</code>)</strong>
+            <span class="bench-row-num">108.4 MiB/s <span>497k events/s</span></span>
+          </div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill is-ok" style="--pct: 100%"></div></div>
+          <p class="bench-row-note">Incremental <code>ClaudeUsageReader::feed()</code> parsing 16 MiB / 73,312 assistant usage records in <strong>147.6 ms</strong>, keeping token and cost meters live without blocking the UI.</p>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head">
+            <strong>24-bit Truecolor ANSI terminal stream (<code>orbit-term</code>)</strong>
+            <span class="bench-row-num">68.4 MiB/s <span>519k lines/s</span></span>
+          </div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill" style="--pct: 63%"></div></div>
+          <p class="bench-row-note">16 MiB of dense RGB SGR diff/agent output fed into a 120×40 grid with 10,000 lines of scrollback active in <strong>233.8 ms</strong>.</p>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head">
+            <strong>Plain ASCII VT log stream (<code>orbit-term</code>)</strong>
+            <span class="bench-row-num">64.8 MiB/s <span>918k lines/s</span></span>
+          </div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill" style="--pct: 60%"></div></div>
+          <p class="bench-row-note">32 MiB of continuous test output processed through <code>TerminalEmulator::feed()</code> in <strong>493.8 ms</strong>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sub-section" id="latency">
+    <div class="wrap">
+      <h2>Sub-frame interactive latency &amp; scrollback memory</h2>
+      <p>Interactive operations stay well under a single 16.6 ms (60 fps) frame budget even with 10,000 lines loaded in scrollback.</p>
+      <div class="bench-grid">
+        <article class="bench-card">
+          <span class="bench-label">Regex search (10k rows)</span>
+          <div class="bench-val">0.79<small>ms</small></div>
+          <p>Compiled Rust <code>regex</code> scan across 10,040 live terminal rows (median of 11 runs).</p>
+        </article>
+        <article class="bench-card">
+          <span class="bench-label">Literal search (10k rows)</span>
+          <div class="bench-val">1.18<small>ms</small></div>
+          <p>Case-insensitive substring search across 10,040 rows (median of 11 runs).</p>
+        </article>
+        <article class="bench-card">
+          <span class="bench-label">Window resize / reflow</span>
+          <div class="bench-val">5.14<small>ms</small></div>
+          <p>Full reflow of 10,000 scrollback lines (120×40 ↔ 80×40 ↔ 140×45) — less than one-third of a 60 fps frame.</p>
+        </article>
+        <article class="bench-card">
+          <span class="bench-label">Scrollback compaction</span>
+          <div class="bench-val">1,029<small>×</small></div>
+          <p>Compresses 8,000 lines from 23.0 MB RAM down to 22.4 KB in <strong>14.6 ms</strong> using <code>miniz_oxide</code>.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="sub-section" id="relay">
+    <div class="wrap">
+      <h2>Remote relay runtime (<code>orbit-relay</code>)</h2>
+      <p>The end-to-end encrypted WebSocket relay and mobile PWA server is a single native Rust binary with zero runtime dependencies.</p>
+      <div class="bench-two">
+        <article class="bench-card">
+          <span class="bench-label">Cold start to HTTP 200</span>
+          <div class="bench-val">3.8<small>ms</small></div>
+          <p>Median of 7 cold starts from process spawn to <code>GET /healthz</code> returning HTTP 200 (range 2.9–5.3 ms).</p>
+        </article>
+        <article class="bench-card">
+          <span class="bench-label">Idle resident memory (VmRSS)</span>
+          <div class="bench-val">5.6<small>MiB</small></div>
+          <p>Measured directly from Linux <code>/proc/&lt;pid&gt;/status</code> across 7 runs (5.6–5.7 MiB) while serving WebSockets and the PWA.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="sub-section" id="footprint">
+    <div class="wrap">
+      <h2>Verified release footprint (<code>v0.103.0</code>)</h2>
+      <p>Exact asset sizes from the signed GitHub Release. Because Orbit compiles directly to native machine code with Rust and Iced, it never ships a bundled Chromium browser or Node.js runtime.</p>
+      <div class="bench-bars">
+        <div class="bench-row">
+          <div class="bench-row-head"><strong><code>orbit-relay</code> (Linux arm64 / x86_64)</strong><span class="bench-row-num">5.9 – 6.4 MiB</span></div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill is-ok" style="--pct: 28%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head"><strong><code>orbit-server</code> headless host (Linux arm64 / x86_64)</strong><span class="bench-row-num">11.4 – 12.5 MiB</span></div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill is-ok" style="--pct: 55%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head"><strong>Orbit Desktop — Linux <code>.deb</code></strong><span class="bench-row-num">16.6 MiB <span>17.4 MB</span></span></div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill" style="--pct: 74%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head"><strong>Orbit Desktop — Windows installer (<code>setup.exe</code>)</strong><span class="bench-row-num">16.7 MiB <span>17.5 MB</span></span></div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill" style="--pct: 74%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head"><strong>Orbit Desktop — Linux <code>.rpm</code></strong><span class="bench-row-num">17.8 MiB <span>18.6 MB</span></span></div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill" style="--pct: 79%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head"><strong>Orbit Desktop — macOS Apple Silicon (<code>.tar.gz</code>)</strong><span class="bench-row-num">18.5 MiB <span>19.4 MB</span></span></div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill" style="--pct: 82%"></div></div>
+        </div>
+        <div class="bench-row">
+          <div class="bench-row-head"><strong>Orbit Desktop — Linux <code>.AppImage</code></strong><span class="bench-row-num">22.5 MiB <span>23.6 MB</span></span></div>
+          <div class="bench-track" aria-hidden="true"><div class="bench-fill" style="--pct: 100%"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sub-section" id="reproduce">
+    <div class="wrap">
+      <h2>Reproduce every number yourself</h2>
+      <p>The benchmark programs live in the Orbit repository under <code>crates/orbit-term/examples/bench_perf.rs</code> and <code>crates/orbit-core/examples/bench_transcript.rs</code>. Clone and run them in release mode:</p>
+      <div class="cmd"><code>git clone https://github.com/cpracideli/orbit.git &amp;&amp; cd orbit &amp;&amp; ./scripts/bench.sh</code><button class="js-only" type="button" data-copy>Copy</button></div>
+      <div class="cmd"><code>cargo run --release -p orbit-term --example bench_perf</code><button class="js-only" type="button" data-copy>Copy</button></div>
+      <div class="cmd"><code>cargo run --release -p orbit-core --example bench_transcript</code><button class="js-only" type="button" data-copy>Copy</button></div>
+      <dl class="commit-list">
+        <div>
+          <dt>No synthetic competitor bars</dt>
+          <dd>We publish only numbers directly measured on Orbit’s own binaries and crates so every claim can be audited and reproduced in seconds.</dd>
+        </div>
+        <div>
+          <dt>Honest scope</dt>
+          <dd>Engine benchmarks measure single-threaded CPU processing inside <code>orbit-term</code> and <code>orbit-core</code>; GPU frame pacing depends on your OS driver and monitor refresh rate.</dd>
+        </div>
+      </dl>
+      <div class="sponsor-actions">
+        <a class="btn" href="download.html">Download Orbit</a>
+        <a class="link" href="https://github.com/cpracideli/orbit">Inspect the benchmark source on GitHub</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <nav aria-label="Footer">
+      <a href="./">Home</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="download.html">Download guide</a>
+      <a href="sponsor.html">Sponsor</a>
+      <a href="https://github.com/cpracideli/orbit">GitHub</a>
+      <a href="https://github.com/cpracideli/orbit/releases">Releases</a>
+      <a href="https://github.com/cpracideli/orbit/blob/main/docs/README.md">Documentation</a>
+      <a href="https://github.com/cpracideli/orbit/blob/main/PRIVACY.md">Privacy</a>
+      <a href="https://github.com/cpracideli/orbit/blob/main/LICENSE">MIT license</a>
+    </nav>
+    <p>Benchmarks measured on Orbit v0.103.0 (commit 0cf0d46), Rust 1.100.1, Linux ARM64 Neoverse-N1 (4 vCPUs), release profile.</p>
+  </div>
+</footer>
+
+<dialog class="palette" id="palette" aria-label="Search this site">
+  <input type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Search for a section or link" placeholder="Search or go to…" autocomplete="off" spellcheck="false">
+  <ul role="listbox" id="palette-list" aria-label="Results"></ul>
+  <p aria-live="polite"></p>
+</dialog>
+
+<script src="app.js" defer></script>
+</body>
+</html>
