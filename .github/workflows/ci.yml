@@ -30,7 +30,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # A v* tag only becomes a release if it matches the version in Cargo.toml and has a
       # section in CHANGELOG.md: a wrong tag fails here and the release job never starts.
@@ -111,7 +111,7 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -182,7 +182,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install Linux GUI dependencies
         run: |
@@ -245,7 +245,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -290,7 +290,7 @@ jobs:
             asset: orbit-relay-linux-arm64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -339,7 +339,7 @@ jobs:
             asset: orbit-server-linux-arm64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -456,7 +456,7 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}rpm/
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Download Linux packages
         uses: actions/download-artifact@v8
