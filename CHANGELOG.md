@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.104.0] - 2026-12-28
+
+Update the relay (`orbit-relay`) as well to see Desktop, Server, and Relay versions with update checks in the web app.
+
 ### Added
 - **Versions in the Relay web app**: Settings lists the Desktop, Server and Relay versions and whether each one is up to date, has an update (with a link to the release) or is unknown.
 - **Relay version endpoint**: `GET /api/version` reports the relay version and whether a newer release exists, checking GitHub at most once every 30 minutes (`?refresh=1` allows one check per minute). `ORBIT_RELAY_UPDATE_URL` changes the address and `ORBIT_RELAY_DISABLE_UPDATE_CHECK=1` turns the check off.
