@@ -159,21 +159,21 @@
     if (a && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); go(a.getAttribute("href")); }
   });
 
-  /* ---------- sistema de quem visita ---------- */
+  /* ---------- visitor OS detection ---------- */
   const rel = "https://github.com/cpracideli/orbit/releases/latest/download/";
   const ua = navigator.userAgent, phone = /Android|iPhone|iPad|Mobile/i.test(ua);
   const os = phone ? "" : /Windows/i.test(ua) ? "windows" : /Macintosh|Mac OS X/i.test(ua) ? "macos" : /Linux|X11/i.test(ua) ? "linux" : "";
-  if (os) {
-    const a = $("[data-os-link]"), b = $("[data-os-other]");
+  const osLink = $("[data-os-link]"), osOther = $("[data-os-other]");
+  if (os && osLink && osOther) {
     const map = {
       windows: ["Download for Windows", "orbit-windows-x86_64-setup.exe", "Other formats, Linux and macOS"],
       linux: ["Download for Linux", "orbit-linux-x86_64.AppImage", "Other formats, Windows and macOS"],
       macos: ["Download for macOS", "orbit-macos-arm64.tar.gz", "Other formats, Windows and Linux"],
     };
     const [label, file, other] = map[os];
-    a.textContent = label;
-    a.href = rel + file;
-    b.textContent = other;
+    osLink.textContent = label;
+    osLink.href = rel + file;
+    osOther.textContent = other;
   }
 
   $$("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
@@ -183,19 +183,22 @@
     setTimeout(() => { b.textContent = "Copy"; }, 1800);
   }));
 
-  /* ---------- paleta ---------- */
+  /* ---------- command palette ---------- */
   const gh = "https://github.com/cpracideli/orbit";
+  const onHome = Boolean($("#agents"));
+  const home = (hash) => (onHome ? hash : "./" + hash);
   const items = [
-    ["Download for Windows", "Installer", rel + "orbit-windows-x86_64-setup.exe", "get install exe setup"],
-    ["Download for Linux", "AppImage", rel + "orbit-linux-x86_64.AppImage", "get install"],
+    ["Download for Windows", "Installer", rel + "orbit-windows-x86_64-setup.exe", "get install exe setup windows"],
+    ["Download for Linux", "AppImage", rel + "orbit-linux-x86_64.AppImage", "get install linux appimage"],
     ["Download for macOS", "Apple Silicon (.tar.gz)", rel + "orbit-macos-arm64.tar.gz", "get install mac macos apple silicon arm64 tar"],
-    ["All formats", "Download", "#download", "deb rpm portable binary fedora ubuntu debian"],
-    ["Agents and their states", "Section", "#agents", "claude codex antigravity github copilot opencode qwen"],
-    ["Terminal, Git, editor and themes", "Section", "#features", "features blocks palette ssh autonomy voice lsp"],
-    ["Orbit on your phone", "Section", "#phone", "remote mobile qr relay iphone android"],
-    ["Questions", "Section", "#faq", "faq price free cost macos"],
+    ["Download & verify guide", "Page", "download.html", "deb rpm dnf portable binary gpg sha256 build source"],
+    ["Sponsor & funding roadmap", "Page", "sponsor.html", "donate sponsor support relay server ios android native apps"],
+    ["Sponsor on GitHub", "Support", "https://github.com/sponsors/cpracideli", "donate sponsor support funding github sponsors"],
+    ["Agents and their states", "Section", home("#agents"), "claude codex antigravity github copilot opencode qwen"],
+    ["Terminal, Git, editor and themes", "Section", home("#features"), "features blocks palette ssh autonomy voice lsp"],
+    ["Orbit on your phone", "Section", home("#phone"), "remote mobile qr relay iphone android"],
+    ["Questions", "Section", home("#faq"), "faq price free cost macos"],
     ["Code on GitHub", "Link", gh, "source repository"],
-    ["Sponsor Orbit", "Support", "https://github.com/sponsors/cpracideli", "donate sponsor support funding github sponsors"],
     ["Release notes", "Link", gh + "/releases", "what's new changelog versions"],
     ["Documentation", "Link", gh + "/blob/main/docs/README.md", "docs help"],
     ["Privacy policy", "Link", gh + "/blob/main/PRIVACY.md", "data telemetry"],

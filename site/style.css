@@ -67,7 +67,8 @@ p { text-wrap: pretty; }
 .brand { display: flex; align-items: center; gap: .6rem; text-decoration: none; font-weight: 640; font-stretch: 114%; font-size: 1.3rem; letter-spacing: -.02em; margin-right: auto; }
 .top-links { display: flex; gap: 1.6rem; }
 .top-links a { text-decoration: none; padding: .5rem 0; }
-.top-links a:hover { text-decoration: underline; }
+.top-links a:hover, .top-links a[aria-current="page"] { text-decoration: underline; }
+.top-static { position: relative; }
 .kbtn { padding: .55rem .25rem; }
 .kbtn-narrow { display: none; }
 
@@ -90,6 +91,12 @@ p { text-wrap: pretty; }
 .is-still .stop-window, html:not(.js) .stop-window { --still: url(media/planet.jpg); }
 .stop-window .wrap { max-width: 76rem; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.4rem; margin-top: 1.8rem; }
+.os-strip { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.25rem; margin-top: 1.35rem; color: var(--night-2); font-size: .9375rem; }
+.os-strip a { display: inline-flex; align-items: center; gap: .45rem; text-decoration: none; padding: .2rem 0; transition: color .16s ease; }
+.os-strip a:hover { color: #fff; text-decoration: underline; }
+.os-icon { width: 1.15em; height: 1.15em; flex: none; filter: invert(1); opacity: .92; }
+.os-strip .os-icon { width: 15px; height: 15px; opacity: .78; }
+.os-strip a:hover .os-icon { opacity: 1; }
 .brands { display: flex; flex-wrap: wrap; gap: .7rem 1.5rem; margin-top: 1.8rem; }
 .brands li { display: flex; align-items: center; gap: .55rem; font-weight: 500; }
 .brands img[src*="openai"],
@@ -183,8 +190,9 @@ html:not(.js) .tablist { display: none; }
 .get-head p { font-size: 1.25rem; margin-top: 1rem; color: #d9deea; }
 .get-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.5rem clamp(1.5rem, 3.5vw, 3.5rem); margin-top: clamp(7rem, 14vw, 13rem); }
 @media (max-width: 1080px) { .get-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem 2.5rem; } }
-.os h3 { font-size: 1.75rem; font-stretch: 112%; letter-spacing: -.02em; }
-.os h3 small { font-size: 1rem; font-weight: 400; font-stretch: 100%; letter-spacing: 0; color: #d9deea; margin-left: .25rem; }
+.os h3 { display: flex; align-items: center; gap: .55rem; font-size: 1.75rem; font-stretch: 112%; letter-spacing: -.02em; }
+.os h3 .os-icon { width: 22px; height: 22px; }
+.os h3 small { font-size: 1rem; font-weight: 400; font-stretch: 100%; letter-spacing: 0; color: #d9deea; margin-left: .15rem; }
 .os ul { margin-top: 1.2rem; }
 .os li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.4rem; border-top: 1px solid var(--night-line); }
 .os li:first-child { border: 0; padding-bottom: .9rem; }
@@ -196,6 +204,39 @@ html:not(.js) .tablist { display: none; }
 .cmd button { flex: none; padding: .6rem .9rem; border-radius: 7px; background: #232838; font-size: .9375rem; min-width: 5.4rem; }
 .cmd button:hover { background: #30364a; }
 .get-foot { margin-top: 3rem; color: var(--night-2); }
+
+/* ---------- sponsor & subpages ---------- */
+.sponsor-band { padding-block: clamp(3.5rem, 7vw, 6rem); border-top: 1px solid var(--night-line); }
+.sponsor-head { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 1.5rem clamp(2rem, 5vw, 5rem); align-items: end; }
+.sponsor-head p { color: #d3d9e8; font-size: 1.125rem; max-width: 50ch; }
+.roadmap-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; margin-top: 2.4rem; }
+.roadmap-card { padding: 1.5rem; border-radius: 14px; background: rgb(17 20 29 / .78); border: 1px solid var(--night-line); display: flex; flex-direction: column; gap: .7rem; }
+.roadmap-icon { width: 36px; height: 36px; border-radius: 9px; background: rgb(143 163 255 / .12); color: var(--sky); display: grid; place-items: center; }
+.roadmap-icon svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.roadmap-card h3 { font-size: 1.125rem; }
+.roadmap-card p { color: var(--ink-2); font-size: .9688rem; }
+.roadmap-tag { align-self: flex-start; margin-top: auto; padding-top: .35rem; font-size: .8125rem; font-weight: 500; color: var(--sky); }
+.sponsor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.5rem; margin-top: 2rem; }
+
+.sub-hero { padding: clamp(3.5rem, 7vw, 6rem) 0 clamp(2.5rem, 5vw, 4rem); }
+.sub-hero .eyebrow { color: var(--sky); font-size: .9375rem; font-weight: 550; margin-bottom: .75rem; }
+.sub-hero h1 { font-size: clamp(2.2rem, 1.1rem + 3.8vw, 4rem); max-width: 16ch; }
+.sub-hero .lead { max-width: 58ch; }
+.pill-row { display: flex; flex-wrap: wrap; gap: .7rem; margin-top: 2rem; }
+.pill { display: inline-flex; align-items: center; gap: .5rem; padding: .58rem 1rem; border-radius: 999px; background: #11141d; border: 1px solid var(--night-line); text-decoration: none; font-size: .9375rem; font-weight: 500; transition: border-color .16s ease, background-color .16s ease; }
+.pill:hover { border-color: var(--sky); background: #171c2b; text-decoration: none; }
+.pill .os-icon { width: 16px; height: 16px; }
+.sub-section { padding-block: clamp(2.5rem, 5vw, 4.5rem); border-top: 1px solid var(--night-line); }
+.sub-section h2 { font-size: clamp(1.6rem, 1rem + 1.8vw, 2.4rem); }
+.sub-section > .wrap > p { margin-top: .85rem; color: var(--ink-2); max-width: 64ch; }
+.sub-get-grid { margin-top: 2.2rem; }
+.verify-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin-top: 1.8rem; }
+.verify-box { padding: 1.4rem; border-radius: 14px; background: rgb(17 20 29 / .78); border: 1px solid var(--night-line); }
+.verify-box h3 { font-size: 1.125rem; }
+.verify-box p { margin-top: .5rem; color: var(--ink-2); font-size: .95rem; }
+.commit-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem 3rem; margin-top: 1.8rem; }
+.commit-list dt { font-weight: 600; font-size: 1.0625rem; }
+.commit-list dd { margin-top: .35rem; color: var(--ink-2); font-size: .9688rem; }
 
 /* ---------- perguntas ---------- */
 .faq { padding-block: clamp(4.5rem, 9vw, 8rem); }
@@ -233,7 +274,8 @@ html:not(.js) .tablist { display: none; }
 @media (max-width: 62rem) {
   .kbtn kbd { display: none; }
   .top, .top-links { gap: 1rem; }
-  .flow-grid, .more, .faq-grid { grid-template-columns: 1fr; }
+  .flow-grid, .more, .faq-grid, .sponsor-head, .verify-grid, .commit-list { grid-template-columns: 1fr; }
+  .roadmap-grid { grid-template-columns: 1fr; }
   .flow-text p { max-width: 60ch; }
   .more h3 { max-width: none; }
   .phone-grid { grid-template-columns: 1fr; }
