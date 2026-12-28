@@ -1,19 +1,19 @@
-## O que mudou
+## What changed
 
-<!-- Resumo curto da mudança e do motivo. -->
+<!-- Short summary of the change and why. -->
 
-## Como testar
+## How to test
 
-<!-- Passos ou comandos para validar. -->
+<!-- Steps or commands to validate it. -->
 
 ## Checklist
 
 - [ ] `cargo fmt --check`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo test --workspace`
-- [ ] Testei manualmente, ou declarei abaixo o que não foi testado
-- [ ] Sem segredos, tokens ou dados pessoais no diff
+- [ ] I tested manually, or stated below what was not tested
+- [ ] No secrets, tokens or personal data in the diff
 
-## Observações
+## Notes
 
-<!-- O que não foi testado, conflitos conhecidos ou decisões relevantes. -->
+<!-- What was not tested, known conflicts or relevant decisions. -->

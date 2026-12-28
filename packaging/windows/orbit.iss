@@ -1,12 +1,12 @@
-﻿; Instalador do Orbit para Windows (Inno Setup 6.3 ou mais novo).
+﻿; Orbit installer for Windows (Inno Setup 6.3 or newer).
 ;
 ;   ISCC.exe /DAppVersion=0.82.0 packaging\windows\orbit.iss
 ;
-; Instala so para o usuario atual, sem pedir administrador: assim o atualizador do app
-; consegue rodar o instalador novo em silencio. Veja packaging/windows/README.md.
+; Installs for the current user only, without asking for administrator rights, so that the
+; app updater can run the new installer silently. See packaging/windows/README.md.
 
 #ifndef AppVersion
-  #error Informe a versao: /DAppVersion=X.Y.Z
+  #error Provide the version: /DAppVersion=X.Y.Z
 #endif
 #ifndef AppExe
   #define AppExe "..\..\target\release\orbit.exe"
@@ -17,13 +17,13 @@
 #ifndef Compress
   #define Compress "lzma2/max"
 #endif
-; O recurso de versao do Windows so aceita numeros: 1.0.0-rc.1 vira 1.0.0.
+; The Windows version resource only accepts numbers: 1.0.0-rc.1 becomes 1.0.0.
 #define Dash Pos("-", AppVersion)
 #define NumericVersion Dash > 0 ? Copy(AppVersion, 1, Dash - 1) : AppVersion
 
 [Setup]
-; O AppId identifica o Orbit nas atualizacoes e no atualizador (SETUP_UNINSTALL_KEY em
-; apps/orbit/src/update_install.rs). Nunca mude.
+; The AppId identifies Orbit across upgrades and in the updater (SETUP_UNINSTALL_KEY in
+; apps/orbit/src/update_install.rs). Never change it.
 AppId={{7AE72CA8-737A-49CC-AE82-2AC682799184}
 AppName=Orbit
 AppVersion={#AppVersion}
@@ -33,18 +33,18 @@ AppPublisherURL=https://github.com/cpracideli/orbit
 AppSupportURL=https://github.com/cpracideli/orbit/issues
 AppUpdatesURL=https://github.com/cpracideli/orbit/releases
 VersionInfoVersion={#NumericVersion}
-; Com "lowest", {autopf} e %LOCALAPPDATA%\Programs.
+; With "lowest", {autopf} is %LOCALAPPDATA%\Programs.
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\Orbit
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Primeira versao do Windows com ConPTY, que o terminal usa.
+; First Windows version with ConPTY, which the terminal uses.
 MinVersion=10.0.17763
 SetupIconFile=..\..\assets\icons\orbit.ico
 UninstallDisplayName=Orbit
 UninstallDisplayIcon={app}\orbit.exe
-; Com o Orbit aberto, o instalador pede para fechar antes de trocar o executavel.
+; With Orbit open, the installer asks to close it before replacing the executable.
 CloseApplications=yes
 RestartApplications=no
 WizardStyle=modern
@@ -71,7 +71,7 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignor
 
 [Icons]
 Name: "{autoprograms}\Orbit"; Filename: "{app}\orbit.exe"
-; A atualizacao pelo app (/UPDATE=1) nao recria um atalho que a pessoa apagou.
+; An update started by the app (/UPDATE=1) does not recreate a shortcut the user deleted.
 Name: "{autodesktop}\Orbit"; Filename: "{app}\orbit.exe"; Tasks: desktopicon; Check: not IsAppUpdate
 
 [Run]
@@ -91,8 +91,8 @@ begin
   Result := '"' + ExpandConstant('{app}\orbit.exe') + '" "%1"';
 end;
 
-{ Os enderecos orbit:// so existem se a pessoa ligou a opcao no app. Nesse caso passam a
-  abrir a copia instalada, em vez do executavel portatil de antes. }
+{ orbit:// addresses only exist if the user turned the option on in the app. In that case they
+  now open the installed copy instead of the previous portable executable. }
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and RegKeyExists(HKCU, UrlKey + '\shell\open\command') then
@@ -103,7 +103,7 @@ begin
   end;
 end;
 
-{ Um executavel em uso nao abre para escrita. }
+{ An executable in use cannot be opened for writing. }
 function OrbitIsOpen: Boolean;
 var
   Exe: String;
@@ -121,7 +121,7 @@ begin
   end;
 end;
 
-{ Sem isto a desinstalacao com o Orbit aberto terminaria deixando o orbit.exe para tras. }
+{ Without this, uninstalling with Orbit open would finish and leave orbit.exe behind. }
 function InitializeUninstall: Boolean;
 begin
   Result := True;
@@ -130,8 +130,8 @@ begin
       MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
 end;
 
-{ Remove o registro orbit:// so quando ele aponta para esta copia. As configuracoes em
-  %APPDATA%\Orbit e os dados do navegador integrado ficam. }
+{ Removes the orbit:// registration only when it points to this copy. The settings in
+  %APPDATA%\Orbit and the embedded browser data are kept. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Command: String;

@@ -1,37 +1,37 @@
-name: Ideia ou melhoria
-description: Proponha uma funcionalidade nova ou uma melhoria no Orbit.
-title: "[ideia] "
+name: Idea or improvement
+description: Propose a new feature or an improvement to Orbit.
+title: "[idea] "
 body:
   - type: textarea
-    id: problema
+    id: problem
     attributes:
-      label: Qual problema isso resolve?
-      description: Descreva a necessidade ou a dificuldade atual.
+      label: What problem does this solve?
+      description: Describe the need or the current difficulty.
     validations:
       required: true
   - type: textarea
-    id: proposta
+    id: proposal
     attributes:
-      label: Proposta
-      description: Como você imagina que deveria funcionar?
+      label: Proposal
+      description: How do you imagine it should work?
     validations:
       required: true
   - type: dropdown
     id: area
     attributes:
-      label: Área
+      label: Area
       options:
         - Desktop
         - Terminal
-        - Agentes de IA
+        - AI agents
         - Editor
-        - Remoto / celular
+        - Remote / phone
         - orbit-server
-        - Outro
+        - Other
     validations:
       required: true
   - type: textarea
-    id: alternativas
+    id: alternatives
     attributes:
-      label: Alternativas consideradas
-      description: Outras formas de resolver, ou o que você faz hoje.
+      label: Alternatives considered
+      description: Other ways to solve it, or what you do today.

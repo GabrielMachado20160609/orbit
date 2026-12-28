@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Monta o repositório dnf do Orbit para o GitHub Pages.
+# Builds the Orbit dnf repository for GitHub Pages.
 #
-# Uso: packaging/build-dnf-repo.sh <arquivo.rpm> <pasta-de-saída>
+# Usage: packaging/build-dnf-repo.sh <file.rpm> <output-dir>
 #
-# Precisa de rpmsign, createrepo_c e gpg. A chave privada de assinatura vem da
-# variável RPM_SIGNING_KEY (chave armada em ASCII, sem senha). O RPM é assinado,
-# os metadados do repositório (repomd.xml) também, e a chave pública sai junto
-# como RPM-GPG-KEY-orbit, para o dnf conferir os dois.
+# Requires rpmsign, createrepo_c and gpg. The private signing key comes from the
+# RPM_SIGNING_KEY variable (ASCII-armored key, no passphrase). The RPM is signed,
+# so is the repository metadata (repomd.xml), and the public key is published
+# alongside as RPM-GPG-KEY-orbit, so that dnf can verify both.
 set -euo pipefail
 
-rpm_file=${1:?informe o arquivo .rpm}
-out=${2:?informe a pasta de saída}
+rpm_file=${1:?missing .rpm file argument}
+out=${2:?missing output directory argument}
 
 if [ -z "${RPM_SIGNING_KEY:-}" ]; then
-  echo "RPM_SIGNING_KEY não está definida; sem a chave o repositório não é publicado." >&2
+  echo "RPM_SIGNING_KEY is not set; without the key the repository is not published." >&2
   exit 1
 fi
 
@@ -25,7 +25,7 @@ trap 'rm -rf "$GNUPGHOME"' EXIT
 printf '%s\n' "$RPM_SIGNING_KEY" | gpg --batch --quiet --import
 key_id=$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^sec/ { print $5; exit }')
 if [ -z "$key_id" ]; then
-  echo "RPM_SIGNING_KEY não tem uma chave privada." >&2
+  echo "RPM_SIGNING_KEY does not contain a private key." >&2
   exit 1
 fi
 
@@ -42,7 +42,7 @@ rpmsign --addsign \
 
 gpg --batch --armor --export "$key_id" > "$repo/RPM-GPG-KEY-orbit"
 
-# Confere a assinatura com a chave pública que vai junto, como o dnf fará.
+# Check the signature with the published public key, as dnf will.
 rpmdb=$(mktemp -d)
 rpm --dbpath "$rpmdb" --import "$repo/RPM-GPG-KEY-orbit"
 rpm --dbpath "$rpmdb" --checksig "$target" | tee /dev/stderr | grep -q "signatures OK"
@@ -54,4 +54,4 @@ gpg --batch --yes --armor --detach-sign --local-user "$key_id" \
 
 cp "$script_dir/orbit.repo" "$repo/orbit.repo"
 touch "$out/.nojekyll"
-echo "Repositório dnf pronto em $repo (orbit-$version)."
+echo "dnf repository ready at $repo (orbit-$version)."

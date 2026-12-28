@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Gera os tres manifestos do winget (version, defaultLocale, installer) para uma
-# release ja publicada do Orbit.
+# Generates the three winget manifests (version, defaultLocale, installer) for an
+# already published Orbit release.
 #
-#   packaging/winget/generate.sh 0.70.0 [pasta-de-saida]
+#   packaging/winget/generate.sh 0.70.0 [output-dir]
 #
-# Baixa o orbit-windows-x86_64.exe da release, calcula o SHA256 e le a data de
-# publicacao na API do GitHub. A saida segue o layout do winget-pkgs:
-#   <pasta>/manifests/c/cpracideli/Orbit/<versao>/
-# Usado para o PR inicial ao microsoft/winget-pkgs e pela validacao no CI. As
-# versoes seguintes sao enviadas pelo workflow .github/workflows/winget.yml, que
-# parte do manifesto ja aceito.
+# Downloads orbit-windows-x86_64.exe from the release, computes its SHA256 and
+# reads the publication date from the GitHub API. The output follows the
+# winget-pkgs layout:
+#   <dir>/manifests/c/cpracideli/Orbit/<version>/
+# Used for the initial PR to microsoft/winget-pkgs and by the CI validation.
+# Later versions are submitted by the .github/workflows/winget.yml workflow,
+# which starts from the manifest already accepted.
 set -euo pipefail
 
-VERSION="${1:?uso: generate.sh <versao sem v> [pasta-de-saida]}"
+VERSION="${1:?usage: generate.sh <version without v> [output-dir]}"
 VERSION="${VERSION#v}"
 OUT_ROOT="${2:-winget-out}"
 
@@ -34,7 +35,7 @@ fi
 release_json="$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
 published="$(printf '%s' "${release_json}" | grep -m1 '"published_at"' | sed -E 's/.*"published_at": *"([0-9-]{10}).*/\1/')"
 if [ -z "${published}" ]; then
-  echo "Release ${TAG} nao encontrada ou ainda nao publicada" >&2
+  echo "Release ${TAG} not found or not published yet" >&2
   exit 1
 fi
 

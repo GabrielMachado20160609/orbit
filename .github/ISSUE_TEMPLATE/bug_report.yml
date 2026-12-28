@@ -1,52 +1,52 @@
-name: Relato de bug
-description: Algo não funcionou como esperado no Orbit.
+name: Bug report
+description: Something did not work as expected in Orbit.
 title: "[bug] "
 body:
   - type: textarea
-    id: descricao
+    id: description
     attributes:
-      label: O que aconteceu?
-      description: Descreva o problema de forma curta e direta.
+      label: What happened?
+      description: Describe the problem briefly and directly.
     validations:
       required: true
   - type: textarea
-    id: reproducao
+    id: reproduction
     attributes:
-      label: Passos para reproduzir
+      label: Steps to reproduce
       placeholder: |
-        1. Abra ...
-        2. Clique em ...
-        3. Veja o erro
+        1. Open ...
+        2. Click ...
+        3. See the error
     validations:
       required: true
   - type: textarea
-    id: esperado
+    id: expected
     attributes:
-      label: O que era esperado?
+      label: What did you expect?
     validations:
       required: true
   - type: input
-    id: versao
+    id: version
     attributes:
-      label: Versão do Orbit
-      description: Versão ou commit, se souber.
+      label: Orbit version
+      description: Version or commit, if you know it.
       placeholder: "v0.93.0"
   - type: dropdown
-    id: ambiente
+    id: environment
     attributes:
-      label: Ambiente
+      label: Environment
       options:
         - Windows
         - Linux
         - macOS
-        - Celular / PWA
+        - Phone / PWA
         - orbit-server
-        - Outro
+        - Other
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Logs ou mensagens de erro
-      description: Cole o trecho relevante, sem senhas ou tokens.
+      label: Logs or error messages
+      description: Paste the relevant part, without passwords or tokens.
       render: text

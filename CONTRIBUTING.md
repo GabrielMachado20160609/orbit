@@ -1,31 +1,31 @@
-# Contribuindo com o Orbit
+# Contributing to Orbit
 
-Este guia resume como compilar, testar e abrir um pull request. Os comandos
-abaixo são os mesmos que o CI roda (`.github/workflows/ci.yml`) e os que o
-[README](README.md) documenta; se algo aqui divergir deles, o CI e o README
-valem.
+This guide summarizes how to build, test and open a pull request. The commands
+below are the same ones CI runs (`.github/workflows/ci.yml`) and the ones the
+[README](README.md) documents; if anything here differs from them, CI and the
+README win.
 
-Antes de mexer no código, vale ler:
+Before touching the code, it is worth reading:
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — limites entre os crates e o desenho geral;
-- a seção "Workspace layout" do [README](README.md) — onde fica cada parte (`crates/`, `apps/orbit`, `apps/orbit-server`, `docs/`, `packaging/`, `vendor/`);
-- o documento da área que você vai tocar em `docs/` (por exemplo
-  [docs/REMOTE.md](docs/REMOTE.md) para o acesso pelo celular e
-  [docs/I18N.md](docs/I18N.md) para textos da interface).
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): boundaries between the crates and the overall design;
+- the "Workspace layout" section of the [README](README.md): where each part lives (`crates/`, `apps/orbit`, `apps/orbit-server`, `docs/`, `packaging/`, `vendor/`);
+- the document in `docs/` for the area you are going to change (for example
+  [docs/REMOTE.md](docs/REMOTE.md) for phone access and
+  [docs/I18N.md](docs/I18N.md) for interface strings).
 
-## Pré-requisitos
+## Prerequisites
 
-- Toolchain Rust **stable**, com os componentes `rustfmt` e `clippy` (são os
-  que o CI instala):
+- Rust **stable** toolchain, with the `rustfmt` and `clippy` components (the
+  ones CI installs):
 
   ```bash
   rustup component add rustfmt clippy
   ```
 
-- Node.js **22**, só para os testes do app do celular
-  (`crates/orbit-relay/web/tests/`), como no CI.
-- No Linux (Debian/Ubuntu), os cabeçalhos de janela, fonte e do navegador
-  integrado. A lista é a mesma que o CI instala:
+- Node.js **22**, only for the phone app tests
+  (`crates/orbit-relay/web/tests/`), as in CI.
+- On Linux (Debian/Ubuntu), the headers for windowing, fonts and the embedded
+  browser. The list is the same one CI installs:
 
   ```bash
   sudo apt-get update
@@ -42,38 +42,38 @@ Antes de mexer no código, vale ler:
     libgtk-3-dev
   ```
 
-  Sem `libgtk-3-dev` e `libwebkit2gtk-4.1-dev` a compilação do app para no
-  `pkg-config`, porque o navegador integrado (feature `browser`, ligada por
-  padrão) depende do WebKitGTK. Para compilar sem o navegador integrado, use
-  `--no-default-features` (ver abaixo).
+  Without `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` the app build stops at
+  `pkg-config`, because the embedded browser (`browser` feature, on by
+  default) depends on WebKitGTK. To build without the embedded browser, use
+  `--no-default-features` (see below).
 
-## Compilar e rodar
+## Build and run
 
-Rodar o app desktop em modo de desenvolvimento:
+Run the desktop app in development mode:
 
 ```bash
 cargo run --package orbit
 ```
 
-Compilar o binário de release:
+Build the release binary:
 
 ```bash
 cargo build --release --package orbit
 ```
 
-Sem o navegador integrado (sem dependência de WebView2/WebKitGTK):
+Without the embedded browser (no WebView2/WebKitGTK dependency):
 
 ```bash
 cargo build --release --package orbit --no-default-features
 ```
 
-O executável sai em `target/release/orbit` (ou `orbit.exe` no Windows). No
-Windows, o CI compila com a feature do navegador explicitamente ligada:
+The executable is written to `target/release/orbit` (or `orbit.exe` on
+Windows). On Windows, CI builds with the browser feature explicitly enabled:
 `cargo build --release --package orbit --features browser`.
 
-## Verificações e testes
+## Checks and tests
 
-Rode antes de abrir o PR o mesmo trio que o job `check` do CI roda:
+Before opening the PR, run the same three commands as the CI `check` job:
 
 ```bash
 cargo fmt --all -- --check
@@ -81,8 +81,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Se a mudança toca o app do celular (`crates/orbit-relay/web/`), rode também
-os testes Node que o CI roda:
+If your change touches the phone app (`crates/orbit-relay/web/`), also run the
+Node tests that CI runs:
 
 ```bash
 node --test crates/orbit-relay/web/tests/uploads.test.mjs
@@ -91,33 +91,34 @@ node --test crates/orbit-relay/web/tests/i18n.test.mjs
 node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/notices.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs crates/orbit-relay/web/tests/fit.test.mjs crates/orbit-relay/web/tests/chat.test.mjs crates/orbit-relay/web/tests/approvals.test.mjs
 ```
 
-No Windows, o CI roda ainda dois recortes que só fazem sentido lá (ConPTY,
-arquivos presos por outro programa, CRLF e caminhos longos):
+On Windows, CI also runs two subsets that only make sense there (ConPTY, files
+locked by another program, CRLF and long paths):
 
 ```bash
 cargo test --package orbit-pty
 cargo test --package orbit-core -- request_undo agent_race agent_library
 ```
 
-Se alguma verificação não puder rodar na sua máquina (por exemplo, falta de
-biblioteca de sistema no Linux), diga isso na descrição do PR em vez de
-omitir: o que foi testado e o que não foi.
+If a check cannot run on your machine (for example, a missing system library
+on Linux), say so in the PR description instead of leaving it out: what was
+tested and what was not.
 
-## Abrindo um pull request
+## Opening a pull request
 
-1. Parta da `main` atualizada e crie uma branch para a sua mudança.
-2. Mantenha o PR pequeno e focado em uma mudança só. Se o trabalho for maior
-   do que cabe num PR, entregue uma primeira parte que se sustenta sozinha e
-   declare o restante na descrição.
-3. Antes de abrir, confira se a mesma mudança já não está num PR aberto ou
-   num commit recente da `main`, para não duplicar trabalho.
-4. Rode as verificações acima.
-5. Na descrição, diga o que mudou, como testar, quais arquivos foram tocados
-   e o que não foi testado.
-6. Não inclua segredos (chaves, tokens, senhas) no código nem na descrição.
+1. Start from an up-to-date `main` and create a branch for your change.
+2. Keep the PR small and focused on a single change. If the work is larger than
+   one PR can hold, deliver a first part that stands on its own and describe
+   the rest in the description.
+3. Before opening it, check that the same change is not already in an open PR
+   or a recent commit on `main`, to avoid duplicate work.
+4. Run the checks above.
+5. In the description, say what changed, how to test it, which files were
+   touched and what was not tested.
+6. Do not include secrets (keys, tokens, passwords) in the code or in the
+   description.
 
-O CI roda em todo pull request: formatação, Clippy e testes no Linux
-(job `check`), build do Windows, build do Linux, e os builds de
-`orbit-relay` e `orbit-server`. Os jobs de release e publicação só rodam em
-tags `v*`. Um push novo num PR cancela a execução anterior do mesmo PR, então
-o resultado que vale é o do commit mais recente da branch.
+CI runs on every pull request: formatting, Clippy and tests on Linux (`check`
+job), the Windows build, the Linux build, and the `orbit-relay` and
+`orbit-server` builds. Release and publishing jobs only run on `v*` tags. A new
+push to a PR cancels the previous run of the same PR, so the result that counts
+is the one for the latest commit on the branch.

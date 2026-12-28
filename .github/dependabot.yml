@@ -1,15 +1,15 @@
-# Atualizacoes de dependencias uma vez por semana, agrupadas para nao
-# abrir um PR por crate. Patch e minor do Cargo vao em grupos separados:
-# nos crates 0.x um minor pode quebrar a API, entao ele nao se mistura
-# com os patches. Major vem sozinho, para revisao individual; para o
-# Dependabot, 0.x -> 0.y conta como minor e entra no grupo de minor.
-# O limite de PRs abertos segura o resto na fila ate os anteriores
-# fecharem.
+# Dependency updates once a week, grouped so that there is not one PR per
+# crate. Cargo patch and minor updates go in separate groups: in 0.x crates
+# a minor can break the API, so it is not mixed with the patches. Major
+# comes alone, for individual review; for Dependabot, 0.x -> 0.y counts as
+# minor and goes in the minor group.
+# The open PR limit holds the rest in the queue until the previous ones
+# are closed.
 version: 2
 updates:
-  # Workspace Cargo da raiz: o Cargo.toml/Cargo.lock da raiz cobrem
-  # todos os membros (crates/* e apps/*). Os crates em vendor/ sao
-  # copias com patch local, fora do workspace, e nao entram aqui.
+  # Root Cargo workspace: the root Cargo.toml/Cargo.lock cover all members
+  # (crates/* and apps/*). The crates in vendor/ are locally patched copies,
+  # outside the workspace, and are not included here.
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
@@ -20,10 +20,10 @@ updates:
     open-pull-requests-limit: 4
     commit-message:
       prefix: "chore(deps)"
-    # iced e atualizado na mao: o [patch.crates-io] do Cargo.toml troca
-    # crates dele por copias de vendor/, e uma versao nova deixaria os
-    # patches sem uso sem quebrar o CI (ver vendor/README.md). Listar os
-    # update-types mantem os PRs de seguranca.
+    # iced is updated by hand: [patch.crates-io] in Cargo.toml swaps some of
+    # its crates for copies in vendor/, and a new version would leave the
+    # patches unused without breaking CI (see vendor/README.md). Listing the
+    # update-types keeps the security PRs.
     ignore:
       - dependency-name: "iced*"
         update-types:
@@ -42,9 +42,9 @@ updates:
         update-types:
           - "minor"
 
-  # Actions usadas em .github/workflows/ (ci.yml e winget.yml).
-  # Minor/patch agrupados num PR so; major (ex.: checkout v5 -> v6)
-  # vem sozinho.
+  # Actions used in .github/workflows/ (ci.yml and winget.yml).
+  # Minor/patch grouped in a single PR; major (e.g. checkout v5 -> v6)
+  # comes alone.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
