@@ -1010,3 +1010,118 @@ export function agentMark(name = "") {
   if (text.includes("qwen")) return AGENT_MARKS.qwen;
   return "";
 }
+
+// Parses `major.minor.patch` with an optional leading `v`/`V`. Pre-release and
+// build suffixes (`-rc.1`, `+abc`) are ignored to match `orbit_core::remote::is_newer_version`.
+function parseSemver(version) {
+  if (typeof version !== "string") return null;
+  const trimmed = version.trim();
+  const stripped = /^[vV]/.test(trimmed) ? trimmed.slice(1) : trimmed;
+  const core = stripped.split(/[-+]/, 1)[0];
+  const parts = core.split(".");
+  if (parts.length !== 3) return null;
+  const nums = [];
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    nums.push(BigInt(part));
+  }
+  return nums;
+}
+
+// Returns whether `latest` is a higher `major.minor.patch` than `current`.
+// Returns `false` when either string is missing or malformed.
+export function isNewerVersion(current, latest) {
+  const cur = parseSemver(current);
+  const lat = parseSemver(latest);
+  if (!cur || !lat) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (lat[i] !== cur[i]) return lat[i] > cur[i];
+  }
+  return false;
+}
+
+// Version without the leading `v`, or null when it is not a valid version.
+export function cleanVersion(value) {
+  return parseSemver(value) ? value.trim().replace(/^[vV]/, "") : null;
+}
+
+function safeHttpsUrl(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("https://")) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function inferHostKind(desktop, activeDesktopId, activeCapabilities) {
+  if (desktop?.hostKind === "desktop" || desktop?.hostKind === "server") {
+    return desktop.hostKind;
+  }
+  if (desktop?.id && desktop.id === activeDesktopId) {
+    return desktopOnlyAreas(activeCapabilities) ? "desktop" : "server";
+  }
+  return null;
+}
+
+function versionStatus(version, latestVersion) {
+  if (!version || !latestVersion) return "unknown";
+  return isNewerVersion(version, latestVersion) ? "update" : "current";
+}
+
+// Summarizes Desktop, Server, and Relay versions and update availability.
+// `status` is "update", "current" or "unknown"; `live` tells whether the version
+// comes from the current connection or is the last one the host reported.
+export function summarizeVersions({
+  relayInfo = null,
+  desktops = [],
+  activeDesktopId = null,
+  activeCapabilities = [],
+  activeConnected = false,
+} = {}) {
+  const latestVersion = cleanVersion(relayInfo?.latest_version);
+  const latestUrl = safeHttpsUrl(relayInfo?.latest_url);
+  const list = Array.isArray(desktops) ? desktops : [];
+
+  const pickHost = (kind) => {
+    const matches = list.filter(
+      (desktop) => inferHostKind(desktop, activeDesktopId, activeCapabilities) === kind,
+    );
+    if (!matches.length) return null;
+    const active = matches.find((desktop) => desktop.id === activeDesktopId);
+    if (active) return active;
+    return matches.find((desktop) => cleanVersion(desktop.appVersion)) ?? matches[0];
+  };
+
+  const makeHostRow = (kind) => {
+    const host = pickHost(kind);
+    const version = cleanVersion(host?.appVersion);
+    return {
+      kind,
+      version,
+      latestVersion,
+      latestUrl,
+      status: versionStatus(version, latestVersion),
+      live: Boolean(host && activeConnected && host.id === activeDesktopId),
+      hostName: host?.name ? String(host.name) : null,
+      paired: Boolean(host),
+    };
+  };
+
+  const relayVersion = cleanVersion(relayInfo?.relay_version);
+  const relayRow = {
+    kind: "relay",
+    version: relayVersion,
+    latestVersion,
+    latestUrl,
+    status: versionStatus(relayVersion, latestVersion),
+    live: Boolean(relayVersion),
+    hostName: null,
+    paired: true,
+  };
+
+  return [makeHostRow("desktop"), makeHostRow("server"), relayRow];
+}

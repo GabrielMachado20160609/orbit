@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 
 use crate::config::RelayConfig;
 use crate::push::{self, PushRateLimiter, Vapid};
+use crate::version::ReleaseCheck;
 
 const PAIR_CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const PAIR_CODE_LEN: usize = 8;
@@ -76,6 +77,7 @@ pub struct RelayState {
     inner: Mutex<InnerState>,
     pub vapid: Vapid,
     pub push_http: reqwest::Client,
+    pub(crate) release_check: ReleaseCheck,
     raw_frame_tap: Option<RawFrameTap>,
 }
 
@@ -89,6 +91,7 @@ impl RelayState {
             config,
             vapid,
             push_http: push::build_http_client(),
+            release_check: ReleaseCheck::default(),
             next_conn_id: AtomicU64::new(1),
             inner: Mutex::new(InnerState::default()),
             raw_frame_tap,

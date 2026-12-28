@@ -1114,6 +1114,8 @@ fn reply_for_with_name(
             version: PROTOCOL_VERSION,
             device_name: desktop_name.unwrap_or(DESKTOP_HELLO_NAME).to_string(),
             capabilities: Vec::new(),
+            app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            host_kind: Some("desktop".to_string()),
         }),
         RemoteMessage::ListWorkspaces => Some(RemoteMessage::Workspaces {
             workspaces: workspaces(),
@@ -1975,6 +1977,8 @@ mod tests {
                 version: 1,
                 device_name: "iPhone".into(),
                 capabilities: Vec::new(),
+                app_version: None,
+                host_kind: None,
             },
             Vec::new,
         ) {

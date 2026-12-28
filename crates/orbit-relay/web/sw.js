@@ -1,6 +1,6 @@
 importScripts("./notices.js");
 
-const CACHE = "orbit-remote-shell-v42";
+const CACHE = "orbit-remote-shell-v43";
 const SHELL = [
   "./",
   "./index.html",
@@ -73,6 +73,8 @@ self.addEventListener("fetch", (event) => {
     || url.origin !== self.location.origin
     || url.pathname === "/ws"
     || url.pathname.startsWith("/ws/")
+    || url.pathname.startsWith("/api/")
+    || url.pathname === "/healthz"
     || url.pathname === "/sw.js"
   ) return;
   if (request.mode === "navigate") {

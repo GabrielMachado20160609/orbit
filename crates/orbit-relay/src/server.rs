@@ -71,6 +71,7 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/api/version", get(crate::version::api_version))
         .route("/push/public-key", get(push_public_key))
         .route("/ws/desktop", get(ws_desktop_upgrade))
         .route("/ws/device", get(ws_device_upgrade))

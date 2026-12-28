@@ -126,6 +126,8 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             version: PROTOCOL_VERSION,
             device_name: "CLI Test".into(),
             capabilities: Vec::new(),
+            app_version: None,
+            host_kind: None,
         })
         .await
         .unwrap();
@@ -135,7 +137,11 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             version,
             device_name,
             capabilities: caps,
+            app_version,
+            host_kind,
         } => {
+            assert_eq!(app_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+            assert_eq!(host_kind.as_deref(), Some("server"));
             assert_eq!(version, PROTOCOL_VERSION);
             assert_eq!(device_name, "Oracle Test");
             assert!(caps.iter().any(|c| c == capabilities::SERVER));

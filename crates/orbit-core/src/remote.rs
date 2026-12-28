@@ -654,6 +654,31 @@ pub struct RemoteConversation {
     pub missing: bool,
 }
 
+/// Parses `major.minor.patch`, with an optional leading `v`. Pre-release and
+/// build suffixes (`-rc.1`, `+abc`) are ignored.
+fn parse_version(version: &str) -> Option<[u64; 3]> {
+    let version = version.trim();
+    let version = version.strip_prefix(['v', 'V']).unwrap_or(version);
+    let core = version.split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|part| {
+        part.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| part.parse::<u64>().ok())
+            .flatten()
+    });
+    let parsed = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(parsed)
+}
+
+/// Whether `latest` is a higher `major.minor.patch` than `current`. Returns
+/// `false` when either string is not a valid version.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    matches!(
+        (parse_version(current), parse_version(latest)),
+        (Some(current), Some(latest)) if latest > current
+    )
+}
+
 /// Application-layer messages exchanged end-to-end encrypted between the
 /// Orbit desktop app and paired mobile devices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -666,6 +691,12 @@ pub enum RemoteMessage {
         device_name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         capabilities: Vec<String>,
+        /// Orbit version of the host. Absent in older peers and in clients.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_version: Option<String>,
+        /// Kind of host: `"desktop"` or `"server"`. Absent in older peers and in clients.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_kind: Option<String>,
     },
     /// Application-level liveness probe.
     Ping { nonce: u64 },
@@ -2898,12 +2929,53 @@ mod tests {
     }
 
     #[test]
+    fn hello_without_version_fields_still_deserializes() {
+        let json = r#"{"type":"hello","version":2,"device_name":"Old","capabilities":["server"]}"#;
+        let hello: RemoteMessage = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            &hello,
+            RemoteMessage::Hello {
+                app_version: None,
+                host_kind: None,
+                ..
+            }
+        ));
+        let value = serde_json::to_value(&hello).unwrap();
+        assert!(value.get("app_version").is_none());
+        assert!(value.get("host_kind").is_none());
+    }
+
+    #[test]
+    fn newer_version_compares_numeric_components() {
+        assert!(is_newer_version("0.103.0", "0.104.0"));
+        assert!(is_newer_version("0.9.9", "0.10.0"));
+        assert!(is_newer_version("v1.2.3", "V1.2.4"));
+        assert!(is_newer_version("1.9.9", "2.0.0"));
+        assert!(!is_newer_version("1.2.3", "1.2.3"));
+        assert!(!is_newer_version("1.2.4", "1.2.3"));
+        assert!(!is_newer_version("1.2.3", "1.2.3-rc.1"));
+        assert!(is_newer_version("1.2.3+build", "1.2.4-rc.1"));
+    }
+
+    #[test]
+    fn newer_version_rejects_invalid_strings() {
+        for invalid in [
+            "", "v", "1.2", "1.2.3.4", "a.b.c", "1..3", "1.+2.3", "latest",
+        ] {
+            assert!(!is_newer_version("1.0.0", invalid), "{invalid:?}");
+            assert!(!is_newer_version(invalid, "9.0.0"), "{invalid:?}");
+        }
+    }
+
+    #[test]
     fn serde_round_trip_all_remote_messages() {
         let samples = vec![
             RemoteMessage::Hello {
                 version: PROTOCOL_VERSION,
                 device_name: "iPhone do Caio".to_string(),
                 capabilities: vec![capabilities::SERVER.to_string()],
+                app_version: Some("1.2.3".to_string()),
+                host_kind: Some("server".to_string()),
             },
             RemoteMessage::Ping { nonce: 42 },
             RemoteMessage::Pong { nonce: 42 },
@@ -3232,6 +3304,8 @@ mod tests {
                 version: 1,
                 device_name: "Phone".to_string(),
                 capabilities: Vec::new(),
+                app_version: None,
+                host_kind: None,
             }
         );
         let hv = serde_json::to_value(&v1_hello).unwrap();

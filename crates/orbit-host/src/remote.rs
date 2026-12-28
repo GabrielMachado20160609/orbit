@@ -724,6 +724,8 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     version: PROTOCOL_VERSION,
                     device_name: backend.device_name(),
                     capabilities: backend.capabilities(),
+                    app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    host_kind: Some("server".to_string()),
                 },
             )])
         }
@@ -1691,6 +1693,8 @@ mod tests {
             version: PROTOCOL_VERSION,
             device_name: "Orbit Web".to_string(),
             capabilities,
+            app_version: None,
+            host_kind: None,
         };
         for device in ["d", "old"] {
             proto.device_connected(device.to_string());

@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Versions in the Relay web app**: Settings lists the Desktop, Server and Relay versions and whether each one is up to date, has an update (with a link to the release) or is unknown.
+- **Relay version endpoint**: `GET /api/version` reports the relay version and whether a newer release exists, checking GitHub at most once every 30 minutes (`?refresh=1` allows one check per minute). `ORBIT_RELAY_UPDATE_URL` changes the address and `ORBIT_RELAY_DISABLE_UPDATE_CHECK=1` turns the check off.
+- **Host version in Remote**: desktop and server now send their version and kind to paired devices.
 - **Orchestrator steps build on each other**: Orbit commits what a code step changed on the step's own branch, and a dependent step starts from that commit. With several code dependencies, their commits are merged first; a conflict puts the step in **Needs attention** with the list of files, and it can run again once solved. A review runs in a detached worktree at the reviewed commit.
 - **Step outcomes**: each step hands over a short result (summary, verdict, changed files, tests, commit) to the steps that depend on it, as delimited data and never as raw logs. Outcomes are saved in the run history; older runs still open.
 

@@ -516,6 +516,7 @@ impl ServersState {
                 version,
                 device_name,
                 capabilities,
+                ..
             } => {
                 runtime.version = version;
                 runtime.capabilities = capabilities;
@@ -589,6 +590,8 @@ async fn pair_server(
             version: PROTOCOL_VERSION,
             device_name: DEVICE_NAME.to_string(),
             capabilities: Vec::new(),
+            app_version: None,
+            host_kind: None,
         })
         .await;
     let fallback = relay_host(&relay_ws_url);
@@ -660,6 +663,8 @@ fn server_worker(
                             version: PROTOCOL_VERSION,
                             device_name: DEVICE_NAME.to_string(),
                             capabilities: Vec::new(),
+                            app_version: None,
+                            host_kind: None,
                         })
                         .await;
                     let _ = handle.send(RemoteMessage::ListWorkspaces).await;
@@ -861,6 +866,8 @@ mod tests {
                 version: 2,
                 device_name: "oracle-arm".into(),
                 capabilities: vec!["server".into(), "resize".into()],
+                app_version: None,
+                host_kind: None,
             }),
         ));
         let rt = state.runtime("srv").unwrap();

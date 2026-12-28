@@ -51,9 +51,11 @@
       --on-accent: #0A0B0C;
       --ok: #4CC38A;
       --ok-soft: rgba(76, 195, 138, .12);
+      --ver-ok-fg: #5DD39B;
       --warn: #E0B35B;
       --warn-soft: rgba(224, 179, 91, .13);
       --warn-fg: #E0B35B;
+      --ver-warn-fg: #E9BE67;
       --err: #F2616D;
       --err-soft: rgba(242, 97, 109, .12);
       --syn-str: #9CCB9A;
@@ -108,9 +110,11 @@
         --on-accent: #FFFFFF;
         --ok: #1E9A62;
         --ok-soft: rgba(30, 154, 98, .10);
+        --ver-ok-fg: #147047;
         --warn: #AF7A12;
         --warn-soft: rgba(175, 122, 18, .10);
         --warn-fg: #AF7A12;
+        --ver-warn-fg: #855805;
         --err: #D63A4B;
         --err-soft: rgba(214, 58, 75, .10);
         --syn-str: #2F7D4F;
@@ -159,9 +163,11 @@
       --on-accent: #FFFFFF;
       --ok: #1E9A62;
       --ok-soft: rgba(30, 154, 98, .10);
+      --ver-ok-fg: #147047;
       --warn: #AF7A12;
       --warn-soft: rgba(175, 122, 18, .10);
       --warn-fg: #AF7A12;
+      --ver-warn-fg: #855805;
       --err: #D63A4B;
       --err-soft: rgba(214, 58, 75, .10);
       --syn-str: #2F7D4F;
@@ -413,6 +419,15 @@
     .setting-row .session-copy small { white-space: normal; }
     .setting-row .icon:first-child { color: var(--fg-3); }
     .push-hint { color: var(--fg-3); font-size: 11.5px; }
+    .ver-pill { flex: none; display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 1.25; white-space: nowrap; text-decoration: none; max-width: 100%; }
+    .ver-pill.ok { background: var(--ok-soft); color: var(--ver-ok-fg); }
+    .ver-pill.unknown { background: rgba(128, 128, 128, .14); color: var(--fg-2); }
+    .ver-pill.update { background: var(--warn-soft); color: var(--ver-warn-fg); border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent); transition: filter 120ms, transform 100ms; }
+    .ver-pill.update:hover { filter: brightness(1.06); }
+    .ver-pill.update:active { transform: scale(.97); }
+    .ver-hint { color: var(--ver-warn-fg); font-weight: 500; }
+    .ver-check-btn { min-height: 30px; padding: 0 4px; font-size: 13px; }
+    .ver-check-btn:disabled { opacity: .55; cursor: default; }
 
     /* Agent screen */
     .agent-form { display: flex; flex-direction: column; gap: 16px; }

@@ -268,6 +268,8 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
             version: PROTOCOL_VERSION,
             device_name: "iPhone Teste".to_string(),
             capabilities: Vec::new(),
+            app_version: None,
+            host_kind: None,
         })
         .await
         .expect("send hello after reconnect");
@@ -279,6 +281,8 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
                     version: PROTOCOL_VERSION,
                     device_name: "iPhone Teste".to_string(),
                     capabilities: Vec::new(),
+                    app_version: None,
+                    host_kind: None,
                 }
             );
         }

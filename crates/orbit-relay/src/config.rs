@@ -19,6 +19,8 @@ pub const DEFAULT_MAX_DEVICES: usize = 8;
 pub const DEFAULT_MAX_PAIR_ATTEMPTS: u32 = 5;
 pub const DEFAULT_PING_INTERVAL_SECS: u64 = 30;
 pub const DEFAULT_PING_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_UPDATE_URL: &str =
+    "https://api.github.com/repos/cpracideli/orbit/releases/latest";
 
 /// String whose `Debug` output never reveals the value (keeps secrets out of logs).
 #[derive(Clone)]
@@ -77,6 +79,10 @@ pub struct RelayConfig {
     /// Accept plain-http / loopback push endpoints. Never enabled from the
     /// environment: only integration tests set it.
     pub push_allow_insecure_endpoints: bool,
+    /// Latest-release endpoint queried by `GET /api/version`
+    /// (env: `ORBIT_RELAY_UPDATE_URL`). `None` disables the check
+    /// (env: `ORBIT_RELAY_DISABLE_UPDATE_CHECK=1`).
+    pub update_check_url: Option<String>,
 }
 
 impl Default for RelayConfig {
@@ -95,6 +101,7 @@ impl Default for RelayConfig {
             vapid_private_key: None,
             vapid_subject: None,
             push_allow_insecure_endpoints: false,
+            update_check_url: Some(DEFAULT_UPDATE_URL.to_string()),
         }
     }
 }
@@ -142,6 +149,12 @@ impl RelayConfig {
             vapid_private_key: env_string(&get_env, "ORBIT_VAPID_PRIVATE_KEY")
                 .map(SecretString::new),
             vapid_subject: env_string(&get_env, "ORBIT_VAPID_SUBJECT"),
+            update_check_url: (env_string(&get_env, "ORBIT_RELAY_DISABLE_UPDATE_CHECK").as_deref()
+                != Some("1"))
+            .then(|| {
+                env_string(&get_env, "ORBIT_RELAY_UPDATE_URL")
+                    .unwrap_or_else(|| DEFAULT_UPDATE_URL.to_string())
+            }),
             ..Self::default()
         }
     }
@@ -205,6 +218,17 @@ mod tests {
         assert!(config.vapid_private_key.is_none());
         assert!(config.vapid_subject.is_none());
         assert!(!config.push_allow_insecure_endpoints);
+        assert_eq!(config.update_check_url.as_deref(), Some(DEFAULT_UPDATE_URL));
+    }
+
+    #[test]
+    fn update_check_url_can_be_overridden_or_disabled() {
+        let url = ("ORBIT_RELAY_UPDATE_URL", "http://127.0.0.1:9/latest");
+        assert_eq!(config_from(&[url]).update_check_url.as_deref(), Some(url.1));
+        let disabled = config_from(&[url, ("ORBIT_RELAY_DISABLE_UPDATE_CHECK", "1")]);
+        assert_eq!(disabled.update_check_url, None);
+        let not_disabled = config_from(&[("ORBIT_RELAY_DISABLE_UPDATE_CHECK", "0")]);
+        assert!(not_disabled.update_check_url.is_some());
     }
 
     #[test]

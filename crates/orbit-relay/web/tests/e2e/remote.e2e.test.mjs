@@ -119,6 +119,9 @@ class MockRelay {
     this.pushFrames = [];
     this.orchestratorRuns = null;
     this.capabilities = null;
+    this.helloMeta = null;
+    this.versionInfo = null;
+    this.versionRequests = [];
     /** `{ revision, items }` per tab; a tab without one has no known conversation. */
     this.chats = {};
     this.sessions = null;
@@ -146,7 +149,18 @@ class MockRelay {
   }
 
   async serve(request, response) {
-    const urlPath = new URL(request.url, "http://localhost").pathname;
+    const parsedUrl = new URL(request.url, "http://localhost");
+    const urlPath = parsedUrl.pathname;
+    if (urlPath === "/api/version") {
+      this.versionRequests.push(parsedUrl.search);
+      if (this.versionInfo) {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        response.end(JSON.stringify(this.versionInfo));
+      } else {
+        response.writeHead(404).end("Not found");
+      }
+      return;
+    }
     if (urlPath === "/push/public-key") {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ public_key: b64url(vapidPublic) }));
@@ -252,8 +266,16 @@ class MockRelay {
       assert.equal(message.to, desktopId);
       const remote = this.session.decryptMessage(message.ciphertext);
       this.received.push(remote);
-      if (remote.type === "hello" && this.capabilities) {
-        this.sendRemote({ type: "hello", version: 2, device_name: "orbit-server", capabilities: this.capabilities });
+      if (remote.type === "hello" && (this.capabilities || this.helloMeta)) {
+        const meta = this.helloMeta ?? {};
+        this.sendRemote({
+          type: "hello",
+          version: 2,
+          device_name: meta.device_name ?? "orbit-server",
+          capabilities: this.capabilities ?? [],
+          ...(meta.app_version ? { app_version: meta.app_version } : {}),
+          ...(meta.host_kind ? { host_kind: meta.host_kind } : {}),
+        });
       }
       if (remote.type === "read_chat") {
         const chat = this.chats[remote.session_id] ?? {};
@@ -2258,6 +2280,124 @@ test("wide screen without server capabilities hides v2-only controls", { timeout
     await page.locator('.ds-ws-row [data-start-terminal="workspace-1"]').click();
     await relay.waitForMessage("start_terminal");
     assert.equal(relay.received.filter((message) => message.type === "resize").length, 0);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("settings versions section shows desktop, server, and relay versions and update state", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["files", "git"];
+  relay.helloMeta = {
+    device_name: "MacBook Pro",
+    app_version: "0.103.0",
+    host_kind: "desktop",
+  };
+  relay.versionInfo = {
+    relay_version: "0.104.0",
+    protocol_version: 2,
+    latest_version: "0.104.0",
+    latest_url: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
+    relay_update_available: false,
+    checked_at: "2026-12-28T03:00:00Z",
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(baseUrl);
+    await page.evaluate(async ({ savedIdentity, savedServer }) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.objectStore("records").put({ key: `desktop:${savedServer.id}`, value: savedServer });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, {
+      savedIdentity: { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId },
+      savedServer: {
+        id: "server-vps-1",
+        name: "prod-vps",
+        relayUrl: baseUrl,
+        publicKey: b64url(fixed(9)),
+        appVersion: "0.102.0",
+        hostKind: "server",
+      },
+    });
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator(".tab-bar").waitFor();
+
+    // Settings tab shows an indicator dot while updates are available.
+    const settingsTab = page.locator('.tab-bar button[data-screen="settings"]');
+    await settingsTab.locator(".tab-badge-dot").waitFor();
+    await settingsTab.click();
+    await page.locator('[data-section="versions"]').waitFor();
+
+    // Paired desktop row shows its version and update hint.
+    await page.locator(".setting-row:not([data-version-row])").filter({ hasText: "MacBook Pro" }).getByText(/v0\.103\.0/).waitFor();
+
+    // Desktop and Server show amber update links; Relay shows green up-to-date pill.
+    const desktopRow = page.locator('[data-version-row="desktop"]');
+    const serverRow = page.locator('[data-version-row="server"]');
+    const relayRow = page.locator('[data-version-row="relay"]');
+    await desktopRow.getByText("v0.103.0 · MacBook Pro").waitFor();
+    const desktopLink = desktopRow.locator("a.ver-pill.update");
+    assert.equal(await desktopLink.textContent(), "Update v0.104.0");
+    assert.equal(await desktopLink.getAttribute("href"), "https://github.com/cpracideli/orbit/releases/tag/v0.104.0");
+    assert.equal(await desktopLink.getAttribute("target"), "_blank");
+    assert.equal(await desktopLink.getAttribute("rel"), "noopener noreferrer");
+
+    await serverRow.getByText("v0.102.0 · prod-vps · last known").waitFor();
+    assert.equal(await serverRow.locator("a.ver-pill.update").textContent(), "Update v0.104.0");
+
+    await relayRow.getByText("v0.104.0").waitFor();
+    assert.equal(await relayRow.locator(".ver-pill.ok").textContent(), "Up to date");
+
+    // Verify zero horizontal overflow on 390px and 375px viewports.
+    for (const width of [390, 375]) {
+      await page.setViewportSize({ width, height: 844 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `expected zero horizontal overflow at ${width}px, got ${overflow}px`);
+    }
+
+    // Clicking Check triggers ?refresh=1 and transitions to all up-to-date when latest matches.
+    relay.versionInfo = {
+      ...relay.versionInfo,
+      latest_version: "0.102.0",
+    };
+    await page.locator('[data-action="check-versions"]').click();
+    await desktopRow.locator(".ver-pill.ok").waitFor();
+    assert.ok(relay.versionRequests.includes("?refresh=1"));
+    assert.equal(await serverRow.locator(".ver-pill.ok").textContent(), "Up to date");
+    assert.equal(await relayRow.locator(".ver-pill.ok").textContent(), "Up to date");
+    assert.equal(await settingsTab.locator(".tab-badge-dot").count(), 0);
+
+    // A host that does not report a version drops the stored one and shows as unknown.
+    relay.sendRemote({ type: "hello", version: 2, device_name: "MacBook Pro", capabilities: ["files", "git"] });
+    await desktopRow.getByText("Version not reported · MacBook Pro").waitFor();
+    assert.equal(await desktopRow.locator(".ver-pill").textContent(), "Unknown");
+
+    // Without a release to compare with, no version is called up to date.
+    relay.versionInfo = { ...relay.versionInfo, latest_version: null, latest_url: null };
+    await page.locator('[data-action="check-versions"]').click();
+    await relayRow.getByText("Not checked").waitFor();
+    assert.equal(await page.locator(".ver-pill.ok").count(), 0);
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
     await relay.close();
