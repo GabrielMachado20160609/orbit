@@ -128,6 +128,7 @@ class MockRelay {
     this.agentOptions = null;
     this.files = new Map();
     this.queue = null;
+    this.flowView = null;
     this.git = null;
     this.holdUploads = false;
     this.heldUploads = [];
@@ -302,6 +303,13 @@ class MockRelay {
         else this.saveChunk(remote);
       }
       if (this.queue) this.serveQueue(remote);
+      if (remote.type === "watch_flow" && this.flowView) {
+        this.sendRemote({ type: "flow_state", view: this.flowView, truncated: false });
+      }
+      if (remote.type === "request_session_metrics" && this.flowView) {
+        const sessions = (this.flowView.agents ?? []).map((a) => a.metrics).filter(Boolean);
+        this.sendRemote({ type: "session_metrics", sessions, truncated: false });
+      }
       if (this.git && remote.type === "git_status") {
         this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", staged: [], unstaged: [], untracked: [], conflicted: [], ...this.git.status });
       }
@@ -2398,6 +2406,491 @@ test("settings versions section shows desktop, server, and relay versions and up
     await relayRow.getByText("Not checked").waitFor();
     assert.equal(await page.locator(".ver-pill.ok").count(), 0);
     assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("flow view defaults on new installs, updates via session_metrics, and stays read-only", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const now = Date.now();
+  relay.capabilities = ["flow", "session_metrics", "chat"];
+  relay.helloMeta = { device_name: "Office PC", app_version: "0.105.0", host_kind: "desktop" };
+  relay.versionInfo = {
+    relay_version: "0.105.0",
+    protocol_version: 2,
+    latest_version: "0.105.0",
+    latest_url: "https://github.com/cpracideli/orbit/releases/tag/v0.105.0",
+    relay_update_available: false,
+    checked_at: "2026-12-28T04:00:00Z",
+  };
+  relay.flowView = {
+    attention: [
+      {
+        id: "node:run-1:docs",
+        kind: "blocked_node",
+        title: "Docs step needs review",
+        detail: "gh api repos/acme/api-payments/releases",
+        run_id: "run-1",
+        node_id: "docs",
+        since_ms: now - 45_000,
+      },
+    ],
+    runs: [
+      {
+        id: "run-1",
+        task: "Implement idempotent Pix webhook handler",
+        provider: "claude",
+        status: "running",
+        started_at_ms: now - 180_000,
+        nodes_done: 1,
+        nodes_total: 4,
+        cost_micros: 680_000,
+        nodes: [
+          {
+            id: "plan",
+            title: "Webhook architecture plan",
+            state: "done",
+            depends_on: [],
+            provider: "claude",
+            model: "Opus",
+            changes_code: false,
+            duration_ms: 62_000,
+            summary: "Defined idempotency table and signature check.",
+            files_changed: 0,
+            additions: 0,
+            deletions: 0,
+            cost_micros: 310_000,
+          },
+          {
+            id: "code",
+            title: "Idempotent handler",
+            state: "running",
+            depends_on: ["plan"],
+            provider: "codex",
+            model: "gpt-5.4",
+            changes_code: true,
+            duration_ms: 160_000,
+            summary: "Added event_id claim before crediting.",
+            files_changed: 2,
+            additions: 84,
+            deletions: 12,
+            tests_passed: true,
+            commit: "a1b2c3d4e5f6",
+            cost_micros: 280_000,
+          },
+          {
+            id: "docs",
+            title: "Contract and changelog",
+            state: "attention",
+            depends_on: ["plan"],
+            provider: "opencode",
+            model: "default",
+            changes_code: true,
+            duration_ms: 31_000,
+            summary: "Waiting for release notes confirmation.",
+            files_changed: 1,
+            additions: 20,
+            deletions: 2,
+            cost_micros: 30_000,
+          },
+          {
+            id: "crit",
+            title: "Cross-provider diff review",
+            state: "pending",
+            depends_on: ["code", "docs"],
+            provider: "claude",
+            model: "Sonnet",
+            changes_code: false,
+            cost_micros: 60_000,
+          },
+        ],
+      },
+    ],
+    agents: [
+      {
+        session_id: "session-1",
+        workspace_id: "ws-1",
+        title: "Claude Code",
+        agent_kind: "claude",
+        status: "running",
+        finished: false,
+        metrics: {
+          session_id: "session-1",
+          workspace_id: "ws-1",
+          agent_kind: "claude",
+          context_percent: 58,
+          context_tokens: 116_000,
+          context_limit: 200_000,
+          cache_ttl_secs: 300,
+          cache_warm: true,
+          cache_expires_at_ms: now + 240_000,
+          cached_tokens: 92_000,
+          cost_micros: 420_000,
+          context_alert: "advisory",
+        },
+      },
+    ],
+    queue: [
+      { id: 7, workspace_id: "ws-1", text: "Run cargo clippy after webhook merges", state: "waiting", truncated: false },
+    ],
+  };
+
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const seedIdentity = async (page) => {
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+  };
+  try {
+    // 1. New install: fresh browser defaults directly to Flow when host announces `flow`.
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+
+    await seedIdentity(page);
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+
+    await page.locator("[data-flow-root]").waitFor();
+    await page.getByText("Implement idempotent Pix webhook handler").waitFor();
+    await page.getByText("In parallel").waitFor();
+    await page.getByText("58%").waitFor();
+    await page.getByText("$0.42").first().waitFor();
+
+    // Client advertised `session_metrics` in Hello and sent `watch_flow`.
+    assert.ok(relay.received.some((m) => m.type === "hello" && m.capabilities?.includes("session_metrics")));
+    assert.ok(relay.received.some((m) => m.type === "watch_flow"));
+
+    // Read-only step detail opens on tap without E7 start/approve/diff controls.
+    await page.locator('[data-flow-node="code"]').click();
+    await page.locator("#flow-node-detail").waitFor();
+    await page.getByText("Added event_id claim before crediting.").waitFor();
+    await page.getByText("a1b2c3d4e5f6").waitFor();
+
+    // Incremental `session_metrics` updates context and cost in place.
+    relay.sendRemote({
+      type: "session_metrics",
+      sessions: [{
+        session_id: "session-1",
+        workspace_id: "ws-1",
+        agent_kind: "claude",
+        context_percent: 65,
+        context_tokens: 130_000,
+        context_limit: 200_000,
+        cache_ttl_secs: 300,
+        cache_warm: true,
+        cache_expires_at_ms: now + 280_000,
+        cost_micros: 510_000,
+        context_alert: "advisory",
+      }],
+      truncated: false,
+    });
+    await page.getByText("65%").waitFor();
+    await page.getByText("$0.51").first().waitFor();
+
+    // Switching to Home sends `unwatch_flow`.
+    await page.locator('.tab-bar button[data-screen="home"]').click();
+    await page.waitForFunction(() => !document.querySelector("[data-flow-root]"));
+    assert.ok(relay.received.some((m) => m.type === "unwatch_flow"));
+
+    // Wide desktop shows 2-column Flow layout via the top segmented bar.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('[data-wide-panel="flow"]').click();
+    await page.locator(".flow-layout.wide").waitFor();
+    const wideOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(wideOverflow <= 0, `expected zero horizontal overflow on desktop, got ${wideOverflow}px`);
+    assert.deepEqual(errors, []);
+    await context.close();
+
+    // 2. Existing install: stays on Home and reaches Flow in 1 click.
+    const existingCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const existingPage = await existingCtx.newPage();
+    existingPage.setDefaultTimeout(5000);
+    const existingErrors = [];
+    existingPage.on("pageerror", (error) => existingErrors.push(error.message));
+    existingPage.on("console", (msg) => {
+      if (msg.type() === "error") existingErrors.push(msg.text());
+    });
+    await seedIdentity(existingPage);
+    await existingPage.evaluate(() => {
+      localStorage.removeItem("orbit-remote:home-view");
+      localStorage.setItem("orbit-remote:session-view", "projects");
+    });
+    await existingPage.goto(pairingUrl);
+    await existingPage.getByRole("button", { name: "Connect", exact: true }).click();
+    await existingPage.locator(".tab-bar").waitFor();
+    // Existing install lands on Home, with Flow 1 click away in the bottom nav.
+    assert.equal(await existingPage.locator("[data-flow-root]").count(), 0);
+    const flowTab = existingPage.locator('.tab-bar button[data-screen="flow"]');
+    await flowTab.waitFor();
+    await flowTab.click();
+    await existingPage.locator("[data-flow-root]").waitFor();
+    assert.deepEqual(existingErrors, []);
+    await existingCtx.close();
+
+    // 3. Host without `flow` capability keeps the current UI (no Flow tab).
+    relay.capabilities = ["chat"];
+    const legacyCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const legacyPage = await legacyCtx.newPage();
+    legacyPage.setDefaultTimeout(5000);
+    await seedIdentity(legacyPage);
+    await legacyPage.goto(pairingUrl);
+    await legacyPage.getByRole("button", { name: "Connect", exact: true }).click();
+    await legacyPage.locator(".tab-bar").waitFor();
+    assert.equal(await legacyPage.locator('.tab-bar button[data-screen="flow"]').count(), 0);
+    assert.equal(await legacyPage.locator("[data-flow-root]").count(), 0);
+    await legacyCtx.close();
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("flow preserves scroll on rerenders, clears stale attention dot off-tab, and unwatches when hidden", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const now = Date.now();
+  relay.capabilities = ["flow", "session_metrics", "chat"];
+  relay.helloMeta = { device_name: "Office PC", app_version: "0.106.0", host_kind: "desktop" };
+  relay.versionInfo = {
+    relay_version: "0.106.0",
+    protocol_version: 2,
+    latest_version: "0.106.0",
+    latest_url: "https://github.com/cpracideli/orbit/releases/tag/v0.106.0",
+    relay_update_available: false,
+    checked_at: "2026-12-28T05:00:00Z",
+  };
+  relay.sessions = [
+    { id: "session-1", title: "Claude Code", kind: "agent", status: "running" },
+    { id: "session-2", title: "Codex", kind: "agent", status: "running" },
+  ];
+  const longSummary = "Added event_id claim before crediting the balance in webhook handler.\n".repeat(20);
+  const longSummaryB = "Reviewed contract diff and updated changelog entries.\n".repeat(20);
+  relay.flowView = {
+    attention: [
+      {
+        id: "node:run-1:docs",
+        kind: "blocked_node",
+        title: "Contract and changelog",
+        detail: "Waiting for release notes confirmation.",
+        run_id: "run-1",
+        node_id: "docs",
+        since_ms: now - 45_000,
+      },
+    ],
+    runs: [
+      {
+        id: "run-1",
+        task: "Implement idempotent Pix webhook handler with replay protection",
+        provider: "claude",
+        status: "running",
+        started_at_ms: now - 190_000,
+        nodes_done: 1,
+        nodes_total: 5,
+        cost_micros: 680_000,
+        nodes: [
+          { id: "plan", title: "Architecture plan", state: "done", depends_on: [], provider: "claude", model: "Opus", duration_ms: 62_000, summary: "Done." },
+          { id: "code", title: "Idempotent handler with event_id claim", state: "running", depends_on: ["plan"], provider: "codex", model: "gpt-5.4", duration_ms: 160_000, files_changed: 12, additions: 284, deletions: 32, tests_passed: true, summary: longSummary },
+          { id: "docs", title: "Contract and changelog", state: "attention", depends_on: ["plan"], provider: "opencode", model: "default", duration_ms: 31_000, summary: longSummaryB },
+          { id: "crit", title: "Cross-provider diff review", state: "pending", depends_on: ["code", "docs"], provider: "qwen" },
+          { id: "ship", title: "Release checklist", state: "pending", depends_on: ["crit"], provider: "antigravity" },
+        ],
+      },
+      { id: "run-2", task: "Fix flaky reconnect test on Linux ARM", provider: "codex", status: "completed", nodes_done: 3, nodes_total: 3, cost_micros: 240_000, nodes: [] },
+      { id: "run-3", task: "Refactor billing reconciliation job", provider: "claude", status: "review", nodes_done: 0, nodes_total: 4, cost_micros: 0, nodes: [] },
+      { id: "run-4", task: "Upgrade workspace dependencies", provider: "opencode", status: "failed", nodes_done: 0, nodes_total: 0, cost_micros: 4000, nodes: [] },
+    ],
+    agents: [
+      {
+        session_id: "session-1",
+        workspace_id: "workspace-1",
+        title: "Claude Code",
+        agent_kind: "claude",
+        status: "running",
+        finished: false,
+        metrics: { session_id: "session-1", workspace_id: "workspace-1", context_percent: 58, context_tokens: 116_000, context_limit: 200_000, cache_ttl_secs: 300, cache_expires_at_ms: now + 240_000, cost_micros: 420_000, context_alert: "advisory" },
+      },
+      {
+        session_id: "session-2",
+        workspace_id: "workspace-1",
+        title: "Codex",
+        agent_kind: "codex",
+        status: "running",
+        finished: false,
+        metrics: { session_id: "session-2", workspace_id: "workspace-1", context_percent: 42, context_tokens: 84_000, context_limit: 200_000, cache_ttl_secs: 300, cache_expires_at_ms: now + 180_000, cost_micros: 210_000, context_alert: null },
+      },
+    ],
+    queue: [
+      { id: 1, workspace_id: "workspace-1", text: "Run cargo clippy after webhook merges", state: "waiting" },
+      { id: 2, workspace_id: "workspace-1", text: "Summarize today's changes", state: "running" },
+    ],
+  };
+
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const seedIdentity = async (page) => {
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+  };
+  const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+
+  try {
+    // 1. Desktop scroll preservation for `.flow-wide-scroll` and `.flow-out`.
+    const deskCtx = await browser.newContext({ viewport: { width: 1280, height: 680 }, locale: "en-US" });
+    const deskPage = await deskCtx.newPage();
+    deskPage.setDefaultTimeout(5000);
+    const deskErrors = [];
+    deskPage.on("pageerror", (error) => deskErrors.push(error.message));
+    deskPage.on("console", (msg) => {
+      if (msg.type() === "error") deskErrors.push(msg.text());
+    });
+    await seedIdentity(deskPage);
+    await deskPage.goto(pairingUrl);
+    await deskPage.getByRole("button", { name: "Connect", exact: true }).click();
+    await deskPage.locator(".flow-wide-scroll").waitFor();
+
+    await deskPage.locator('[data-flow-node="code"]').click();
+    await deskPage.locator(".flow-out").waitFor();
+
+    await deskPage.evaluate(() => {
+      document.querySelector(".flow-wide-scroll").scrollTop = 260;
+      document.querySelector(".flow-out").scrollTop = 80;
+    });
+    const before = await deskPage.evaluate(() => ({
+      main: document.querySelector(".flow-wide-scroll").scrollTop,
+      out: document.querySelector(".flow-out").scrollTop,
+    }));
+    assert.ok(before.main > 100, `expected .flow-wide-scroll to scroll, got ${before.main}`);
+    assert.ok(before.out > 40, `expected .flow-out to scroll, got ${before.out}`);
+
+    // Rerenders from agent_status, session_metrics, and flow_state preserve both scroll positions.
+    relay.sendRemote({ type: "agent_status", session_id: "session-2", status: "running" });
+    relay.sendRemote({
+      type: "session_metrics",
+      sessions: [{ session_id: "session-1", workspace_id: "workspace-1", context_percent: 62, cost_micros: 450_000 }],
+      truncated: true,
+    });
+    relay.sendRemote({ type: "flow_state", view: relay.flowView, truncated: false });
+    await deskPage.waitForTimeout(450);
+
+    const afterUpdates = await deskPage.evaluate(() => ({
+      main: document.querySelector(".flow-wide-scroll").scrollTop,
+      out: document.querySelector(".flow-out").scrollTop,
+    }));
+    assert.equal(afterUpdates.main, before.main);
+    assert.equal(afterUpdates.out, before.out);
+
+    // Switching to another step does not jump to top and resets the new step's `.flow-out` to 0.
+    await deskPage.locator('.flow-step[data-flow-node="docs"]').click();
+    await deskPage.waitForTimeout(200);
+    const afterSwitch = await deskPage.evaluate(() => ({
+      main: document.querySelector(".flow-wide-scroll").scrollTop,
+      out: document.querySelector(".flow-out").scrollTop,
+    }));
+    assert.ok(afterSwitch.main >= before.main, `expected .flow-wide-scroll not to jump to top on switch, got ${afterSwitch.main}`);
+    assert.equal(afterSwitch.out, 0);
+
+    // Closing the step detail keeps `.flow-wide-scroll` preserved (never reset to 0).
+    await deskPage.locator('[data-action="flow-node-close"]').scrollIntoViewIfNeeded();
+    const beforeClose = await deskPage.evaluate(() => document.querySelector(".flow-wide-scroll").scrollTop);
+    await deskPage.locator('[data-action="flow-node-close"]').click();
+    await deskPage.waitForTimeout(200);
+    const afterClose = await deskPage.evaluate(() => {
+      const el = document.querySelector(".flow-wide-scroll");
+      return { top: el.scrollTop, max: Math.max(0, el.scrollHeight - el.clientHeight) };
+    });
+    assert.ok(beforeClose > 0, `expected scrolled pane before close, got ${beforeClose}`);
+    assert.equal(afterClose.top, Math.min(beforeClose, afterClose.max));
+    assert.deepEqual(deskErrors, []);
+    await deskCtx.close();
+
+    // 2. Mobile: Flow tab badge clears when leaving Flow (no stale attention dot),
+    //    keeps hasAttention fallback, and visibilitychange unwatches/rewatches Flow.
+    const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const mobPage = await mobCtx.newPage();
+    mobPage.setDefaultTimeout(5000);
+    const mobErrors = [];
+    mobPage.on("pageerror", (error) => mobErrors.push(error.message));
+    mobPage.on("console", (msg) => {
+      if (msg.type() === "error") mobErrors.push(msg.text());
+    });
+    await seedIdentity(mobPage);
+    await mobPage.goto(pairingUrl);
+    await mobPage.getByRole("button", { name: "Connect", exact: true }).click();
+    await mobPage.locator("[data-flow-root]").waitFor();
+
+    // While watching Flow with attention items, the Flow tab dot is shown.
+    assert.equal(await mobPage.locator('.tab-bar [data-screen="flow"] .tab-badge-dot').count(), 1);
+
+    // Visibility hidden sends unwatch_flow; visible re-sends watch_flow.
+    const markVis = relay.received.length;
+    await mobPage.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await mobPage.waitForTimeout(150);
+    assert.ok(relay.received.slice(markVis).some((m) => m.type === "unwatch_flow"));
+
+    const markShow = relay.received.length;
+    await mobPage.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await mobPage.waitForTimeout(150);
+    assert.ok(relay.received.slice(markShow).some((m) => m.type === "watch_flow"));
+
+    // Leaving Flow clears the stale Flow-only attention dot on Home and Settings.
+    await mobPage.locator('.tab-bar [data-screen="home"]').click();
+    await mobPage.waitForFunction(() => !document.querySelector("[data-flow-root]"));
+    assert.equal(await mobPage.locator('.tab-bar [data-screen="flow"] .tab-badge-dot').count(), 0);
+
+    await mobPage.locator('.tab-bar [data-screen="settings"]').click();
+    await mobPage.waitForTimeout(200);
+    assert.equal(await mobPage.locator('.tab-bar [data-screen="flow"] .tab-badge-dot').count(), 0);
+
+    // Live agent attention still lights the Flow tab dot via hasAttention fallback.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_approval" });
+    await mobPage.locator('.tab-bar [data-screen="flow"] .tab-badge-dot').waitFor();
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "running" });
+    await mobPage.waitForFunction(() => document.querySelectorAll('.tab-bar [data-screen="flow"] .tab-badge-dot').length === 0);
+
+    assert.deepEqual(mobErrors, []);
+    await mobCtx.close();
   } finally {
     await browser.close();
     await relay.close();

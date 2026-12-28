@@ -32,6 +32,13 @@ import {
 } from "./approvals.js";
 import { AgentChoices, renderAgentChoices, startFailure } from "./agent-options.js";
 import { PhoneChat, renderChat, renderViewTabs } from "./chat.js";
+import {
+  FlowController,
+  HOME_VIEW_KEY,
+  formatCacheCountdown,
+  renderFlowView,
+  resolveInitialHome,
+} from "./flow.js";
 import { announcedSize, gridFor, nextFit, sameSize } from "./fit.js";
 import { TerminalScreen, outputDecoder } from "./term.js";
 import {
@@ -246,6 +253,10 @@ const state = {
   lockError: "",
   orchestratorRuns: [],
   orchestratorLoaded: false,
+  flow: new FlowController(),
+  defaultHome: "home",
+  userNavigatedHome: false,
+  userSelectedWidePanel: false,
   runsExpanded: false,
   graphRunId: null,
   graphNode: null,
@@ -277,6 +288,32 @@ const TERM_VIEW_KEY = "orbit-remote:term-view";
 const THEME_KEY = "orbit-remote:theme";
 const ACCENT_KEY = "orbit-remote:accent";
 const SNIPPETS_KEY = "orbit-remote:snippets";
+
+function loadSavedHome() {
+  try {
+    return localStorage.getItem(HOME_VIEW_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveHomePreference(view) {
+  if (view !== "flow" && view !== "home") return;
+  try {
+    localStorage.setItem(HOME_VIEW_KEY, view);
+  } catch {
+    // Ignore storage errors in private mode.
+  }
+}
+
+function hasLegacyLocalPrefs() {
+  try {
+    return [SESSION_VIEW_KEY, TERM_FONT_KEY, TERM_VIEW_KEY, THEME_KEY, ACCENT_KEY, SNIPPETS_KEY]
+      .some((key) => localStorage.getItem(key) !== null);
+  } catch {
+    return false;
+  }
+}
 
 function loadSessionView() {
   try {
@@ -422,6 +459,7 @@ const HOME_RUNS = 5;
 
 const icons = {
   orbit: '<circle cx="12" cy="12" r="8.5" stroke-dasharray="40 14"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><circle cx="18.2" cy="6.2" r="1.8" fill="currentColor" stroke="none"/>',
+  flow: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><path d="M10 6.5h4a3 3 0 0 1 3 3V14"/>',
   home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
   terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -518,7 +556,7 @@ function setScreen(screen) {
 /** The wide layout (sidebar, tabs and panels) is on the screen. */
 function wideShell() {
   return Boolean(state.wideMode && !readOnly() && state.desktop
-    && (state.screen === "home" || state.screen === "project" || state.screen === "terminal"));
+    && (state.screen === "home" || state.screen === "flow" || state.screen === "project" || state.screen === "terminal"));
 }
 
 /** The files, git, skills, graph or notes of the current project are on the screen. */
@@ -896,6 +934,8 @@ function disconnect() {
   state.lastHeard = 0;
   state.reconnecting = false;
   state.pushRegistered = false;
+  state.flow.watching = false;
+  syncFlowCacheTimer();
   socket?.close();
 }
 
@@ -909,6 +949,7 @@ async function switchDesktop(desktop) {
   state.library.clear();
   state.conversations.clear();
   state.chat.clear();
+  state.flow.clear();
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -935,6 +976,7 @@ async function forgetDesktop(id) {
     state.worktrees.clear();
     state.library.clear();
     state.conversations.clear();
+    state.flow.clear();
     state.desktop = null;
     state.workspaces = [];
     selectProject(null);
@@ -1189,6 +1231,75 @@ function hasAgentOptions() {
   return !readOnly() && hasCapability(state.hostCapabilities, "agent_options");
 }
 
+/** Unified Flow view over protocol v2 (`flow` capability). */
+function hasFlow() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "flow");
+}
+
+/** Per-session context, prompt cache, and cost metrics (`session_metrics` capability). */
+function hasSessionMetrics() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "session_metrics");
+}
+
+/** Whether the Flow view is currently visible on screen. */
+function flowVisible() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return false;
+  if (!hasFlow() || state.locked || state.screen === "pairing") return false;
+  return wideShell() ? state.widePanel === "flow" : state.screen === "flow";
+}
+
+function syncFlowWatch() {
+  state.flow.syncWatch({
+    connected: connected(),
+    capable: hasFlow(),
+    visible: flowVisible(),
+    send: (msg) => {
+      try {
+        sendApp(msg);
+      } catch {
+        // Connection closed while syncing subscription.
+      }
+    },
+  });
+}
+
+const flowCacheTimer = { id: null };
+
+function tickFlowCacheTimers() {
+  if (!flowVisible()) return;
+  const now = Date.now();
+  let anyWarm = false;
+  app.querySelectorAll("[data-flow-cache-exp]").forEach((el) => {
+    const exp = Number(el.dataset.flowCacheExp);
+    const ttl = Number(el.dataset.flowCacheTtl) || 300;
+    const info = formatCacheCountdown(exp, ttl, now);
+    if (info.warm) anyWarm = true;
+    el.textContent = info.label;
+  });
+  app.querySelectorAll("[data-flow-cache-state]").forEach((el) => {
+    const exp = Number(el.dataset.flowCacheState);
+    const info = formatCacheCountdown(exp, 300, now);
+    el.textContent = info.warm ? (info.cooling ? t("Esfriando") : t("Quente")) : t("Frio");
+  });
+  app.querySelectorAll("[data-flow-cache-bar]").forEach((el) => {
+    const exp = Number(el.dataset.flowCacheBar);
+    const ttl = Number(el.dataset.flowCacheTtl) || 300;
+    const info = formatCacheCountdown(exp, ttl, now);
+    el.style.width = `${info.pct}%`;
+  });
+  if (!anyWarm) syncFlowCacheTimer();
+}
+
+function syncFlowCacheTimer() {
+  const want = flowVisible() && state.flow.hasLiveCacheTimer();
+  if (want && !flowCacheTimer.id) {
+    flowCacheTimer.id = setInterval(tickFlowCacheTimers, 1000);
+  } else if (!want && flowCacheTimer.id) {
+    clearInterval(flowCacheTimer.id);
+    flowCacheTimer.id = null;
+  }
+}
+
 /** With the agent form on the screen, the computer is asked once what the project offers. */
 function askAgentOptions() {
   if (state.screen !== "new-agent" || !hasAgentOptions() || !connected() || !state.session) return;
@@ -1236,13 +1347,13 @@ function greetHost() {
   state.noteSaving = false;
 }
 
-/** `approvals`: este app mostra o pedido de um agente por inteiro e o tira quando já foi respondido. */
-const HELLO = { type: "hello", version: 2, device_name: "Orbit Web", capabilities: ["approvals"] };
+/** Advertise client protocol v2 capabilities (`approvals` and incremental `session_metrics`). */
+const HELLO = { type: "hello", version: 2, device_name: "Orbit Web", capabilities: ["approvals", "session_metrics"] };
 
 function handleRemoteMessage(message) {
   switch (message.type) {
     case "hello":
-      // Conexão nova: o computador manda de novo os pedidos que ainda valem.
+      // New connection: the host resends any open requests.
       clearApprovals();
       state.hostVersion = Number(message.version) || 1;
       state.hostCapabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
@@ -1259,6 +1370,19 @@ function handleRemoteMessage(message) {
       if (!hasConversations() && state.sheet === "conversations") state.sheet = null;
       if (!hasAgentOptions()) state.agentChoices.clear();
       if (!hasChat()) state.chat.clear();
+      if (!hasFlow()) {
+        state.flow.clear();
+        if (state.screen === "flow") state.screen = "home";
+        if (state.widePanel === "flow") state.widePanel = "terminal";
+      } else {
+        // Default to Flow on new installs; existing installs stay on Home with Flow 1 click away.
+        if (state.defaultHome === "flow") {
+          if (state.screen === "home" && !state.userNavigatedHome) state.screen = "flow";
+          if (state.widePanel === "terminal" && !state.userSelectedWidePanel && !state.activeSession) {
+            state.widePanel = "flow";
+          }
+        }
+      }
       if (state.desktop) {
         let desktopChanged = false;
         if (message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
@@ -1578,6 +1702,15 @@ function handleRemoteMessage(message) {
       if (changed && (state.screen === "home" || state.screen === "graph" || showingTab("graph"))) render();
       break;
     }
+    case "flow_state":
+      state.flow.onFlowState(message);
+      if (hasFlow()) render();
+      syncFlowCacheTimer();
+      break;
+    case "session_metrics":
+      if (state.flow.onSessionMetrics(message) && flowVisible()) render();
+      syncFlowCacheTimer();
+      break;
     case "pong":
       break;
     default:
@@ -2304,7 +2437,7 @@ function resetTerminal() {
 }
 
 function subscribe(sessionId) {
-  state.returnScreen = state.screen === "project" ? "project" : "home";
+  state.returnScreen = state.screen === "project" ? "project" : (state.screen === "flow" ? "flow" : "home");
   const owner = sessionProject(state.workspaces, sessionId);
   if (owner) selectProject(owner.id);
   // The same tab again in this connection: output of the previous subscription may still come.
@@ -3122,6 +3255,36 @@ function renderOffline() {
   </div>`;
 }
 
+function renderFlow() {
+  const isServer = hasCapability(state.hostCapabilities, "server");
+  const canCreateWs = hasCapability(state.hostCapabilities, "create_workspace");
+  return `<main class="page">
+    <header class="page-head">
+      <h1>Flow</h1>
+      <div class="head-actions">
+        ${renderHostPill()}
+        ${canCreateWs && !readOnly() ? `<button class="circle-btn" data-open-sheet="create-workspace" aria-label="${t("Novo projeto no servidor")}">${icon("folder", "icon-sm")}</button>` : ""}
+        ${readOnly() || !state.workspaces.length ? "" : `<button class="circle-btn" data-open-sheet="quick-new" aria-label="${t("Abrir novo terminal ou agente")}">${icon("plus", "icon-sm")}</button>`}
+        <button class="circle-btn" data-action="flow-refresh" aria-label="${t("Atualizar Flow")}">${icon("refresh", "icon-sm")}</button>
+      </div>
+    </header>
+    ${renderOffline()}
+    ${isServer ? `<p class="push-hint" style="margin:-12px 2px 14px">${t("Conectado ao Orbit Server")}</p>` : ""}
+    ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
+    ${renderFlowView(state.flow, {
+      escapeHtml,
+      icon,
+      agentMark,
+      workspaces: state.workspaces,
+      approvals: state.approvals,
+      hasMetrics: hasSessionMetrics(),
+      onServer: isServer,
+      wide: false,
+    })}
+  </main>
+  ${renderNav("flow")}`;
+}
+
 function renderHome() {
   const rows = flattenSessions(state.workspaces, state.statuses, state.activity);
   const items = attentionItems(rows);
@@ -3675,7 +3838,18 @@ function renderWideShell() {
 
   const panelBtn = (id, label) => `<button class="seg-option${state.widePanel === id ? " active" : ""}" data-wide-panel="${id}" aria-pressed="${state.widePanel === id}">${label}</button>`;
   let mainBody;
-  if (state.widePanel === "files" && activeWs) {
+  if (state.widePanel === "flow" && hasFlow()) {
+    mainBody = `<div class="ds-panel-scroll flow-wide-scroll">${renderFlowView(state.flow, {
+      escapeHtml,
+      icon,
+      agentMark,
+      workspaces: state.workspaces,
+      approvals: state.approvals,
+      hasMetrics: hasSessionMetrics(),
+      onServer: isServer,
+      wide: true,
+    })}</div>`;
+  } else if (state.widePanel === "files" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectFiles(activeWs.name)}</div>`;
   } else if (state.widePanel === "git" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectGit()}</div>`;
@@ -3742,7 +3916,7 @@ function renderWideShell() {
           ${tabs}
           ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal")}">${icon("plus", "icon-xs")}</button>` : ""}
         </div>
-        ${activeWs ? `<div class="seg" role="group" aria-label="${t("Painel")}">${panelBtn("terminal", "Terminal")}${hasQueue() ? panelBtn("queue", t("Fila")) : ""}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${hasLibrary() ? panelBtn("library", "Skills") : ""}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}</div>` : ""}
+        ${activeWs || hasFlow() ? `<div class="seg" role="group" aria-label="${t("Painel")}">${hasFlow() ? panelBtn("flow", "Flow") : ""}${activeWs ? `${panelBtn("terminal", "Terminal")}${hasQueue() ? panelBtn("queue", t("Fila")) : ""}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${hasLibrary() ? panelBtn("library", "Skills") : ""}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}` : ""}</div>` : ""}
         ${canUpload() && state.activeSession && state.widePanel === "terminal" ? `<button class="ds-ws-act" data-action="attach" title="${t("Anexar foto ou arquivo")}" aria-label="${t("Anexar foto ou arquivo")}">${icon("clip", "icon-xs")}</button>` : ""}
         <button class="ds-ws-act" data-open-sheet="palette" title="${t("Paleta (Alt+K)")}" aria-label="${t("Paleta rápida")}">${icon("zap", "icon-xs")}</button>
         <button class="ds-ws-act" data-action="refresh" title="${t("Atualizar")}" aria-label="${t("Atualizar")}">${icon("refresh", "icon-xs")}</button>
@@ -3772,10 +3946,11 @@ function renderLockScreen() {
 
 function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
+  const flowAttention = (flowVisible() && state.flow.watching && state.flow.view.attention.length > 0) || hasAttention;
   const hasUpdate = versionSummary().some((row) => row.status === "update");
   const item = (screen, name, label, dot = false, dotLabel = "") => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""} ${dot ? `aria-label="${dotLabel || t("{0}: precisa de você", label)}"` : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot" aria-hidden="true"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="${t("Navegação principal")}"><div>
-    ${item("home", "home", t("Início"), hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"), hasUpdate, t("{0}: atualização disponível", t("Ajustes")))}
+    ${hasFlow() ? item("flow", "flow", "Flow", flowAttention) : ""}${item("home", "home", t("Início"), hasFlow() ? false : hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"), hasUpdate, t("{0}: atualização disponível", t("Ajustes")))}
   </div></nav>`;
 }
 
@@ -4057,6 +4232,8 @@ function render() {
     content = renderSettings();
   } else if (state.screen === "graph") {
     content = renderGraph();
+  } else if (state.screen === "flow" && hasFlow()) {
+    content = renderFlow();
   } else if (state.screen === "project") {
     content = renderProject();
   } else {
@@ -4116,6 +4293,9 @@ function render() {
   if (noteNewBodyDraft) state.noteNewBody = noteNewBodyDraft.value;
 
   const diffScroll = { left: $("#diff-scroll")?.scrollLeft, top: $(".ds-panel-scroll")?.scrollTop, path: state.gitDiff?.path };
+  const flowWideScroll = $(".flow-wide-scroll")?.scrollTop;
+  const flowOutEl = $(".flow-out");
+  const flowOutScroll = flowOutEl ? { top: flowOutEl.scrollTop, node: flowOutEl.dataset.flowOutNode } : null;
   const pastOpen = Boolean($("#conversations"));
   if ($("#conversation-list")) state.conversations.scroll = $("#conversation-list").scrollTop;
   app.innerHTML = content + sheetOverlay + approvalOverlay;
@@ -4167,6 +4347,13 @@ function render() {
     $("#diff-scroll").scrollLeft = diffScroll.left;
     if ($(".ds-panel-scroll")) $(".ds-panel-scroll").scrollTop = diffScroll.top;
   }
+  if ($(".flow-wide-scroll") && flowWideScroll !== undefined) {
+    $(".flow-wide-scroll").scrollTop = flowWideScroll;
+  }
+  const nextFlowOut = $(".flow-out");
+  if (nextFlowOut && flowOutScroll && nextFlowOut.dataset.flowOutNode === flowOutScroll.node) {
+    nextFlowOut.scrollTop = flowOutScroll.top;
+  }
 
   attachScan();
   mountXtermIntoHost();
@@ -4188,6 +4375,8 @@ function render() {
   }
   askAgentOptions();
   syncOrchestratorPolling();
+  syncFlowWatch();
+  syncFlowCacheTimer();
   syncWorktreesPolling();
 }
 
@@ -4877,7 +5066,14 @@ function bindEvents() {
   app.querySelectorAll("[data-wide-panel]").forEach((button) => {
     button.addEventListener("click", () => {
       const panel = button.dataset.widePanel;
+      state.userSelectedWidePanel = true;
       state.widePanel = panel;
+      if (panel === "flow") {
+        saveHomePreference("flow");
+        render();
+        return;
+      }
+      if (panel === "terminal") saveHomePreference("home");
       state.projectTab = panel === "terminal" ? "sessions" : panel;
       loadProjectTab(panel);
     });
@@ -4952,9 +5148,58 @@ function bindEvents() {
   app.querySelectorAll("[data-screen]").forEach((button) => {
     button.addEventListener("click", () => {
       const target = button.dataset.screen;
+      if (target === "flow" || target === "home") {
+        state.userNavigatedHome = true;
+        saveHomePreference(target);
+      }
       setScreen(target);
       if (target === "usage") requestUsage();
       if (target === "settings") refreshVersionInfo();
+    });
+  });
+  app.querySelectorAll("[data-flow-approval]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.approvalsLater = false;
+      render();
+    });
+  });
+  app.querySelectorAll("[data-flow-run-select]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.flow.selectRun(button.dataset.flowRunSelect);
+      render();
+    });
+  });
+  app.querySelectorAll("[data-flow-node]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const runId = button.dataset.flowRun;
+      const nodeId = button.dataset.flowNode;
+      if (state.flow.selectedNodeId === nodeId && state.flow.selectedRunId === runId) {
+        state.flow.closeNode();
+      } else {
+        state.flow.selectNode(runId, nodeId);
+      }
+      render();
+      if (state.flow.selectedNodeId) {
+        $("#flow-node-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  });
+  app.querySelectorAll('[data-action="flow-node-close"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      state.flow.closeNode();
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="flow-refresh"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!connected()) return;
+      sendApp({ type: "list_workspaces" });
+      if (hasFlow()) {
+        if (state.flow.watching) sendApp({ type: "unwatch_flow" });
+        state.flow.watching = false;
+        syncFlowWatch();
+      }
+      if (hasSessionMetrics()) sendApp({ type: "request_session_metrics" });
     });
   });
   app.querySelectorAll("[data-run]").forEach((button) => {
@@ -5451,6 +5696,9 @@ function clearApprovals() {
 async function start() {
   document.documentElement.lang = language === "en" ? "en" : "pt-BR";
   document.title = t("Orbit Remoto");
+  // Capture existing localStorage state before applyTheme/applyAccent write defaults.
+  const hadLegacyPrefs = hasLegacyLocalPrefs();
+  const savedHome = loadSavedHome();
   applyTheme(state.theme);
   applyAccent(state.accent);
   document.fonts?.load?.('400 12px "JetBrains Mono"').catch(() => {});
@@ -5465,6 +5713,9 @@ async function start() {
       state.locked = true;
     }
     await refreshDesktops();
+    const hasExistingData = Boolean(state.desktops.length || hadLegacyPrefs);
+    state.defaultHome = resolveInitialHome({ savedHome, hasExistingData });
+    if (!savedHome) saveHomePreference(state.defaultHome);
     state.pushEnabled = Boolean((await dbGet("push"))?.value?.enabled) && pushPermission() === "granted";
     state.pendingOpen = openTargetOf(location.hash);
     if (state.pendingOpen) history.replaceState(null, "", location.pathname + location.search);
@@ -5505,6 +5756,8 @@ function checkSwUpdate() {
 
 document.addEventListener("visibilitychange", () => {
   syncOrchestratorPolling();
+  syncFlowWatch();
+  syncFlowCacheTimer();
   syncWorktreesPolling();
   if (document.visibilityState === "visible") {
     probeConnection();
@@ -5524,7 +5777,11 @@ window.addEventListener("resize", () => {
   if (nextWide !== state.wideMode) {
     state.wideMode = nextWide;
     state.phoneFit = null;
-    if (!nextWide) disposeXterm();
+    if (nextWide && state.screen === "flow" && hasFlow()) state.widePanel = "flow";
+    if (!nextWide) {
+      if (state.widePanel === "flow" && hasFlow()) state.screen = "flow";
+      disposeXterm();
+    }
     render();
   } else if (nextWide) {
     scheduleXtermFit();
