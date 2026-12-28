@@ -438,6 +438,12 @@ impl RemoteState {
             .find(|g| g.device_id == device_id)
     }
 
+    /// Devices that came in through a share link, expired or not.
+    pub fn guest_devices(&self) -> std::collections::HashSet<String> {
+        let shares = self.settings.shares.iter();
+        shares.map(|grant| grant.device_id.clone()).collect()
+    }
+
     /// Abas com convidado ou link aberto.
     pub fn is_shared(&self, session_id: &str) -> bool {
         self.share_offer
@@ -1811,6 +1817,8 @@ mod tests {
         );
         state.proto.device_connected("phone".into());
         let grant = state.guest_grant("g1").cloned().unwrap();
+        // The flow skips guests by this list.
+        assert_eq!(state.guest_devices(), ["g1".to_string()].into());
         assert_eq!(grant.session_id, "s1");
         assert!(grant.expires_at > Utc::now());
         assert!(state.devices()[0].name.contains("build"));

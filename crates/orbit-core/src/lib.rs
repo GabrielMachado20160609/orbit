@@ -22,6 +22,7 @@ pub mod copilot_hooks;
 pub mod credential_prompt;
 pub mod custom_agents;
 pub mod env_profiles;
+pub mod flow;
 pub mod git;
 pub mod git_conflict;
 pub mod git_extras;
@@ -86,6 +87,11 @@ pub use background::{
 };
 pub use credential_prompt::{
     detect_credential_prompt, ActiveCredentialPrompt, CredentialPromptKind, CredentialPromptTracker,
+};
+pub use flow::{
+    usd_to_micros, ContextAlertLevel, FlowAgentSummary, FlowAttentionItem, FlowAttentionKind,
+    FlowNodeState, FlowNodeSummary, FlowQueueItem, FlowQueueState, FlowRunStatus, FlowRunSummary,
+    FlowView, SessionMetrics, MAX_FLOW_STATE_BYTES,
 };
 pub use links::{
     default_links_toml_template, detect_git_remote_in_dir, extract_path_link_at_col,

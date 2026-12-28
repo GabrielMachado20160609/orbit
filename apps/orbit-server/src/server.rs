@@ -45,6 +45,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 mod conversations;
+mod flow;
 mod queue;
 
 pub(crate) use queue::StoredQueue;
@@ -128,6 +129,7 @@ struct RuntimeCore {
     gone_targets: Arc<Mutex<Vec<(String, String)>>>,
     notice_limiter: NoticeLimiter,
     queue: queue::ServerQueue,
+    flow: flow::FlowPublisher,
     conversations: conversations::PhoneConversations,
 }
 
@@ -167,6 +169,7 @@ impl RuntimeCore {
             gone_targets: Arc::default(),
             notice_limiter: NoticeLimiter::default(),
             queue: queue::ServerQueue::default(),
+            flow: flow::FlowPublisher::default(),
             conversations: conversations::PhoneConversations::default(),
         };
         core.restore_workspaces_and_sessions();
@@ -727,6 +730,7 @@ impl RuntimeCore {
         outbound.extend(self.drain_hooks());
         outbound.extend(self.drain_resumes());
         outbound.extend(self.tick_queue(Instant::now()));
+        outbound.extend(self.tick_flow(Instant::now()));
         (outbound, pushes)
     }
 }
@@ -760,6 +764,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::CONVERSATIONS.to_string(),
             capabilities::AGENT_OPTIONS.to_string(),
             capabilities::CHAT.to_string(),
+            capabilities::FLOW.to_string(),
         ]
     }
 
@@ -1030,6 +1035,10 @@ impl HostBackend for ServerBackend<'_> {
 
     fn queue_state(&self) -> Option<RemoteMessage> {
         Some(self.core.queue_state())
+    }
+
+    fn flow_view(&self) -> Option<orbit_core::flow::FlowView> {
+        Some(self.core.flow_view())
     }
 
     fn queue_add(

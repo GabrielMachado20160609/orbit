@@ -9,6 +9,7 @@ pub mod approvals;
 pub mod flow_process;
 pub mod flow_runner;
 pub mod flow_text;
+pub mod flow_view;
 pub mod flow_worktree;
 pub mod notices;
 pub mod queue;

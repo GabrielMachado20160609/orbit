@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use orbit_core::flow::{FlowRunStatus, FlowRunSummary};
 use orbit_core::orchestrator_advisor::{
     after_failure, consolidate_prompt, failure_prompt, parse_usage_line, plan_review_prompt,
     reviewed_plan, with_advice, AdvisorBudget, AdvisorPoint, AdvisorSettings, FailureStep, Role,
@@ -903,6 +904,51 @@ impl FlowRunner {
     /// Id of the current run; names its worktrees and its history file.
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    /// The run on screen as clients see it; `None` when idle or with a past run open.
+    pub fn flow_summary(&self) -> Option<FlowRunSummary> {
+        if self.is_viewing() {
+            return None;
+        }
+        let status = match &self.phase {
+            Phase::Idle => return None,
+            Phase::Planning => Some(FlowRunStatus::Planning),
+            Phase::Review => Some(FlowRunStatus::Review),
+            Phase::Running => Some(FlowRunStatus::Running),
+            // The steps tell how it ended.
+            Phase::Finished | Phase::Stopped | Phase::Error(_) => None,
+        };
+        // A finished run is in the history, with the time it finished.
+        let stored = self.history.iter().find(|r| r.id == self.run_id);
+        let summary = match stored.filter(|_| status.is_none()) {
+            Some(record) => record.into(),
+            None => match self.to_record() {
+                Some(record) => FlowRunSummary {
+                    // Written just now: it would make every view different.
+                    finished_at_ms: None,
+                    ..(&record).into()
+                },
+                None => {
+                    let provider = self.cfg.as_ref().map_or("", |cfg| cfg.kind.id());
+                    let run = FlowRunSummary::without_plan(
+                        &self.run_id,
+                        &self.task,
+                        provider,
+                        &self.started_rfc,
+                    );
+                    match self.phase {
+                        Phase::Stopped => run.at(FlowRunStatus::Stopped),
+                        _ => run,
+                    }
+                }
+            },
+        };
+        Some(match (&self.phase, status) {
+            (Phase::Error(error), _) => summary.failed(error),
+            (_, Some(status)) => summary.at(status),
+            _ => summary,
+        })
     }
 
     pub fn is_active(&self) -> bool {

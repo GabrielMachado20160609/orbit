@@ -567,6 +567,21 @@ taps in a row do not cancel each other.
 Diff comments (`docs/REVIEW.md`) go through this queue, with no message of their own.
 `git_status_result` gained `root`, the folder paths are relative to.
 
+### Flow
+
+The host announces the `flow` capability. After `watch_flow` it sends `flow_state`: what needs the
+person, the Orchestrator runs, the open agents and the queue. It sends the view again when something
+changes, at most once per second for each device, until `unwatch_flow` or the connection ends. Costs
+are integers in micro-dollars (`cost_micros`). A view over 180 KiB is cut and marked `truncated`.
+Devices that came in through a share link are refused.
+
+With `session_metrics`, which only the desktop announces, `request_session_metrics` returns the
+context, prompt cache and cost of each agent. A client that puts `session_metrics` in its own `hello`
+gets this shorter message instead of a whole `flow_state` when only the metrics changed.
+
+`flow_control` is a reserved name: no host announces it yet. Orbit Server runs no Orchestrator, so its
+`runs` is always empty. The types are in `crates/orbit-core/src/flow.rs`.
+
 ### Worktrees from the phone
 
 Usage is in `docs/WORKTREES.md`. The host announces the `worktrees` capability. The phone sends

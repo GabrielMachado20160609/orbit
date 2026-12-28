@@ -6,10 +6,13 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use chrono::DateTime;
 use orbit_core::agent_hooks::Decision;
+use orbit_core::flow::{FlowView, SessionMetrics};
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
 use orbit_core::remote::{
     capabilities, error_codes, queue_errors, validate_remote_size, CreditWindow, RemoteAgentChoice,
@@ -38,6 +41,9 @@ pub const MAX_ORCHESTRATOR_RUNS: usize = 50;
 
 /// Pedidos da fila lembrados para nao entrarem duas vezes.
 const MAX_REMEMBERED_REQUESTS: usize = 256;
+
+/// Shortest time between two flow updates sent to the same device.
+pub const FLOW_PUSH_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// O que fazer com um pedido de convidado (aparelho que entrou por link).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +180,15 @@ pub fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool
     }
 }
 
+/// What a device that watches the flow has and what it still has to get.
+#[derive(Debug, Default)]
+struct FlowWatcher {
+    sent: Option<Arc<FlowView>>,
+    /// Latest view that differs from `sent`. A newer one takes its place, so a device that has
+    /// to wait gets only the last.
+    pending: Option<Arc<FlowView>>,
+}
+
 /// Estado puro do protocolo remoto: janelas de credito, tamanhos reportados, conexoes e
 /// ultimos status de agentes transmitidos. Sem dependencia de UI ou runtime async.
 #[derive(Debug, Default)]
@@ -193,6 +208,13 @@ pub struct RemoteProtocolState {
     /// Pedidos ja postos na fila (aparelho, `request_id`). Fica entre conexoes: e depois de uma
     /// queda que o mesmo pedido chega de novo.
     queued: VecDeque<(String, String)>,
+    /// Devices that watch the flow.
+    flow_watchers: HashMap<String, FlowWatcher>,
+    /// Last flow update of each device. It outlives [`FlowWatcher`]: watching again does not get
+    /// around the limit.
+    flow_pushed: HashMap<String, Instant>,
+    /// Devices whose app follows [`RemoteMessage::SessionMetrics`].
+    reads_metrics: BTreeSet<String>,
 }
 
 impl RemoteProtocolState {
@@ -208,6 +230,9 @@ impl RemoteProtocolState {
         self.connected.remove(device_id);
         self.shows_approvals.remove(device_id);
         self.queue_seen.remove(device_id);
+        self.flow_watchers.remove(device_id);
+        self.flow_pushed.remove(device_id);
+        self.reads_metrics.remove(device_id);
         self.sizes.release_device(device_id);
         self.output_windows
             .retain(|(subscribed_device, _), _| subscribed_device != device_id);
@@ -219,6 +244,9 @@ impl RemoteProtocolState {
         self.connected.clear();
         self.shows_approvals.clear();
         self.queue_seen.clear();
+        self.flow_watchers.clear();
+        self.flow_pushed.clear();
+        self.reads_metrics.clear();
         self.sizes.release_all();
         self.output_windows.clear();
         self.output_sizes.clear();
@@ -251,6 +279,77 @@ impl RemoteProtocolState {
                 out.push((device_id.clone(), state.clone()));
             }
         }
+        out
+    }
+
+    /// Some device watches the flow.
+    pub fn flow_is_watched(&self) -> bool {
+        !self.flow_watchers.is_empty()
+    }
+
+    /// The flow for whoever watches it and does not have this view yet, at most one update per
+    /// device every [`FLOW_PUSH_MIN_INTERVAL`]. What has to wait goes out in the next call of
+    /// this or of [`Self::flush_flow`] after that. Devices for which `is_guest` is true stop
+    /// watching.
+    pub fn flow_notifications(
+        &mut self,
+        view: FlowView,
+        now: Instant,
+        is_guest: impl Fn(&str) -> bool,
+    ) -> Vec<(String, RemoteMessage)> {
+        self.flow_watchers.retain(|device, _| !is_guest(device));
+        let view = Arc::new(view);
+        for watcher in self.flow_watchers.values_mut() {
+            let changed = watcher.sent.as_ref() != Some(&view);
+            watcher.pending = changed.then(|| view.clone());
+        }
+        self.flush_flow(now)
+    }
+
+    /// Sends the views that were waiting for [`FLOW_PUSH_MIN_INTERVAL`] to pass.
+    pub fn flush_flow(&mut self, now: Instant) -> Vec<(String, RemoteMessage)> {
+        self.flush_flow_to(now, |_| true)
+    }
+
+    fn flush_flow_to(
+        &mut self,
+        now: Instant,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<(String, RemoteMessage)> {
+        let mut out = Vec::new();
+        for (device_id, watcher) in &mut self.flow_watchers {
+            if !wanted(device_id) {
+                continue;
+            }
+            let early = self
+                .flow_pushed
+                .get(device_id)
+                .is_some_and(|at| now.saturating_duration_since(*at) < FLOW_PUSH_MIN_INTERVAL);
+            if early {
+                continue;
+            }
+            let Some(view) = watcher.pending.take() else {
+                continue;
+            };
+            let only_metrics = self.reads_metrics.contains(device_id)
+                && watcher
+                    .sent
+                    .as_ref()
+                    .is_some_and(|sent| sent.differs_only_in_metrics(&view));
+            let message = if only_metrics {
+                session_metrics(view.session_metrics())
+            } else {
+                // The transport cuts what does not fit (`fit_remote_message`).
+                RemoteMessage::FlowState {
+                    view: (*view).clone(),
+                    truncated: false,
+                }
+            };
+            watcher.sent = Some(view);
+            self.flow_pushed.insert(device_id.clone(), now);
+            out.push((device_id.clone(), message));
+        }
+        out.sort_by(|(a, _), (b, _)| a.cmp(b));
         out
     }
 
@@ -464,6 +563,13 @@ pub struct StartOptions {
     pub model: Option<String>,
 }
 
+fn session_metrics(sessions: Vec<SessionMetrics>) -> RemoteMessage {
+    RemoteMessage::SessionMetrics {
+        sessions,
+        truncated: false,
+    }
+}
+
 /// Contrato que o app desktop e o `orbit-server` implementam para o despachante remoto.
 pub trait HostBackend {
     /// Nome anunciado no `Hello` de resposta (ex.: `"Orbit Desktop"` ou `server_name`).
@@ -587,6 +693,14 @@ pub trait HostBackend {
     /// Tira da fila um pedido que ainda espera.
     fn queue_remove(&mut self, _id: u64) {}
     fn queue_pause(&mut self, _paused: bool) {}
+    /// Everything that is going on ([`capabilities::FLOW`]). `None` on a host without it.
+    fn flow_view(&self) -> Option<FlowView> {
+        None
+    }
+    /// Metrics of the open agents ([`capabilities::SESSION_METRICS`]).
+    fn session_metrics(&self) -> Vec<SessionMetrics> {
+        Vec::new()
+    }
     /// Registros recentes de acesso (`AccessLog`, v2).
     fn access_log(&self, _limit: usize) -> Vec<String> {
         Vec::new()
@@ -717,6 +831,14 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                 proto.shows_approvals.insert(device_id.to_string());
             } else {
                 proto.shows_approvals.remove(device_id);
+            }
+            if capabilities
+                .iter()
+                .any(|c| c == capabilities::SESSION_METRICS)
+            {
+                proto.reads_metrics.insert(device_id.to_string());
+            } else {
+                proto.reads_metrics.remove(device_id);
             }
             DispatchOutcome::Handled(vec![(
                 device_id.to_string(),
@@ -1255,8 +1377,41 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             backend.queue_pause(paused);
             queue_changed(backend, proto)
         }
+        RemoteMessage::WatchFlow => {
+            if !advertises(backend, capabilities::FLOW) {
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            let Some(view) = backend.flow_view() else {
+                return DispatchOutcome::Handled(Vec::new());
+            };
+            // Asking again brings the whole view again. The other devices get theirs when the
+            // host publishes.
+            let watcher = FlowWatcher {
+                sent: None,
+                pending: Some(Arc::new(view)),
+            };
+            proto.flow_watchers.insert(device_id.to_string(), watcher);
+            DispatchOutcome::Handled(
+                proto.flush_flow_to(Instant::now(), |device| device == device_id),
+            )
+        }
+        RemoteMessage::UnwatchFlow => {
+            proto.flow_watchers.remove(device_id);
+            DispatchOutcome::Handled(Vec::new())
+        }
+        RemoteMessage::RequestSessionMetrics => {
+            if !advertises(backend, capabilities::SESSION_METRICS) {
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            let reply = session_metrics(backend.session_metrics());
+            DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
+        }
         other => DispatchOutcome::Unhandled(other),
     }
+}
+
+fn advertises<B: HostBackend>(backend: &B, capability: &str) -> bool {
+    backend.capabilities().iter().any(|c| c == capability)
 }
 
 fn queue_changed<B: HostBackend>(backend: &B, proto: &mut RemoteProtocolState) -> DispatchOutcome {
@@ -1303,6 +1458,7 @@ pub fn dispatch<B: HostBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbit_core::flow::FlowAgentSummary;
     use orbit_core::remote::RemoteQueueTask;
 
     struct FakeBackend {
@@ -1321,6 +1477,8 @@ mod tests {
         /// Fila de pedidos; `None` num host sem fila.
         queue: Option<Vec<String>>,
         paused: bool,
+        flow: Option<FlowView>,
+        capabilities: Vec<&'static str>,
     }
 
     impl FakeBackend {
@@ -1338,6 +1496,8 @@ mod tests {
                 decided: Vec::new(),
                 queue: None,
                 paused: false,
+                flow: None,
+                capabilities: Vec::new(),
             }
         }
     }
@@ -1345,6 +1505,19 @@ mod tests {
     impl HostBackend for FakeBackend {
         fn device_name(&self) -> String {
             "Orbit Test".to_string()
+        }
+
+        fn capabilities(&self) -> Vec<String> {
+            self.capabilities.iter().map(|c| c.to_string()).collect()
+        }
+
+        fn flow_view(&self) -> Option<FlowView> {
+            self.flow.clone()
+        }
+
+        fn session_metrics(&self) -> Vec<SessionMetrics> {
+            let flow = self.flow.as_ref();
+            flow.map(FlowView::session_metrics).unwrap_or_default()
         }
 
         fn workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
@@ -1597,6 +1770,202 @@ mod tests {
             matches!(&out[0].1, RemoteMessage::Error { code, .. } if code == error_codes::READ_ONLY)
         );
         assert!(!proto.queue_is_watched());
+    }
+
+    /// One agent called `title`, with `cost` micro-dollars.
+    fn flow(title: &str, cost: u64) -> FlowView {
+        FlowView {
+            agents: vec![FlowAgentSummary {
+                session_id: "s".to_string(),
+                title: title.to_string(),
+                metrics: Some(SessionMetrics {
+                    cost_micros: cost,
+                    ..SessionMetrics::new("s", "w", Some("claude"))
+                }),
+                ..FlowAgentSummary::default()
+            }],
+            ..FlowView::default()
+        }
+    }
+
+    /// Who got what: `a=title` for a whole view, `a:cost` for metrics.
+    fn flow_updates(messages: &[(String, RemoteMessage)]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|(device, message)| match message {
+                RemoteMessage::FlowState { view, .. } => {
+                    format!("{device}={}", view.agents[0].title)
+                }
+                RemoteMessage::SessionMetrics { sessions, .. } => {
+                    format!("{device}:{}", sessions[0].cost_micros)
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn flow_host() -> (FakeBackend, RemoteProtocolState) {
+        let mut backend = FakeBackend::new();
+        backend.capabilities = vec![capabilities::FLOW, capabilities::SESSION_METRICS];
+        backend.flow = Some(flow("one", 1));
+        (backend, RemoteProtocolState::new())
+    }
+
+    fn owner(
+        backend: &mut FakeBackend,
+        proto: &mut RemoteProtocolState,
+        device: &str,
+        message: RemoteMessage,
+    ) -> Vec<(String, RemoteMessage)> {
+        dispatch(backend, proto, device, None, message)
+    }
+
+    #[test]
+    fn flow_updates_go_out_once_per_second_and_only_the_last_one() {
+        let (mut backend, mut proto) = flow_host();
+        let nobody = |_: &str| false;
+        let watch = || RemoteMessage::WatchFlow;
+        // Nobody asked: nothing goes out.
+        let start = Instant::now();
+        assert!(proto
+            .flow_notifications(flow("one", 1), start, nobody)
+            .is_empty());
+        let out = owner(&mut backend, &mut proto, "a", watch());
+        assert_eq!(flow_updates(&out), ["a=one"]);
+
+        // The dispatcher read the clock after `start` and before `t0`.
+        let t0 = Instant::now();
+        let ms = |ms| t0 + Duration::from_millis(ms);
+        let mut publish =
+            |title: &str, at| flow_updates(&proto.flow_notifications(flow(title, 1), at, nobody));
+        assert!(publish("two", start).is_empty());
+        assert!(publish("three", start + Duration::from_millis(900)).is_empty());
+        // The window passed: the latest goes, the one in the middle never does.
+        assert_eq!(publish("three", ms(1000)), ["a=three"]);
+        assert!(publish("three", ms(5000)).is_empty());
+        assert_eq!(publish("four", ms(5000)), ["a=four"]);
+        assert!(publish("five", ms(5999)).is_empty());
+        assert_eq!(flow_updates(&proto.flush_flow(ms(5999))), [""; 0]);
+        assert_eq!(flow_updates(&proto.flush_flow(ms(6000))), ["a=five"]);
+        assert!(proto.flush_flow(ms(9000)).is_empty());
+
+        // What changed and changed back is not news.
+        let mut publish =
+            |title: &str, at| flow_updates(&proto.flow_notifications(flow(title, 1), at, nobody));
+        assert_eq!(publish("six", ms(10_000)), ["a=six"]);
+        assert!(publish("seven", ms(10_100)).is_empty());
+        assert!(publish("six", ms(10_200)).is_empty());
+        assert!(proto.flush_flow(ms(12_000)).is_empty());
+    }
+
+    #[test]
+    fn asking_for_the_flow_again_does_not_get_around_the_limit() {
+        let (mut backend, mut proto) = flow_host();
+        let watch = || RemoteMessage::WatchFlow;
+        assert_eq!(
+            owner(&mut backend, &mut proto, "a", watch()).len(),
+            1,
+            "the first answer is immediate"
+        );
+        owner(&mut backend, &mut proto, "a", RemoteMessage::UnwatchFlow);
+        assert!(!proto.flow_is_watched());
+        let later = Instant::now() + FLOW_PUSH_MIN_INTERVAL;
+        assert!(proto.flush_flow(later).is_empty());
+        assert!(owner(&mut backend, &mut proto, "a", watch()).is_empty());
+        // Another device has its own window, and its request does not take what `a` waits for.
+        let out = owner(&mut backend, &mut proto, "b", watch());
+        assert_eq!(flow_updates(&out), ["b=one"]);
+        assert_eq!(flow_updates(&proto.flush_flow(later)), ["a=one"]);
+
+        proto.device_disconnected("a");
+        assert!(proto.flow_is_watched());
+        let updates = proto.flow_notifications(
+            flow("two", 1),
+            Instant::now() + FLOW_PUSH_MIN_INTERVAL,
+            |_| false,
+        );
+        assert_eq!(flow_updates(&updates), ["b=two"]);
+        proto.clear_all();
+        assert!(!proto.flow_is_watched());
+        assert!(proto.flow_pushed.is_empty() && proto.reads_metrics.is_empty());
+        // A new connection starts clean.
+        assert_eq!(owner(&mut backend, &mut proto, "a", watch()).len(), 1);
+    }
+
+    #[test]
+    fn metrics_alone_go_to_the_devices_that_read_them() {
+        let (mut backend, mut proto) = flow_host();
+        let hello = RemoteMessage::Hello {
+            version: PROTOCOL_VERSION,
+            device_name: "Orbit Web".to_string(),
+            capabilities: vec![capabilities::SESSION_METRICS.to_string()],
+            app_version: None,
+            host_kind: None,
+        };
+        owner(&mut backend, &mut proto, "new", hello);
+        for device in ["new", "old"] {
+            owner(&mut backend, &mut proto, device, RemoteMessage::WatchFlow);
+        }
+        let t0 = Instant::now();
+        let mut publish = |view, secs| {
+            let at = t0 + Duration::from_secs(secs);
+            flow_updates(&proto.flow_notifications(view, at, |_| false))
+        };
+        assert_eq!(publish(flow("one", 2), 1), ["new:2", "old=one"]);
+        assert_eq!(publish(flow("two", 3), 2), ["new=two", "old=two"]);
+
+        let out = owner(
+            &mut backend,
+            &mut proto,
+            "old",
+            RemoteMessage::RequestSessionMetrics,
+        );
+        assert_eq!(flow_updates(&out), ["old:1"]);
+    }
+
+    #[test]
+    fn guests_never_get_the_flow() {
+        let (mut backend, mut proto) = flow_host();
+        let shared = backend.sess_id.to_string();
+        for message in [
+            RemoteMessage::WatchFlow,
+            RemoteMessage::UnwatchFlow,
+            RemoteMessage::RequestSessionMetrics,
+        ] {
+            assert_eq!(guest_decision(&message, &shared), GuestDecision::Deny);
+            let out = dispatch(&mut backend, &mut proto, "g", Some(&shared), message);
+            assert!(matches!(
+                out.as_slice(),
+                [(_, RemoteMessage::Error { code, .. })] if code == error_codes::READ_ONLY
+            ));
+        }
+        assert!(!proto.flow_is_watched());
+
+        // Even one that ended up among the watchers.
+        for device in ["g", "a"] {
+            owner(&mut backend, &mut proto, device, RemoteMessage::WatchFlow);
+        }
+        let later = Instant::now() + FLOW_PUSH_MIN_INTERVAL;
+        let out = proto.flow_notifications(flow("two", 1), later, |device| device == "g");
+        assert_eq!(flow_updates(&out), ["a=two"]);
+        assert!(!proto.flow_watchers.contains_key("g"));
+    }
+
+    #[test]
+    fn a_host_without_the_capabilities_does_not_answer() {
+        let (mut backend, mut proto) = flow_host();
+        backend.capabilities.clear();
+        for message in [
+            RemoteMessage::WatchFlow,
+            RemoteMessage::RequestSessionMetrics,
+        ] {
+            assert!(owner(&mut backend, &mut proto, "a", message).is_empty());
+        }
+        assert!(!proto.flow_is_watched());
+        backend.capabilities = vec![capabilities::FLOW];
+        backend.flow = None;
+        assert!(owner(&mut backend, &mut proto, "a", RemoteMessage::WatchFlow).is_empty());
+        assert!(!proto.flow_is_watched());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use orbit_core::flow::{FlowRunStatus, FlowView};
 use orbit_core::worktree_setup::WorktreeSetup;
 use orbit_core::{
     AgentKind, NodeOutcome, PlanSubtask, SubtaskRun, SubtaskState, TaskTier, Verdict,
@@ -201,6 +202,44 @@ fn single_dependency_starts_from_its_commit_and_receives_its_outcome() {
     let mut reopened = FlowRunner::new(lab.base.join("other"));
     reopened.open_record(&record, Instant::now());
     assert_eq!(outcome(&reopened, "1").summary, "added one");
+}
+
+#[test]
+fn clients_follow_a_run_from_planning_to_the_step_that_needs_them() {
+    let lab = Lab::new();
+    assert_eq!(FlowRunner::new(lab.base.join("other")).flow_summary(), None);
+    let mut flow = lab.start(&plan(&[("a", false, &[])]), "sleep 0.3; echo done");
+    let planning = flow.flow_summary().unwrap();
+    assert_eq!(planning.status, FlowRunStatus::Planning);
+    assert_eq!((planning.task.as_str(), planning.nodes.len()), ("task", 0));
+    let started = Instant::now();
+    while flow.phase == Phase::Planning {
+        assert!(started.elapsed() < Duration::from_secs(30), "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+        flow.poll(Instant::now());
+    }
+    let running = flow.flow_summary().unwrap();
+    assert_eq!(running.status, FlowRunStatus::Running);
+    assert_eq!(running.id, planning.id);
+    assert_eq!(running.started_at_ms, planning.started_at_ms);
+    // Time alone does not change it.
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(flow.flow_summary().unwrap(), running);
+
+    finish(&mut flow);
+    let done = flow.flow_summary().unwrap();
+    assert_eq!(done.status, FlowRunStatus::Completed);
+    assert!(done.finished_at_ms.is_some());
+    assert_eq!((done.nodes_done, done.nodes_total), (1, 1));
+    assert_eq!(done.nodes[0].summary, "done");
+    // It is the run of the history, so a view has it once.
+    let view = FlowView::build(Vec::new(), Some(done), &flow.history, vec![], vec![]);
+    assert_eq!(view.runs.len(), 1);
+
+    flow.phase = Phase::Error("the planner did not answer".into());
+    let failed = flow.flow_summary().unwrap();
+    assert_eq!(failed.status, FlowRunStatus::Failed);
+    assert_eq!(failed.error.as_deref(), Some("the planner did not answer"));
 }
 
 #[test]

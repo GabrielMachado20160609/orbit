@@ -26,6 +26,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::agent_hooks::{AskKind, AskQuestion};
+use crate::flow::{keep_within, FlowView, SessionMetrics, MAX_FLOW_STATE_BYTES};
 use crate::orchestrator_history::{OrchestratorRunRecord, RunOutcome, SubtaskRecord};
 use crate::orchestrator_run::SubtaskState;
 use crate::{AgentStateMachine, AgentStatus, SessionKind, WaitReason};
@@ -94,6 +95,17 @@ pub mod capabilities {
     /// Host reads the conversation of an agent tab as messages
     /// ([`super::RemoteMessage::ReadChat`]).
     pub const CHAT: &str = "chat";
+    /// Host sends one view of the runs, agents, queue and whatever needs the person
+    /// ([`super::RemoteMessage::WatchFlow`]).
+    pub const FLOW: &str = "flow";
+    /// Host lets clients start, approve and stop Orchestrator runs. Reserved: no host advertises
+    /// it yet, because there are no messages for it.
+    pub const FLOW_CONTROL: &str = "flow_control";
+    /// Host reports the context, prompt cache and cost of its agents
+    /// ([`super::RemoteMessage::RequestSessionMetrics`]). A client that sends it in its `Hello`
+    /// follows [`super::RemoteMessage::SessionMetrics`] while it watches the flow; the others get
+    /// a whole [`super::RemoteMessage::FlowState`] instead.
+    pub const SESSION_METRICS: &str = "session_metrics";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -205,9 +217,10 @@ impl From<SessionKind> for RemoteSessionKind {
 }
 
 /// Lifecycle state of a remote session / AI agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteAgentStatus {
+    #[default]
     Idle,
     Running,
     AwaitingInput,
@@ -867,6 +880,32 @@ pub enum RemoteMessage {
     QueueRemove { id: u64 },
     /// Pauses or resumes the queue.
     QueuePause { paused: bool },
+    /// Asks for the flow: the host answers with [`RemoteMessage::FlowState`] and sends it again
+    /// when something changes, at most once per second, until [`RemoteMessage::UnwatchFlow`] or
+    /// until the client disconnects.
+    WatchFlow,
+    /// Stops what [`RemoteMessage::WatchFlow`] started.
+    UnwatchFlow,
+    /// Everything that is going on in the host. Replaces the previous one.
+    FlowState {
+        #[serde(default)]
+        view: FlowView,
+        /// Something was left out to fit one relay frame.
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Asks once for the metrics of the open agents ([`capabilities::SESSION_METRICS`]).
+    RequestSessionMetrics,
+    /// Metrics of the open agents: the reply to [`RemoteMessage::RequestSessionMetrics`], and
+    /// what a client that watches the flow gets when nothing else changed. An agent that is not
+    /// listed has none.
+    SessionMetrics {
+        #[serde(default)]
+        sessions: Vec<SessionMetrics>,
+        /// Some sessions were left out to fit one relay frame.
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
     /// One piece of a file going from the phone to the host. The host picks the folder and the
     /// final name; `name` is only a hint. A piece whose `offset` is not what the host has so
     /// far is ignored and answered with the current [`RemoteMessage::UploadProgress`], so an
@@ -1339,6 +1378,14 @@ pub(crate) const MAX_REMOTE_TEXT_JSON: usize = 170 * 1024;
 /// Longest diff line sent whole (a minified file is a single line).
 const MAX_REMOTE_DIFF_LINE_JSON: usize = 8 * 1024;
 
+/// Room for the fields around the content of a flow message: its type and `truncated`.
+const FLOW_ENVELOPE_BYTES: usize = 64;
+
+/// Bytes `value` takes as JSON; the maximum if it cannot be serialized.
+pub(crate) fn json_len<T: Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
+}
+
 /// Bytes `c` takes inside a JSON string.
 fn json_char_len(c: char) -> usize {
     match c {
@@ -1361,12 +1408,10 @@ pub(crate) fn truncate_json_text(text: &mut String, max: usize) -> bool {
     false
 }
 
-/// Shrinks a file, note or diff that would not fit one relay frame, marking it `truncated`.
+/// Shrinks a file, note, diff, queue or flow that would not fit one relay frame, marking it `truncated`.
 /// Anything else that is too large becomes an [`RemoteMessage::Error`].
 pub fn fit_remote_message(mut message: RemoteMessage) -> RemoteMessage {
-    let fits = |message: &RemoteMessage| {
-        serde_json::to_vec(message).is_ok_and(|json| json.len() <= MAX_REMOTE_MESSAGE_BYTES)
-    };
+    let fits = |message: &RemoteMessage| json_len(message) <= MAX_REMOTE_MESSAGE_BYTES;
     if fits(&message) {
         return message;
     }
@@ -1401,6 +1446,19 @@ pub fn fit_remote_message(mut message: RemoteMessage) -> RemoteMessage {
             for task in tasks {
                 task.truncated |= truncate_json_text(&mut task.text, share);
             }
+        }
+        RemoteMessage::FlowState { view, truncated } => {
+            let (fitted, cut) = view.fit_bytes(MAX_FLOW_STATE_BYTES - FLOW_ENVELOPE_BYTES);
+            *view = fitted;
+            *truncated |= cut;
+        }
+        RemoteMessage::SessionMetrics {
+            sessions,
+            truncated,
+        } => {
+            let all = sessions.len();
+            keep_within(sessions, MAX_FLOW_STATE_BYTES - FLOW_ENVELOPE_BYTES);
+            *truncated |= sessions.len() < all;
         }
         _ => {}
     }
@@ -2926,6 +2984,91 @@ mod tests {
         };
         assert!(tasks[0].truncated && !tasks[1].truncated);
         assert_eq!(tasks[1].text, "curto");
+    }
+
+    #[test]
+    fn flow_messages_extend_version_2_without_breaking_it() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let metrics = SessionMetrics::new("s", "w", Some("claude"));
+        for (message, tag) in [
+            (RemoteMessage::WatchFlow, "watch_flow"),
+            (RemoteMessage::UnwatchFlow, "unwatch_flow"),
+            (
+                RemoteMessage::FlowState {
+                    view: FlowView::default(),
+                    truncated: true,
+                },
+                "flow_state",
+            ),
+            (
+                RemoteMessage::RequestSessionMetrics,
+                "request_session_metrics",
+            ),
+            (
+                RemoteMessage::SessionMetrics {
+                    sessions: vec![metrics],
+                    truncated: false,
+                },
+                "session_metrics",
+            ),
+        ] {
+            let json = serde_json::to_value(&message).unwrap();
+            assert_eq!(json["type"], tag);
+            let back: RemoteMessage = serde_json::from_value(json).unwrap();
+            assert_eq!(back, message);
+        }
+        // Fields a peer does not send, or that this version does not know.
+        assert_eq!(
+            serde_json::from_str::<RemoteMessage>(r#"{"type":"flow_state","later":1}"#).unwrap(),
+            RemoteMessage::FlowState {
+                view: FlowView::default(),
+                truncated: false,
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<RemoteMessage>(r#"{"type":"session_metrics"}"#).unwrap(),
+            RemoteMessage::SessionMetrics {
+                sessions: Vec::new(),
+                truncated: false,
+            }
+        );
+    }
+
+    #[test]
+    fn huge_flow_messages_are_cut_and_say_so() {
+        let agent = |n: usize| crate::FlowAgentSummary {
+            session_id: n.to_string(),
+            title: "🚀\n".repeat(50),
+            metrics: Some(SessionMetrics::new(&n.to_string(), "w", Some("claude"))),
+            ..Default::default()
+        };
+        let view = FlowView {
+            agents: (0..2000).map(agent).collect(),
+            ..FlowView::default()
+        };
+        let sessions = view.session_metrics();
+        for message in [
+            RemoteMessage::FlowState {
+                view,
+                truncated: false,
+            },
+            RemoteMessage::SessionMetrics {
+                sessions,
+                truncated: false,
+            },
+        ] {
+            let fitted = fit_remote_message(message);
+            assert!(json_len(&fitted) <= MAX_FLOW_STATE_BYTES);
+            let (kept, truncated) = match fitted {
+                RemoteMessage::FlowState { view, truncated } => (view.agents.len(), truncated),
+                RemoteMessage::SessionMetrics {
+                    sessions,
+                    truncated,
+                } => (sessions.len(), truncated),
+                other => panic!("{other:?}"),
+            };
+            assert!(truncated && kept > 0 && kept < 2000);
+        }
     }
 
     #[test]

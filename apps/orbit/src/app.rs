@@ -32,6 +32,7 @@ mod pr_notices;
 mod project_icon;
 mod prompt_chips;
 mod queue;
+mod remote_flow;
 mod request_undo;
 mod send_comments;
 mod spend;
@@ -4180,6 +4181,7 @@ impl OrbitApp {
                     self.tick_race_panel(),
                 ];
                 remote_tasks.push(self.publish_queue());
+                remote_tasks.push(self.publish_flow());
                 let names = self.agent_names();
                 let reports: Vec<_> = self
                     .agent_trackers
@@ -22900,6 +22902,7 @@ impl OrbitApp {
             || !self.pending_ssh_blocks.is_empty()
             || self.queue_is_active()
             || self.remote.proto.queue_is_watched()
+            || self.remote.proto.flow_is_watched()
             || self.agent_trackers.values().any(|t| {
                 matches!(t.status(), AgentStatus::Running | AgentStatus::WaitingInput)
                     || t.has_pending_notification()
@@ -28894,6 +28897,8 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::CONVERSATIONS.to_string(),
             orbit_core::remote::capabilities::AGENT_OPTIONS.to_string(),
             orbit_core::remote::capabilities::CHAT.to_string(),
+            orbit_core::remote::capabilities::FLOW.to_string(),
+            orbit_core::remote::capabilities::SESSION_METRICS.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
             orbit_core::remote::capabilities::RESIZE.to_string(),
             orbit_core::remote::capabilities::RELEASE_SIZE.to_string(),
@@ -28918,6 +28923,14 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
     fn queue_state(&self) -> Option<RemoteMessage> {
         Some(self.app.remote_queue_state())
+    }
+
+    fn flow_view(&self) -> Option<orbit_core::flow::FlowView> {
+        Some(self.app.remote_flow_view())
+    }
+
+    fn session_metrics(&self) -> Vec<orbit_core::flow::SessionMetrics> {
+        self.app.remote_session_metrics()
     }
 
     fn queue_add(
