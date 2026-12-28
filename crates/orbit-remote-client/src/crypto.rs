@@ -119,7 +119,7 @@ pub type DeviceIdentity = KeypairIdentity;
 impl KeypairIdentity {
     /// Generates a fresh random static X25519 identity using the OS CSPRNG.
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = StaticSecret::random();
         Self::from_secret_bytes(secret.to_bytes())
     }
 
@@ -243,7 +243,7 @@ pub struct EphemeralKeypair {
 impl EphemeralKeypair {
     /// Generates a fresh ephemeral X25519 keypair.
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let secret = StaticSecret::random();
         let public = PublicKey::from(&secret).to_bytes();
         Self {
             secret: Zeroizing::new(secret.to_bytes()),
