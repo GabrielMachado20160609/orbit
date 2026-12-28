@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Flow over Remote** (protocol only, no new screen yet): paired devices can follow one view of what needs you, the Orchestrator runs, the open agents and the queue, updated at most once per second. The desktop also reports the context, prompt cache and cost of each agent. Older clients and hosts keep working, and share links never receive it.
 
+### Changed
+- **English everywhere else**: the changelog history is now in English, and web notifications, the web app page and the desktop app before the language preference is applied default to English.
+
 ## [0.105.0] - 2026-12-28
 
 ### Added
@@ -50,322 +53,322 @@ Update the relay (`orbit-relay`) as well to see Desktop, Server, and Relay versi
 
 ## [0.103.0] - 2026-12-26
 
-Atualize também o relay (`orbit-relay`) para receber o novo terminal em cores reais e o fluxo **Conversa | Terminal** para todos os agentes no celular e na versão web.
+Also update the relay (`orbit-relay`) to get the new true-color terminal and the **Conversation | Terminal** flow for all agents on your phone and in the web version.
 
 ### Added
-- **Terminal mobile em cores reais (`orbit-relay`)**: suporte completo a ANSI 16 cores (+ bright), 256 cores, TrueColor 24-bit e estilos de texto (`bold`, `dim`, `italic`, `underline`, `strikethrough`, `inverse`, `hidden`), com escape seguro contra XSS e modo `screen` como padrão.
-- **Fluxo Conversa | Terminal universal (`orbit-relay`)**: fallback automático a partir da saída do terminal para provedores sem histórico estruturado em disco (Antigravity `agy`, Copilot, OpenCode e agentes customizados), mantendo prioridade para transcripts nativos.
-- **Barra de status e atalhos no terminal desktop (`orbit-relay`)**: dimensões ao vivo (`cols×rows`), controles `A-`/`A+`, Snippets, Limpar e `^C`, atalhos `Ctrl+Shift+C/V` e zoom `Ctrl+/-/0`, além do ícone do agente nas abas.
+- **True-color mobile terminal (`orbit-relay`)**: full support for ANSI 16 colors (+ bright), 256 colors, 24-bit TrueColor and text styles (`bold`, `dim`, `italic`, `underline`, `strikethrough`, `inverse`, `hidden`), with XSS-safe escaping and `screen` mode as the default.
+- **Universal Conversation | Terminal flow (`orbit-relay`)**: automatic fallback built from the terminal output for providers without a structured history on disk (Antigravity `agy`, Copilot, OpenCode and custom agents), while native transcripts keep priority.
+- **Status bar and shortcuts in the desktop terminal (`orbit-relay`)**: live dimensions (`cols×rows`), `A-`/`A+` controls, Snippets, Clear and `^C`, the `Ctrl+Shift+C/V` shortcuts and `Ctrl+/-/0` zoom, plus the agent icon on tabs.
 
 ### Fixed
-- **Reajuste de linhas no celular (`orbit-relay`)**: medição de largura considerando caracteres de desenho de linha (`─`) com margem de segurança, invalidação de `phoneFit` ao mudar fonte/modo/rotação/webfont e `white-space: pre` no modo `screen` ajustado para evitar quebras órfãs de divisórias `────`.
+- **Line reflow on the phone (`orbit-relay`)**: width measurement now accounts for box-drawing characters (`─`) with a safety margin, `phoneFit` is invalidated when the font/mode/rotation/webfont changes, and `white-space: pre` in `screen` mode was adjusted to avoid orphaned wraps of `────` dividers.
 
 ## [0.102.0] - 2026-12-26
 
-Para ver os ícones oficiais de Copilot, OpenCode e Qwen Code no celular, atualize também o relay (`orbit-relay`).
+To see the official Copilot, OpenCode and Qwen Code icons on your phone, also update the relay (`orbit-relay`).
 
 ### Added
-- **Ícones oficiais dos provedores**: GitHub Copilot, OpenCode e Qwen Code agora exibem seus ícones oficiais no aplicativo, no site e no PWA do `orbit-relay`, adaptados aos temas claro e escuro.
+- **Official provider icons**: GitHub Copilot, OpenCode and Qwen Code now show their official icons in the app, on the website and in the `orbit-relay` PWA, adapted to the light and dark themes.
 
 ### Fixed
-- **Comparação de agentes**: corridas salvas com o Gemini CLI já não impedem o carregamento das demais.
+- **Agent comparison**: saved races with Gemini CLI no longer prevent the others from loading.
 
 ## [0.101.0] - 2026-12-26
 
-Para ver o novo ícone oficial e a lista atualizada de agentes no celular, atualize também o relay (`orbit-relay`).
+To see the new official icon and the updated list of agents on your phone, also update the relay (`orbit-relay`).
 
 ### Changed
-- **Ícone oficial unificado**: o ícone oficial do Orbit agora é usado de forma consistente no aplicativo, no `README.md`, no site (`favicon.svg`) e no PWA do `orbit-relay`.
+- **Unified official icon**: the official Orbit icon is now used consistently in the app, in `README.md`, on the website (`favicon.svg`) and in the `orbit-relay` PWA.
 
 ### Removed
-- **Gemini CLI**: removido do aplicativo, `orbit-server`, PWA e site (incluindo o mapa orbital). Configurações e estados antigos que referenciem o Gemini continuam abrindo sem erro.
+- **Gemini CLI**: removed from the app, `orbit-server`, the PWA and the website (including the orbital map). Old settings and state that reference Gemini still open without errors.
 
 ## [0.100.0] - 2026-12-26
 
 ### Changed
-- **Órbita** com visual novo: planetas em esfera com faixas, atmosfera e brilho, órbitas com profundidade, céu de estrelas no lugar da grade de pontos, agentes com brilho e um anel pulsando em quem espera você. A posição de cada projeto e agente não muda.
-- **Dividir terminal** alterna sozinho entre lado a lado e empilhado. `Ctrl+Shift+D` e `Ctrl+Shift+E` fazem a mesma coisa.
+- **Orbit map** with a new look: spherical planets with bands, atmosphere and glow, orbits with depth, a starry sky instead of the dot grid, glowing agents and a pulsing ring on whoever is waiting for you. The position of each project and agent doesn't change.
+- **Split terminal** now alternates on its own between side by side and stacked. `Ctrl+Shift+D` and `Ctrl+Shift+E` do the same thing.
 
 ### Added
-- **Build de macOS (Apple Silicon / `arm64`)**: pacote `orbit-macos-arm64.tar.gz` incluído no CI e nas releases (assinado em `SHA256SUMS`; abre links no navegador do sistema, sem navegador embutido).
-- **Apoiar o projeto**: opção em *Configurações > Sobre*, badge e `.github/FUNDING.yml` apontando para o GitHub Sponsors.
-- **Ícone do projeto**: botão direito no projeto na barra lateral, ou *Ícone do projeto* na paleta, para usar um ícone do Orbit ou uma imagem (PNG, JPEG, WebP).
-- **Ícone do provedor de IA** nos terminais, na barra lateral e nas abas, também para `claude-personal` e agentes personalizados.
-- **Reordenar abas**: arraste uma aba sobre outra, na barra superior ou na vertical; uma linha mostra onde ela vai cair. A ordem é mantida ao reabrir o Orbit.
-- **Variáveis de ambiente por projeto**: em *Configurações > Agentes > Variáveis de ambiente*, cada projeto pode usar o perfil ativo, um perfil próprio ou nenhum. Vale para terminais, agentes, Orquestrador e IA dos blocos; se o perfil define `CLAUDE_CONFIG_DIR`, o uso, o fluxo e a retomada das abas do Claude leem essa pasta.
-- **Padrões do Claude em agentes personalizados**: um comando como `claude-personal` pode ser marcado com *É o Claude Code* e abrir com o modelo, o advisor e as permissões configurados.
+- **macOS build (Apple Silicon / `arm64`)**: `orbit-macos-arm64.tar.gz` package included in CI and in releases (signed in `SHA256SUMS`; opens links in the system browser, with no embedded browser).
+- **Support the project**: option in *Settings > About*, a badge and `.github/FUNDING.yml` pointing to GitHub Sponsors.
+- **Project icon**: right-click the project in the sidebar, or use *Project icon* in the palette, to use an Orbit icon or an image (PNG, JPEG, WebP).
+- **AI provider icon** on terminals, in the sidebar and on tabs, also for `claude-personal` and custom agents.
+- **Reorder tabs**: drag one tab over another, in the top bar or the vertical one; a line shows where it will drop. The order is kept when you reopen Orbit.
+- **Per-project environment variables**: in *Settings > Agents > Environment variables*, each project can use the active profile, its own profile or none. It applies to terminals, agents, the Orchestrator and block AI; if the profile sets `CLAUDE_CONFIG_DIR`, the usage, stream and resume of Claude tabs read that folder.
+- **Claude defaults for custom agents**: a command such as `claude-personal` can be marked with *This is Claude Code* and open with the configured model, advisor and permissions.
 
 ### Fixed
-- **Acentos no terminal (Windows)**: teclas mortas não mandam mais o acento antes da letra (`avi~ão` agora sai `avião`), e `~` + espaço digita `~`.
-- **PowerShell (Windows)**: abrir um terminal não enche mais a tela de blocos com comandos antigos nem faz o título da aba piscar. Com PSReadLine 2.2 ou anterior, a integração tratava cada linha do arquivo de histórico como um comando executado.
+- **Accents in the terminal (Windows)**: dead keys no longer send the accent before the letter (`avi~ão` now comes out as `avião`), and `~` + space types `~`.
+- **PowerShell (Windows)**: opening a terminal no longer fills the screen with blocks of old commands or makes the tab title flicker. With PSReadLine 2.2 or earlier, the integration treated each line of the history file as an executed command.
 
 ## [0.99.0] - 2026-12-26
 
-Para ver o Qwen Code com nome e visão Conversa no celular, atualize também o relay (`orbit-relay`).
+To see Qwen Code with its name and the Conversation view on your phone, also update the relay (`orbit-relay`).
 
 ### Added
-- **Qwen Code CLI (`qwen`)**: detecção automática, iniciador de agentes (`Ctrl+Shift+A`), paleta de comandos, modelo (`--model`), orquestrador headless (`-p`), retomada de sessão (`--session-id` / `--resume`), busca de conversas antigas (`~/.qwen/projects/*/chats/*.jsonl`), visão Conversa no celular, `orbit-server` e PWA mobile (ícone neutro).
+- **Qwen Code CLI (`qwen`)**: automatic detection, agent launcher (`Ctrl+Shift+A`), command palette, model (`--model`), headless orchestrator (`-p`), session resume (`--session-id` / `--resume`), search of past conversations (`~/.qwen/projects/*/chats/*.jsonl`), Conversation view on the phone, `orbit-server` and mobile PWA (neutral icon).
 
 ### Changed
-- Site: Qwen Code adicionado à lista de agentes, mapa orbital (7 planetas enquadrados inclusive em "Know who needs you") e perguntas frequentes, além das novidades de blocos com IA, autonomia, SSH, diagnóstico/revisão/testes e ditado por voz.
+- Website: Qwen Code added to the list of agents, the orbital map (7 planets framed, including in "Know who needs you") and the frequently asked questions, plus the news about AI blocks, autonomy, SSH, diagnostics/review/tests and voice dictation.
 
 ### Known Limitations
-- O Orbit não injeta hooks por aba no Qwen Code via linha de comando nem altera `~/.qwen/settings.json`; por isso o estado das abas segue lido pela tela (como Codex, Gemini e Antigravity), e trocar de conversa dentro de uma aba aberta (`/clear`, `/new`, `/reset`, `/resume`) não atualiza o id seguido ao reabrir ou na visão Conversa do celular. Custo/uso e Skills e agentes ainda não leem o Qwen Code.
+- Orbit doesn't inject per-tab hooks into Qwen Code via the command line, nor does it change `~/.qwen/settings.json`; so tab state is still read from the screen (as with Codex, Gemini and Antigravity), and switching conversations inside an open tab (`/clear`, `/new`, `/reset`, `/resume`) doesn't update the id followed on reopen or in the phone's Conversation view. Cost/usage and Skills and agents don't read Qwen Code yet.
 
 ## [0.98.0] - 2026-12-26
 
 ### Added
-- **Níveis de autonomia dos agentes**: perguntar tudo (padrão), só leitura segura, regras próprias ou totalmente automático, com histórico de auto-aprovadas na caixa de entrada dos agentes. Perguntas, aprovação de plano e pedidos para sair do sandbox sempre exigem confirmação.
-- **SSH com blocos automáticos**: opção por servidor ou global em Configurações > Terminal > Conexões SSH para ativar os blocos no shell remoto depois do login, sem guardar senhas.
-- **Corrigir diagnósticos com agente**: botão no popup de diagnósticos do editor e comando na paleta.
-- **Revisar e gerar testes**: ações no painel e na área de Git, na paleta e no menu do Explorador.
-- **Ditado por voz**: cartão em Configurações > Terminal, disponível em qualquer terminal, agente e no Compositor, sem Enter automático.
+- **Agent autonomy levels**: ask all (default), safe read-only, custom rules or full auto, with a history of auto-approved requests in the agent inbox. Questions, plan approval and requests to leave the sandbox always require confirmation.
+- **SSH with automatic blocks**: per-server or global option in Settings > Terminal > SSH connections to turn on blocks in the remote shell after login, without storing passwords.
+- **Fix diagnostics with agent**: button in the editor's diagnostics popup and command in the palette.
+- **Review and generate tests**: actions in the Git panel and area, in the palette and in the Explorer menu.
+- **Voice dictation**: card in Settings > Terminal, available in any terminal, agent and in the Composer, with no automatic Enter.
 
 ## [0.97.0] - 2026-12-25
 
 ### Added
-- **Explicar comando com IA**: digite `#? <comando>` no prompt (com IA no prompt ligada) ou abra `Ctrl+K` > "Explicar comando com IA" para ver o que o comando e suas flags fazem e os possíveis riscos, sem executar nada.
-- **Analisar saída do bloco com IA**: ação na barra do bloco e na paleta (`Ctrl+K` > "Analisar saída do bloco com IA") para resumir a saída de qualquer bloco (com sucesso ou erro), destacar alertas e sugerir o próximo passo, com opção de continuar em uma aba de agente.
-- **`orbit ask` no terminal (pipes)**: subcomando CLI `orbit ask [--format text|markdown|json] [--provider ...] [--no-stdin] "<pergunta>"` que lê a entrada do pipe, mascara segredos antes de enviar à CLI local de IA (sem abrir janela nem executar ferramentas) e imprime a resposta.
-- **Correção proativa no prompt**: sugere correções de alta confiança para erros de digitação de comandos (como `gti status` -> `git status`) antes mesmo do Enter, aceitas com a seta para a direita, além da correção após "command not found".
+- **Explain command with AI**: type `#? <command>` at the prompt (with AI in the prompt turned on) or open `Ctrl+K` > "Explain command with AI" to see what the command and its flags do and the possible risks, without running anything.
+- **Analyze block output with AI**: action on the block bar and in the palette (`Ctrl+K` > "Analyze block output with AI") to summarize the output of any block (successful or failed), highlight warnings and suggest the next step, with the option to continue in an agent tab.
+- **`orbit ask` in the terminal (pipes)**: CLI subcommand `orbit ask [--format text|markdown|json] [--provider ...] [--no-stdin] "<question>"` that reads input from the pipe, masks secrets before sending it to the local AI CLI (without opening a window or running tools) and prints the answer.
+- **Proactive correction at the prompt**: suggests high-confidence fixes for command typos (such as `gti status` -> `git status`) even before Enter, accepted with the right arrow, in addition to the correction after "command not found".
 
 ### Changed
-- Site: GitHub Copilot CLI e OpenCode adicionados à lista de agentes, mapa orbital e perguntas frequentes.
+- Website: GitHub Copilot CLI and OpenCode added to the list of agents, the orbital map and the frequently asked questions.
 
 ## [0.96.0] - 2026-12-25
 
-Para ver os dois agentes novos com nome no celular, atualize também o relay (`orbit-relay`).
+To see the two new agents by name on your phone, also update the relay (`orbit-relay`).
 
 ### Added
-- GitHub Copilot CLI e OpenCode no iniciador de agentes, na paleta, na fila, no orquestrador, no `orbit-server` e no celular, com ícone neutro.
-- Estado das abas dos dois: trabalhando, pedindo permissão, com pergunta ou terminou. A resposta é no terminal da aba. Vale para o Copilot 1.0.51 em diante e o OpenCode 1.19.6 em diante (linha 1) ou 2.6.7 em diante (linha 2); nas outras versões o estado é lido pela tela. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#pedidos-dos-agentes).
-- As abas dos dois voltam para a conversa em que estavam. As conversas do Copilot também entram na busca de conversas anteriores.
+- GitHub Copilot CLI and OpenCode in the agent launcher, the palette, the queue, the orchestrator, `orbit-server` and on the phone, with a neutral icon.
+- Tab state for both: working, asking for permission, with a question or finished. You answer in the tab's terminal. Applies to Copilot 1.0.51 and later and OpenCode 1.19.6 and later (line 1) or 2.6.7 and later (line 2); on other versions the state is read from the screen. Details in [docs/REMOTE.md](docs/REMOTE.md#agent-requests).
+- Tabs for both go back to the conversation they were in. Copilot conversations also show up in the past conversations search.
 
 ### Changed
-- Configurações > Agentes > Custos e uso: "Pedidos do Claude Code" agora se chama "Pedidos dos agentes", porque também liga e desliga os avisos do Copilot e do OpenCode.
+- Settings > Agents > Costs and usage: "Claude Code requests" is now called "Agent requests", because it also turns the Copilot and OpenCode notices on and off.
 
 ### Known Limitations
-- Copilot e OpenCode ainda não têm cartão para responder pedidos, conversa em mensagens no celular, custo e uso, nem entram em Skills e agentes. As conversas antigas do OpenCode não são listadas.
-- Modelo e esforço podem ser escolhidos no Copilot, mas não no OpenCode, que usa o da configuração dele.
+- Copilot and OpenCode don't yet have a card for answering requests, a message-style conversation on the phone, or cost and usage, and they aren't part of Skills and agents. Past OpenCode conversations aren't listed.
+- Model and effort can be chosen in Copilot, but not in OpenCode, which uses the one from its own configuration.
 
 ## [0.95.0] - 2026-12-25
 
 ### Added
-- `orbit-server check-config`: valida o arquivo de configuração sem iniciar o servidor.
-- `orbit-server log --follow` (ou `-f`): continua imprimindo as linhas novas do log.
-- `--help` próprio para cada comando do `orbit-server`. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+- `orbit-server check-config`: validates the configuration file without starting the server.
+- `orbit-server log --follow` (or `-f`): keeps printing new log lines.
+- Dedicated `--help` for each `orbit-server` command. Details in [docs/SERVER.md](docs/SERVER.md).
 
 ### Changed
-- Dependências atualizadas (vte 0.15, tokio 1.55, tokio-tungstenite 0.30 e correções menores).
+- Updated dependencies (vte 0.15, tokio 1.55, tokio-tungstenite 0.30 and minor fixes).
 
 ## [0.94.0] - 2026-12-25
 
 ### Added
-- `orbit-server status --json`: estado do servidor em JSON (`schema_version` 1), sem segredos, para scripts e monitoramento.
-- `packaging/uninstall-server.sh`: desinstala o `orbit-server`; com `--purge` remove também configuração e estado. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+- `orbit-server status --json`: server state as JSON (`schema_version` 1), without secrets, for scripts and monitoring.
+- `packaging/uninstall-server.sh`: uninstalls `orbit-server`; with `--purge` it also removes configuration and state. Details in [docs/SERVER.md](docs/SERVER.md).
 
 ## [0.93.1] - 2026-12-25
 
-Para as novidades do celular, atualize também o relay (`orbit-relay`).
+For the new phone features, also update the relay (`orbit-relay`).
 
 ### Fixed
-- Celular e web: botões só com ícone ou glifo e indicadores de status ganharam rótulos para leitores de tela.
+- Phone and web: icon-only or glyph-only buttons and status indicators got labels for screen readers.
 
 ### Changed
-- Documentação: guia de contribuição, política de segurança, índice de `docs/` e seção de problemas comuns do servidor.
-- Mais testes no relay, no servidor, no cliente remoto e no terminal.
+- Documentation: contributing guide, security policy, `docs/` index and a section on common server problems.
+- More tests in the relay, the server, the remote client and the terminal.
 
 ## [0.93.0] - 2026-12-24
 
-Para as novidades do celular, atualize também o relay (`orbit-relay`).
+For the new phone features, also update the relay (`orbit-relay`).
 
 ### Changed
-- Celular: mensagens do agente na visão Conversa passam a renderizar listas numeradas, tabelas (com rolagem horizontal própria) e links `http`/`https` de forma segura.
+- Phone: agent messages in the Conversation view now safely render numbered lists, tables (with their own horizontal scrolling) and `http`/`https` links.
 
 ### Fixed
-- Celular: após enviar `/clear` seguido de outra mensagem na visão Conversa, o balão pendente de `/clear` desaparece assim que a nova mensagem entra no histórico.
+- Phone: after sending `/clear` followed by another message in the Conversation view, the pending `/clear` bubble disappears as soon as the new message enters the history.
 
 ## [0.92.0] - 2026-12-24
 
-Para as novidades do celular, atualize também o relay (`orbit-relay`).
+For the new phone features, also update the relay (`orbit-relay`).
 
 ### Added
-- **Conversa no celular**: nas abas de agente, o celular abre a conversa como mensagens, com o que o agente fez resumido em uma linha e o pedido de permissão logo abaixo. O terminal fica a um toque. Vale para Claude Code, Codex e Gemini. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#conversa-com-o-agente-no-celular).
+- **Conversation on the phone**: on agent tabs, the phone opens the conversation as messages, with what the agent did summarized in one line and the permission request right below. The terminal is one tap away. Applies to Claude Code, Codex and Gemini. Details in [docs/REMOTE.md](docs/REMOTE.md#conversation-with-the-agent-on-the-phone).
 
 ### Changed
-- Celular: o campo de mensagem de um agente cresce com o texto, e Enter no teclado do aparelho quebra a linha; o botão envia.
+- Phone: an agent's message field grows with the text, and Enter on the device keyboard inserts a line break; the button sends.
 
 ### Fixed
-- Celular: tocar na saída do terminal não abre a aba de novo.
-- Editar a imagem de fundo no `config.toml` com o Orbit aberto passa a valer na hora, sem reiniciar (correção de @GabrielMachado20160609).
+- Phone: tapping the terminal output no longer opens the tab again.
+- Editing the background image in `config.toml` while Orbit is open now takes effect immediately, without restarting (fix by @GabrielMachado20160609).
 
 ## [0.91.0] - 2026-12-24
 
-Para as novidades do celular, atualize também o relay (`orbit-relay`).
+For the new phone features, also update the relay (`orbit-relay`).
 
 ### Added
-- **Terminal do tamanho do celular**: ao abrir uma aba no celular, o terminal passa a ter as colunas e linhas da tela dele, e volta ao tamanho do computador quando você sai ou volta a usar a aba no computador. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#tamanho-do-terminal-no-celular).
-- O log de início do `orbit-server` e o registro `start` do log de acesso mostram a versão do servidor.
+- **Phone-sized terminal**: when you open a tab on the phone, the terminal takes on the columns and rows of its screen, and goes back to the computer's size when you leave or return to using the tab on the computer. Details in [docs/REMOTE.md](docs/REMOTE.md#terminal-size-on-the-phone).
+- The `orbit-server` startup log and the access log's `start` record show the server version.
 
 ### Changed
-- Celular: Esc, Tab, as setas e Enter ficam sempre à vista acima do campo de mensagem; as outras teclas vêm ao deslizar a fileira.
+- Phone: Esc, Tab, the arrows and Enter are always visible above the message field; swipe the row to get the other keys.
 
 ## [0.90.0] - 2026-12-24
 
 ### Added
-- **Instalador do Orbit Server para Linux**: `sudo bash packaging/install-server.sh` baixa o binário (`x86_64` ou `arm64`), confere a assinatura e o SHA-256, cria o usuário, a configuração de exemplo e a unidade systemd. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+- **Orbit Server installer for Linux**: `sudo bash packaging/install-server.sh` downloads the binary (`x86_64` or `arm64`), checks the signature and the SHA-256, and creates the user, the sample configuration and the systemd unit. Details in [docs/SERVER.md](docs/SERVER.md).
 
 ### Fixed
-- No Windows, os cartões do terminal ficam no lugar certo depois de mudar o tamanho da janela.
+- On Windows, terminal cards stay in the right place after the window is resized.
 
 ## [0.89.0] - 2026-12-23
 
 ### Added
-- **Cartões na saída**: testes (`cargo test`, pytest, Jest e Vitest) aparecem com quantos passaram e falharam, o arquivo de cada falha, e botões para mandar as falhas ao agente ou rodar só o que falhou; respostas JSON viram tabela. Detalhes em [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
-- **Enquanto você estava fora**: um resumo na volta com quem espera você, o que terminou e o gasto. Detalhes em [docs/AWAY-SUMMARY.md](docs/AWAY-SUMMARY.md).
+- **Output cards**: tests (`cargo test`, pytest, Jest and Vitest) show how many passed and failed, the file of each failure, and buttons to send the failures to the agent or rerun only what failed; JSON responses become a table. Details in [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
+- **While you were away**: a summary when you come back with who is waiting for you, what finished and what was spent. Details in [docs/AWAY-SUMMARY.md](docs/AWAY-SUMMARY.md).
 
 ## [0.88.0] - 2026-12-23
 
-Para as novidades do celular, atualize também o relay (`orbit-relay`).
+For the new phone features, also update the relay (`orbit-relay`).
 
 ### Added
-- **Órbita**: uma aba com os agentes de todos os projetos abertos, em um mapa e em cartões para responder pedidos, ver o que cada um faz e mandar um novo pedido (`Ctrl+Shift+Y`). Detalhes em [docs/AGENT-MAP.md](docs/AGENT-MAP.md).
-- **Conversas antigas no celular**: procurar e continuar conversas do Claude Code, Codex, Gemini e Antigravity, no computador ou no Orbit Server.
-- **Modelo e worktree no celular**: escolher o modelo ao abrir um agente e, no computador, abrir em uma worktree própria.
+- **Orbit map**: a tab with the agents of all open projects, on a map and on cards to answer requests, see what each one is doing and send a new request (`Ctrl+Shift+Y`). Details in [docs/AGENT-MAP.md](docs/AGENT-MAP.md).
+- **Past conversations on the phone**: search and continue Claude Code, Codex, Gemini and Antigravity conversations, on the computer or on Orbit Server.
+- **Model and worktree on the phone**: choose the model when opening an agent and, on the computer, open it in its own worktree.
 
 ## [0.87.0] - 2026-12-23
 
-Para as novidades do celular, atualize também o relay (`orbit-relay`).
+For the new phone features, also update the relay (`orbit-relay`).
 
 ### Added
-- **Skills e agentes**: uma tela com o que o Claude Code, Codex, Gemini e Antigravity leem do projeto e da sua pasta de usuário, para criar, editar no Orbit e mandar para a lixeira. Servidores MCP e hooks aparecem sem nenhum valor. Detalhes em [docs/LIBRARY.md](docs/LIBRARY.md).
-- **Skills no celular**: listar, ler, criar, editar e apagar, do computador ou do Orbit Server.
-- Celular: fechar um terminal do computador e teclas Shift Tab, esquerda e direita.
-- **Lateral por projeto**: quantos agentes esperam você, terminaram ou estão rodando.
+- **Skills and agents**: a screen with what Claude Code, Codex, Gemini and Antigravity read from the project and from your user folder, to create, edit in Orbit and send to the trash. MCP servers and hooks appear without any values. Details in [docs/LIBRARY.md](docs/LIBRARY.md).
+- **Skills on the phone**: list, read, create, edit and delete, from the computer or from Orbit Server.
+- Phone: close a computer terminal, and Shift Tab, left and right keys.
+- **Sidebar by project**: how many agents are waiting for you, have finished or are running.
 
 ### Changed
-- Pedidos de Read, Glob e Grep mostram o arquivo ou a busca numa linha.
-- Saída só é recolhida quando esconde três linhas ou mais.
+- Read, Glob and Grep requests show the file or the search on one line.
+- Output is only collapsed when it hides three lines or more.
 
 ### Fixed
-- Blocos de comando, imagens e busca acompanham o texto quando o terminal muda de tamanho, sem perder o histórico.
-- Textos de uma linha terminam em reticências em vez de quebrar letra a letra.
-- Celular: o agente aberto com um pedido agora começa sozinho, e uma nota que mudou não é gravada por cima.
-- Compartilhar aba por link volta a copiar o link.
-- Linux: a lista de processos não conta cada thread como um processo.
+- Command blocks, images and search follow the text when the terminal is resized, without losing the history.
+- Single-line texts end with an ellipsis instead of breaking letter by letter.
+- Phone: an agent opened with a request now starts on its own, and a note that has changed is not overwritten.
+- Sharing a tab by link copies the link again.
+- Linux: the process list no longer counts each thread as a process.
 
 ## [0.86.0] - 2026-12-23
 
 ### Added
-- **Menu no Explorador**: novo arquivo ou pasta, abrir no editor externo ou no sistema, mencionar no pedido ao agente e mover para a lixeira.
-- **Arquivo mudado fora do Orbit**: com alterações não salvas, o Orbit avisa e deixa ver a versão do disco, escolher uma das duas ou juntar as duas.
-- **Abas de agente com o assunto da conversa**, também no celular, e atalho para o próximo agente que espera você (`Ctrl+Shift+J`). Quem terminou aparece separado de quem precisa de você.
-- **Novidades** depois de atualizar, também pela paleta.
-- Ícones oficiais do Claude, Codex, Gemini CLI e Antigravity; página própria de Notificações nas configurações.
-- Selecionar e copiar mais do que cabe na tela do terminal, e mouse repassado ao programa que o pede.
-- Celular: aviso quando a conexão cai, com a hora dos dados na tela.
+- **Explorer menu**: new file or folder, open in the external editor or in the system, mention in the request to the agent and move to the trash.
+- **File changed outside Orbit**: with unsaved changes, Orbit warns you and lets you view the disk version, choose one of the two or merge both.
+- **Agent tabs named after the conversation topic**, also on the phone, and a shortcut to the next agent waiting for you (`Ctrl+Shift+J`). Finished agents are listed apart from those that need you.
+- **What's new** after updating, also from the palette.
+- Official Claude, Codex, Gemini CLI and Antigravity icons; a dedicated Notifications page in Settings.
+- Select and copy more than fits on the terminal screen, and mouse events passed through to the program that asks for them.
+- Phone: a notice when the connection drops, with the time of the data on screen.
 
 ### Changed
-- Cartões de pedido recolhidos numa linha.
-- Binários menores.
+- Request cards collapsed into one line.
+- Smaller binaries.
 
 ### Fixed
-- Editor: desfazer e refazer, rolagem, foco do teclado e avisos fora do texto.
-- Botões da janela e busca sempre na tela, mesmo com muitas abas.
-- Sem placa de vídeo: texto inteiro e números de linha certos.
-- Windows: número da linha do cursor legível.
-- Configurações: cada página abre no começo e a busca acha todas as opções.
+- Editor: undo and redo, scrolling, keyboard focus and notices outside the text.
+- Window buttons and search always on screen, even with many tabs.
+- Without a graphics card: full text and correct line numbers.
+- Windows: the cursor's line number is readable.
+- Settings: each page opens at the top and search finds every option.
 
 ## [0.85.0] - 2026-12-23
 
-Para as novidades do celular, atualize também o relay (`orbit-relay`), porque é ele que entrega o app. Quem usa o Orbit Server segue "Atualizar um servidor já instalado", em [docs/SERVER.md](docs/SERVER.md).
+For the new phone features, also update the relay (`orbit-relay`), because it is what delivers the app. If you use Orbit Server, follow "Updating an installed server" in [docs/SERVER.md](docs/SERVER.md).
 
 ### Added
 
-**Agentes**
-- **Responder aos pedidos do Claude Code**: quando ele pede permissão, faz uma pergunta ou quer aprovação de um plano, o pedido aparece inteiro num cartão, na lista de agentes e no celular pareado, com botões para responder. A primeira resposta vale em todos os lugares, e o diálogo do terminal continua funcionando. Pede o Claude Code 2.1.80 ou mais novo; os outros agentes seguem só com o aviso de que esperam você.
-- **Fila de pedidos**: escreva o que vem depois e cada agente livre pega o próximo. A fila espera permissões, perguntas e o texto que você ainda não enviou, e pausa se um pedido para no meio. Se o Claude Code chega ao limite de uso, ela continua sozinha quando ele volta. Detalhes em [docs/QUEUE.md](docs/QUEUE.md).
-- **Desfazer um pedido**: volta os arquivos ao que eram antes de um pedido a um agente, inclusive o que ele mudou por comando. O que você mudou depois fica, o histórico do Git não muda e dá para desfazer o desfazer. As cópias ficam só no computador, por 7 dias. Detalhes em [docs/UNDO.md](docs/UNDO.md).
-- **A mesma tarefa em vários agentes**: de 2 a 5 agentes recebem o mesmo pedido, cada um na própria worktree, e você compara os resultados e traz um para o projeto. O Orbit confirma antes, porque cada agente gasta por conta própria. Detalhes em [docs/SAME-TASK.md](docs/SAME-TASK.md).
-- **Conversas antigas**: busca as conversas do Claude Code, Codex, Gemini e Antigravity deste computador e continua uma delas numa aba. Codex, Gemini e Antigravity também voltam à conversa ao reabrir o Orbit. Detalhes em [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
-- **Aviso de gasto**: com um valor em *Configurações > Agentes > Custos e uso*, cada aba avisa ao chegar a 80% dele e quando passa, com um botão para interromper o agente. Na assinatura, o aviso diz que o valor é o equivalente na API. Detalhes em [docs/COSTS.md](docs/COSTS.md).
+**Agents**
+- **Answer Claude Code requests**: when it asks for permission, asks a question or wants a plan approved, the whole request appears on a card, in the agent list and on the paired phone, with buttons to answer. The first answer counts everywhere, and the terminal dialog keeps working. Requires Claude Code 2.1.80 or newer; the other agents still only notify you that they are waiting.
+- **Request queue**: write what comes next and each free agent picks up the next one. The queue waits for permissions, questions and text you haven't sent yet, and pauses if a request stops midway. If Claude Code hits the usage limit, the queue carries on by itself when it comes back. Details in [docs/QUEUE.md](docs/QUEUE.md).
+- **Undo a request**: restores the files to how they were before a request to an agent, including what it changed via commands. What you changed afterwards stays, the Git history doesn't change and you can undo the undo. The copies stay only on the computer, for 7 days. Details in [docs/UNDO.md](docs/UNDO.md).
+- **The same task in several agents**: 2 to 5 agents get the same request, each in its own worktree, and you compare the results and bring one into the project. Orbit confirms first, because each agent spends on its own. Details in [docs/SAME-TASK.md](docs/SAME-TASK.md).
+- **Past conversations**: searches the Claude Code, Codex, Gemini and Antigravity conversations on this computer and continues one of them in a tab. Codex, Gemini and Antigravity also return to the conversation when you reopen Orbit. Details in [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
+- **Spend warning**: with an amount set in *Settings > Agents > Costs and usage*, each tab warns you when it reaches 80% of it and when it goes over, with a button to interrupt the agent. On a subscription, the warning says the amount is the API equivalent. Details in [docs/COSTS.md](docs/COSTS.md).
 
-**Git e worktrees**
-- **Comentar linhas do diff**: clique no número de uma linha, escreva o que mudar e mande todos os comentários a um agente numa mensagem só. Detalhes em [docs/REVIEW.md](docs/REVIEW.md).
-- **Worktrees prontas para usar**: uma worktree nova recebe o `.env` e os outros arquivos locais que o Git ignora, e roda o comando de preparo que você escolher para o projeto. Vale também para o Orquestrador e para os agentes que você cadastrou. Detalhes em [docs/WORKTREES.md](docs/WORKTREES.md).
-- **Worktrees do projeto**: commits, PR e testes de cada worktree numa tela, com botões para pedir o commit, criar o PR, pedir a correção e limpar a pasta e a branch sem perder commits.
-- **Aviso dos testes de um PR**: o Orbit conta quando terminam e, se falharam, pede a correção ao agente com um clique. Usa o `gh`; para desligar, *Configurações > Terminal > Notificações > Notificar testes de PR*.
-- **Fila e worktrees na API local e no MCP**: oito ferramentas novas, e `start_agent` aceita a pasta em que o agente abre. Detalhes em [docs/API.md](docs/API.md).
+**Git and worktrees**
+- **Comment on diff lines**: click a line number, write what to change and send all the comments to an agent in a single message. Details in [docs/REVIEW.md](docs/REVIEW.md).
+- **Ready-to-use worktrees**: a new worktree gets the `.env` and the other local files that Git ignores, and runs the setup command you choose for the project. It also applies to the Orchestrator and to the agents you registered. Details in [docs/WORKTREES.md](docs/WORKTREES.md).
+- **Project worktrees**: commits, PR and checks of each worktree on one screen, with buttons to ask for the commit, create the PR, ask for the fix and clean up the folder and the branch without losing commits.
+- **PR check notices**: Orbit tells you when they finish and, if they failed, asks the agent for a fix in one click. Uses `gh`; to turn it off, *Settings > Terminal > Notifications > Notify PR checks*.
+- **Queue and worktrees in the local API and MCP**: eight new tools, and `start_agent` accepts the folder the agent opens in. Details in [docs/API.md](docs/API.md).
 
-**Celular e navegador**
-- **Avisos que dizem o motivo**: o celular mostra qual agente parou e o que ele precisa, e o toque abre a aba. O texto vai cifrado, direto do computador, e a inscrição não se perde quando o relay reinicia.
-- **Fila, comentários no diff e worktrees no celular**: acompanhe e pause a fila, ponha pedidos, comente linhas de um diff e peça a correção dos testes de um PR.
-- **Fotos e arquivos**: anexe do celular, ou solte e cole na tela larga do navegador. O envio é cifrado e continua de onde parou se a conexão cair.
-- **App em inglês**: segue o idioma do navegador, e *Ajustes > Idioma* fixa um dos dois.
+**Phone and browser**
+- **Notifications that say why**: the phone shows which agent stopped and what it needs, and a tap opens the tab. The text is sent encrypted, straight from the computer, and the subscription isn't lost when the relay restarts.
+- **Queue, diff comments and worktrees on the phone**: follow and pause the queue, add requests, comment on diff lines and ask for a PR's checks to be fixed.
+- **Photos and files**: attach from the phone, or drop and paste on the browser's wide screen. The upload is encrypted and resumes where it left off if the connection drops.
+- **App in English**: it follows the browser language, and *Settings > Language* pins one of the two.
 
 **Orbit Server**
-- **Fila de pedidos no servidor**: os agentes seguem os pedidos com o seu computador desligado. Depois de um reinício ela volta pausada; `resume_queue_after_restart = true` faz ela seguir sozinha. Um pedido que parou no meio fica à vista e nunca sai de novo sozinho.
-- O guia ganhou os passos para atualizar um servidor já instalado e para voltar à versão anterior.
+- **Request queue on the server**: agents keep working through the requests with your computer off. After a restart it comes back paused; `resume_queue_after_restart = true` makes it carry on by itself. A request that stopped midway stays visible and is never sent again on its own.
+- The guide gained the steps to update an installed server and to go back to the previous version.
 
 ### Changed
-- **Windows sem placa de vídeo** (acesso remoto, máquina virtual): a tecla aparece no mesmo tempo que no PowerShell aberto direto, em vez de 160 a 290 ms depois.
-- **Orbit Server**: o serviço do `systemd` define `CLAUDE_CONFIG_DIR`, para o Claude Code guardar as respostas dele, e abre mesmo sem as pastas do Codex e do Gemini.
-- Opus 5.6 e Sonnet 5.6 entram na tabela de preços usada na estimativa de custo.
+- **Windows without a graphics card** (remote access, virtual machine): a keystroke appears in the same time as in PowerShell opened directly, instead of 160 to 290 ms later.
+- **Orbit Server**: the `systemd` service sets `CLAUDE_CONFIG_DIR`, so Claude Code can save its responses, and it starts even without the Codex and Gemini folders.
+- Opus 5.6 and Sonnet 5.6 are added to the price table used for cost estimates.
 
 ### Fixed
 
 **Windows**
-- O terminal não trava mais por 0,2 a 0,4 s na primeira vez que aparece um ícone ou emoji.
-- O Orbit percebe quando o shell ou o agente de uma aba termina.
-- A atualização do Orbit portátil funciona numa pasta com acento no caminho.
-- Criar nota pelo celular ou pela API não responde mais "Caminho fora do vault".
+- The terminal no longer freezes for 0.2 to 0.4 s the first time an icon or emoji appears.
+- Orbit notices when a tab's shell or agent exits.
+- Updating portable Orbit works in a folder with an accented character in the path.
+- Creating a note from the phone or through the API no longer answers "Path outside the vault".
 
-**Git e editor**
-- Preparar trechos e linhas funciona em arquivos com CRLF, em Latin-1, novos, apagados e renomeados.
-- Mensagens de commit mantêm as linhas que começam com `#`, e mudar o título no rebase mantém a descrição.
-- "Usar a minha versão" fica com a sua versão também no rebase, e dá para escolher o lado que apagou o arquivo.
-- O editor mantém as linhas em branco do fim do arquivo, e o painel Git não para mais de atualizar sozinho.
+**Git and editor**
+- Staging hunks and lines works on files with CRLF, in Latin-1, and on new, deleted and renamed files.
+- Commit messages keep lines that start with `#`, and changing the title during a rebase keeps the description.
+- "Use my version" keeps your version during a rebase too, and you can choose the side that deleted the file.
+- The editor keeps the blank lines at the end of the file, and the Git panel no longer stops refreshing on its own.
 
-**Abas e agentes**
-- Comandos cuja tela fica na lateral abrem a lateral quando ela está recolhida.
-- Com uma aba de servidor na frente, os atalhos não agem mais na aba local escondida atrás dela.
-- Uma mensagem na fila do Orquestrador roda no projeto em que foi enviada.
-- Um texto que espera um agente novo abrir não responde mais à pergunta de confiar na pasta.
-- Depois de um `/clear` no Claude Code, o Orbit reabre a conversa nova.
-- Sem placa de vídeo, janelas e menus com sombra não ficam mais pretos, e ícones de um traço só aparecem.
+**Tabs and agents**
+- Commands whose screen lives in the sidebar open the sidebar when it is collapsed.
+- With a server tab in front, shortcuts no longer act on the local tab hidden behind it.
+- A queued Orchestrator message runs in the project it was sent from.
+- Text waiting for a new agent to open no longer answers the trust-this-folder question.
+- After a `/clear` in Claude Code, Orbit reopens the new conversation.
+- Without a graphics card, windows and menus with shadows no longer turn black, and single-stroke icons show up.
 
-**Celular, relay e Orbit Server**
-- Muita saída no terminal não some mais nem para a tela do celular.
-- Um arquivo, nota ou diff muito grande não derruba mais a conexão, e uma nota que chegou cortada não pode ser salva por cima da inteira.
-- Uma conexão morta com o relay é percebida e refeita em até um minuto.
-- Git, Arquivos e Notas mostram o projeto em que você está, e textos enviados não voltam ao campo.
-- No Orbit Server, o Enter chega aos agentes, shells encerrados saem da lista e as sessões não se perdem quando uma pasta não está disponível ao ligar.
+**Phone, relay and Orbit Server**
+- Heavy terminal output no longer disappears or freezes the phone screen.
+- A very large file, note or diff no longer drops the connection, and a note that arrived truncated can't be saved over the full one.
+- A dead connection to the relay is detected and reestablished within a minute.
+- Git, Files and Notes show the project you are in, and sent texts don't come back to the field.
+- On Orbit Server, Enter reaches the agents, exited shells leave the list and sessions aren't lost when a folder is unavailable at startup.
 
 ### Security
-- Um pedido de permissão só tem o botão de permitir quando dá para ver o pedido inteiro, e um segundo clique logo depois não responde ao pedido seguinte.
+- A permission request only has the allow button when the whole request can be seen, and a second click right after doesn't answer the next request.
 
 ## [0.84.0] - 2026-12-22
 
 ### Added
-- **API local e servidor MCP**: Claude Code, Claude Desktop e outros programas do computador passam a operar o Orbit: criar, organizar e fechar grupos e terminais, rodar comandos e receber saida e codigo de saida, digitar, esperar um comando ou agente terminar, abrir agentes, ler arquivos, usar Git, notas, busca, Orquestrador e os comandos da paleta. Vem desligada; ligue em *Configuracoes > Remoto > API local e MCP*, em so leitura ou controle total, e copie dali a configuracao do Claude. So escuta no proprio computador, exige um codigo que muda a cada abertura, recusa paginas da web, nao digita senhas e mascara os segredos do cofre. O comando `orbit mcp` e o servidor MCP; scripts podem usar a API HTTP direto. Detalhes em [docs/API.md](docs/API.md).
+- **Local API and MCP server**: Claude Code, Claude Desktop and other programs on the computer can now operate Orbit: create, organize and close groups and terminals, run commands and receive output and exit code, type, wait for a command or agent to finish, open agents, read files, use Git, notes, search, the Orchestrator and the palette commands. It is off by default; turn it on in *Settings > Remote > Local API and MCP*, as read only or full control, and copy the Claude configuration from there. It only listens on the computer itself, requires a code that changes on every launch, rejects web pages, doesn't type passwords and masks the vault secrets. The `orbit mcp` command is the MCP server; scripts can use the HTTP API directly. Details in [docs/API.md](docs/API.md).
 
 ## [0.83.0] - 2026-12-22
 
 ### Added
-- **Instalador para Windows**: cada release passa a trazer `orbit-windows-x86_64-setup.exe`, que instala sem pedir administrador, cria o atalho no menu Iniciar e aparece em Aplicativos instalados. O Orbit instalado se atualiza pelo proprio instalador, em silencio; o `orbit-windows-x86_64.exe` continua como versao portatil e se atualiza como antes. As configuracoes sao as mesmas nos dois e ficam depois da desinstalacao.
+- **Windows installer**: each release now includes `orbit-windows-x86_64-setup.exe`, which installs without asking for administrator rights, creates the Start menu shortcut and appears in Installed apps. Installed Orbit updates itself through the installer, silently; `orbit-windows-x86_64.exe` remains the portable version and updates as before. Settings are the same for both and remain after uninstalling.
 
 ### Fixed
-- Windows: o Orbit abre em maquinas sem o "Visual C++ Redistributable", porque o runtime agora vai dentro do executavel.
+- Windows: Orbit opens on machines without the "Visual C++ Redistributable", because the runtime is now inside the executable.
 
 ## [0.82.0] - 2026-12-22
 
 ### Added
 
-- **Opacidade da janela no Windows**: *Settings > Appearance > Transparency* agora funciona no Windows, na janela principal e nas destacadas, e vale na hora, sem reiniciar. No Windows o texto também fica translúcido.
+- **Window opacity on Windows**: *Settings > Appearance > Transparency* now works on Windows, in the main window and in detached ones, and takes effect immediately, without restarting. On Windows the text also becomes translucent.
 
 ### Fixed
 
-- **Terminal sem travadas no fim dos comandos (Windows)**: o estado e os custos são gravados fora da thread da interface, e a tela só é redesenhada quando `config.toml` ou `themes/` mudam.
+- **No more terminal stutters at the end of commands (Windows)**: state and costs are written off the UI thread, and the screen is only redrawn when `config.toml` or `themes/` change.
 
 ## [0.81.1] - 2026-12-20
 
@@ -376,659 +379,659 @@ Para as novidades do celular, atualize também o relay (`orbit-relay`), porque �
 ## [0.81.0] - 2026-12-20
 
 ### Added
-- **Orbit Server (Fase 2b — abas remotas)**: as sessões dos projetos do servidor aparecem na barra lateral e abrem como abas no desktop, com o mesmo terminal (cores, cursor, teclado): retrato da tela ao abrir, entrada por `Input`, saída em ordem com `Ack`, `Resize` automático quando o servidor anuncia a capability e reassinatura ao reconectar. O `+` do projeto abre um shell novo no servidor (`OpenShell`), *Encerrar no servidor* fecha a sessão lá (`close_session`). Escrita e redimensionamento passam pelo trait `SessionTransport` (PTY local ou servidor); links de arquivo, explorador e ações de bloco locais ficam desativados nas abas remotas com aviso curto.
-- **Orbit Server (Fase 2a — desktop como cliente)**: Configurações › Remoto ganha o cartão *Servidores*: cole o link de `orbit-server pair` para parear o desktop com um ou vários servidores ao mesmo tempo. A identidade do desktop e os servidores ficam em `servers.json` (0600, permissões apertadas de volta se estiverem abertas); cada servidor reconecta sozinho e seus projetos aparecem na barra lateral com ícone de nuvem, nome do servidor e status.
-- **Orbit Server (`apps/orbit-server`, Fases 1a, 3 e 4)**: novo binário Linux headless `orbit-server` que mantém terminais e agentes (Claude Code, Codex, Antigravity, Gemini) ativos 24h acessíveis via `orbit-relay` cifrado sem abrir portas TCP; suporta `run`, `pair` (QR Unicode + URL via socket Unix `0600`), `devices`, `revoke`, `status` e `log`, recusa rodar como root (`UID 0`), exige identidade `0600`, persiste sessões/scrollbacks a cada 30s e em `SIGTERM`, atende o protocolo v2 completo + Arquivos, Git e Notas remotos, gera binários `aarch64` e `x86_64` no CI, e inclui unidade endurecida `packaging/orbit-server.service`, `Dockerfile` opcional e guia da Oracle Cloud em `docs/SERVER.md`.
-- **Orbit Server (Fase 1b — Protocolo remoto v2)**: sobe `PROTOCOL_VERSION` para `2` mantendo retrocompatibilidade total com clientes v1; `Hello` passa a anunciar `capabilities` opcionais (`server`, `resize`, `open_shell`, `close_session`, `create_workspace`, `agent_permissions`, `access_log`), adiciona `Resize` (`20..=500` x `5..=200` com broadcast `CSI 8;rows;cols t` para outros clientes), `OpenShell`/`SessionOpened`, `CloseSession`, `CreateWorkspace` (com validação `canonicalize` em `allowed_roots`), `AccessLog`/`AccessLogResult` e opção `skip_permissions` em `StartAgent`. Convidados somente leitura continuam bloqueados com `read_only`.
-- **Orbit Server (Fase 1c — PWA tela larga)**: em telas a partir de 900px o Orbit Remoto vira um layout de desktop com barra lateral de projetos/sessões, abas e terminal interativo xterm.js (cores, cursor, `Resize` automático pelo addon fit; arquivos em `vendor/`, MIT); botões de fechar sessão, novo projeto, permissões do agente e log de acessos só aparecem quando o host anuncia a capability; atalhos Alt+T/W/[/]/K; trava local opcional do navegador (senha PBKDF2 ou Passkey); cache do service worker `v18`.
+- **Orbit Server (Phase 2b — remote tabs)**: the sessions of the server's projects appear in the sidebar and open as tabs on the desktop, with the same terminal (colors, cursor, keyboard): screen snapshot on open, input via `Input`, ordered output with `Ack`, automatic `Resize` when the server announces the capability, and resubscription on reconnect. The project's `+` opens a new shell on the server (`OpenShell`), *End on server* closes the session there (`close_session`). Writing and resizing go through the `SessionTransport` trait (local PTY or server); file links, the explorer and local block actions are disabled in remote tabs with a short notice.
+- **Orbit Server (Phase 2a — desktop as client)**: Settings › Remote gains the *Servers* card: paste the link from `orbit-server pair` to pair the desktop with one or more servers at the same time. The desktop identity and the servers are stored in `servers.json` (0600, permissions tightened back if they are open); each server reconnects on its own and its projects appear in the sidebar with a cloud icon, the server name and status.
+- **Orbit Server (`apps/orbit-server`, Phases 1a, 3 and 4)**: new headless Linux binary `orbit-server` that keeps terminals and agents (Claude Code, Codex, Antigravity, Gemini) running 24h, accessible via the encrypted `orbit-relay` without opening TCP ports; supports `run`, `pair` (Unicode QR + URL over a `0600` Unix socket), `devices`, `revoke`, `status` and `log`, refuses to run as root (`UID 0`), requires a `0600` identity, persists sessions/scrollbacks every 30s and on `SIGTERM`, serves the full v2 protocol + remote Files, Git and Notes, builds `aarch64` and `x86_64` binaries in CI, and includes the hardened unit `packaging/orbit-server.service`, an optional `Dockerfile` and an Oracle Cloud guide in `docs/SERVER.md`.
+- **Orbit Server (Phase 1b — Remote protocol v2)**: bumps `PROTOCOL_VERSION` to `2` while keeping full backward compatibility with v1 clients; `Hello` now announces optional `capabilities` (`server`, `resize`, `open_shell`, `close_session`, `create_workspace`, `agent_permissions`, `access_log`), adds `Resize` (`20..=500` x `5..=200` with a `CSI 8;rows;cols t` broadcast to other clients), `OpenShell`/`SessionOpened`, `CloseSession`, `CreateWorkspace` (with `canonicalize` validation against `allowed_roots`), `AccessLog`/`AccessLogResult` and a `skip_permissions` option in `StartAgent`. Read-only guests are still blocked with `read_only`.
+- **Orbit Server (Phase 1c — wide-screen PWA)**: on screens 900px and wider, Orbit Remote becomes a desktop layout with a projects/sessions sidebar, tabs and an interactive xterm.js terminal (colors, cursor, automatic `Resize` via the fit addon; files in `vendor/`, MIT); the close session, new project, agent permissions and access log buttons only appear when the host announces the capability; Alt+T/W/[/]/K shortcuts; optional local browser lock (PBKDF2 password or Passkey); service worker cache `v18`.
 
 ### Changed
-- **Orbit Server (Fase 0b — `orbit-host::remote`)**: extraida do `app.rs` e `remote.rs` a logica pura do protocolo remoto (`RemoteProtocolState`, `HostBackend`, `dispatch`/`dispatch_or_passthrough`, janelas de credito, validacoes de entrada/prompt e isolamento de convidados somente leitura) para `crates/orbit-host`, sem Iced e sem tokio.
+- **Orbit Server (Phase 0b — `orbit-host::remote`)**: the pure remote protocol logic (`RemoteProtocolState`, `HostBackend`, `dispatch`/`dispatch_or_passthrough`, credit windows, input/prompt validation and isolation of read-only guests) was extracted from `app.rs` and `remote.rs` into `crates/orbit-host`, without Iced and without tokio.
 
 ## [0.80.0] - 2026-12-19
 
 ### Added
-- **Notas, fila do Orquestrador e Uso/Cotas no app mobile**: novas mensagens opcionais no protocolo remoto (`list_notes`/`read_note`/`save_note` com validação de caminho no vault, `get_orchestrator_state`/`send_orchestrator_task` integrado à fila de mensagens do Orquestrador, e `get_agent_usage` expondo cotas de 5h/7d do Claude Code e Antigravity + totais de custo); os projetos no celular agora espelham as 5 abas do desktop (`Sessões · Arquivos · Git · Grafo · Notas`) e a navegação ganha a tela `Uso`.
-- **Git completo e grafo de branches no app mobile**: novas mensagens opcionais no protocolo remoto (`git_status`, `git_diff`, `git_log`, `git_commit_files`, `git_stage`, `git_commit`, `git_sync`, `git_refs` e `git_checkout`) executadas em background no desktop com deteccao de segredos antes do commit; nova aba `Git` dentro de cada projeto no celular com Alteracoes (preparar/tirar do stage, diff colorido linha a linha, commit com alerta de segredo, Fetch/Pull/Push), Historico com grafo SVG de branches igual ao desktop, detalhe de commits e painel de Branches/Stashes/Tags com troca de branch.
-- **Explorador e visualizador de arquivos no app mobile (espelho do Orbit desktop)**: novas mensagens opcionais no protocolo remoto (`list_dir`/`dir_listing` e `read_file`/`file_content`) com validacao de caminho por `canonicalize`, limite de 256 KiB e deteccao de binario; nova aba `Arquivos` dentro de cada projeto no celular com navegacao por pastas, breadcrumb, indicacao de arquivos modificados no Git, visualizador de codigo com destaque de sintaxe na paleta do desktop e seletor dos 6 acentos do Orbit em Ajustes.
-- **Fila de mensagens no Orquestrador**: permite enviar novas mensagens enquanto o Orquestrador está em execução; cada mensagem entra na fila exibida na interface e é processada automaticamente ao final da execução atual.
+- **Notes, Orchestrator queue and Usage/Quotas in the mobile app**: new optional messages in the remote protocol (`list_notes`/`read_note`/`save_note` with vault path validation, `get_orchestrator_state`/`send_orchestrator_task` integrated with the Orchestrator message queue, and `get_agent_usage` exposing the 5h/7d quotas of Claude Code and Antigravity + cost totals); projects on the phone now mirror the 5 desktop tabs (`Sessions · Files · Git · Graph · Notes`) and navigation gains the `Usage` screen.
+- **Full Git and branch graph in the mobile app**: new optional messages in the remote protocol (`git_status`, `git_diff`, `git_log`, `git_commit_files`, `git_stage`, `git_commit`, `git_sync`, `git_refs` and `git_checkout`) run in the background on the desktop with secret detection before commit; new `Git` tab inside each project on the phone with Changes (stage/unstage, line-by-line colored diff, commit with secret warning, Fetch/Pull/Push), History with an SVG branch graph like the desktop's, commit details and a Branches/Stashes/Tags panel with branch switching.
+- **File explorer and viewer in the mobile app (mirroring Orbit desktop)**: new optional messages in the remote protocol (`list_dir`/`dir_listing` and `read_file`/`file_content`) with path validation through `canonicalize`, a 256 KiB limit and binary detection; new `Files` tab inside each project on the phone with folder navigation, breadcrumb, indication of files modified in Git, a code viewer with syntax highlighting in the desktop palette and a picker for Orbit's 6 accents in Settings.
+- **Message queue in the Orchestrator**: lets you send new messages while the Orchestrator is running; each message joins the queue shown in the interface and is processed automatically at the end of the current run.
 
 ### Changed
-- **Novo crate `orbit-host` (Orbit Server, Fase 0a)**: o ciclo de vida dos terminais e agentes (abrir shell, agente embutido ou personalizado, escrever, redimensionar, fechar e recolher a saida) saiu do `app.rs` para o `SessionHost`, sem Iced e sem tokio, junto com a montagem da pasta, shell, variaveis de ambiente, argumentos de resume e tamanho inicial de cada sessao. Nenhuma mudanca para quem usa o app; e a base do futuro `orbit-server`.
+- **New `orbit-host` crate (Orbit Server, Phase 0a)**: the life cycle of terminals and agents (opening a shell, a built-in or custom agent, writing, resizing, closing and collecting the output) moved out of `app.rs` into `SessionHost`, without Iced and without tokio, along with building each session's folder, shell, environment variables, resume arguments and initial size. No change for app users; it is the foundation of the future `orbit-server`.
 
 ### Fixed
-- **Atualizacao automatica no Windows**: corrige a substituicao do executavel ao substituir `timeout` (que falhava sem console) por espera com `ping`, normalizar caminhos com prefixo verbatim (`\\?\`), limpar `.old` antes de mover, verificar permissao de escrita antes de encerrar o app, iniciar o atualizador via `ComSpec` com `CREATE_NO_WINDOW` e stdio nulo, e registrar falhas em `%TEMP%\orbit-update.log`.
+- **Automatic update on Windows**: fixes the executable replacement by replacing `timeout` (which failed without a console) with a `ping` wait, normalizing paths with the verbatim prefix (`\\?\`), clearing `.old` before moving, checking write permission before closing the app, starting the updater via `ComSpec` with `CREATE_NO_WINDOW` and null stdio, and logging failures to `%TEMP%\orbit-update.log`.
 
 ## [0.79.0] - 2026-12-19
 
 ### Changed
-- **App remoto mobile redesenhado e com novos controles**: visual mais limpo com listas agrupadas estilo iOS, tema selecionavel (Auto/Escuro/Claro) e anel orbital nas sessoes ativas. Novas funcoes de controle no celular: troca rapida de computador e inicio rapido (`+`) no topo, seletor de abas no cabecalho do terminal, menu do terminal com alternador Blocos/Tela inteira, zoom de fonte (`A-/A+`), copiar saida e `Ctrl+C`, snippets rapidos editaveis de 1 toque, editor de mensagem longa multi-linha, teclas `Enter`/`y`/`n`, auto-scroll inteligente com botao descer, preservacao do texto digitado durante saida ao vivo e botao de atualizar app nos Ajustes.
+- **Redesigned mobile remote app with new controls**: cleaner look with iOS-style grouped lists, selectable theme (Auto/Dark/Light) and an orbital ring on active sessions. New control features on the phone: quick computer switching and quick start (`+`) at the top, tab selector in the terminal header, terminal menu with a Blocks/Full screen toggle, font zoom (`A-/A+`), copy output and `Ctrl+C`, editable 1-tap quick snippets, multi-line long message editor, `Enter`/`y`/`n` keys, smart auto-scroll with a scroll-down button, preservation of typed text during live output and an update app button in Settings.
 
 ### Fixed
-- **Atualizacao automatica do PWA no iOS (relay web)**: o `orbit-relay` passa a enviar `Cache-Control: no-cache` para `sw.js`, `index.html` e scripts do app, o Service Worker (`v14`) usa network-first para os arquivos do app com recarga sem cache no `install`, e o `app.js` verifica atualizacoes ao voltar ao primeiro plano e recarrega automaticamente no `controllerchange`.
+- **Automatic PWA update on iOS (web relay)**: `orbit-relay` now sends `Cache-Control: no-cache` for `sw.js`, `index.html` and the app scripts, the Service Worker (`v14`) uses network-first for app files with a cache-bypassing reload on `install`, and `app.js` checks for updates when returning to the foreground and reloads automatically on `controllerchange`.
 
 ## [0.78.0] - 2026-12-19
 
 ### Added
-- **Uso do Antigravity (agy) como o do Claude**: abas do `agy` abrem com a linha de status do Orbit (`--settings`), que le o JSON que o Antigravity passa a ela. A barra de status mostra a cota de 5 horas e da semana do grupo de modelos em uso (Gemini, ou Claude e GPT), ou o custo para quem entra com chave de API, e os tokens com o contexto usado. A tela "Custos e uso" ganha o cartao "Antigravity: cota" e lista as sessoes do agy. A linha de status do usuario no Antigravity continua aparecendo, e sem ela a linha padrao do agy segue na tela.
-- **Tela Sobre nas Configuracoes**: nova secao "Sobre" em Configuracoes com versao atual, plataforma, licenca MIT, botao para verificar atualizacoes e links do projeto (GitHub, Releases, Politica de privacidade e Licenca).
-- **Repositorio dnf no GitHub Pages**: job opcional no CI (ativado por `DNF_REPO`) que assina o RPM da release, gera os metadados assinados com `createrepo_c` e publica em `cpracideli.github.io/orbit/rpm/` (`packaging/orbit.repo`) para instalar com `dnf install orbit`. O pacote `.rpm` passa a depender de `libwayland-client` em vez de `wayland-devel`.
+- **Antigravity (agy) usage like Claude's**: `agy` tabs open with Orbit's status line (`--settings`), which reads the JSON Antigravity passes to it. The status bar shows the 5-hour and weekly quota of the model group in use (Gemini, or Claude and GPT), or the cost for those who sign in with an API key, and the tokens with the context used. The "Costs and usage" screen gains the "Antigravity: quota" card and lists agy sessions. The user's status line in Antigravity still appears, and without it agy's default line stays on screen.
+- **About screen in Settings**: new "About" section in Settings with the current version, platform, MIT license, a button to check for updates and project links (GitHub, Releases, Privacy policy and License).
+- **dnf repository on GitHub Pages**: optional CI job (enabled by `DNF_REPO`) that signs the release RPM, generates signed metadata with `createrepo_c` and publishes to `cpracideli.github.io/orbit/rpm/` (`packaging/orbit.repo`) so you can install with `dnf install orbit`. The `.rpm` package now depends on `libwayland-client` instead of `wayland-devel`.
 
 ### Security
-- **Assinatura GPG em `SHA256SUMS` verificada pelo atualizador**: o CI gera `SHA256SUMS` de todos os arquivos da release e assina com a chave GPG do projeto (`SHA256SUMS.asc`, fingerprint `ABAF67223F22E2EAF7543702F2D581D8563F8510`). O atualizador automatico agora exige `SHA256SUMS` e `SHA256SUMS.asc`, valida a assinatura com a chave publica embutida e confere o hash antes de instalar (falhas apagam o arquivo baixado).
+- **GPG signature on `SHA256SUMS` verified by the updater**: CI generates `SHA256SUMS` for all release files and signs it with the project's GPG key (`SHA256SUMS.asc`, fingerprint `ABAF67223F22E2EAF7543702F2D581D8563F8510`). The automatic updater now requires `SHA256SUMS` and `SHA256SUMS.asc`, validates the signature with the embedded public key and checks the hash before installing (failures delete the downloaded file).
 
 ### Changed
-- **CI mais rapido**: cache do Cargo gravado apenas na `main`, cancelamento de execucoes antigas e remocao do build duplicado no Windows.
+- **Faster CI**: Cargo cache saved only on `main`, cancellation of old runs and removal of the duplicate build on Windows.
 
 ### Fixed
-- **Contexto do Codex** usa a janela que o proprio Codex informa, em vez da estimativa feita para o Claude.
-- **Build sem a feature `browser`**: removido `#[allow(dead_code)]` duplicado em `WEBVIEW2_BROWSER_ARGS` que falhava no Clippy.
+- **Codex context** uses the window that Codex itself reports, instead of the estimate made for Claude.
+- **Build without the `browser` feature**: removed a duplicate `#[allow(dead_code)]` on `WEBVIEW2_BROWSER_ARGS` that failed in Clippy.
 
 ## [0.77.0] - 2026-12-19
 
 ### Added
-- **Preparado para o winget**: manifesto do pacote `cpracideli.Orbit` (tipo portable, comando `orbit`), validado no CI num Windows limpo e enviado ao winget-pkgs a cada nova release depois que a primeira versao for aceita. Quando o Orbit roda de uma pasta do winget, a atualizacao automatica nao troca o executavel: copia `winget upgrade --id cpracideli.Orbit --exact` e avisa na barra de status.
-- **Chave GPG publica dos releases** em `docs/release-key.asc` (fingerprint `ABAF67223F22E2EAF7543702F2D581D8563F8510`), para conferir os arquivos baixados.
+- **Ready for winget**: manifest for the `cpracideli.Orbit` package (portable type, `orbit` command), validated in CI on a clean Windows and sent to winget-pkgs on every new release once the first version is accepted. When Orbit runs from a winget folder, automatic update does not replace the executable: it copies `winget upgrade --id cpracideli.Orbit --exact` and says so in the status bar.
+- **Public GPG key for releases** in `docs/release-key.asc` (fingerprint `ABAF67223F22E2EAF7543702F2D581D8563F8510`), to verify downloaded files.
 
 ### Changed
-- **Cores de sintaxe mais fieis no editor e na area de Git**: destaque proprio com as linguagens do two-face (TypeScript, TSX, TOML, PowerShell, SCSS e outras) e tema no estilo Dark+ / Light+ que puxa strings, numeros e comentarios das cores do tema do Orbit. Variaveis, chamadas, tipos e modulos que a gramatica deixava sem cor (Rust, Python, Go...) ganham cor pelo formato. Diffs (unificado e lado a lado), arvore de arquivos, blame e conflitos usam as mesmas cores.
+- **More faithful syntax colors in the editor and the Git area**: our own highlighting with the two-face languages (TypeScript, TSX, TOML, PowerShell, SCSS and others) and a Dark+ / Light+ style theme that takes string, number and comment colors from the Orbit theme. Variables, calls, types and modules that the grammar left uncolored (Rust, Python, Go...) get color based on their shape. Diffs (unified and side by side), file tree, blame and conflicts use the same colors.
 
 ## [0.76.0] - 2026-12-19
 
 ### Security
-- **Servidor de linguagem so liga em pasta confiavel**: abrir um arquivo numa pasta nova nao liga mais na hora o rust-analyzer, typescript-language-server, pyright e afins, que rodam codigo do proprio projeto. A barra do editor pergunta "Ligar a analise de codigo nesta pasta?" com Confiar e Agora nao; a confianca fica em `lsp_trusted_folders` no `config.toml` e vale para as subpastas. Na primeira vez depois de atualizar, cada pasta pergunta uma vez.
+- **Language servers only start in trusted folders**: opening a file in a new folder no longer immediately starts rust-analyzer, typescript-language-server, pyright and the like, which run code from the project itself. The editor bar asks "Turn on code analysis in this folder?" with Trust and Not now; the trust is stored in `lsp_trusted_folders` in `config.toml` and applies to subfolders. The first time after updating, each folder asks once.
 
 ### Changed
-- **Editor mais rapido em arquivos grandes**: saber se a aba tem alteracoes nao monta mais o texto inteiro a cada tecla, e a busca (`Ctrl+F`) usa as linhas direto do editor, com caminho rapido sem alocacao para texto sem acento.
+- **Faster editor on large files**: checking whether the tab has changes no longer rebuilds the whole text on every keystroke, and search (`Ctrl+F`) uses the lines straight from the editor, with an allocation-free fast path for text without accents.
 
 ## [0.75.0] - 2026-12-19
 
 ### Added
-- **Submodulos, worktrees e pull requests na area de Git**: a barra lateral mostra os submodulos (com rotulo quando nao foram baixados, estao em outro commit ou tem conflito, e "Baixar ou atualizar"), as worktrees (abrir terminal, copiar caminho, remover com confirmacao) e os pull requests abertos do GitHub (pelo `gh` ou pela API REST), com abrir no GitHub, checkout e filtro do grafo. Os PRs sao so leitura.
+- **Submodules, worktrees and pull requests in the Git area**: the sidebar shows submodules (with a label when they have not been downloaded, are on another commit or have a conflict, and "Download or update"), worktrees (open terminal, copy path, remove with confirmation) and open GitHub pull requests (via `gh` or the REST API), with open on GitHub, checkout and graph filter. PRs are read-only.
 
 ### Security
-- **Atualizacao automatica confere o SHA-256**: o Orbit calcula o SHA-256 do arquivo baixado e so instala se bater com o codigo que o GitHub publica para o arquivo da release; se nao bater, apaga o arquivo e avisa. Release sem esse codigo nao instala sozinha: o aviso leva a pagina da release.
+- **Automatic update checks the SHA-256**: Orbit computes the SHA-256 of the downloaded file and only installs it if it matches the hash GitHub publishes for the release file; if it does not match, it deletes the file and warns you. A release without that hash does not install itself: the notice takes you to the release page.
 
 ## [0.74.0] - 2026-12-19
 
 ### Added
-- **Historico e blame de arquivo na area de Git**: no cabecalho do arquivo (alteracoes locais, commit e arvore de arquivos), um botao abre os commits que mexeram naquele arquivo e outro mostra quem escreveu cada linha; um clique leva ao commit no historico.
-- **Branches favoritas**: marcar pelo menu da branch; ficam numa secao com estrela no topo da barra lateral e sao guardadas no `.git/config` do repositorio.
-- **Grafo de uma branch so**: "Mostrar so esta no grafo" ou so as favoritas, com um botao no cabecalho do historico para voltar a mostrar todas.
-- **Arrastar branch para mesclar ou fazer rebase**: solte uma branch (local ou remota) numa branch local e escolha entre mesclar ou fazer rebase; se o destino nao e a branch atual, o Orbit faz checkout antes.
-- **Reordenar o rebase interativo arrastando**: cada commit ganha uma alca para mudar de lugar; as setas continuam funcionando.
+- **File history and blame in the Git area**: in the file header (local changes, commit and file tree), one button opens the commits that touched that file and another shows who wrote each line; one click takes you to the commit in the history.
+- **Favorite branches**: mark them from the branch menu; they sit in a starred section at the top of the sidebar and are saved in the repository's `.git/config`.
+- **Single-branch graph**: "Show only this one in the graph" or only the favorites, with a button in the history header to show all of them again.
+- **Drag a branch to merge or rebase**: drop a branch (local or remote) onto a local branch and choose between merge and rebase; if the target is not the current branch, Orbit checks it out first.
+- **Reorder the interactive rebase by dragging**: each commit gets a handle to move it; the arrows still work.
 
 ### Fixed
-- Diff lado a lado: quando uma linha longa quebra so de um lado, o outro lado acompanha a altura.
+- Side-by-side diff: when a long line wraps on only one side, the other side follows its height.
 
 ## [0.73.0] - 2026-12-19
 
 ### Added
-- **Diff no detalhe do commit na area de Git**: a aba Commit mostra, depois da mensagem, o diff de cada arquivo um embaixo do outro; um clique no cabecalho recolhe ou abre o arquivo. Commits muito grandes mostram os primeiros 60 arquivos (ou cerca de 6 mil linhas) e avisam que o resto esta em Alteracoes.
-- **Arvore de arquivos do commit**: nova aba com todos os arquivos do repositorio naquela versao, com os alterados em destaque; clicar num arquivo mostra o conteudo dele naquela versao, com numeros de linha. Pastas abertas e arquivo escolhido continuam ao trocar de commit.
-- **Diff lado a lado**: um botao no cabecalho do diff alterna entre unificado e lado a lado, nas alteracoes locais, na aba Alteracoes e na aba Commit; nas alteracoes locais ainda da para escolher linhas para preparar, tirar ou descartar.
+- **Diff in the commit details in the Git area**: the Commit tab shows, after the message, the diff of each file one below the other; clicking the header collapses or opens the file. Very large commits show the first 60 files (or about 6 thousand lines) and tell you the rest is in Changes.
+- **Commit file tree**: new tab with all repository files at that version, with the changed ones highlighted; clicking a file shows its contents at that version, with line numbers. Open folders and the selected file are kept when switching commits.
+- **Side-by-side diff**: a button in the diff header switches between unified and side by side, in local changes, in the Changes tab and in the Commit tab; in local changes you can still pick lines to stage, unstage or discard.
 
 ### Changed
-- O cabecalho do commit ficou mais baixo (SHA e pais na mesma linha) para sobrar espaco para o diff.
+- The commit header is now shorter (SHA and parents on the same line) to leave more room for the diff.
 
 ### Fixed
-- Agentes instalados pelo npm no Windows (Claude, Codex, Gemini) abrem sem passar pelo `cmd /C`: a linha de status no `--settings`, prompts com quebra de linha e nomes de arquivo com `&` ou `%` nao quebram mais a aba nem viram comando.
+- Agents installed through npm on Windows (Claude, Codex, Gemini) open without going through `cmd /C`: the status line in `--settings`, prompts with line breaks and file names with `&` or `%` no longer break the tab or turn into commands.
 
 ### Security
-- Enderecos `orbit://` com pasta de rede (`\\servidor\pasta`) sao recusados, para que um link de pagina nao faca o Windows se conectar ao servidor e entregar o hash NTLM.
+- `orbit://` addresses with a network folder (`\\server\folder`) are refused, so that a link on a page cannot make Windows connect to the server and hand over the NTLM hash.
 
 ## [0.72.0] - 2026-12-19
 
 ### Added
-- **Resultado do conflito editavel na area de Git**: no conflito em tres colunas, "Editar" abre o resultado num editor, comecando pela escolha feita ou pelas duas versoes juntas. O texto digitado conta como resolvido e e o que vai para o arquivo; escolher um lado depois troca o texto pela escolha.
-- **Botao de commit explica o que falta**: desligado, fica cinza com borda e diz embaixo o motivo (preparar arquivos, escrever o resumo ou terminar o rebase). O resumo ganha contador de caracteres (aviso acima de 50, perigo acima de 72).
+- **Editable conflict result in the Git area**: in the three-column conflict view, "Edit" opens the result in an editor, starting from the choice already made or from both versions together. The typed text counts as resolved and is what goes into the file; picking a side afterwards replaces the text with that choice.
+- **The commit button explains what is missing**: when disabled, it turns gray with a border and says the reason below (stage files, write the summary or finish the rebase). The summary gets a character counter (warning above 50, danger above 72).
 
 ### Changed
-- Area de Git: o fetch se chama "Fetch" tambem em portugues, cada botao da barra de cima tem dica ao passar o mouse e a caixa do historico vira "Filtrar por mensagem, autor ou hash".
-- Rotulos do painel de fluxo sem caixa alta.
+- Git area: fetch is called "Fetch" in Portuguese too, every button in the top bar has a hover tooltip and the history box becomes "Filter by message, author or hash".
+- Flow panel labels no longer in all caps.
 
 ### Fixed
-- **Editor nao apaga mais mudancas feitas fora do Orbit**: ao salvar, se o arquivo mudou no disco (agente, Git ou outro editor), o Orbit avisa e so grava no segundo `Ctrl+S`. Uma aba sem alteracoes proprias recarrega sozinha o arquivo novo.
-- O Orbit nao fecha mais ao trocar ou abrir abas em maquinas sem placa de video (acesso remoto, maquina virtual): o renderizador por software ordenava regioes de redesenho invalidas e entrava em panico.
+- **The editor no longer overwrites changes made outside Orbit**: on save, if the file changed on disk (agent, Git or another editor), Orbit warns you and only writes on the second `Ctrl+S`. A tab with no changes of its own reloads the new file by itself.
+- Orbit no longer closes when switching or opening tabs on machines without a graphics card (remote access, virtual machine): the software renderer was sorting invalid redraw regions and panicking.
 
 ## [0.71.0] - 2026-12-19
 
 ### Added
-- **Custos e uso do Claude**: o Orbit registra o custo de cada sessao do Claude Code e mostra, para quem usa assinatura (Pro, Max, Ultra), o percentual usado da janela de 5 horas e da semana, com o horario em que cada uma reinicia; para quem usa a API da Anthropic, o Microsoft Foundry, o Bedrock ou o Vertex, mostra o custo da aba, do dia, de 7 e de 30 dias. O dado e o mesmo do `/usage`, lido pela linha de status do Claude Code (uma linha de status sua continua aparecendo); sem ele, o custo e estimado pelos tokens com a tabela de precos. Fica na barra de status da aba do Claude e na tela "Custos e uso" (paleta ou clique na barra), com historico das sessoes, exportar CSV e limpar. Configuracoes > Agentes > "Custos e uso" escolhe Automatico, Assinatura ou API e desliga a leitura.
+- **Claude costs and usage**: Orbit records the cost of each Claude Code session and shows, for those on a subscription (Pro, Max, Ultra), the percentage used of the 5-hour and weekly windows, with the time each one resets; for those using the Anthropic API, Microsoft Foundry, Bedrock or Vertex, it shows the cost of the tab, the day, 7 days and 30 days. The data is the same as `/usage`, read from the Claude Code status line (a status line of your own keeps showing up); without it, the cost is estimated from tokens using the price table. It lives in the status bar of the Claude tab and on the "Costs and usage" screen (palette or click on the bar), with session history, CSV export and clear. Settings > Agents > "Costs and usage" picks Automatic, Subscription or API and turns the reading off.
 
 ### Fixed
-- Area de Git em ingles: o botao de fetch dizia "Search" e o de recarregar dizia "Update"; agora sao "Fetch" e "Reload", ao lado de "Pull" e "Push". Em portugues o botao de recarregar passa a se chamar "Recarregar".
+- Git area in English: the fetch button said "Search" and the reload button said "Update"; they are now "Fetch" and "Reload", next to "Pull" and "Push". In Portuguese the reload button is now called "Recarregar".
 
 ## [0.70.0] - 2026-12-18
 
 ### Added
-- **Conflitos em tres colunas na area de Git**: um arquivo em conflito abre lado a lado a minha versao, o resultado e a versao deles. Cada conflito tem "Usar a minha", "Usar a deles", "As duas" e "Deles e minha", ou tudo de uma vez; as linhas iguais ficam resumidas. "Salvar e marcar resolvido" grava o arquivo e o prepara, mantendo quebras de linha CRLF e o fim do arquivo como estavam.
-- **Rebase interativo na area de Git**: no detalhe de um commit da branch atual, "Rebase interativo" abre a lista dos commits depois dele. Cada um pode ser mantido, ter a mensagem trocada, ser juntado ao anterior (com ou sem a mensagem) ou removido, e as setas mudam a ordem. A lista avisa antes de comecar quando algo nao fecha, e o rebase so roda com a arvore limpa; conflitos caem na mesma faixa de Continuar e Abortar.
+- **Three-column conflicts in the Git area**: a conflicted file opens with my version, the result and their version side by side. Each conflict has "Use mine", "Use theirs", "Both" and "Theirs then mine", or everything at once; identical lines are summarized. "Save and mark resolved" writes the file and stages it, keeping CRLF line endings and the end of the file as they were.
+- **Interactive rebase in the Git area**: in the details of a commit on the current branch, "Interactive rebase" opens the list of commits after it. Each one can be kept, have its message changed, be squashed into the previous one (with or without the message) or be removed, and the arrows change the order. The list warns you before starting when something does not add up, and the rebase only runs with a clean tree; conflicts land in the same Continue and Abort banner.
 
 ## [0.69.0] - 2026-12-18
 
 ### Added
-- **Area de Git no menu lateral, no estilo do Fork**: um item novo na barra de atividades abre o Git em tela cheia. A barra lateral mostra alteracoes locais, todos os commits, branches em pastas, remotos, tags e stashes, com filtro. O historico traz o grafo de branches colorido, rotulos de branch e tag, autor, hash e data; o detalhe do commit tem abas Commit e Alteracoes, com acoes de nova branch, tag, cherry-pick, reverter, resetar e checkout. Em alteracoes locais da para preparar por arquivo, por trecho ou so as linhas escolhidas, descartar, corrigir o ultimo commit e escrever resumo e descricao. A barra de cima busca, puxa (merge ou rebase), envia (com forca so por lease), guarda no stash e cria branch. Merge, rebase e cherry-pick com conflito mostram uma faixa com Continuar e Abortar, e cada arquivo pode ficar com a sua versao ou a deles. Clique duplo numa branch faz checkout. Tudo que apaga ou sobrescreve trabalho pede confirmacao. Tambem na paleta: "Area de Git: historico e branches".
+- **Git area in the side menu, Fork style**: a new item in the activity bar opens Git in full screen. The sidebar shows local changes, all commits, branches in folders, remotes, tags and stashes, with a filter. The history has the colored branch graph, branch and tag labels, author, hash and date; the commit details have Commit and Changes tabs, with new branch, tag, cherry-pick, revert, reset and checkout actions. In local changes you can stage by file, by hunk or only the selected lines, discard, amend the last commit and write a summary and description. The top bar fetches, pulls (merge or rebase), pushes (forcing only with lease), stashes and creates a branch. Merge, rebase and cherry-pick with conflicts show a banner with Continue and Abort, and each file can keep your version or theirs. Double-clicking a branch checks it out. Anything that deletes or overwrites work asks for confirmation. Also in the palette: "Git area: history and branches".
 ### Fixed
-- Interface em ingles: a contagem de tokens na barra de status e a dica de uso aparecem em ingles (12.4k, 3.1M), e o rodape da tela inicial diz "commands".
+- English interface: the token count in the status bar and the usage tooltip show up in English (12.4k, 3.1M), and the footer of the home screen says "commands".
 
 ## [0.68.0] - 2026-12-18
 
 ### Added
-- **Atualizacao dentro do app no Linux**: o atualizador escolhe o asset da plataforma (AppImage ou binario), valida o executavel, troca no lugar e reabre o Orbit. Sem permissao de escrita, avisa para baixar manualmente.
+- **In-app update on Linux**: the updater picks the platform asset (AppImage or binary), validates the executable, swaps it in place and reopens Orbit. Without write permission, it tells you to download manually.
 
 ### Changed
-- README com visual novo e capturas reais do app.
+- README with a new look and real screenshots of the app.
 
 ### Fixed
-- Icone da janela no Linux: `application_id` e `StartupWMClass` no `.desktop`, para o painel do sistema mostrar o icone do Orbit.
-- **Enter do celular**: no Orbit Remote, o Enter de uma mensagem mandada pelo celular agora envia no Claude Code e nos outros agentes, em vez de so quebrar a linha. O computador espera um instante entre o texto e o Enter, mesmo quando os dois chegam juntos pela rede.
-- **Terminal no celular**: a saida agora passa por um emulador de terminal na largura do desktop, entao o Claude Code e outros agentes aparecem como no PC (sem "(B" soltos, sem um quadro do spinner por linha e sem palavras grudadas). Ao abrir a sessao, o desktop manda a tela atual e o historico recente.
+- Window icon on Linux: `application_id` and `StartupWMClass` in the `.desktop` file, so the system panel shows the Orbit icon.
+- **Enter from the phone**: in Orbit Remote, the Enter of a message sent from the phone now submits in Claude Code and the other agents, instead of just breaking the line. The computer waits a moment between the text and the Enter, even when both arrive together over the network.
+- **Terminal on the phone**: output now goes through a terminal emulator at the desktop width, so Claude Code and other agents look like they do on the PC (no stray "(B", no one spinner frame per line and no words stuck together). When you open the session, the desktop sends the current screen and the recent history.
 
 ## [0.67.0] - 2026-12-18
 
 ### Added
-- **Fluxo da execucao no modelo do Agent Control**: o painel de fluxo das abas do Claude vira uma arvore da esquerda para a direita (pedido, ferramentas, subagentes e resposta) em cartoes com a cor do tipo, com a mesma arvore numa linha do tempo, detalhe do passo, filtros (Ao vivo, Erros), agrupamento de ferramentas, zoom, ajustar a tela e tela cheia.
+- **Run flow in the Agent Control model**: the flow panel of Claude tabs becomes a left-to-right tree (request, tools, subagents and answer) in cards colored by type, with the same tree on a timeline, step details, filters (Live, Errors), tool grouping, zoom, fit to screen and full screen.
 
 ### Changed
-- Configuracoes em cartoes: cada grupo fica num cartao com titulo em frase normal; a lista lateral ganha icones e a secao aberta fica na cor de destaque; seletores e botoes de tamanho com fundo e borda.
-- Paleta (`Ctrl+K`) sem busca organizada por secao (Agentes, Abas e paineis, Arquivos e editor, Terminal, Notas e links, Configuracoes e temas, Sistema); icone proprio por comando, atalhos como teclas e linha escolhida no tom da cor de destaque. Com busca, o ranking nao muda.
+- Settings in cards: each group sits in a card with a sentence-case title; the side list gets icons and the open section is in the accent color; selectors and size buttons with background and border.
+- Palette (`Ctrl+K`) without a search query is organized by section (Agents, Tabs and panels, Files and editor, Terminal, Notes and links, Settings and themes, System); its own icon per command, shortcuts as keys and the selected row in an accent color tint. With a query, the ranking does not change.
 
 ## [0.66.0] - 2026-12-17
 
 ### Added
-- **Novo terminal e novo agente pelo celular**: o Inicio do Orbit Remote sempre mostra a lista de projetos, e a tela do projeto ganha "Novo terminal" e "Novo agente", abertos na pasta do projeto; o celular abre a aba nova. Convidados de link continuam sem acesso.
+- **New terminal and new agent from the phone**: the Orbit Remote Home always shows the project list, and the project screen gets "New terminal" and "New agent", opened in the project folder; the phone opens the new tab. Link guests still have no access.
 
 ### Changed
-- Abas com icone do tipo e a pasta, com o shell apagado ao lado; titulos de prompt do bash (`usuario@maquina:~/dir`) viram so a pasta. A aba ativa ganha anel fino e linha de acento.
-- O painel dividido em foco ganha borda de acento visivel.
-- O aviso de agente aguardando vira um cartao no canto com "Abrir", no lugar da faixa amarela.
-- Barra de status diz "1 rodando" e mostra icones em Fluxo e IA; a barra lateral marca a secao aberta.
-- Acentos corrigidos em textos em portugues (Arvore, Memoria, "em execucao", mensagens de atualizacao).
+- Tabs with a type icon and the folder, with the shell dimmed beside it; bash prompt titles (`user@machine:~/dir`) become just the folder. The active tab gets a thin ring and an accent line.
+- The focused split pane gets a visible accent border.
+- The agent waiting notice becomes a card in the corner with "Open", instead of the yellow strip.
+- The status bar says "1 running" and shows icons on Flow and AI; the sidebar highlights the open section.
+- Fixed accents in Portuguese texts (Arvore, Memoria, "em execucao", update messages).
 
 ## [0.65.1] - 2026-12-17
 
 ### Changed
-- Rotulos de secao sem caixa alta em todas as telas.
-- "Ctrl K" aparece uma vez so: na busca da barra de cima; a barra de status so mostra o atalho no modo foco, quando a busca some.
+- Section labels no longer in all caps on every screen.
+- "Ctrl K" appears only once: in the top bar search; the status bar only shows the shortcut in focus mode, when the search disappears.
 
 ## [0.65.0] - 2026-12-17
 
 ### Added
-- **Perfis de variaveis de ambiente**: Configuracoes > Agentes > "Variaveis de ambiente" cria perfis nomeados (com modelo pronto para o Microsoft Foundry no Claude Code). O perfil ativo entra em todo terminal, aba de agente, orquestrador e IA de blocos abertos depois; troca rapida por `Ctrl+K` > "Ambiente: ...". Valores marcados como segredo ficam fora do `config.toml` (Credential Manager, secret-tool ou arquivo 0600) e aparecem mascarados.
-- **Voz nas abas de agente**: microfone na barra de status e `Ctrl+Shift+M`. No Claude Code, segurar dita (liga o `/voice` na primeira vez); no Codex, um clique liga ou desliga a chamada de voz; no Antigravity usa F6/F5. Gemini fica sem voz.
-- **Fluxo ao vivo nas abas do Claude**: painel ao lado do terminal (`Ctrl+Shift+L`) com estado, ferramentas, erros, arquivos alterados e cada passo com duracao, lido do transcript local.
-- **Terminais por projeto no celular**: o Inicio do Orbit Remote agrupa os terminais por projeto, com seletor "Por projeto / Todos".
+- **Environment variable profiles**: Settings > Agents > "Environment variables" creates named profiles (with a ready-made template for Microsoft Foundry in Claude Code). The active profile applies to every terminal, agent tab, orchestrator and block AI opened afterwards; quick switching via `Ctrl+K` > "Environment: ...". Values marked as secret stay out of `config.toml` (Credential Manager, secret-tool or a 0600 file) and appear masked.
+- **Voice in agent tabs**: microphone in the status bar and `Ctrl+Shift+M`. In Claude Code, hold to dictate (turns on `/voice` the first time); in Codex, one click starts or ends the voice call; in Antigravity it uses F6/F5. Gemini has no voice.
+- **Live flow in Claude tabs**: panel next to the terminal (`Ctrl+Shift+L`) with state, tools, errors, changed files and each step with its duration, read from the local transcript.
+- **Terminals by project on the phone**: the Orbit Remote Home groups terminals by project, with a "By project / All" selector.
 
 ### Changed
-- Escala de texto unica (10 a 28 px em passos inteiros) em todas as telas, com teste que impede tamanhos fora dela.
-- A tela inicial mostra "Orbit" no lugar da saudacao com o nome da conta do sistema.
+- A single text scale (10 to 28 px in whole steps) on every screen, with a test that prevents sizes outside it.
+- The home screen shows "Orbit" instead of the greeting with the system account name.
 
 ## [0.64.0] - 2026-12-16
 
 ### Added
-- **Sugerir correcao de comando**: com a opcao ligada em Configuracoes > Terminal > Comando nao encontrado, depois de "command not found" (codigo 127) o Orbit escreve no proximo prompt o programa mais parecido (`gti status` vira `git status`), sem rodar. Enter roda, `Ctrl+U` apaga. Vem desligada; abas de agente ficam de fora.
-- **Modo Vim no compositor de prompt**: com "Modo Vim no compositor" ligado em Configuracoes > Terminal, Esc no compositor (`Ctrl+Shift+I`) vai para o modo normal, com `h j k l`, `w b e`, `0 ^ $`, `gg G`, `x X`, `dd dw db d$ d0`, `cw cc c$ C D`, `i a I A o O` e `p` (cola da area de transferencia). A linha de dica mostra NORMAL ou INSERIR. Desfazer (`u`) e copiar (`y`) ficaram de fora. Vem desligado.
+- **Suggest command correction**: with the option turned on in Settings > Terminal > Command not found, after "command not found" (code 127) Orbit writes the most similar program at the next prompt (`gti status` becomes `git status`), without running it. Enter runs it, `Ctrl+U` erases it. Off by default; agent tabs are excluded.
+- **Vim mode in the prompt composer**: with "Vim mode in the composer" turned on in Settings > Terminal, Esc in the composer (`Ctrl+Shift+I`) goes to normal mode, with `h j k l`, `w b e`, `0 ^ $`, `gg G`, `x X`, `dd dw db d$ d0`, `cw cc c$ C D`, `i a I A o O` and `p` (pastes from the clipboard). The hint line shows NORMAL or INSERT. Undo (`u`) and copy (`y`) were left out. Off by default.
 
 ## [0.63.0] - 2026-12-16
 
 ### Added
-- **Blocos em SSH, docker e subshells**: `Ctrl+K` > "Ligar blocos neste shell" digita uma linha que instala os marcadores OSC 133 no bash ou zsh em execucao (sessao SSH, `docker exec`, `kubectl exec`, subshell), sem gravar arquivo do outro lado. fish e PowerShell remotos recebem um aviso.
-- **Compartilhar aba por link (so leitura)**: com o Orbit Remote conectado, "Compartilhar esta aba por link (so leitura)" na paleta copia um link de uso unico, com a mesma criptografia ponta a ponta. O convidado ve so aquela aba, sem digitar nem ver outras abas ou agentes, e perde o acesso em 8 horas, quando a aba fecha ou com "Parar de compartilhar esta aba".
+- **Blocks in SSH, docker and subshells**: `Ctrl+K` > "Turn on blocks in this shell" types one line that installs the OSC 133 markers in the running bash or zsh (SSH session, `docker exec`, `kubectl exec`, subshell), without writing any file on the other side. Remote fish and PowerShell get a notice.
+- **Share a tab by link (read-only)**: with Orbit Remote connected, "Share this tab by link (read-only)" in the palette copies a single-use link, with the same end-to-end encryption. The guest sees only that tab, cannot type or see other tabs or agents, and loses access after 8 hours, when the tab closes or with "Stop sharing this tab".
 
 ## [0.62.0] - 2026-12-16
 
 ### Added
-- **Enderecos orbit:// para lancadores**: com Configuracoes > Terminal > Janela > "Abrir enderecos orbit://" ligado (desligado por padrao), Raycast, Alfred, PowerToys Run e Flow Launcher abrem o Orbit com `orbit://open?path=PASTA`, `orbit://new-tab?cwd=PASTA&text=COMANDO` (o comando so fica digitado, sem rodar) e `orbit://palette`. Uma segunda execucao do `orbit` entrega o endereco a janela aberta por um socket local protegido por token.
-- **Ligaduras de fonte no terminal**: Configuracoes > Aparencia > Fontes > Ligaduras (desligado por padrao) desenha `=>`, `<=` e `===` como um so desenho, sem sair da grade de colunas. `!=`, `->` e `|>` ainda ficam separados por limite do Iced 0.13.
+- **orbit:// addresses for launchers**: with Settings > Terminal > Window > "Open orbit:// addresses" turned on (off by default), Raycast, Alfred, PowerToys Run and Flow Launcher open Orbit with `orbit://open?path=FOLDER`, `orbit://new-tab?cwd=FOLDER&text=COMMAND` (the command is only typed, not run) and `orbit://palette`. A second run of `orbit` hands the address to the already open window through a token-protected local socket.
+- **Font ligatures in the terminal**: Settings > Appearance > Fonts > Ligatures (off by default) draws `=>`, `<=` and `===` as a single glyph, without leaving the column grid. `!=`, `->` and `|>` still stay separate due to an Iced 0.13 limitation.
 
 ## [0.61.0] - 2026-12-16
 
 ### Added
-- **Opacidade da janela**: Configuracoes > Aparencia > Transparencia > "Opacidade da janela" (50% a 100%, `window_opacity` no `config.toml`, opaca por padrao) deixa a area de trabalho aparecer atras do Orbit. Passar de opaca para transparente pede reinicio; no Linux precisa de compositor. Ainda indisponivel no Windows.
-- **Blocos favoritos**: a estrela na barra de acoes do bloco marca o bloco como favorito; na paleta, "Proximo bloco favorito" e "Bloco favorito anterior" pulam entre eles. A marca fica salva com o historico de blocos.
+- **Window opacity**: Settings > Appearance > Transparency > "Window opacity" (50% to 100%, `window_opacity` in `config.toml`, opaque by default) lets the desktop show through behind Orbit. Going from opaque to transparent requires a restart; on Linux it needs a compositor. Not yet available on Windows.
+- **Bookmarked blocks**: the star in the block action bar bookmarks the block; in the palette, "Next bookmarked block" and "Previous bookmarked block" jump between them. The bookmark is saved with the block history.
 
 ## [0.60.0] - 2026-12-16
 
 ### Added
-- **Chips de contexto no prompt**: com Configuracoes > Terminal > "Contexto do prompt" ligado (desligado por padrao), a pasta do shell e a branch do Git aparecem a direita da linha do prompt e somem quando o comando digitado chega perto.
-- **Tema a partir de uma imagem**: em Configuracoes > Aparencia > Imagem de fundo > Mais ajustes, "Criar tema com estas cores" (ou o comando da paleta "Criar tema a partir de uma imagem...") gera um tema claro ou escuro com a cor dominante e a mais viva da imagem, com texto em contraste AA, salva em `themes/` e ja aplica.
+- **Context chips in the prompt**: with Settings > Terminal > "Prompt context" turned on (off by default), the shell folder and the Git branch appear on the right of the prompt line and disappear when the typed command gets close.
+- **Theme from an image**: in Settings > Appearance > Background image > More options, "Create theme from these colors" (or the palette command "Create theme from an image...") generates a light or dark theme with the dominant and the most vivid color of the image, with text at AA contrast, saves it to `themes/` and applies it right away.
 
 ## [0.59.0] - 2026-12-16
 
 ### Added
-- **Layouts nomeados**: a paleta ganha "Salvar abas como layout", que grava as abas do workspace com paineis divididos e pastas em `layouts.toml`; `Layout: <nome>` reabre tudo, rodando os `commands` de cada painel ou abrindo um `agent` (`claude`, `codex`, `gemini`, `agy`).
-- **Ocultar segredos na tela**: com Configuracoes > Terminal > Segredos ligado (desligado por padrao) ou pela paleta ("Ocultar ou mostrar segredos na tela"), tokens, senhas e credenciais em URL aparecem como pontos no terminal, no comando e na saida, usando os mesmos padroes do mascaramento do Markdown. Copiar uma selecao ainda copia o valor real; um segredo quebrado em duas linhas nao e reconhecido.
+- **Named layouts**: the palette gets "Save tabs as layout", which writes the workspace tabs with split panes and folders to `layouts.toml`; `Layout: <name>` reopens everything, running the `commands` of each pane or opening an `agent` (`claude`, `codex`, `gemini`, `agy`).
+- **Hide secrets on screen**: with Settings > Terminal > Secrets turned on (off by default) or from the palette ("Hide or show secrets on screen"), tokens, passwords and credentials in URLs appear as dots in the terminal, in the command and in the output, using the same patterns as the Markdown masking. Copying a selection still copies the real value; a secret split across two lines is not recognized.
 
 ## [0.58.0] - 2026-12-16
 
 ### Added
-- **Sugestao do proximo comando**: com Configuracoes > Terminal > "Sugestoes no prompt" ligado (desligado por padrao), texto cinza depois do cursor completa o ultimo comando do historico do workspace que comeca com o que foi digitado, ou, com o prompt vazio, sugere o comando que costuma vir depois do ultimo; a seta para a direita aceita. No fish so aparece a sugestao do prompt vazio.
-- **Cadernos nas Notas**: no modo leitura, blocos cercados de shell (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd` e afins) viram celulas com **Rodar** e **Inserir no prompt**; variaveis `{{assim}}` abrem o formulario dos snippets e, em blocos `console`, so as linhas com `$ `/`> ` sao usadas.
+- **Next command suggestion**: with Settings > Terminal > "Prompt suggestions" turned on (off by default), gray text after the cursor completes the latest command in the workspace history that starts with what was typed, or, with an empty prompt, suggests the command that usually comes after the last one; the right arrow accepts it. In fish only the empty-prompt suggestion appears.
+- **Notebooks in Notes**: in reading mode, fenced shell blocks (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd` and the like) become cells with **Run** and **Insert into prompt**; `{{like_this}}` variables open the snippet form and, in `console` blocks, only the lines with `$ `/`> ` are used.
 
 ## [0.57.0] - 2026-12-16
 
 ### Added
-- **Pedir comando a IA com #**: com Configuracoes > Terminal > "IA no prompt" ligado (desligado por padrao), escrever `# o que quero fazer` no prompt e apertar Enter apaga a linha e envia o pedido ao CLI de IA local; o comando gerado volta ao prompt para conferir antes de rodar. `#!` e `#` sozinho seguem para o shell.
-- **Abrir no VS Code ou no Cursor**: a paleta abre a pasta atual no VS Code ou no Cursor, o submenu de arquivo (`Tab` em `Ctrl+K`) abre o arquivo na linha e o rodape do painel Arquivos abre o item selecionado no primeiro editor instalado (comando `code`/`cursor` ou endereco `vscode://`/`cursor://`).
+- **Ask AI for a command with #**: with Settings > Terminal > "AI in the prompt" turned on (off by default), typing `# what I want to do` at the prompt and pressing Enter erases the line and sends the request to the local AI CLI; the generated command comes back to the prompt so you can check it before running. `#!` and a lone `#` go on to the shell.
+- **Open in VS Code or Cursor**: the palette opens the current folder in VS Code or Cursor, the file submenu (`Tab` in `Ctrl+K`) opens the file at the line and the footer of the Files panel opens the selected item in the first installed editor (`code`/`cursor` command or `vscode://`/`cursor://` address).
 
 ## [0.56.0] - 2026-12-16
 
 ### Added
-- **Filtrar a saida de um bloco**: o funil na barra do bloco (ou `Ctrl+K` > "Filtrar saida do bloco") abre a saida com filtro ao vivo (texto sem diferenciar maiusculas por padrao, com Regex, Aa e Inverter) e numeros de linha; `Enter` copia as linhas que batem e "Abrir no editor" leva o resultado para um buffer nao salvo.
-- **Blocos no fish**: o fish ganha a mesma integracao de Bash, Zsh e PowerShell (pasta, duracao e codigo de saida por bloco). O script carrega depois do `config.fish`, entao prompts como starship e tide continuam iguais; as marcas OSC 133 proprias do fish 4 nao geram bloco duplicado.
+- **Filter a block's output**: the funnel in the block bar (or `Ctrl+K` > "Filter block output") opens the output with live filtering (case-insensitive text by default, with Regex, Aa and Invert) and line numbers; `Enter` copies the matching lines and "Open in editor" takes the result to an unsaved buffer.
+- **Blocks in fish**: fish gets the same integration as Bash, Zsh and PowerShell (folder, duration and exit code per block). The script loads after `config.fish`, so prompts such as starship and tide stay the same; fish 4's own OSC 133 marks do not produce duplicate blocks.
 
 ## [0.55.0] - 2026-12-16
 
 ### Added
-- **Reabrir aba fechada**: `Ctrl+Shift+T` (ou a paleta, "Reabrir aba fechada") traz de volta a ultima aba ou painel fechado do workspace, ate 20 na memoria. O shell volta na mesma pasta com a tela e os blocos anteriores, a aba de agente retoma a mesma conversa e o painel volta como divisao da aba de origem.
-- **Sino do terminal**: Configuracoes > Notificacoes > "Sino do terminal" com Ignorar (padrao), Marcar a aba e Marcar e notificar (`terminal_bell` no `config.toml`). A marca some quando a aba e vista; o aviso do sistema sai uma vez por aba ate ela ser vista.
+- **Reopen closed tab**: `Ctrl+Shift+T` (or the palette, "Reopen closed tab") brings back the last closed tab or pane of the workspace, up to 20 kept in memory. The shell returns in the same folder with the previous screen and blocks, the agent tab resumes the same conversation and the pane comes back as a split of its original tab.
+- **Terminal bell**: Settings > Notifications > "Terminal bell" with Ignore (default), Mark the tab and Mark and notify (`terminal_bell` in `config.toml`). The mark goes away when the tab is seen; the system notification fires once per tab until it is seen.
 
 ## [0.54.0] - 2026-12-15
 
 ### Added
-- **Navegador integrado no Linux**: janela WebKitGTK com o mesmo roteamento e politica de pop-up do Windows (login Microsoft). O navegador passa a vir ligado por padrao (WebView2 no Windows, WebKitGTK no Linux); os pacotes `.deb`/`.rpm` dependem de WebKitGTK 4.1 e GTK 3.
+- **Built-in browser on Linux**: WebKitGTK window with the same routing and pop-up policy as Windows (Microsoft login). The browser is now enabled by default (WebView2 on Windows, WebKitGTK on Linux); the `.deb`/`.rpm` packages depend on WebKitGTK 4.1 and GTK 3.
 
 ### Fixed
-- **Status do agente**: eco de tecla, scroll, foco e redimensionamento nao marcam mais o agente como Rodando.
-- **Orbit Remote (web)**: o Enter do terminal e enviado separado (`\r`), entao comandos digitados no celular sao submetidos em TUIs como o Claude Code.
+- **Agent status**: key echo, scroll, focus and resize no longer mark the agent as Running.
+- **Orbit Remote (web)**: the terminal Enter is sent separately (`\r`), so commands typed on the phone are submitted in TUIs such as Claude Code.
 
 ## [0.53.0] - 2026-12-15
 
 ### Added
-- **Modo essencial**: instalacoes novas comecam com Notas, Docker e Azure DevOps escondidos (fora da barra de atividades e da paleta). Configuracoes > Aparencia > Paineis tem um interruptor para cada um (`[panels]` no `config.toml`); o primeiro uso avisa onde ligar. Configs antigas, sem `[panels]`, continuam mostrando todos.
+- **Essential mode**: new installs start with Notes, Docker and Azure DevOps hidden (out of the activity bar and the palette). Settings > Appearance > Panels has a switch for each one (`[panels]` in `config.toml`); the first run tells you where to turn them on. Old configs, without `[panels]`, keep showing all of them.
 
 ### Changed
-- **Paineis**: Azure DevOps usa o mesmo cabecalho de Git, Docker e Processos; os cabecalhos laterais do Orquestrador e do inspetor seguem Notas e Navegador; estados vazios com icone e titulo de mesmo tamanho.
+- **Panels**: Azure DevOps uses the same header as Git, Docker and Processes; the side headers of the Orchestrator and the inspector follow Notes and Browser; empty states with icon and title of the same size.
 
 ## [0.52.0] - 2026-12-15
 
 ### Added
-- **Agentes**: no grafo da execucao do Claude, o detalhe de um subagente ganha "Ver os N passos", que abre no mesmo grafo os passos de dentro dele (pedido, lotes de ferramentas, resposta), lidos de `<sessao>/subagents/agent-<id>.jsonl`; "Sessao" volta ao grafo da conversa.
+- **Agents**: in the Claude run graph, a subagent's details get "See the N steps", which opens its inner steps in the same graph (request, tool batches, answer), read from `<session>/subagents/agent-<id>.jsonl`; "Session" goes back to the conversation graph.
 
 ### Changed
-- **Idioma**: mensagens de erro do nucleo (Git, Azure DevOps, `config.toml`, regras de link, snippets, agentes, notas, temas, servidores de linguagem e Orquestrador) seguem o idioma da interface.
+- **Language**: core error messages (Git, Azure DevOps, `config.toml`, link rules, snippets, agents, notes, themes, language servers and Orchestrator) follow the interface language.
 
 ## [0.51.0] - 2026-12-15
 
 ### Added
-- **Primeiro uso**: sem `config.toml` e sem `state.json`, o Orbit abre um cartao de boas-vindas com o shell e os agentes detectados, idioma, tema e os Padroes do Claude. Pular ou Comecar grava o `config.toml`; a paleta reabre o guia.
-- **Sessoes**: fechar terminais e agentes pela barra lateral. Passar o mouse mostra o botao de fechar, o botao do meio fecha e o botao direito abre um menu com "Fechar"; com comando ou agente rodando aparece a confirmacao.
+- **First run**: without `config.toml` and `state.json`, Orbit opens a welcome card with the detected shell and agents, language, theme and the Claude defaults. Skip or Start writes `config.toml`; the palette reopens the guide.
+- **Sessions**: close terminals and agents from the sidebar. Hovering shows the close button, the middle button closes and the right button opens a menu with "Close"; with a command or agent running, a confirmation appears.
 
 ## [0.50.0] - 2026-12-15
 
 ### Added
-- **Notas**: botao "Obsidian" no cabecalho da nota abre a mesma nota no Obsidian, no vault onde ela esta (`obsidian://open`, com espacos e acentos codificados).
+- **Notes**: "Obsidian" button in the note header opens the same note in Obsidian, in the vault where it lives (`obsidian://open`, with spaces and accents encoded).
 
 ### Fixed
-- **Terminal (Windows)**: o titulo da aba nao pisca mais ao abrir o shell; titulos OSC so aparecem depois de estaveis por 400 ms e o caminho do `.exe` do ConPTY e ignorado.
+- **Terminal (Windows)**: the tab title no longer flickers when the shell opens; OSC titles only appear after being stable for 400 ms and the ConPTY `.exe` path is ignored.
 
 ## [0.49.0] - 2026-12-15
 
 ### Added
-- **Agentes**: grafo da execucao da aba do Claude. Clicar no contador de tokens da barra de status (ou "Ver execucao do agente em grafo" na paleta) abre um painel com o pedido, os lotes de ferramentas em paralelo, os subagentes e a resposta, com estado por cor, duracao, linha do tempo e detalhe de entrada e resultado; atualiza a cada segundo a partir do transcript local do Claude Code.
-- **Agentes**: cartao "Padroes do Claude" em Configuracoes > Agentes (`[claude_defaults]` no `config.toml`): pular permissoes, modelo padrao e modelo do advisor para abas novas e restauradas do Claude; o modelo escolhido na aba vence o padrao.
+- **Agents**: run graph of the Claude tab. Clicking the token counter in the status bar (or "Show agent execution graph" in the palette) opens a panel with the request, the parallel tool batches, the subagents and the answer, with state by color, duration, timeline and input and result details; it refreshes every second from the local Claude Code transcript.
+- **Agents**: "Claude defaults" card in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model and advisor model for new and restored Claude tabs; the model chosen in the tab beats the default.
 
 ## [0.48.1] - 2026-12-15
 
 ### Fixed
-- **Terminal**: a roda do mouse vira evento de mouse em TUIs que pedem mouse (ex.: CLIs de agentes), rolando a conversa em vez do historico do terminal.
-- **Acesso remoto**: o cliente do relay conecta em `wss://` (rustls com raizes webpki, sem OpenSSL); antes relays `https://` ficavam em erro com "TLS support not compiled in".
+- **Terminal**: the mouse wheel becomes a mouse event in TUIs that request the mouse (e.g., agent CLIs), scrolling the conversation instead of the terminal history.
+- **Remote access**: the relay client connects over `wss://` (rustls with webpki roots, no OpenSSL); before, `https://` relays stayed in error with "TLS support not compiled in".
 
 ## [0.48.0] - 2026-12-15
 
 ### Added
-- **Agentes**: deteccao do `claude`, `codex`, `gemini` e `agy` tambem nas pastas de instalacao usuais (`~/.local/bin`, `~/.claude/local`, prefixo global do npm, nvm com a versao mais nova primeiro, Bun, Volta, pnpm, `%APPDATA%\npm`), para achar o agente quando o Orbit e aberto pelo menu do sistema no Linux; a pasta do agente entra no `PATH` da sessao para o CLI achar o `node` instalado junto.
+- **Agents**: detection of `claude`, `codex`, `gemini` and `agy` also in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm with the newest version first, Bun, Volta, pnpm, `%APPDATA%\npm`), to find the agent when Orbit is opened from the system menu on Linux; the agent folder is added to the session `PATH` so the CLI finds the `node` installed alongside it.
 
 ### Fixed
-- **Agentes**: o aviso de espera por resposta e enviado uma unica vez, sem repetir ao abrir uma sessao nova.
+- **Agents**: the waiting-for-reply notification is sent only once, without repeating when a new session opens.
 
 ## [0.47.0] - 2026-12-15
 
 ### Added
-- **Navegador integrado (Windows)**: pop-ups de paginas web (`window.open`, `target=_blank`) abrem na janela de pop-up do WebView2 na mesma sessao, o que permite concluir logins Microsoft de empresa; o WebView2 sobe com SSO da conta principal do Windows. Esquemas que nao sao web (`mailto:`, `ms-teams://`) continuam recusados.
-- **Orbit Remoto (web mobile)**: leitura do QR de pareamento com jsQR, funcionando no Safari do iPhone, e opcao de tirar foto do QR.
+- **Built-in browser (Windows)**: web page pop-ups (`window.open`, `target=_blank`) open in the WebView2 pop-up window in the same session, which makes it possible to complete corporate Microsoft logins; WebView2 starts with SSO from the Windows primary account. Non-web schemes (`mailto:`, `ms-teams://`) are still refused.
+- **Orbit Remote (mobile web)**: pairing QR code read with jsQR, working on iPhone Safari, and an option to take a photo of the QR code.
 
 ## [0.46.0] - 2026-12-14
 
 ### Added
-- **Idioma (i18n)**: traducao para ingles das mensagens de links (abertura e erros), navegador embutido (estados e aviso de WebView2 ausente), acesso remoto (estados da conexao e erros de leitura/gravacao), notificacoes do sistema, aviso ao fechar com trabalho ativo (`CloseGuard`), blocos do terminal (acoes, pedidos de senha/confirmacao, "Mostrar mais N linhas" e "em execucao") e tempos relativos do Git Blame no editor.
-- **Idioma (i18n)**: conclusao da traducao da interface para ingles com janelas avulsas e painel flutuante, aviso ao colar varias linhas (`PasteGuard`), janela de snippets, estados e erros da atualizacao automatica, pedido "corrigir com agente", legenda de bloco exportado em Markdown, saudacao e tempos relativos da tela inicial e estado de contexto da paleta (`Ctrl+K`).
+- **Language (i18n)**: English translation of link messages (opening and errors), embedded browser (states and missing WebView2 notice), remote access (connection states and read/write errors), system notifications, the warning when closing with active work (`CloseGuard`), terminal blocks (actions, password/confirmation requests, "Show N more lines" and "running") and Git Blame relative times in the editor.
+- **Language (i18n)**: completion of the English translation of the interface with standalone windows and floating panel, the warning when pasting multiple lines (`PasteGuard`), snippets window, automatic update states and errors, the "fix with agent" request, exported Markdown block caption, greeting and relative times on the home screen and palette context state (`Ctrl+K`).
 
 ## [0.45.0] - 2026-12-14
 
 ### Added
-- **Idioma (i18n)**: traducao para ingles dos avisos da janela principal (copia, terminal, atualizacoes, temas salvos/exportados, Git Blame e remote `origin`), do modal de links do projeto (sugestoes do remote e campos do Azure DevOps), do painel do navegador integrado (WebView2), do modelo de nova nota e dos titulos de dialogos de abrir/salvar arquivo.
-- **Idioma (i18n)**: traducao completa do painel Git para ingles (grupos e escopos do diff, textos de lista vazia, avisos de operacoes de commit/branch/worktree/descarte, abas de branches e worktrees, caixa de commit, alerta de possiveis segredos, acoes de revisao, textos do diff, filtro de caminhos e recolhimento de testes/gerados).
+- **Language (i18n)**: English translation of the main window notices (copy, terminal, updates, saved/exported themes, Git Blame and `origin` remote), the project links modal (remote suggestions and Azure DevOps fields), the built-in browser panel (WebView2), the new note template and the open/save file dialog titles.
+- **Language (i18n)**: complete English translation of the Git panel (diff groups and scopes, empty list texts, commit/branch/worktree/discard operation notices, branch and worktree tabs, commit box, possible secrets alert, review actions, diff texts, path filter and collapsing of tests/generated files).
 
 ## [0.44.0] - 2026-12-14
 
 ### Added
-- **Idioma (i18n)**: traducao para ingles das telas de agentes (visoes de agente, caixa de entrada de pedidos e acoes, seletor de modelo e esforco e aviso de agente ausente no PATH), do orquestrador (estados das subtarefas, niveis, status do plano, pontos e papeis do modo Advisor, rotulos de esforco e telas do plano) e da IA do terminal (textos da interface e prompts enviados ao agente para responder no idioma escolhido).
-- **Idioma (i18n)**: traducao para ingles do editor (erros ao abrir e salvar, barra de busca e substituicao, contagem de substituicoes e seletor de arquivo), abrir arquivo rapido (`Ctrl+P`), busca global (`Ctrl+Shift+F`), historico de comandos (`Ctrl+R`, incluindo tempos relativos), previas (arquivos JSON/CSV/SVG, visualizador de imagem, PDF e previa de links), comandos locais com `!` (rotulos de estado e bloco de contexto) e avisos na janela principal (linhas compactadas, copia como Markdown e arquivo nao encontrado).
+- **Language (i18n)**: English translation of the agent screens (agent views, inbox of requests and actions, model and effort selector and missing-agent-in-PATH notice), the orchestrator (subtask states, levels, plan status, Advisor mode points and roles, effort labels and plan screens) and the terminal AI (interface texts and prompts sent to the agent to answer in the chosen language).
+- **Language (i18n)**: English translation of the editor (errors when opening and saving, find and replace bar, replacement count and file picker), quick file open (`Ctrl+P`), global search (`Ctrl+Shift+F`), command history (`Ctrl+R`, including relative times), previews (JSON/CSV/SVG files, image viewer, PDF and link preview), local commands with `!` (state labels and context block) and main window notices (compacted lines, copy as Markdown and file not found).
 
 ## [0.43.0] - 2026-12-13
 
 ### Added
-- **Idioma (i18n)**: traducao para ingles dos paineis de explorador de arquivos, processos (rotulos de encerramento e confirmacao de kill), Docker (estados, acoes iniciar/parar/reiniciar, avisos, contagem de containers e logs), Azure DevOps (telas de credencial, grupos de estado e intervalo da sprint com meses em ingles) e notas (avisos, erros, renomeacao de tags e telas do painel), alem de cobertura de testes para chamadas qualificadas `crate::i18n::tr`.
-- **Git**: recolhimento de arquivos de teste (`*_test.*`, `*.test.*`, `*.spec.*`, `tests/`) e gerados (lockfiles e `*.snap`) sob uma linha expansivel "Testes e gerados (N)" no painel Git, mantendo o codigo no topo de cada grupo, com preferencia persistida em `config.toml` (`git_collapse_generated`, ligada por padrao) e filtro por caminho que tambem encontra arquivos recolhidos.
+- **Language (i18n)**: English translation of the file explorer, processes (termination labels and kill confirmation), Docker (states, start/stop/restart actions, notices, container count and logs), Azure DevOps (credential screens, state groups and sprint range with months in English) and notes (notices, errors, tag renaming and panel screens) panels, plus test coverage for qualified `crate::i18n::tr` calls.
+- **Git**: collapsing of test files (`*_test.*`, `*.test.*`, `*.spec.*`, `tests/`) and generated files (lockfiles and `*.snap`) under an expandable "Tests and generated (N)" row in the Git panel, keeping code at the top of each group, with the preference persisted in `config.toml` (`git_collapse_generated`, on by default) and a path filter that also finds collapsed files.
 
 ## [0.42.0] - 2026-12-13
 
 ### Added
-- **Idioma (i18n)**: traducao para ingles da janela principal (barra de atividades, barra lateral, barra de status, barra superior, cabecalho do painel, busca no scrollback, dialogos de link suspeito e alteracoes nao salvas, estado vazio, abas de ferramenta e textos de tema) e da paleta de comandos (`Ctrl+K`, incluindo grupos, acoes de arquivo, abrir agente/arquivo/tema e dicas de teclado); a paleta remonta a lista ao trocar o idioma e mantem os titulos em portugues nas palavras-chave para busca bilingue.
-- **Editor / Notas**: colar uma URL `http://`/`https://` com `Ctrl+V` sobre uma selecao de uma linha em arquivos `.md`/`.markdown` ou no editor de notas cria `[texto](url)` com escape de colchetes e parenteses, desfazivel em um unico `Ctrl+Z` (`Ctrl+Shift+V` cola o texto puro; arquivos nao-Markdown e selecoes que ja sao URL nao mudam).
+- **Language (i18n)**: English translation of the main window (activity bar, sidebar, status bar, top bar, panel header, scrollback search, suspicious link and unsaved changes dialogs, empty state, tool tabs and theme texts) and the command palette (`Ctrl+K`, including groups, file actions, open agent/file/theme and keyboard hints); the palette rebuilds the list when the language changes and keeps the Portuguese titles as keywords for bilingual search.
+- **Editor / Notes**: pasting an `http://`/`https://` URL with `Ctrl+V` over a single-line selection in `.md`/`.markdown` files or in the notes editor creates `[text](url)` with brackets and parentheses escaped, undoable with a single `Ctrl+Z` (`Ctrl+Shift+V` pastes plain text; non-Markdown files and selections that are already a URL are unchanged).
 
 ## [0.41.0] - 2026-12-13
 
 ### Added
-- **Git**: seletor de escopo no topo do diff do painel Git para alternar entre Alteracoes, Preparadas (`git diff --cached`), Nao commitadas (`git diff HEAD` + nao rastreados) e Contra `<branch>` (`git diff <base>...HEAD`, resolvendo bases via `origin/HEAD`, `main`, `master` e `develop`, com seletor quando ha mais de uma); escopos de leitura ocultam Aprovar e Descartar.
-- **Notas (Obsidian)**: renomear tag em todas as notas do vault (via filtro de tags ou paleta `Ctrl+K`), atualizando `#tag` e `tags:` no frontmatter incluindo hierarquias `#tag/x` sem tocar blocos de codigo, com contagem previa, gravacao atomica e reindexacao.
-- **Notas (Obsidian)**: template padrao para novas notas em Configuracoes > Notas (qualquer `.md` do vault com substituicao de `{{date}}`, `{{time}}` e `{{title}}`).
-- **Idioma (i18n)**: suporte inicial a idioma da interface (`language = "system" | "pt" | "en"` em `config.toml`), deteccao automatica do locale do sistema, seletor ao vivo em Configuracoes > Aparencia e traducao completa da tela de Configuracoes para ingles.
-- **Temas / Acessibilidade**: contraste WCAG AA (>= 4.5:1) em todos os temas embutidos (migrando temas semeados nao editados), comparacao temporaria de temas segurando `Alt` ou o botao Comparar nas Configuracoes (sem salvar nem sobrescrever rascunho) e navegacao por `Tab`/`Shift+Tab` entre campos nas Configuracoes, snippets e Project Links.
-- **Abas e Splits**: alternador de abas recentes com `Ctrl+Tab` (toque rapido volta a aba anterior; segurar 150 ms abre lista em ordem de uso com estado do agente), redimensionamento de splits pelo teclado (`Ctrl+Shift+setas` em passos de 5%, `Home`/`End` para minimo/maximo) e renomeacao inline da aba com `F2` (persistida em `state.json`).
-- **Agentes**: comando `!cmd` no compositor de sessao de agente executa localmente no shell do workspace sem ir ao modelo, exibindo a saida em cartao acima do compositor e incluindo-a como contexto na proxima mensagem (`\!` envia `!` literal).
-- **Terminal / Notificacoes**: deteccao de pedidos de senha ou confirmacao (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `Username for`, `gh auth login`), marcando o bloco como aguardando entrada, acendendo o indicador de atencao na aba, adicionando a sessao a inbox e disparando notificacao nativa quando fora de foco.
-- **Paleta (`Ctrl+K`)**: busca aproximada de arquivos do workspace (`@` filtra apenas arquivos) e submenu filtravel de acoes com `Tab` (abrir no editor, copiar caminho relativo/absoluto, revelar no explorador, inserir `@caminho` no compositor do agente e abrir o diff no painel Git quando alterado).
-- **Editor**: previa de SVG como vetor no editor nativo (alternando entre XML e desenho lido do buffer vivo, com zoom em passos, Ajustar, 100%, fundo claro/escuro com `currentColor` adaptado, limite de 2 MB e aviso para XML invalido).
+- **Git**: scope selector at the top of the Git panel diff to switch between Changes, Staged (`git diff --cached`), Uncommitted (`git diff HEAD` + untracked) and Against `<branch>` (`git diff <base>...HEAD`, resolving bases via `origin/HEAD`, `main`, `master` and `develop`, with a selector when there is more than one); read-only scopes hide Approve and Discard.
+- **Notes (Obsidian)**: rename a tag in all vault notes (via the tag filter or the `Ctrl+K` palette), updating `#tag` and `tags:` in the frontmatter including `#tag/x` hierarchies without touching code blocks, with a count preview, atomic writes and reindexing.
+- **Notes (Obsidian)**: default template for new notes in Settings > Notes (any `.md` in the vault with `{{date}}`, `{{time}}` and `{{title}}` substitution).
+- **Language (i18n)**: initial support for the interface language (`language = "system" | "pt" | "en"` in `config.toml`), automatic detection of the system locale, live selector in Settings > Appearance and complete English translation of the Settings screen.
+- **Themes / Accessibility**: WCAG AA contrast (>= 4.5:1) in all built-in themes (migrating unedited seeded themes), temporary theme comparison by holding `Alt` or the Compare button in Settings (without saving or overwriting the draft) and `Tab`/`Shift+Tab` navigation between fields in Settings, snippets and Project Links.
+- **Tabs and Splits**: recent tab switcher with `Ctrl+Tab` (a quick tap returns to the previous tab; holding 150 ms opens a list in order of use with agent state), split resizing from the keyboard (`Ctrl+Shift+arrows` in 5% steps, `Home`/`End` for minimum/maximum) and inline tab renaming with `F2` (persisted in `state.json`).
+- **Agents**: the `!cmd` command in the agent session composer runs locally in the workspace shell without going to the model, showing the output in a card above the composer and including it as context in the next message (`\!` sends a literal `!`).
+- **Terminal / Notifications**: detection of password or confirmation requests (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `Username for`, `gh auth login`), marking the block as waiting for input, lighting the attention indicator on the tab, adding the session to the inbox and firing a native notification when out of focus.
+- **Palette (`Ctrl+K`)**: fuzzy search of workspace files (`@` filters files only) and a filterable actions submenu with `Tab` (open in editor, copy relative/absolute path, reveal in explorer, insert `@path` into the agent composer and open the diff in the Git panel when changed).
+- **Editor**: vector SVG preview in the native editor (switching between XML and a drawing read from the live buffer, with stepped zoom, Fit, 100%, light/dark background with adapted `currentColor`, 2 MB limit and a notice for invalid XML).
 
 ## [0.40.0] - 2026-12-13
 
 ### Added
-- **Editor**: localizar e substituir na barra de busca (`Ctrl+F`) com linha recolhivel de substituicao, acoes "Substituir" (ocorrencia atual, avancando para a proxima) e "Substituir tudo" com contagem, respeito a maiusculas/minusculas e desfazer em um unico passo com `Ctrl+Z` (enquanto nada for editado depois).
-- **Editor / Git**: Git Blame sob demanda via paleta (`Ctrl+K` > "Alternar Git Blame", desligado por padrao), executando `git blame --line-porcelain` em thread propria com cache por caminho + mtime e descarte de geracoes antigas; exibe autor, data relativa, hash curto e resumo do commit da linha do cursor no cabecalho do editor (clique copia o hash completo), mostra "Nao commitado" para linhas ainda sem commit e nao polui arquivos fora de repositorio Git.
+- **Editor**: find and replace in the search bar (`Ctrl+F`) with a collapsible replace row, "Replace" (current occurrence, moving to the next) and "Replace all" actions with a count, case sensitivity and single-step undo with `Ctrl+Z` (as long as nothing is edited afterwards).
+- **Editor / Git**: on-demand Git Blame via the palette (`Ctrl+K` > "Toggle Git Blame", off by default), running `git blame --line-porcelain` in its own thread with a cache by path + mtime and discarding of old generations; shows author, relative date, short hash and commit summary of the cursor line in the editor header (click copies the full hash), shows "Uncommitted" for lines without a commit yet and does not clutter files outside a Git repository.
 
 ## [0.39.0] - 2026-12-13
 
 ### Added
-- **Terminal**: selecao rapida por teclado (`Ctrl+Shift+Space`, remapeavel em Configuracoes > Atalhos), sobrepondo rotulos curtos de 1 a 2 letras sobre hashes git, caminhos `path:linha`, URLs, IPs, GUIDs e work items (`#1234` / `AB#1234`) visiveis na tela; digitar o rotulo copia o alvo para a area de transferencia, `Shift+rotulo` cola direto no prompt e `Esc` cancela.
-- **Git**: alerta de segredos nas linhas preparadas (`git diff --cached`) antes do commit no painel Git (`orbit-core::secrets` compartilhado com o mascaramento de blocos), cobrindo PATs do Azure DevOps (52/84 chars), tokens `gh*_`/`sk-`/`AIza`, `Bearer`, `password=` e credenciais em URL; commits limpos seguem diretos, enquanto suspeitas exibem um aviso inline com `arquivo:linha` e trecho ja mascarado (clicavel para abrir o diff preparado) e as acoes "Revisar" e "Commitar mesmo assim".
+- **Terminal**: keyboard quick select (`Ctrl+Shift+Space`, remappable in Settings > Shortcuts), overlaying short 1 to 2 letter labels on git hashes, `path:line` paths, URLs, IPs, GUIDs and work items (`#1234` / `AB#1234`) visible on screen; typing the label copies the target to the clipboard, `Shift+label` pastes it straight into the prompt and `Esc` cancels.
+- **Git**: secret alert on staged lines (`git diff --cached`) before committing in the Git panel (`orbit-core::secrets` shared with block masking), covering Azure DevOps PATs (52/84 chars), `gh*_`/`sk-`/`AIza` tokens, `Bearer`, `password=` and credentials in URLs; clean commits go straight through, while suspicious ones show an inline notice with `file:line` and an already masked snippet (clickable to open the staged diff) and the "Review" and "Commit anyway" actions.
 
 ## [0.38.0] - 2026-12-13
 
 ### Added
-- **Terminal**: arrastar e soltar arquivos do sistema operacional sobre a janela ou do explorador de arquivos do Orbit sobre qualquer painel de terminal (incluindo janelas destacadas e painel flutuante) digita os caminhos entre aspas no prompt, separados por espaco e sem enviar Enter, respeitando bracketed paste e as regras de escape do shell da aba (PowerShell com aspas simples/tipograficas dobradas, cmd com aspas duplas, bash/zsh/sh/fish com aspas simples ou ANSI-C `$'...'` para caracteres de controle, e conversao automatica `C:\...` -> `/mnt/c/...` e `\\wsl$\<distro>\...` no WSL).
-- **Windows / Shell**: descoberta automatica de PowerShell 7 instalado via Microsoft Store/MSIX (`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe` e pacotes `Microsoft.PowerShell*`), `%ProgramFiles%\PowerShell\*` e chaves `App Paths` do registro alem do `PATH`, validando o binario, deduplicando por caminho canonico e preferindo PowerShell 7 ao Windows PowerShell 5.1 como shell padrao e no preset `pwsh.exe` das Configuracoes.
+- **Terminal**: dragging and dropping files from the operating system onto the window, or from Orbit's file explorer onto any terminal pane (including detached windows and the floating panel), types the quoted paths at the prompt, separated by spaces and without sending Enter, respecting bracketed paste and the escaping rules of the tab's shell (PowerShell with doubled single/typographic quotes, cmd with double quotes, bash/zsh/sh/fish with single quotes or ANSI-C `$'...'` for control characters, and automatic `C:\...` -> `/mnt/c/...` and `\\wsl$\<distro>\...` conversion in WSL).
+- **Windows / Shell**: automatic discovery of PowerShell 7 installed via Microsoft Store/MSIX (`%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe` and `Microsoft.PowerShell*` packages), `%ProgramFiles%\PowerShell\*` and the registry's `App Paths` keys in addition to `PATH`, validating the binary, deduplicating by canonical path and preferring PowerShell 7 over Windows PowerShell 5.1 as the default shell and in the `pwsh.exe` preset in Settings.
 
 ## [0.37.0] - 2026-12-13
 
 ### Added
-- **Terminal**: cabecalho fixo do bloco ao rolar (Sticky Command Header), mantendo no topo do terminal uma faixa fina com o comando truncado, duracao/codigo de saida e acoes do bloco no hover enquanto uma saida longa e rolada; clicar na faixa rola de volta ao inicio do bloco, e a faixa desaparece quando o cabecalho real volta a tela ou em alt-screen; configuravel em Configuracoes > Terminal > Rolagem ("Cabecalho fixo do bloco ao rolar", ligado por padrao).
-- **Terminal / Notificacoes**: suporte a notificacoes nativas disparadas por programas no terminal via `OSC 9` (`ESC]9;msg`) e `OSC 777;notify` (`ESC]777;notify;titulo;corpo`), entregues apenas quando a aba nao esta em foco/vista com o nome da aba, com sanitizacao de caracteres de controle, limite de payload de 512 bytes, deduplicacao de 5 s para o mesmo texto e intervalo minimo de 1 s por sessao.
+- **Terminal**: sticky block header while scrolling (Sticky Command Header), keeping a thin strip at the top of the terminal with the truncated command, duration/exit code and block actions on hover while long output is scrolled; clicking the strip scrolls back to the start of the block, and the strip disappears when the real header comes back into view or in alt-screen; configurable in Settings > Terminal > Scrolling ("Sticky block header while scrolling", on by default).
+- **Terminal / Notifications**: support for native notifications triggered by programs in the terminal via `OSC 9` (`ESC]9;msg`) and `OSC 777;notify` (`ESC]777;notify;title;body`), delivered only when the tab is not focused/in view, with the tab name, with control character sanitization, a 512-byte payload limit, 5 s deduplication for the same text and a minimum interval of 1 s per session.
 
 ## [0.36.0] - 2026-12-13
 
 ### Added
-- **Terminal**: suporte ao protocolo de teclado Kitty (`CSI u`), codificando teclas modificadas (`Shift+Enter`, `Ctrl+Enter`, `Ctrl+I` distinto de `Tab`, `Ctrl+Backspace`, etc.) quando o programa solicita `DISAMBIGUATE_ESC_CODES` ou `REPORT_ALL_KEYS_AS_ESC` sem interferir em AltGr/ABNT2 ou teclas mortas; configuravel em Configuracoes > Terminal > Teclado ("Protocolo de teclado Kitty", ligado por padrao).
-- **Terminal**: suporte a hyperlinks explicitos via OSC 8 (`ESC ]8;;URI`), com sublinhado discreto, dica mostrando a URI real no hover, abertura por `Ctrl+clique` e previa rapida (Peek) por `Shift+clique`; links com texto enganoso (`SuspiciousLink::MisleadingText`), host suspeito ou esquema nao-http pedem confirmacao, e links `file://` abrem no editor nativo apenas para arquivos existentes dentro do workspace ativo.
+- **Terminal**: support for the Kitty keyboard protocol (`CSI u`), encoding modified keys (`Shift+Enter`, `Ctrl+Enter`, `Ctrl+I` distinct from `Tab`, `Ctrl+Backspace`, etc.) when the program requests `DISAMBIGUATE_ESC_CODES` or `REPORT_ALL_KEYS_AS_ESC`, without interfering with AltGr/ABNT2 or dead keys; configurable in Settings > Terminal > Keyboard ("Kitty keyboard protocol", on by default).
+- **Terminal**: support for explicit hyperlinks via OSC 8 (`ESC ]8;;URI`), with a subtle underline, a tooltip showing the real URI on hover, opening with `Ctrl+click` and a quick preview (Peek) with `Shift+click`; links with misleading text (`SuspiciousLink::MisleadingText`), a suspicious host or a non-http scheme ask for confirmation, and `file://` links open in the native editor only for existing files inside the active workspace.
 
 ## [0.35.0] - 2026-12-13
 
 ### Added
-- **Terminal**: protecao ao colar comandos multilinha ou com escapes (`PasteGuard`), com previa truncada, contagem de linhas e opcoes Colar (`Enter`), Colar em uma linha e Cancelar (`Esc`); configuravel em Configuracoes > Terminal ("Confirmar ao colar varias linhas": Sem bracketed paste, Sempre ou Nunca), alem de sanitizacao de escapes/controles em `encode_paste`.
-- **Terminal**: confirmacao ao fechar aba, painel (`Ctrl+W`, botao ou clique do meio) ou a janela quando houver agente vivo ou comando em execucao (`CloseGuard`), listando os titulos afetados com Fechar mesmo assim (`Enter`) ou Cancelar (`Esc`); configuravel em Configuracoes > Terminal > Janela ("Confirmar ao fechar": Agente ou comando ativo, Varias abas ou Nunca).
+- **Terminal**: protection when pasting multiline commands or text with escapes (`PasteGuard`), with a truncated preview, line count and the options Paste (`Enter`), Paste as one line and Cancel (`Esc`); configurable in Settings > Terminal ("Confirm when pasting multiple lines": Without bracketed paste, Always or Never), plus escape/control sanitization in `encode_paste`.
+- **Terminal**: confirmation when closing a tab, pane (`Ctrl+W`, button or middle click) or the window while there is a live agent or a running command (`CloseGuard`), listing the affected titles with Close anyway (`Enter`) or Cancel (`Esc`); configurable in Settings > Terminal > Window ("Confirm on close": Active agent or command, Multiple tabs or Never).
 
 ## [0.34.0] - 2026-12-13
 
 ### Added
-- **Notas (Obsidian)**: visualizacao do vault em estrutura de pastas expansivel (no estilo do explorador), vinculo e filtro rapido de multiplos vaults direto na sidebar, e mapeamento opcional de vaults por projeto/workspace para alimentar Orquestrador, agentes CLI (`ORBIT_PROJECT_VAULTS`, `--add-dir` e `--append-system-prompt` no Claude), Block AI e "Corrigir com agente".
-- **Terminal**: clicar no prompt ativo (via OSC 133) move o cursor do shell para o ponto clicado, com guardas para tela alternativa, scrollback, comando em execucao e modo mouse.
-- **Projeto**: politica de privacidade dedicada publicada em `PRIVACY.md` (cobertura exigida pelo Winget e SignPath).
+- **Notes (Obsidian)**: vault view as an expandable folder structure (explorer style), linking and quick filtering of multiple vaults right in the sidebar, and optional mapping of vaults per project/workspace to feed the Orchestrator, CLI agents (`ORBIT_PROJECT_VAULTS`, `--add-dir` and `--append-system-prompt` in Claude), Block AI and "Fix with agent".
+- **Terminal**: clicking on the active prompt (via OSC 133) moves the shell cursor to the clicked position, with guards for the alternate screen, scrollback, a running command and mouse mode.
+- **Project**: dedicated privacy policy published in `PRIVACY.md` (coverage required by Winget and SignPath).
 
 ## [0.33.0] - 2026-12-13
 
 ### Added
-- **Azure DevOps**: painel "Azure DevOps: itens do sprint" na paleta (`Ctrl+K`) com os work items da iteracao atual agrupados por estado, filtro por titulo/#id/pessoa/estado e abertura no navegador; PAT salvo no Gerenciador de Credenciais do Windows (ou lido de `AZURE_DEVOPS_EXT_PAT` fora do Windows).
-- **Editor**: previa de PDF somente leitura em abas do editor, com renderizacao de paginas sob demanda em thread separada (Rust puro via `hayro`) e controles de zoom.
-- **Linux**: geracao de pacote `.AppImage` na release, alem dos pacotes `.deb` e `.rpm`.
-- **Projeto**: politica de assinatura digital (SignPath Foundation) e politica de privacidade adicionadas ao README.
+- **Azure DevOps**: "Azure DevOps: sprint items" panel in the palette (`Ctrl+K`) with the current iteration's work items grouped by state, filtering by title/#id/person/state and opening in the browser; PAT saved in the Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` outside Windows).
+- **Editor**: read-only PDF preview in editor tabs, with on-demand page rendering on a separate thread (pure Rust via `hayro`) and zoom controls.
+- **Linux**: `.AppImage` package generated in the release, in addition to the `.deb` and `.rpm` packages.
+- **Project**: code signing policy (SignPath Foundation) and privacy policy added to the README.
 
 ## [0.32.0] - 2026-12-13
 
 ### Added
-- **Orquestrador**: modo Advisor (executor barato e conselheiro em 3 pontos), no do conselheiro no grafo e consumo por papel.
-- **Paleta**: snippets com variaveis executados pela paleta; painel flutuante sobre o layout.
-- **Configuracoes**: editor visual de atalhos; barra de abas vertical opcional.
-- **Remoto**: renomear dispositivos pareados e computadores salvos.
-- **Navegador** dentro do Orbit.
+- **Orchestrator**: Advisor mode (cheap executor and advisor at 3 points), advisor node in the graph and usage per role.
+- **Palette**: snippets with variables run from the palette; floating panel over the layout.
+- **Settings**: visual shortcut editor; optional vertical tab bar.
+- **Remote**: rename paired devices and saved computers.
+- **Browser** inside Orbit.
 
 ## [0.31.1] - 2026-12-12
 
 ### Added
-- **Linux**: pacotes `.deb` e `.rpm` na release, com atalho no menu e icone.
+- **Linux**: `.deb` and `.rpm` packages in the release, with a menu shortcut and icon.
 
 ### Fixed
-- **Linux**: o binario era compilado numa base nova e exigia glibc 2.43; agora roda em glibc 2.35 ou superior (Fedora, Debian e Ubuntu atuais).
+- **Linux**: the binary was compiled on a recent base and required glibc 2.43; it now runs on glibc 2.35 or later (current Fedora, Debian and Ubuntu).
 
 ## [0.31.0] - 2026-12-12
 
 ### Added
-- **Agentes**: modelo e esforco por aba, seletor de modelo com busca, agentes lado a lado em grade, icone do agente ativo, inbox de atencao, agentes CLI personalizados, consumo de tokens do Claude Code e do Codex.
-- **Orquestrador**: parar e reexecutar uma etapa do grafo.
-- **Terminal**: imagens pelo protocolo Kitty graphics, cursor configuravel, foco segue o mouse (opcional), restaurar abas ao reabrir, scrollback compactado, mover aba para outra janela, previa rapida de link (Shift+clique).
-- **Editor**: previa de Markdown, JSON e CSV; visualizador de imagens.
-- **Busca**: sem acentos e por relevancia, busca nas Configuracoes, Ctrl+R entre abas fechadas.
-- **Conexoes**: SSH salvas na paleta e em Configuracoes, painel Docker, numero de seguranca no Orbit Remoto, reconexao automatica no celular.
-- **Projeto**: arquivo LICENSE (MIT); estudos de assinatura digital e de contraste AA.
+- **Agents**: model and effort per tab, model selector with search, agents side by side in a grid, active agent icon, attention inbox, custom CLI agents, Claude Code and Codex token usage.
+- **Orchestrator**: stop and rerun a graph step.
+- **Terminal**: images via the Kitty graphics protocol, configurable cursor, focus follows mouse (optional), restore tabs on reopen, compacted scrollback, move a tab to another window, quick link preview (Shift+click).
+- **Editor**: Markdown, JSON and CSV preview; image viewer.
+- **Search**: accent-insensitive and ranked by relevance, search in Settings, Ctrl+R across closed tabs.
+- **Connections**: saved SSH connections in the palette and in Settings, Docker panel, safety number in Orbit Remote, automatic reconnection on mobile.
+- **Project**: LICENSE file (MIT); studies on code signing and AA contrast.
 
 ## [0.30.0] - 2026-12-12
 
 ### Added
-- **Busca global (Duet)**: Ctrl+Shift+F busca em arquivos (nome e conteudo, respeitando .gitignore), notas dos vaults e blocos de comandos, com resultados agrupados.
-- **Historico de comandos pesquisavel**: Ctrl+R.
+- **Global search (Duet)**: Ctrl+Shift+F searches files (name and content, respecting .gitignore), vault notes and command blocks, with grouped results.
+- **Searchable command history**: Ctrl+R.
 
 ## [0.29.0] - 2026-12-12
 
 ### Added
-- **Painel Git (Duet)**: status e diff, preparar e tirar do indice, commit com Ctrl+Enter, aba Branches (trocar, criar, worktrees) e abrir terminal na worktree.
-- **Revisor de diff**: aprovar ou descartar por arquivo, com segundo clique para descartar.
-- **Agente em worktree isolada**: opcao "Isolar em worktree" (tecla W) no iniciador de agentes.
-- **Retomar sessao do agente**: abas do Claude Code reabrem com `--resume` quando o transcript existe.
-- **Modo foco e zoom do painel focado (Muse)**.
-- **Confirmacao antes de abrir link suspeito ou nao-http**.
-- **Manter o Windows acordado**: enquanto um agente trabalha ou um comando roda ha 10 s ou mais, o Orbit evita a suspensao ociosa (a tela pode apagar). Opcao em Configuracoes > Terminal > Energia: na tomada (padrao), sempre ou nunca; icone discreto na barra de status quando ativo. Sem efeito fora do Windows.
+- **Git panel (Duet)**: status and diff, stage and unstage, commit with Ctrl+Enter, Branches tab (switch, create, worktrees) and open a terminal in the worktree.
+- **Diff reviewer**: approve or discard per file, with a second click to discard.
+- **Agent in an isolated worktree**: "Isolate in a worktree" option (W key) in the agent launcher.
+- **Resume agent session**: Claude Code tabs reopen with `--resume` when the transcript exists.
+- **Focus mode and zoom of the focused pane (Muse)**.
+- **Confirmation before opening a suspicious or non-http link**.
+- **Keep Windows awake**: while an agent is working or a command has been running for 10 s or more, Orbit prevents idle sleep (the screen may still turn off). Option in Settings > Terminal > Power: when plugged in (default), always or never; subtle icon in the status bar when active. No effect outside Windows.
 
 ### Changed
-- A transmissao de entrada nao envia mais aos paineis de agente.
+- Input broadcast no longer sends to agent panes.
 
 ## [0.28.0] - 2026-12-12
 
 ### Added
-- **Notificacao nativa (fatia 44)**: o Orbit avisa pelo sistema quando um comando longo termina e quando um agente fica aguardando ou encerra.
-- **Transmitir entrada para os paineis da aba (Muse)**: o que voce digita pode ser enviado a todos os paineis da aba de uma vez.
+- **Native notification (slice 44)**: Orbit notifies you through the system when a long command finishes and when an agent is waiting or exits.
+- **Broadcast input to the tab's panes (Muse)**: what you type can be sent to all of the tab's panes at once.
 
 ### Fixed
-- **Token em URL sem dois-pontos**: ao copiar bloco como Markdown, `https://TOKEN@host` tambem tem o token mascarado.
+- **Token in a URL without a colon**: when copying a block as Markdown, `https://TOKEN@host` also has its token masked.
 
 ## [0.27.1] - 2026-12-12
 
 ### Fixed
-- **PAT do Azure DevOps mascarado em URL (fatia 43)**: ao copiar um bloco como Markdown, o token continua sendo mascarado quando aparece dentro de uma URL (`https://user:PAT@dev.azure.com/...` ou `https://dev.azure.com/org/PAT`), porque `@` e `/` passaram a valer como fronteira do token. Credenciais em URL agora cobrem tambem `http`/`https`, sem alterar enderecos com `host:porta`.
-- **PAT de 84 caracteres (fatia 42)**: o mascaramento de segredos reconhece o formato novo de PAT do Azure DevOps (52 ou 84 caracteres) e exige maiuscula, minuscula e digito para reduzir falso positivo.
+- **Azure DevOps PAT masked in URLs (slice 43)**: when copying a block as Markdown, the token is still masked when it appears inside a URL (`https://user:PAT@dev.azure.com/...` or `https://dev.azure.com/org/PAT`), because `@` and `/` now count as token boundaries. URL credentials now also cover `http`/`https`, without altering `host:port` addresses.
+- **84-character PAT (slice 42)**: secret masking recognizes the new Azure DevOps PAT format (52 or 84 characters) and requires an uppercase letter, a lowercase letter and a digit to reduce false positives.
 
 ## [0.27.0] - 2026-12-12
 
 ### Added
-- **Copiar bloco como Markdown (fatia 40)**: o menu do bloco e as acoes da paleta (com e sem mascarar) copiam comando e saida como um bloco `console` valido, com cwd, duracao e codigo de saida na legenda, prontos para colar no Azure DevOps ou no Teams. Antes de copiar, segredos comuns sao mascarados: PAT do Azure DevOps, tokens `ghp_`/`sk-`/`AIza`, `Bearer`, `password=` e credenciais em URL. `Ctrl+Shift+C` copia o bloco focado quando nao ha selecao.
-- **Atalho `Ctrl+Shift+P` para o painel de processos (fatia 41)**: o painel Processos abre direto pelo teclado, e o atalho aparece na paleta Ctrl+K ao lado do comando.
+- **Copy block as Markdown (slice 40)**: the block menu and the palette actions (with and without masking) copy the command and output as a valid `console` block, with cwd, duration and exit code in the caption, ready to paste into Azure DevOps or Teams. Before copying, common secrets are masked: Azure DevOps PAT, `ghp_`/`sk-`/`AIza` tokens, `Bearer`, `password=` and URL credentials. `Ctrl+Shift+C` copies the focused block when there is no selection.
+- **`Ctrl+Shift+P` shortcut for the processes panel (slice 41)**: the Processes panel opens directly from the keyboard, and the shortcut appears in the Ctrl+K palette next to the command.
 
 ## [0.26.0] - 2026-12-12
 
 ### Added
-- **Baixar e instalar a nova versao (fatia 38)**: quando ha uma release mais nova, o aviso na barra de status ganha um botao de acento que baixa o asset `orbit-windows-x86_64.exe` com progresso, valida tamanho e cabecalho PE e troca o executavel por um script `.cmd` desanexado, com aviso discreto de progresso e de falha. A instalacao nao interrompe o app em execucao antes da hora e restaura o executavel antigo se algo der errado.
+- **Download and install the new version (slice 38)**: when there is a newer release, the status bar notice gains an accent button that downloads the `orbit-windows-x86_64.exe` asset with progress, validates size and PE header and swaps the executable via a detached `.cmd` script, with a subtle progress and failure notice. Installation does not interrupt the running app prematurely and restores the old executable if something goes wrong.
 
 ### Fixed
-- **Script de atualizacao espera o exe destravar (fatia 39)**: o `.cmd` de troca deixa de procurar o PID no `tasklist` e passa a esperar o executavel liberar a trava de escrita antes de renomear para `.old`, sem risco de casar digitos de outros processos. Mantem o limite de 60 tentativas de 1 s; se o exe nao liberar, relanca a versao atual sem atualizar.
+- **Update script waits for the exe to unlock (slice 39)**: the swap `.cmd` no longer looks for the PID in `tasklist` and instead waits for the executable to release its write lock before renaming it to `.old`, with no risk of matching digits from other processes. It keeps the limit of 60 attempts of 1 s; if the exe is not released, it relaunches the current version without updating.
 
 ## [0.25.0] - 2026-12-12
 
 ### Added
-- **Aviso de nova versao e verificacao de atualizacoes (fatia 37)**: ao abrir, o app consulta a API de GitHub Releases em thread propria (timeout curto, sem travar a UI) e, quando ha versao mais nova, mostra um aviso discreto em texto na cor de acento na barra de status; clicar abre a pagina da release no navegador. O comando "Verificar atualizacoes", na paleta Ctrl+K, roda a mesma checagem sob demanda e devolve o resultado por alguns segundos. Sem download ou instalacao automatica nesta versao; pode ser desligado com `ORBIT_NO_UPDATE_CHECK`.
-- **Progresso de comando via OSC 9;4 (fatia 36)**: o terminal interpreta a sequencia de progresso emissoras por winget, cargo, Claude Code e scripts (estados normal, erro, indeterminado e pausado, com percentual opcional) e desenha uma linha fina de 2px sob a aba e no rodape do bloco em execucao, sem alterar o layout.
+- **New version notice and update check (slice 37)**: on launch, the app queries the GitHub Releases API on its own thread (short timeout, without freezing the UI) and, when there is a newer version, shows a subtle text notice in the accent color in the status bar; clicking it opens the release page in the browser. The "Check for updates" command, in the Ctrl+K palette, runs the same check on demand and shows the result for a few seconds. No automatic download or installation in this version; it can be turned off with `ORBIT_NO_UPDATE_CHECK`.
+- **Command progress via OSC 9;4 (slice 36)**: the terminal interprets the progress sequence emitted by winget, cargo, Claude Code and scripts (normal, error, indeterminate and paused states, with optional percentage) and draws a thin 2px line under the tab and at the bottom of the running block, without changing the layout.
 
 ## [0.24.0] - 2026-12-12
 
 ### Added
-- **Recarregar config.toml e temas automaticamente (fatia 34)**: o app observa o arquivo de configuracao e os temas em disco e reaplica as mudancas sem reiniciar; um TOML invalido nao derruba o app e mantem a configuracao anterior, com aviso discreto no rodape.
+- **Automatically reload config.toml and themes (slice 34)**: the app watches the configuration file and themes on disk and reapplies changes without restarting; an invalid TOML does not crash the app and keeps the previous configuration, with a subtle notice in the footer.
 
 ### Fixed
-- **Blocos desalinhados apos `clear` (fatia 35)**: quando o shell apaga o scrollback (`ESC[3J`) ou o historico encolhe, os blocos existentes perdem as ancoras de grade de forma limpa (a saida ja capturada permanece) e os blocos seguintes nascem alinhados. A tela alternativa de pagers e editores (`less`, `vim`, `htop`) nao e mais confundida com um `clear`.
+- **Misaligned blocks after `clear` (slice 35)**: when the shell erases the scrollback (`ESC[3J`) or the history shrinks, existing blocks cleanly lose their grid anchors (the output already captured remains) and subsequent blocks start out aligned. The alternate screen of pagers and editors (`less`, `vim`, `htop`) is no longer mistaken for a `clear`.
 
 ## [0.23.0] - 2026-12-11
 
 ### Added
-- **Painel de processos na paleta Ctrl+K (fatia 32)**: comando "Processos" mostra a arvore de processos de cada PTY (PID, nome, CPU, memoria RSS, tempo e aba de origem) com busca e ordenacao por CPU/memoria; coleta em thread propria somente com o painel aberto; "Encerrar" envia Ctrl+C e, apos 3 s, oferece Kill com confirmacao.
-- **Salvar saida do terminal em arquivo (fatia 33)**: comando "Salvar saida em arquivo..." na paleta Ctrl+K grava scrollback + tela em texto puro via dialogo nativo, com escrita fora da thread de UI e aviso discreto em caso de erro.
+- **Processes panel in the Ctrl+K palette (slice 32)**: the "Processes" command shows the process tree of each PTY (PID, name, CPU, RSS memory, time and source tab) with search and sorting by CPU/memory; collection runs on its own thread only while the panel is open; "End" sends Ctrl+C and, after 3 s, offers Kill with confirmation.
+- **Save terminal output to a file (slice 33)**: the "Save output to file..." command in the Ctrl+K palette writes scrollback + screen as plain text via the native dialog, writing off the UI thread and showing a subtle notice on error.
 
 ## [0.22.0] - 2026-12-11
 
 ### Added
-- **Autocomplete de arquivos com @ no compositor (fatia 30)**: digitar `@` no compositor de prompt abre uma lista com até 6 caminhos do workspace; Up/Down navegam (com wrap), Enter/Tab inserem `@caminho ` e Esc fecha só a lista. Coleta síncrona com limites de 5000 entradas e 200 arquivos.
-- **Colar imagem e rascunho persistente no compositor (fatia 31)**: Ctrl+V/Shift+Insert com uma imagem na área de transferência grava um PNG único em `temp_dir` e insere o caminho absoluto entre aspas; o rascunho passa a ser salvo em `<config>/drafts/<id>.txt` (gravação atômica) e removido ao enviar ou esvaziar.
+- **File autocomplete with @ in the composer (slice 30)**: typing `@` in the prompt composer opens a list with up to 6 workspace paths; Up/Down navigate (with wrap), Enter/Tab insert `@path ` and Esc closes only the list. Synchronous collection with limits of 5000 entries and 200 files.
+- **Paste image and persistent draft in the composer (slice 31)**: Ctrl+V/Shift+Insert with an image on the clipboard writes a uniquely named PNG to `temp_dir` and inserts its quoted absolute path; the draft is now saved to `<config>/drafts/<id>.txt` (atomic write) and removed on send or when emptied.
 
 ### Fixed
-- Faixa escura vertical na borda direita da lista de sugestões do compositor: a sombra do cartão da lista saiu e a lista voltou a alinhar com o cartão do editor.
+- Dark vertical stripe on the right edge of the composer's suggestion list: the list card's shadow was removed and the list once again aligns with the editor card.
 ## [0.21.0] - 2026-12-11
 
 ### Added
-- **Nova aba/split herda a pasta atual (fatia 29)**: ao abrir aba ou split, o shell inicia no diretorio vivo da sessao ativa (OSC 7), com fallback pelo cwd do processo no Linux quando o shell ainda nao emitiu a marca. Duas opcoes novas em Configuracoes > Terminal: "Nova aba herda a pasta atual" e "Novo split herda a pasta atual", ambas ligadas por padrao.
-- **Compositor de prompt multilinha (fatia 28)**: Ctrl+Shift+I abre um overlay multilinha ancorado ao painel de terminal; Ctrl+Enter envia o texto inteiro como bracketed paste seguido de Enter, numa unica submissao. Esc fecha mantendo o rascunho por sessao.
+- **New tab/split inherits the current folder (slice 29)**: when opening a tab or split, the shell starts in the active session's live directory (OSC 7), falling back to the process cwd on Linux when the shell has not yet emitted the mark. Two new options in Settings > Terminal: "New tab inherits the current folder" and "New split inherits the current folder", both on by default.
+- **Multiline prompt composer (slice 28)**: Ctrl+Shift+I opens a multiline overlay anchored to the terminal pane; Ctrl+Enter sends the whole text as a bracketed paste followed by Enter, in a single submission. Esc closes it, keeping the draft per session.
 
 ## [0.20.0] - 2026-12-11
 
 ### Added
-- **Abrir saida/selecao do terminal no editor (fatia 27)**: a paleta Ctrl+K ganha "Abrir saida no editor" e "Abrir selecao no editor", que criam um buffer virtual no editor nativo com titulo "Saida — <comando>", sem arquivo em disco, linguagem inferida do conteudo e links `path:linha`/URLs clicaveis. Ctrl+S abre o dialogo nativo para salvar.
-- **Diagnosticos de LSP no editor (fatia 26)**: sublinhado compacto de diagnosticos via overlay no canvas do editor, token de erro e aviso sem fundos, e contador "N problemas" no cabecalho que abre a lista e pula na linha ao clicar. `LspManager` por workspace com tick de 500 ms e fechamento de documento no shutdown.
+- **Open terminal output/selection in the editor (slice 27)**: the Ctrl+K palette gains "Open output in editor" and "Open selection in editor", which create a virtual buffer in the native editor titled "Output — <command>", with no file on disk, the language inferred from the content and clickable `path:line` links/URLs. Ctrl+S opens the native dialog to save.
+- **LSP diagnostics in the editor (slice 26)**: compact diagnostic underlines via an overlay on the editor canvas, error and warning color tokens with no backgrounds, and an "N problems" counter in the header that opens the list and jumps to the line on click. One `LspManager` per workspace with a 500 ms tick and document closing on shutdown.
 
 ## [0.19.0] - 2026-12-11
 
 ### Added
-- **Nucleo do cliente LSP no editor (fatia 25)**: `crates/orbit-core/lsp.rs` implementa um cliente LSP leve por JSON-RPC sobre stdio, sem dependencias novas. Handshake `initialize`/`initialized`, `didOpen`/`didChange` com debounce de 300 ms e `didClose`, recebendo `publishDiagnostics` e guardando diagnosticos por URI em memoria. Cada linguagem (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) tem um servidor proprio, iniciado sob demanda ao abrir o primeiro arquivo daquela linguagem e reaproveitado entre arquivos, com `shutdown`+`exit` no fechamento. Pedidos do servidor (`workspace/configuration` e outros) sao respondidos. Sem LSP instalado o editor segue igual.
-- **Grafo do Orquestrador no Orbit Remoto mobile (fatia 24)**: a visao remota ganha o grafo orquestrador -> subtarefas -> execucoes com status ao vivo, modelo/provider, duracao e painel de inspecao do no.
+- **LSP client core in the editor (slice 25)**: `crates/orbit-core/lsp.rs` implements a lightweight LSP client over JSON-RPC on stdio, with no new dependencies. `initialize`/`initialized` handshake, `didOpen`/`didChange` with a 300 ms debounce and `didClose`, receiving `publishDiagnostics` and keeping diagnostics per URI in memory. Each language (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) has its own server, started on demand when the first file of that language is opened and reused across files, with `shutdown`+`exit` on close. Server requests (`workspace/configuration` and others) are answered. Without an LSP server installed, the editor behaves as before.
+- **Orchestrator graph in mobile Orbit Remote (slice 24)**: the remote view gains the orchestrator -> subtasks -> runs graph with live status, model/provider, duration and a node inspection panel.
 
 ## [0.18.1] - 2026-12-11
 
 ### Fixed
-- **Tarefas do projeto com dois-pontos (fatia 22)**: scripts do `package.json` com `:` e escopo (`test:unit`, `db:migrate`, `@app/build`) voltam a aparecer na paleta, com regra propria de validacao para npm que continua rejeitando espaco, `;`, `$` e backtick. O comando executado segue o gerenciador do lockfile (`npm run`/`yarn`).
-- **Busca por fonte na paleta (fatia 23)**: quando a busca do Ctrl+K contem o rotulo exato de uma fonte de tarefa (`npm`, `make`, `just`, `cargo`, sem diferenciar maiusculas), o grupo Tarefas passa a mostrar apenas as tarefas daquela fonte. Acoes, arquivos e agentes nao sao afetados; sem token de fonte o comportamento anterior continua.
+- **Project tasks with colons (slice 22)**: `package.json` scripts with `:` and scope (`test:unit`, `db:migrate`, `@app/build`) show up in the palette again, with a dedicated validation rule for npm that still rejects spaces, `;`, `$` and backticks. The command run follows the lockfile's package manager (`npm run`/`yarn`).
+- **Search by source in the palette (slice 23)**: when the Ctrl+K query contains the exact label of a task source (`npm`, `make`, `just`, `cargo`, case-insensitive), the Tasks group shows only the tasks from that source. Actions, files and agents are not affected; without a source token the previous behavior remains.
 
 ## [0.18.0] - 2026-12-11
 
 ### Added
-- **Tarefas do projeto na paleta Ctrl+K (fatia 20)**: a paleta ganha o grupo "Tarefas" com os scripts executaveis do projeto ativo descobertos em `package.json` (npm), `Cargo.toml` (cargo), `Makefile` e `justfile`. Cada tarefa mostra a fonte e o comando completo e executa no shell ativo, abrindo uma nova aba de shell quando o painel focado nao e um shell.
+- **Project tasks in the Ctrl+K palette (slice 20)**: the palette gains the "Tasks" group with the active project's runnable scripts discovered in `package.json` (npm), `Cargo.toml` (cargo), `Makefile` and `justfile`. Each task shows its source and full command and runs in the active shell, opening a new shell tab when the focused pane is not a shell.
 
 ### Fixed
-- **Tarefas do projeto na paleta, endurecimento (fatia 21)**: nomes de script do `package.json` passam pela mesma validacao de identificador usada para Makefile/justfile, descartando nomes invalidos em vez de injeta-los no comando. Tarefas com o mesmo nome em fontes diferentes (ex.: `build` no npm e no make) ficam distinguiveis na busca pelas keywords com o rotulo da fonte e o comando completo. A decisao de abrir nova aba foi extraida para `needs_new_shell_tab`, coberta por testes.
+- **Project tasks in the palette, hardening (slice 21)**: `package.json` script names go through the same identifier validation used for Makefile/justfile, discarding invalid names instead of injecting them into the command. Tasks with the same name in different sources (e.g. `build` in npm and in make) can be told apart in search through keywords containing the source label and the full command. The decision to open a new tab was extracted into `needs_new_shell_tab`, covered by tests.
 
 
 ## [0.17.0] - 2026-12-11
 
 ### Added
-- **Configuracoes, tema "Sistema" (fatia 19)**: a terceira miniatura de tema deixa de ser um placeholder e passa a acompanhar o tema claro/escuro do sistema operacional. O modo `system` e persistido no mesmo campo `theme` do `config.toml` e resolvido ao vivo: claro mapeia para `orbit-light`, escuro para `orbit-dark`. Deteccao no Windows pelo registro `AppsUseLightTheme` e no Linux pelo portal/gsettings, com fallback seguro para escuro em qualquer falha ou ambiente sem desktop. Enquanto o modo Sistema esta ativo, a deteccao roda periodicamente fora do ciclo de `update`. O rotulo do estado mostra "Sistema: <tema>" quando o modo esta ativo.
+- **Settings, "System" theme (slice 19)**: the third theme thumbnail is no longer a placeholder and now follows the operating system's light/dark theme. The `system` mode is persisted in the same `theme` field of `config.toml` and resolved live: light maps to `orbit-light`, dark to `orbit-dark`. Detection on Windows via the `AppsUseLightTheme` registry value and on Linux via the portal/gsettings, with a safe fallback to dark on any failure or in an environment without a desktop. While System mode is active, detection runs periodically outside the `update` cycle. The state label shows "System: <tema>" when the mode is active.
 
 ## [0.16.0] - 2026-12-11
 
 ### Added
-- **Busca no scrollback do terminal (fatia 18)**: `Ctrl+F` abre uma barra de busca discreta sobre o grid do terminal (abaixo das abas do painel), pesquisando todo o scrollback da sessao com destaque de todas as ocorrencias (a atual em acento quase opaco, as demais em fundo neutro discreto), contador `3/17`, Enter/Shift+Enter navegando e rolando ate a linha (expandindo blocos recolhidos no modo blocos) e Esc restaurando a posicao de scroll original. Busca leve o suficiente para 5 mil linhas em menos de 100 ms. Em telas alternativas (vim, less) a busca abre com `Ctrl+Shift+F`.
+- **Terminal scrollback search (slice 18)**: `Ctrl+F` opens a subtle search bar over the terminal grid (below the pane tabs), searching the session's entire scrollback with all matches highlighted (the current one in a nearly opaque accent, the others on a subtle neutral background), a `3/17` counter, Enter/Shift+Enter navigating and scrolling to the line (expanding collapsed blocks in block mode) and Esc restoring the original scroll position. Search is lightweight enough for 5 thousand lines in under 100 ms. On alternate screens (vim, less) search opens with `Ctrl+Shift+F`.
 
 ### Fixed
-- **Orquestrador, waterfall (fatia 17)**: linha do tempo em cascata desenhada em widget proprio, com rolagem vertical e passo fixo de 16 px.
+- **Orchestrator, waterfall (slice 17)**: waterfall timeline drawn in its own widget, with vertical scrolling and a fixed 16 px pitch.
 
 ## [0.15.0] - 2026-12-11
 
 ### Added
-- **Orquestrador, modo Manual (fatia 15)**: perfil por tier de tarefa (leve/padrao/pesado) persistido em `orchestrator_manual_profile`, com override por subtarefa em uma fase de revisao antes de executar; resolucao override > perfil > padrao. O contador do cabecalho passa a usar apenas etapas concluidas.
-- **Orquestrador, grafo navegavel (fatia 16)**: zoom, pan e ajustar no grafo do Orquestrador com botao "Centralizar"; linha do tempo em cascata (waterfall) com barras proporcionais e colunas de rotulo; rotulo curto do modelo no no (sem parentese nem sufixo de data); botao "Restaurar padrao" com estilo de botao.
+- **Orchestrator, Manual mode (slice 15)**: profile per task tier (light/standard/heavy) persisted in `orchestrator_manual_profile`, with a per-subtask override in a review phase before running; resolution is override > profile > default. The header counter now counts only completed steps.
+- **Orchestrator, navigable graph (slice 16)**: zoom, pan and fit in the Orchestrator graph with a "Center" button; waterfall timeline with proportional bars and label columns; short model label on the node (no parentheses or date suffix); "Restore default" button with button styling.
 
 ## [0.14.0] - 2026-12-11
 
 ### Added
-- **Modo AUTO, execução das subtarefas (fatia 13b, parte 2)**: o motor "Planejar e executar" despacha subtarefas headless com dependências e paralelismo de até 3, isola em git worktree quando a subtarefa altera código, consolida o resultado e mostra o grafo §4.7 na aba Orquestrador (nós 196x60, arestas Bézier, inspetor de 300px com status, provider, modelo, tier, duração, motivo e última saída, com Parar/Reexecutar).
-- **Histórico de execuções persistido e reabrível (fatia 13c)**: cada execução do Orquestrador é gravada em disco (com poda das mais antigas, limite de 100) e a barra lateral "Execuções" lista o histórico, permitindo reabrir o grafo e reexecutar. Gravação em thread separada, sem bloquear a interface.
+- **AUTO mode, subtask execution (slice 13b, part 2)**: the "Plan and run" engine dispatches headless subtasks with dependencies and parallelism of up to 3, isolates them in a git worktree when the subtask changes code, consolidates the result and shows the §4.7 graph in the Orchestrator tab (196x60 nodes, Bézier edges, 300px inspector with status, provider, model, tier, duration, reason and last output, with Stop/Rerun).
+- **Persisted, reopenable run history (slice 13c)**: each Orchestrator run is written to disk (pruning the oldest, limit of 100) and the "Runs" sidebar lists the history, allowing you to reopen the graph and rerun. Writing happens on a separate thread, without blocking the interface.
 
 ## [0.13.0] - 2026-12-11
 
 ### Added
-- **Orquestrador de modelos (fatia 13)**: registro e deteccao de providers no PATH (Claude, OpenAI/Codex, Gemini, Antigravity), seletor de provider ativo na tela do Orquestrador e preferencia `orchestrator_provider` persistida em `config.toml`.
-- **Modo AUTO, nucleo do planejamento (fatia 13b, parte 1)**: tiers Leve/Padrao/Pesado com mapeamento de modelo e esforco por provider, montagem de comando headless sem executar, prompt de planejamento em JSON e parser com validacao de ids, dependencias e ciclos.
+- **Model orchestrator (slice 13)**: registration and detection of providers on the PATH (Claude, OpenAI/Codex, Gemini, Antigravity), active provider selector on the Orchestrator screen and `orchestrator_provider` preference persisted in `config.toml`.
+- **AUTO mode, planning core (slice 13b, part 1)**: Light/Standard/Heavy tiers with model and effort mapping per provider, headless command assembly without execution, JSON planning prompt and parser with validation of ids, dependencies and cycles.
 
 ## [0.12.0] - 2026-12-11
 
 ### Added
-- **Controle remoto web (minimalista v2)**: novo frontend remoto com pareamento por código (visor 250x250 e fallback de câmera), início com bloco "Precisa de você" e terminal com teclas de 44px e composer de 52px; tokens dark/light e safe areas.
-- **Configurações › Aparência (minimalista v2)**: segmentado de densidade Confortável/Compacta com efeito imediato em blocos, explorador e listas, e toggle "Ações dos blocos sempre visíveis"; preferências persistidas em `config.toml` com compatibilidade retroativa.
+- **Web remote control (minimalist v2)**: new remote frontend with code pairing (250x250 viewfinder and camera fallback), home screen with a "Needs you" block and a terminal with 44px keys and a 52px composer; dark/light tokens and safe areas.
+- **Settings › Appearance (minimalist v2)**: Comfortable/Compact density segmented control with immediate effect on blocks, explorer and lists, and a "Block actions always visible" toggle; preferences persisted in `config.toml` with backward compatibility.
 
 ## [0.11.0] - 2026-12-11
 
 ### Added
-- **Configurações › Aparência (minimalista v2)**: navegação em coluna vertical de 220px com o item atual em fundo `sel` e os demais em texto secundário, hairline separando nav e corpo, seções em linhas, miniaturas de tema 112x72 com anel no tema ativo, círculos de acento, seleção de fonte e stepper de tamanho no novo estilo.
-- **Editor (minimalista v2)**: breadcrumb com chevrons, gutter em tom discreto com destaque da linha atual e indicador `Ln X, Col Y`.
+- **Settings › Appearance (minimalist v2)**: 220px vertical column navigation with the current item on a `sel` background and the others in secondary text, a hairline separating nav and body, sections in rows, 112x72 theme thumbnails with a ring on the active theme, accent circles, font selection and size stepper in the new style.
+- **Editor (minimalist v2)**: breadcrumb with chevrons, gutter in a subtle tone with current line highlight and `Ln X, Col Y` indicator.
 
 ## [0.10.0] - 2026-12-11
 
 ### Added
-- **Explorador de arquivos (minimalista v2)**: painel de 244px sem fundo próprio e sem cabeçalho "ARQUIVOS"; árvore com linhas de altura fixa 28, indentação 16 e ações 24x24 visíveis apenas no hover. Status de git vira um ponto de 5px por arquivo, e criar/renomear acontece inline, sem card.
-- **"Mostrar menos" nos blocos expandidos**: rótulo com chevron para cima abaixo da última linha de saída longa expandida, recolhendo o bloco ao clique, com o mesmo estilo do "Mostrar mais".
+- **File explorer (minimalist v2)**: 244px panel with no background of its own and no "FILES" header; tree with fixed 28 row height, 16 indentation and 24x24 actions visible only on hover. Git status becomes a 5px dot per file, and create/rename happens inline, without a card.
+- **"Show less" in expanded blocks**: label with an up chevron below the last line of expanded long output, collapsing the block on click, with the same style as "Show more".
 
 ## [0.9.0] - 2026-12-11
 
 ### Added
-- **Paleta de comandos Ctrl K (minimalista v2)**: campo de busca de 56px com indicador `Esc`, linhas de 40px, atalhos exibidos como texto, rodapé com dicas e prévia do tema no hover. Abertura em camada sobre a interface, sem pills nem contadores.
+- **Ctrl K command palette (minimalist v2)**: 56px search field with an `Esc` indicator, 40px rows, shortcuts shown as text, footer with hints and theme preview on hover. Opens as a layer over the interface, without pills or counters.
 
 ### Fixed
-- **Pager no modo blocos**: programas que trocam para a tela alternativa (pager, `less`, `git log`) agora ocupam o terminal cru em vez de virar um bloco cinza gigante com `...skipping N line`. Os marcadores de bloco são ignorados durante a tela alternativa e o grid cru é rendido até o retorno aos blocos.
-- `LESSCHARSET=utf-8` aplicado quando o locale não anuncia UTF-8 e `PAGER`/`GIT_PAGER=cat` quando não há `less` no PATH, sem sobrescrever o que o usuário já definiu.
+- **Pager in block mode**: programs that switch to the alternate screen (pager, `less`, `git log`) now take over the raw terminal instead of turning into a giant gray block with `...skipping N line`. Block markers are ignored during the alternate screen and the raw grid is rendered until the return to blocks.
+- `LESSCHARSET=utf-8` applied when the locale does not announce UTF-8, and `PAGER`/`GIT_PAGER=cat` when there is no `less` on the PATH, without overwriting what the user has already set.
 
 ## [0.8.0] - 2026-12-10
 
 ### Changed
-- **Novo logo Orbit**: planeta com chevron e anel orbital, vetorizado da arte aprovada e desenhado com a cor do tema (barra de título e boas-vindas, tema escuro e claro). Exportado também como `assets/icons/orbit-logo.svg` com `currentColor`.
+- **New Orbit logo**: planet with a chevron and orbital ring, vectorized from the approved artwork and drawn in the theme color (title bar and welcome screen, dark and light themes). Also exported as `assets/icons/orbit-logo.svg` with `currentColor`.
 
 ## [0.7.0] - 2026-12-10
 
 ### Changed
-- **Layout minimalista v2 (fatias 3 e 5)**:
-  - Barra de atividades e barra de status no estilo minimalista: botões 36x36 com estado ativo em `sel`, status em texto sem fundos e agente só quando houver contagem.
-  - Boas-vindas em linhas: coluna de 520px com anel da marca, saudação pelo horário, "Começar" com foco no teclado (setas + Enter) e "Recentes" com caminho `~/...` e idade relativa.
+- **Minimalist layout v2 (slices 3 and 5)**:
+  - Activity bar and status bar in the minimalist style: 36x36 buttons with the active state in `sel`, status as text without backgrounds and the agent only when there is a count.
+  - Welcome screen in rows: 520px column with the brand ring, time-of-day greeting, "Start" with keyboard focus (arrows + Enter) and "Recent" with `~/...` path and relative age.
 
 ### Added
-- `last_opened_at` por workspace no estado persistido (ordena os recentes da boas-vindas).
+- `last_opened_at` per workspace in the persisted state (orders the welcome screen's recents).
 
 ## [0.6.0] - 2026-12-10
 
 ### Changed
-- **Layout minimalista v2 (fatias 1 e 2)**:
-  - Novos tokens de tema (grafite, um acento) e janela sem decoração com barra de título própria de 40px e abas integradas.
-  - Blocos do terminal sem caixa: gutter, meta discreta (comando, pasta, duração; erro com `exit N` e traço lateral), saída longa recolhida com "Mostrar mais N linhas".
-  - Barra de ações flutuante no hover/foco do bloco: Copiar comando, Copiar saída, Reexecutar, Mais; "Corrigir com agente" em blocos com erro e "Parar" em blocos em execução.
+- **Minimalist layout v2 (slices 1 and 2)**:
+  - New theme tokens (graphite, one accent) and an undecorated window with its own 40px title bar and integrated tabs.
+  - Terminal blocks without boxes: gutter, subtle meta (command, folder, duration; errors with `exit N` and a side stripe), long output collapsed with "Show N more lines".
+  - Floating action bar on block hover/focus: Copy command, Copy output, Rerun, More; "Fix with agent" on blocks with errors and "Stop" on running blocks.
 
 ### Fixed
-- `less` e outros pagers usam a tela alternativa nas sessões do shell, abrindo em tela cheia em vez de virar bloco.
+- `less` and other pagers use the alternate screen in shell sessions, opening full screen instead of becoming a block.
 
 ## [0.5.0] - 2026-12-10
 
 ### Added
-- **Orbit Remoto no navegador (Fase B)**:
-  - PWA mobile instalável (manifest, ícones 192/512 e service worker com shell offline) servida pelo `orbit-relay`.
-  - Paridade de criptografia E2EE no navegador com vetores determinísticos Rust/JS, pareamento por QR/URL ou dados manuais, reconexão e desktops salvos no IndexedDB.
-  - Terminal mobile com Ack de sequência contígua, aprovações e início de agente.
-  - **Web Push (VAPID)**: notificação genérica no celular quando uma sessão aguarda input ou termina (`GET /push/public-key`, JWT ES256, inscrições em memória, sem payload, rate limit de 1 push a cada 5s por aparelho), preferência `push_notifications` em Configurações > Remoto e documentação em [docs/REMOTE.md](docs/REMOTE.md).
+- **Orbit Remote in the browser (Phase B)**:
+  - Installable mobile PWA (manifest, 192/512 icons and service worker with an offline shell) served by `orbit-relay`.
+  - E2EE cryptography parity in the browser with deterministic Rust/JS vectors, pairing via QR/URL or manual data, reconnection and desktops saved in IndexedDB.
+  - Mobile terminal with contiguous sequence Ack, approvals and agent launch.
+  - **Web Push (VAPID)**: generic notification on the phone when a session is waiting for input or finishes (`GET /push/public-key`, ES256 JWT, in-memory subscriptions, no payload, rate limit of 1 push every 5s per device), `push_notifications` preference in Settings > Remote and documentation in [docs/REMOTE.md](docs/REMOTE.md).
 
 ## [0.4.0] - 2026-12-10
 
 ### Added
-- **Orbit Remoto (Fase A)**: relay E2EE entre desktop e dispositivos, pareamento e controle remoto de sessões.
-- **Terminal**: cards de comando com gap real de 12px e durações medidas via OSC 133 (sub-milissegundo exibido como `<1ms`).
+- **Orbit Remote (Phase A)**: E2EE relay between desktop and devices, pairing and remote control of sessions.
+- **Terminal**: command cards with a real 12px gap and durations measured via OSC 133 (sub-millisecond shown as `<1ms`).
 
 ### Fixed
-- Rodapé do editor de temas/Configurações permanece visível e acionável em janelas baixas.
+- The theme editor/Settings footer stays visible and usable in short windows.
 
 ## [0.3.0] - 2026-12-10
 
 ### Added
 - **Custom TOML Themes & Hot-Reload (M8)**:
-  - Custom TOML theme schema (`orbit-core::theme`) with 6 built-in themes seeded automatically to Orbit's `themes/` directory, `mtime`-based hot-reload watcher, live hover preview in Settings (`Ctrl+,`), and `Tema: <nome>` Command Palette (`Ctrl+K`) entries.
+  - Custom TOML theme schema (`orbit-core::theme`) with 6 built-in themes seeded automatically to Orbit's `themes/` directory, `mtime`-based hot-reload watcher, live hover preview in Settings (`Ctrl+,`), and `Theme: <name>` Command Palette (`Ctrl+K`) entries.
   - Documentation in [docs/THEMES.md](docs/THEMES.md).
 - **Workspace File Explorer (M9)**:
   - Lazy-loaded workspace file tree panel (`Ctrl+B`) with file/folder CRUD, OS trash deletion (`trash`), Git status indicators, and `dunce::canonicalize` path normalization on Windows to avoid `\\?\` verbatim path issues.
@@ -1041,9 +1044,9 @@ Para as novidades do celular, atualize também o relay (`orbit-relay`), porque �
   - Configurable regex rules in `links.toml` (auto-seeded with commented examples in Orbit's config directory) supporting `{0}`/`{1}`.. capture groups and `{org}`, `{project}`, `{owner}`, `{repo}` placeholders, plus live reload via Command Palette (`Ctrl+K`).
   - Built-in link detection for HTTP(S) URLs, Azure DevOps work items (`AB#1234`, with per-workspace `org`/`project`), GitHub issues/PRs (`#123` and `owner/repo#123`, auto-detecting `git remote get-url origin` over HTTPS and SSH), file paths with `:line[:col]` / `(line,col)`, and `[[note]]` wikilinks.
   - Automatic link underlining in the terminal viewport and `Ctrl+click` opening in both terminal and editor, routed through a centralized `open_url(url, external)` helper.
-  - Per-workspace **Links do projeto** sidebar section and management modal (editable name+URL list, automatic GitHub remote suggestions, Azure DevOps `org`/`project` settings, persisted in `state.json`, and searchable in `Ctrl+K`).
+  - Per-workspace **Project links** sidebar section and management modal (editable name+URL list, automatic GitHub remote suggestions, Azure DevOps `org`/`project` settings, persisted in `state.json`, and searchable in `Ctrl+K`).
 - **Optional Integrated Browser Window (M13)**:
-  - Optional `browser` Cargo feature (`tao` + `wry` on Windows / WebView2, built in Windows CI with `--features browser`) providing an Orbit-managed native browser window with synchronized address bar, Back/Forward/Reload controls, and history in the **Navegador** panel (`Ctrl+Shift+O`).
+  - Optional `browser` Cargo feature (`tao` + `wry` on Windows / WebView2, built in Windows CI with `--features browser`) providing an Orbit-managed native browser window with synchronized address bar, Back/Forward/Reload controls, and history in the **Browser** panel (`Ctrl+Shift+O`).
   - Smart Links (`open_url`) route to the integrated browser when enabled (`Shift+click` opens the system browser). On Linux (or when built without `--features browser`), links fall back seamlessly to the OS default browser with zero `webkit2gtk` dependency.
 
 ### Known Limitations

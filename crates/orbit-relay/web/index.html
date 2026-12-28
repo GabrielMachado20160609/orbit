@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -8,12 +8,12 @@
   <meta name="color-scheme" content="dark light">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="description" content="Acesse seu Orbit desktop com criptografia de ponta a ponta.">
+  <meta name="description" content="Access your Orbit desktop with end-to-end encryption.">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icon.svg">
   <link rel="stylesheet" href="./vendor/xterm.css">
-  <title>Orbit Remoto</title>
+  <title>Orbit Remote</title>
   <style>
     @font-face {
       font-family: Inter;
@@ -209,7 +209,7 @@
     .icon { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
     .icon-sm { width: 16px; height: 16px; }
     .agent-mark { flex: none; width: 18px; height: 18px; display: block; }
-    /* Marca da OpenAI: só preto ou branco. */
+    /* OpenAI mark: black or white only. */
     .agent-mark.official { width: 22px; height: 22px; margin: -2px; fill: var(--mark); }
     .agent-mark.mono { fill: var(--mark); }
     .with-mark { display: inline-flex; align-items: center; gap: 8px; }
@@ -276,7 +276,7 @@
     .toast { position: fixed; z-index: 40; left: 50%; top: calc(var(--safe-top) + 12px); transform: translateX(-50%); max-width: calc(100% - 32px); padding: 10px 16px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line-2); color: var(--fg); font-size: 13.5px; font-weight: 500; box-shadow: var(--shadow-toast); display: inline-flex; align-items: center; gap: 8px; pointer-events: none; animation: toastIn 160ms cubic-bezier(.22,1,.36,1); }
     @keyframes toastIn { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
-    /* Pareamento */
+    /* Pairing */
     .pairing-screen { width: min(100%, 440px); min-height: 100dvh; margin: 0 auto; padding: calc(var(--safe-top) + 40px) 22px calc(var(--safe-bottom) + 24px); display: flex; flex-direction: column; align-items: center; }
     .brand-mark { color: var(--accent); margin-bottom: 18px; }
     .brand-mark .icon { width: 42px; height: 42px; stroke-width: 1.4; }

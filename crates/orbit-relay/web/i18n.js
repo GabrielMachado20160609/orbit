@@ -33,7 +33,8 @@ export function saveLanguageMode(mode) {
 }
 
 function currentLanguage() {
-  // Outside a browser (tests) the source phrases are used as written.
+  // Source-key mode, not a user-facing default: outside a browser (the Node tests) the phrases come
+  // out as written, which is what the tests assert. Every browser goes through the choice below.
   if (typeof document === "undefined") return "pt";
   const mode = savedLanguageMode();
   return mode === "system" ? browserLanguage(navigator.language) : mode;

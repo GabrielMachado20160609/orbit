@@ -8,16 +8,16 @@ on:
       - "v*"
   pull_request:
 
-# Um push novo num PR cancela a execucao anterior do mesmo PR, que ja ficou velha.
-# Na main e nas tags cada execucao vai ate o fim (cache da main e release).
+# A new push to a PR cancels the previous run of the same PR, which is already stale.
+# On main and on tags every run goes to the end (main's cache and releases).
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-  # So a main grava cache. Os PRs leem o cache da main; se cada PR gravasse o seu
-  # (~6 GB por conjunto), o limite de 10 GB do repositorio apagaria o da main.
+  # Only main saves the cache. PRs read main's cache; if each PR saved its own
+  # (~6 GB per set), the repository's 10 GB limit would evict main's.
   SAVE_RUST_CACHE: ${{ github.ref == 'refs/heads/main' }}
 
 jobs:
@@ -25,15 +25,15 @@ jobs:
     name: Format, Clippy & Test
     runs-on: ubuntu-latest
     env:
-      # Backtraces com arquivo e linha, sem o resto do debuginfo: o target e o cache
-      # ficam bem menores e os testes linkam mais rapido.
+      # Backtraces with file and line, without the rest of the debuginfo: the target dir and the
+      # cache get much smaller and tests link faster.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      # Tag v* so vira release se bater com a versao do Cargo.toml e tiver
-      # secao no CHANGELOG.md: tag errada falha aqui e o job release nem comeca.
+      # A v* tag only becomes a release if it matches the version in Cargo.toml and has a
+      # section in CHANGELOG.md: a wrong tag fails here and the release job never starts.
       - name: Check tag matches Cargo.toml and CHANGELOG
         if: startsWith(github.ref, 'refs/tags/v')
         run: bash packaging/check-release-version.sh "$GITHUB_REF_NAME"
@@ -41,7 +41,7 @@ jobs:
       - name: Test the release version check
         run: bash packaging/check-release-version.test.sh
 
-      # Rapido e sem dependencias: roda antes de instalar qualquer coisa.
+      # Fast and dependency-free: runs before anything is installed.
       - name: Lint Dockerfiles with hadolint
         uses: hadolint/hadolint-action@v3.5.0
         with:
@@ -106,8 +106,8 @@ jobs:
     name: Build Windows (orbit.exe)
     runs-on: windows-latest
     env:
-      # Embute o runtime do Visual C++ no exe. Sem isso o Orbit nao abre num Windows que
-      # nao tenha o "Visual C++ Redistributable" instalado.
+      # Embeds the Visual C++ runtime in the exe. Without it Orbit does not open on a Windows that
+      # lacks the "Visual C++ Redistributable".
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - name: Checkout repository
@@ -116,23 +116,23 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # O `cargo check` que vinha antes compilava de novo, em modo dev, o mesmo pacote
-      # com as mesmas features que o build release abaixo ja compila: so gastava tempo.
-      # A chave nova descarta o cache antigo, que ainda carregava esse build dev.
+      # The `cargo check` that used to come before compiled, in dev mode, the same package with the
+      # same features that the release build below already compiles: it only wasted time.
+      # The new key drops the old cache, which still carried that dev build.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
           key: release
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
-      # So aqui o ConPTY roda de verdade: o fim do shell e o encerramento da sessao dependem
-      # dele. O pacote e pequeno e compila em segundos.
+      # ConPTY only really runs here: the end of the shell and the closing of the session depend
+      # on it. The package is small and compiles in seconds.
       - name: Test the Windows terminal session
         run: cargo test --package orbit-pty
 
-      # Desfazer um pedido troca e apaga arquivos da pessoa: arquivo preso por outro programa,
-      # CRLF e caminho longo so existem aqui.
-      # Criar e apagar skills e agentes passa pelos mesmos cuidados.
+      # Undoing a request replaces and deletes the person's files: a file locked by another program,
+      # CRLF and long paths only exist here.
+      # Creating and deleting skills and agents goes through the same care.
       - name: Test undoing a request, removing worktrees and managing skills on Windows
         run: cargo test --package orbit-core -- request_undo agent_race agent_library
 
@@ -146,8 +146,8 @@ jobs:
           path: target/release/orbit.exe
           if-no-files-found: error
 
-      # O Inno Setup ja vem na imagem do runner. O segundo instalador, de versao ficticia
-      # e pouca compressao, so existe para o teste de atualizacao.
+      # Inno Setup already ships in the runner image. The second installer, with a fake version and
+      # little compression, exists only for the update test.
       - name: Build installer
         shell: pwsh
         run: |
@@ -178,7 +178,7 @@ jobs:
 
   build-linux:
     name: Build Linux (orbit)
-    # Base antiga de proposito: o binario herda a versao minima de glibc da maquina de build.
+    # Old base on purpose: the binary inherits the minimum glibc version of the build machine.
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -303,7 +303,8 @@ jobs:
           key: relay-${{ matrix.target }}
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
-      # Versoes fixas: o build fica reproduzivel e nao muda sozinho quando sai uma versao nova.
+      # Pinned versions: the build is reproducible and does not change on its own when a new
+      # version comes out.
       - name: Install cargo-zigbuild (bundles Zig)
         run: python3 -m pip install --user cargo-zigbuild==0.25.1 ziglang==0.17.1
 
@@ -438,8 +439,8 @@ jobs:
 
   dnf-repo:
     name: dnf repository (GitHub Pages)
-    # Liga com a variável de repositório DNF_REPO = true, depois de ativar o
-    # GitHub Pages (fonte: GitHub Actions) e criar o segredo RPM_SIGNING_KEY.
+    # Enabled with the repository variable DNF_REPO = true, after turning on GitHub Pages
+    # (source: GitHub Actions) and creating the RPM_SIGNING_KEY secret.
     if: startsWith(github.ref, 'refs/tags/v') && vars.DNF_REPO == 'true'
     needs: release
     runs-on: ubuntu-latest

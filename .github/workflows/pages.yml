@@ -1,7 +1,7 @@
 name: Pages
 
-# Publica a landing (site/) sem esperar uma release. O dnf em /rpm/ vai junto,
-# montado com o .rpm da release mais recente: um deploy do Pages substitui o site inteiro.
+# Publishes the landing page (site/) without waiting for a release. The dnf repository in /rpm/
+# goes along, built from the .rpm of the latest release: a Pages deploy replaces the whole site.
 on:
   push:
     branches: [main]

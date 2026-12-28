@@ -1,5 +1,5 @@
-// Texto dos avisos (Web Push). Script classico: o service worker o carrega com importScripts.
-// O computador manda o motivo e os nomes; a frase e montada aqui, no idioma do celular.
+// Notification texts (Web Push). Classic script: the service worker loads it with importScripts.
+// The computer sends the reason and the names; the sentence is built here, in the phone's language.
 (() => {
   const TEXTS = {
     pt: {
@@ -26,9 +26,9 @@
 
   const ID = /^[\w-]{1,64}$/;
 
-  /** Título e opções da notificação. Sem dados (relay antigo) ou com dados estranhos, um aviso genérico. */
+  /** Notification title and options. A generic notice without data (old relay) or with odd data. */
   function noticeOf(data, language) {
-    const texts = TEXTS[language] ?? TEXTS.pt;
+    const texts = TEXTS[language] ?? TEXTS.en;
     const base = { icon: "./icon-192.png", badge: "./icon-192.png", renotify: true };
     const headline = Object.hasOwn(texts, data?.kind) && typeof texts[data.kind] === "function" && texts[data.kind];
     if (!headline || !ID.test(data.session ?? "") || !ID.test(data.host ?? "")) {
@@ -42,14 +42,14 @@
       options: {
         ...base,
         body: [data.project, data.detail].filter(Boolean).join("\n"),
-        // Um aviso novo da mesma aba troca o anterior.
+        // A new notice for the same tab replaces the previous one.
         tag: `orbit-${data.session}`,
         data: { url: `/index.html#abrir=${data.host}.${data.session}`, host: data.host, session: data.session },
       },
     };
   }
 
-  /** Idioma que o app guardou; sem app aberto ainda, o do navegador. */
+  /** Language the app saved; before the app was ever opened, the browser's. */
   function language() {
     const fallback = /^pt\b/i.test(self.navigator?.language ?? "") ? "pt" : "en";
     return new Promise((resolve) => {
@@ -57,7 +57,7 @@
       try {
         request = self.indexedDB.open("orbit-remote", 1);
       } catch {
-        // Sem IndexedDB (ou open() lancando), vale o idioma do navegador.
+        // Without IndexedDB (or with open() throwing), the browser's language applies.
         resolve(fallback);
         return;
       }

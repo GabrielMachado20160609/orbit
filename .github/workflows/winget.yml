@@ -1,12 +1,12 @@
 name: WinGet
 
-# Duas funcoes:
-# - Em PR que mexe no empacotamento do winget: gera o manifesto da ultima release,
-#   roda `winget validate` e instala/desinstala pelo manifesto num Windows limpo.
-# - Depois de cada release (chamado pelo job `winget` do ci.yml) ou a mao
-#   (workflow_dispatch): abre no microsoft/winget-pkgs o PR da nova versao, a partir
-#   do manifesto ja aceito. Precisa do segredo WINGET_TOKEN e do fork
-#   <dono>/winget-pkgs. Veja packaging/winget/README.md.
+# Two jobs:
+# - On a PR that touches the winget packaging: generates the manifest of the latest release,
+#   runs `winget validate` and installs/uninstalls through the manifest on a clean Windows.
+# - After each release (called by the `winget` job in ci.yml) or by hand
+#   (workflow_dispatch): opens the PR for the new version in microsoft/winget-pkgs, based on
+#   the manifest already accepted. Needs the WINGET_TOKEN secret and the
+#   <owner>/winget-pkgs fork. See packaging/winget/README.md.
 
 on:
   pull_request:
@@ -54,10 +54,10 @@ jobs:
           echo "MANIFEST_DIR=$dir" >> "$GITHUB_ENV"
           for f in "$dir"/*.yaml; do echo "--- $f"; cat "$f"; done
 
-      # O winget da imagem do runner pode ser mais antigo que o esquema 1.28.0. Nesse
-      # caso ele so avisa que o cabecalho `$schema` nao bate com o padrao que conhece
-      # e sai com codigo diferente de zero. Esse aviso e aceito; qualquer outro aviso
-      # ou erro reprova. O pipeline do winget-pkgs valida de novo com o cliente atual.
+      # The winget in the runner image may be older than the 1.28.0 schema. In that case it only
+      # warns that the `$schema` header does not match the pattern it knows and exits with a
+      # non-zero code. That warning is accepted; any other warning or error fails the job. The
+      # winget-pkgs pipeline validates again with the current client.
       - name: winget validate
         shell: pwsh
         run: |
@@ -87,12 +87,12 @@ jobs:
           }
           if (-not (Test-Path $link)) { throw "o comando 'orbit' nao foi criado pelo winget" }
           Write-Host "Atalho do comando: $link"
-          # list e uninstall consultam as fontes; a msstore pede aceite de termos, entao
-          # sai do runner em vez de ser aceita.
+          # list and uninstall query the sources; msstore asks to accept terms, so it is removed
+          # from the runner instead of being accepted.
           winget source remove msstore --disable-interactivity
           winget list --name Orbit --disable-interactivity
-          # Instalado de um manifesto local, o pacote aparece como
-          # ARP\User\X64\cpracideli.Orbit__DefaultSource e nao casa com o --id do pacote.
+          # Installed from a local manifest, the package shows up as
+          # ARP\User\X64\cpracideli.Orbit__DefaultSource and does not match the package --id.
           winget uninstall --id "ARP\User\X64\${env:PACKAGE_ID}__DefaultSource" --exact --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget uninstall falhou ($LASTEXITCODE)" }
           if (Test-Path $link) { throw "o comando 'orbit' continuou depois da desinstalacao" }

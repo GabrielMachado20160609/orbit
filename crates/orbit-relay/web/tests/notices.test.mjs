@@ -29,9 +29,9 @@ test("every reason has its own sentence in both languages", async () => {
     assert.equal(noticeOf({ ...good, kind }, "pt").title, pt);
     assert.equal(noticeOf({ ...good, kind }, "en").title, en);
   }
-  // An unknown language falls back to Portuguese, like a missing one.
-  assert.equal(noticeOf(good, "fr").title, sentences.permission[0]);
-  assert.equal(noticeOf(good).title, sentences.permission[0]);
+  // An unknown language falls back to English, like a missing one.
+  assert.equal(noticeOf(good, "fr").title, sentences.permission[1]);
+  assert.equal(noticeOf(good).title, sentences.permission[1]);
 });
 
 test("a notice points back at the tab and replaces the previous one from it", async () => {
@@ -56,9 +56,9 @@ test("the body keeps whichever of project and detail arrived", async () => {
 test("without a tab name the notice speaks of Orbit", async () => {
   const { noticeOf } = await notices();
   for (const tab of [undefined, null, ""]) {
-    assert.equal(noticeOf({ ...good, tab }).title, "Orbit pede sua permissão");
+    assert.equal(noticeOf({ ...good, tab }, "pt").title, "Orbit pede sua permissão");
   }
-  assert.equal(noticeOf({ ...good, tab: 42 }).title, "42 pede sua permissão");
+  assert.equal(noticeOf({ ...good, tab: 42 }, "pt").title, "42 pede sua permissão");
 });
 
 test("no data, an unknown reason or odd ids make a generic notice", async () => {
@@ -199,4 +199,11 @@ test("the first open creates the records store", async () => {
   const { language } = await notices({ navigator: { language: "en-US" }, indexedDB });
   assert.equal(await language(), "pt");
   assert.deepEqual(plain(indexedDB.created), [["records", { keyPath: "key" }]]);
+});
+
+test("an unknown language falls back to English", async () => {
+  const { noticeOf } = await notices();
+  for (const language of [undefined, "fr", ""]) {
+    assert.equal(noticeOf(null, language).title, "Orbit Remote");
+  }
 });

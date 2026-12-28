@@ -100,7 +100,7 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
 
     let index = http_get(&relay.base_url, "/").await;
     assert!(index.starts_with("HTTP/1.1 200 OK"), "index: {index}");
-    assert!(index.contains("<title>Orbit Remoto</title>"));
+    assert!(index.contains("<title>Orbit Remote</title>"));
     assert!(index.contains("./app.js"));
     let manifest = http_get(&relay.base_url, "/manifest.webmanifest").await;
     assert!(

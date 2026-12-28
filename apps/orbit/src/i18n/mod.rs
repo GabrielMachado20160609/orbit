@@ -1,12 +1,12 @@
-//! Tradução da interface.
+//! Interface translation.
 //!
-//! O texto em português escrito no código é a chave: `tr("Configurações")` devolve o
-//! próprio texto em português e a tradução do catálogo nos outros idiomas. Um texto sem
-//! tradução aparece em português, então nada some da tela. `trf` faz o mesmo para textos
-//! com campos `{nome}`.
+//! The Portuguese text written in the code is the key: `tr("Configurações")` returns that
+//! same text in Portuguese and the catalog translation in the other languages. A text without
+//! a translation shows up in Portuguese, so nothing disappears from the screen. `trf` does the
+//! same for texts with `{name}` fields.
 //!
-//! O idioma é global (`set_language`) porque as telas leem textos em muitos lugares; a
-//! troca vale no próximo desenho da janela, sem reiniciar.
+//! The language is global (`set_language`) because the screens read texts in many places; a
+//! change takes effect on the next window draw, without restarting.
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -42,7 +42,7 @@ mod en_whats_new;
 mod en_worktree;
 mod en_worktrees;
 
-/// Catálogos em inglês, um por área da interface: (português, inglês).
+/// English catalogs, one per area of the interface: (Portuguese, English).
 const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_settings::ENTRIES,
     en_chrome::ENTRIES,
@@ -71,31 +71,41 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_queue::ENTRIES,
 ];
 
-static CURRENT: AtomicU8 = AtomicU8::new(0);
+/// Language before [`apply_preference`] runs, as for the argument errors of `orbit ask`: English.
+/// Unit tests start in Portuguese instead, so that they read the source keys as written.
+const fn initial_language(test_build: bool) -> Language {
+    if test_build {
+        Language::Portuguese
+    } else {
+        Language::English
+    }
+}
 
-fn language_code(language: Language) -> u8 {
+static CURRENT: AtomicU8 = AtomicU8::new(language_code(initial_language(cfg!(test))));
+
+const fn language_code(language: Language) -> u8 {
     match language {
         Language::Portuguese => 0,
         Language::English => 1,
     }
 }
 
-/// Troca o idioma da interface.
+/// Changes the interface language.
 pub fn set_language(language: Language) {
     CURRENT.store(language_code(language), Ordering::Relaxed);
-    // Erros e mensagens que já saem prontos do núcleo (Git, Azure DevOps, temas...).
+    // Errors and messages that come ready from the core (Git, Azure DevOps, themes...).
     orbit_core::i18n::set_language(language);
 }
 
-/// Aplica a preferência salva em `config.toml`; `Automático` segue o idioma do sistema,
-/// lido uma vez por execução.
+/// Applies the preference saved in `config.toml`; `Automatic` follows the system language,
+/// read once per run.
 pub fn apply_preference(preference: UiLanguage) {
     static SYSTEM_LOCALE: OnceLock<Option<String>> = OnceLock::new();
     let system = SYSTEM_LOCALE.get_or_init(orbit_core::system_locale);
     set_language(preference.resolve(system.as_deref()));
 }
 
-/// Idioma em uso.
+/// Language in use.
 pub fn language() -> Language {
     match CURRENT.load(Ordering::Relaxed) {
         1 => Language::English,
@@ -113,7 +123,7 @@ fn english_table() -> &'static HashMap<&'static str, &'static str> {
     })
 }
 
-/// Texto em `language`, ou o próprio texto em português quando não há tradução.
+/// Text in `language`, or the Portuguese text itself when there is no translation.
 pub fn translate(language: Language, pt: &str) -> &str {
     match language {
         Language::Portuguese => pt,
@@ -135,17 +145,17 @@ pub fn from_english(en: &'static str) -> &'static str {
     }
 }
 
-/// Texto no idioma em uso.
+/// Text in the language in use.
 pub fn tr(pt: &str) -> &str {
     translate(language(), pt)
 }
 
-/// Texto com campos `{nome}` no idioma em uso, já preenchido.
+/// Text with `{name}` fields in the language in use, already filled in.
 pub fn trf(pt: &str, args: &[(&str, &dyn Display)]) -> String {
     fill(tr(pt), args)
 }
 
-/// Troca cada `{nome}` pelo valor correspondente; campos sem valor ficam como estão.
+/// Replaces each `{name}` with its value; fields without a value stay as they are.
 pub fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -175,7 +185,7 @@ pub fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
     out
 }
 
-/// Se o texto em português tem tradução em inglês.
+/// Whether the Portuguese text has an English translation.
 #[cfg(test)]
 pub fn has_english(pt: &str) -> bool {
     english_table().contains_key(pt)
@@ -187,7 +197,7 @@ mod tests {
 
     #[test]
     fn english_sources_use_the_same_catalog() {
-        // Tests run in Portuguese, the default until a preference is applied.
+        // Unit tests run in Portuguese until a preference is applied.
         let en = "retrying on the executor";
         assert_eq!(translate(Language::English, from_english(en)), en);
         assert_ne!(from_english(en), en);
@@ -215,13 +225,13 @@ mod tests {
     fn english_catalog_has_no_duplicates_and_keeps_every_placeholder() {
         let mut seen = BTreeSet::new();
         for (pt, en) in ENGLISH_CATALOGS.iter().flat_map(|c| c.iter()) {
-            assert!(seen.insert(*pt), "texto repetido no catálogo: {pt:?}");
-            assert!(!en.trim().is_empty(), "tradução vazia para {pt:?}");
-            assert_ne!(pt, en, "tradução igual ao original: {pt:?}");
+            assert!(seen.insert(*pt), "duplicate text in the catalog: {pt:?}");
+            assert!(!en.trim().is_empty(), "empty translation for {pt:?}");
+            assert_ne!(pt, en, "translation equal to the original: {pt:?}");
             assert_eq!(
                 placeholders(pt),
                 placeholders(en),
-                "campos diferentes em {pt:?} -> {en:?}"
+                "different fields in {pt:?} -> {en:?}"
             );
         }
     }
@@ -249,8 +259,14 @@ mod tests {
     }
 
     #[test]
+    fn the_app_starts_in_english_outside_the_tests() {
+        assert_eq!(initial_language(false), Language::English);
+        assert_eq!(initial_language(true), Language::Portuguese);
+    }
+
+    #[test]
     fn language_codes_round_trip() {
-        // Não troca o idioma global aqui: outros testes rodam em paralelo.
+        // Does not change the global language here: other tests run in parallel.
         for language in Language::ALL {
             let code = language_code(language);
             let back = match code {
@@ -261,7 +277,7 @@ mod tests {
         }
     }
 
-    /// Decodifica o literal de string Rust que começa em `src` (logo após `"`).
+    /// Decodes the Rust string literal that starts in `src` (right after `"`).
     fn decode_literal(src: &str) -> Option<String> {
         let mut out = String::new();
         let mut chars = src.chars().peekable();
@@ -290,7 +306,7 @@ mod tests {
         None
     }
 
-    /// Textos passados como literal para `tr(...)` ou `trf(...)` em um arquivo.
+    /// Texts passed as literals to `tr(...)` or `trf(...)` in a file.
     fn translated_literals(source: &str) -> Vec<String> {
         let mut found = Vec::new();
         for marker in ["tr(", "trf("] {
@@ -299,7 +315,7 @@ mod tests {
                 let at = offset + pos;
                 offset = at + marker.len();
                 let before = source[..at].chars().next_back();
-                // `crate::i18n::tr(` conta; `outro::tr(` e `meu_tr(` não.
+                // `crate::i18n::tr(` counts; `other::tr(` and `my_tr(` do not.
                 let qualified = source[..at].ends_with("i18n::");
                 if !qualified && before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':')
                 {
@@ -363,7 +379,7 @@ mod tests {
         }
         assert!(
             missing.is_empty(),
-            "textos sem tradução em inglês:\n{}",
+            "texts without an English translation:\n{}",
             missing.into_iter().collect::<Vec<_>>().join("\n")
         );
     }
