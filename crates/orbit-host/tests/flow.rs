@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orbit_core::flow::{FlowRunStatus, FlowView};
+use orbit_core::remote::{flow_errors, FlowNodeDetails, RemoteMessage};
 use orbit_core::worktree_setup::WorktreeSetup;
 use orbit_core::{
     AgentKind, NodeOutcome, PlanSubtask, SubtaskRun, SubtaskState, TaskTier, Verdict,
 };
 use orbit_core::{FlowBudget, SquadPolicy};
+use orbit_host::flow_node::{node_details, node_diff};
 use orbit_host::flow_process::OnLine;
 use orbit_host::flow_runner::{FlowRunner, Phase, RunnerConfig};
 use orbit_host::flow_worktree::{prepare, NodeError, NodeRequest, NodeWorkspace};
@@ -96,6 +98,7 @@ impl Lab {
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
+            limits: Default::default(),
         };
         flow.start(setup(cfg), "task".into(), Vec::new());
         flow
@@ -793,4 +796,123 @@ fn a_rerun_keeps_the_cross_review_and_a_stored_run_cannot_be_rerun_in_place() {
     assert!(!reopened.can_rerun_node("code"));
     reopened.rerun();
     assert!(!reopened.is_active());
+}
+
+fn locked(mut cfg: RunnerConfig) -> RunnerConfig {
+    cfg.limits.require_approval = true;
+    cfg.limits.max_parallel = Some(1);
+    cfg.limits.budget.max_nodes = Some(2);
+    cfg
+}
+
+const INDEPENDENT_PLAN: &str = r#"{"subtasks":[
+    {"id":"a","prompt":"p","tier":"light"},
+    {"id":"b","prompt":"p","tier":"light"},
+    {"id":"c","prompt":"p","tier":"light"}]}"#;
+
+#[test]
+fn run_limits_hold_the_plan_and_cap_steps_outside_squad_mode() {
+    let lab = Lab::new();
+    let mut flow = lab.start_with(INDEPENDENT_PLAN, "true", locked);
+    let started = Instant::now();
+    while flow.phase == Phase::Planning {
+        assert!(started.elapsed() < Duration::from_secs(30), "timed out");
+        std::thread::sleep(Duration::from_millis(10));
+        flow.poll(Instant::now());
+    }
+    assert_eq!(flow.phase, Phase::Review);
+    assert!(flow.runs.iter().all(|r| r.state == SubtaskState::Pending));
+    flow.confirm_run();
+    // One step at a time.
+    let running = flow
+        .runs
+        .iter()
+        .filter(|r| r.state == SubtaskState::Running);
+    assert_eq!(running.count(), 1);
+    finish(&mut flow);
+    assert_eq!(run_of(&flow, "c").state, SubtaskState::Skipped);
+    assert_eq!(flow.budget_notice(), Some("step budget reached (2 of 2)"));
+}
+
+#[test]
+fn a_step_is_read_by_run_and_node_id_alone() {
+    let lab = Lab::new();
+    let plan = r#"{"subtasks":[
+        {"id":"code","title":"Write it","prompt":"p","tier":"light","changes_code":true},
+        {"id":"read","prompt":"p","tier":"light"}]}"#;
+    let script = r#"if [ "$ORBIT_SUBTASK_ID" = code ]; then
+            echo added-line > work.txt
+            printf '<node_outcome>{"summary":"wrote it","tests":{"passed":true,"summary":"1 ok"}}</node_outcome>\n'
+        fi"#;
+    let flow = lab.run(plan, script);
+    let record = flow.to_record().unwrap();
+    let repos = [lab.repo.clone()];
+
+    let done = node_diff(&record, "code", &repos).unwrap();
+    assert!(done.commit.is_some() && !done.truncated);
+    assert!(done.diff.contains("+added-line"), "{}", done.diff);
+
+    let RemoteMessage::FlowNodeDetails(details) = node_details("q", &record, "code").unwrap()
+    else {
+        panic!("not the details");
+    };
+    let FlowNodeDetails {
+        title,
+        status,
+        summary,
+        tests,
+        files,
+        commit,
+        ..
+    } = *details;
+    assert_eq!((title.as_str(), status.as_str()), ("Write it", "done"));
+    assert_eq!(summary.as_deref(), Some("wrote it"));
+    assert_eq!(tests.as_deref(), Some("passed: 1 ok"));
+    assert_eq!(files.len(), 1);
+    assert_eq!(commit, done.commit);
+
+    assert_eq!(
+        node_diff(&record, "read", &repos),
+        Err(flow_errors::NO_DIFF)
+    );
+    for missing in ["nope", "../code", "HEAD"] {
+        assert_eq!(
+            node_diff(&record, missing, &repos),
+            Err(flow_errors::NODE_NOT_FOUND)
+        );
+        assert!(node_details("q", &record, missing).is_err());
+    }
+    // A project that does not have the commit gives nothing.
+    let other = Lab::new();
+    let mut elsewhere = record.clone();
+    elsewhere.id = "gone".into();
+    assert_eq!(
+        node_diff(&elsewhere, "code", std::slice::from_ref(&other.repo)),
+        Err(flow_errors::NO_DIFF)
+    );
+    // A stored commit that is not an object id never reaches git.
+    let mut forged = record.clone();
+    if let Some(outcome) = forged.subtasks[0].outcome.as_mut() {
+        outcome.commit = Some("--output=/tmp/x".into());
+    }
+    assert_eq!(
+        node_diff(&forged, "code", &repos),
+        Err(flow_errors::DIFF_FAILED)
+    );
+
+    // Without a commit, what is still in the worktree is shown, without credential files.
+    let worktree = lab.worktree(&flow, "code");
+    std::fs::write(worktree.join("shared.txt"), "not committed\n").unwrap();
+    std::fs::write(worktree.join("new.txt"), "x\n").unwrap();
+    let mut pending = record.clone();
+    pending.subtasks[0].outcome = None;
+    let open = node_diff(&pending, "code", &repos).unwrap();
+    assert_eq!(open.commit, None);
+    assert!(open.diff.contains("+not committed"), "{}", open.diff);
+    assert!(open.diff.contains("new.txt"), "{}", open.diff);
+    std::fs::write(worktree.join(".env"), "TOKEN_VALUE=abc123\n").unwrap();
+    lab.git_in(&worktree, &["add", "-f", ".env"]);
+    let hidden = node_diff(&pending, "code", &repos).unwrap();
+    assert!(!hidden.diff.contains("abc123"), "{}", hidden.diff);
+    lab.assert_checkout_untouched();
 }

@@ -141,6 +141,19 @@ pub struct RunnerConfig {
     pub worktree_setup: WorktreeSetup,
     /// Let nodes that change code run any command without asking. Off unless the person chose it.
     pub skip_permissions: bool,
+    /// Extra limits asked for by whoever started the run.
+    pub limits: RunLimits,
+}
+
+/// Limits of one run on top of its mode. The default adds none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunLimits {
+    /// The plan waits in [`Phase::Review`] in any mode.
+    pub require_approval: bool,
+    /// Fewer steps at once than [`MAX_PARALLEL_SUBTASKS`].
+    pub max_parallel: Option<usize>,
+    /// Budget of a run that is not in SQUAD mode, which carries its own.
+    pub budget: FlowBudget,
 }
 
 /// ADVISOR-mode selection carried by a run.
@@ -308,6 +321,7 @@ impl RunnerConfig {
                 session_env: Vec::new(),
                 worktree_setup: WorktreeSetup::default(),
                 skip_permissions: false,
+                limits: RunLimits::default(),
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -324,6 +338,7 @@ impl RunnerConfig {
                 session_env: Vec::new(),
                 worktree_setup: WorktreeSetup::default(),
                 skip_permissions: false,
+                limits: RunLimits::default(),
             }),
         }
     }
@@ -1590,7 +1605,11 @@ impl FlowRunner {
             }
         }
         self.plan = Some(plan);
-        if self.cfg.as_ref().is_some_and(|c| c.manual.is_some()) {
+        if self
+            .cfg
+            .as_ref()
+            .is_some_and(|c| c.manual.is_some() || c.limits.require_approval)
+        {
             self.phase = Phase::Review;
             false
         } else {
@@ -1920,12 +1939,13 @@ impl FlowRunner {
 
     /// Why the next node may not start (SQUAD mode).
     fn over_budget(&self) -> Option<String> {
-        let squad = self.cfg.as_ref()?.squad.as_ref()?;
+        let cfg = self.cfg.as_ref()?;
+        let budget = cfg.squad.as_ref().map_or(cfg.limits.budget, |s| s.budget);
         let mut used = Usage::default();
         for usage in self.usage.values() {
             used.add(*usage);
         }
-        squad.budget.exceeded(FlowSpend {
+        budget.exceeded(FlowSpend {
             cost_micros: (used.cost_usd.unwrap_or(0.0) * 1_000_000.0).round() as u64,
             tokens: used.total_tokens(),
             nodes: self.dispatched,
@@ -2032,10 +2052,11 @@ impl FlowRunner {
             // A reopened reviewer may still depend on a step that failed.
             mark_skips(&plan, &mut self.runs);
         }
+        let parallel = cfg.limits.max_parallel.unwrap_or(MAX_PARALLEL_SUBTASKS);
         let batch = if cfg.squad.is_some() {
-            squad_ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS)
+            squad_ready_batch(&plan, &self.runs, parallel)
         } else {
-            ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS)
+            ready_batch(&plan, &self.runs, parallel)
         };
         for id in batch {
             if let Some(reason) = self.over_budget() {
@@ -2281,6 +2302,7 @@ mod tests {
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
+            limits: RunLimits::default(),
         };
         if !manual {
             return cfg;

@@ -17,6 +17,7 @@ use iced::{
 use orbit_core::flow::FlowRunSummary;
 use orbit_core::orchestrator_advisor::{advisor_graph, AdvisorPoint};
 use orbit_core::orchestrator_history::{history_dir, OrchestratorRunRecord};
+use orbit_core::remote::{flow_errors, FlowControlAction};
 use orbit_core::{
     format_duration, AgentKind, OrchestratorProvider, PlanSubtask, SubtaskRun, SubtaskState,
     TaskTier,
@@ -226,6 +227,64 @@ impl OrchestratorState {
             self.queued.clear();
         }
         self.update(FlowRunner::stop);
+    }
+
+    /// The run `run_id`: the live one, or a stored one.
+    pub fn run_record(&self, run_id: &str) -> Option<OrchestratorRunRecord> {
+        let live = self.is_live_run(run_id).then(|| self.to_record()).flatten();
+        live.or_else(|| self.history.iter().find(|r| r.id == run_id).cloned())
+    }
+
+    fn is_live_run(&self, run_id: &str) -> bool {
+        self.viewing.is_none() && self.phase != Phase::Idle && self.run_id() == run_id
+    }
+
+    /// What a paired device may do with the live run. A run that skips permissions only moves
+    /// forward from this computer.
+    pub fn remote_control(
+        &mut self,
+        run_id: &str,
+        action: FlowControlAction,
+        node_id: Option<&str>,
+    ) -> Result<(), &'static str> {
+        if !self.is_live_run(run_id) {
+            return Err(flow_errors::RUN_NOT_FOUND);
+        }
+        let skips = self.cfg.as_ref().is_some_and(|cfg| cfg.skip_permissions);
+        match action {
+            FlowControlAction::Stop => {
+                if !self.is_active() {
+                    return Err(flow_errors::NOT_RUNNING);
+                }
+                // Discarding a plan puts its task in the input; keep what is being typed.
+                let draft = std::mem::take(&mut self.task_input);
+                self.stop();
+                if !draft.is_empty() {
+                    self.task_input = draft;
+                }
+            }
+            _ if skips => return Err(flow_errors::SKIPS_PERMISSIONS),
+            FlowControlAction::ApprovePlan => {
+                if self.phase != Phase::Review {
+                    return Err(flow_errors::NOT_AWAITING_APPROVAL);
+                }
+                self.confirm_run();
+            }
+            FlowControlAction::Rerun => {
+                let id = node_id
+                    .filter(|id| {
+                        let plan = self.plan.as_ref();
+                        plan.is_some_and(|p| p.subtasks.iter().any(|t| t.id == *id))
+                    })
+                    .ok_or(flow_errors::NODE_NOT_FOUND)?;
+                if !self.can_rerun_node(id) {
+                    return Err(flow_errors::CANNOT_RERUN);
+                }
+                self.rerun_node(id);
+            }
+            FlowControlAction::Unknown => return Err(flow_errors::UNKNOWN_ACTION),
+        }
+        Ok(())
     }
 
     /// Apply what the workers reported. Called on every tick while a run is active.
@@ -1408,6 +1467,7 @@ mod tests {
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
+            limits: Default::default(),
         }
     }
 
@@ -1701,6 +1761,60 @@ mod tests {
             AgentKind::Codex
         );
         let _ = std::fs::remove_file(plan);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_device_approves_stops_and_reruns_only_the_live_run() {
+        use FlowControlAction::{ApprovePlan, Rerun, Stop};
+        let dir = std::env::temp_dir().join(format!("orbit-remote-ctl-{}", std::process::id()));
+        let plan = write_plan(
+            "remote-ctl",
+            r#"{"subtasks":[{"id":"a","title":"A","prompt":"p","tier":"light"}]}"#,
+        );
+        let mut st = state_in(dir.clone());
+        let mut cfg = fake_cfg("true", &plan);
+        cfg.limits.require_approval = true;
+        st.start(cfg, "task".into(), Vec::new());
+        let run = st.run_id().to_string();
+        assert_eq!(
+            st.remote_control(&run, ApprovePlan, None),
+            Err(flow_errors::NOT_AWAITING_APPROVAL)
+        );
+        wait_until(&mut st, |st| st.phase == Phase::Review);
+        // Nothing ran before the approval.
+        assert!(st.runs.iter().all(|r| r.state == SubtaskState::Pending));
+        for action in [ApprovePlan, Stop] {
+            assert_eq!(
+                st.remote_control("other", action, None),
+                Err(flow_errors::RUN_NOT_FOUND)
+            );
+        }
+        st.task_input = "draft".into();
+        assert_eq!(st.remote_control(&run, ApprovePlan, None), Ok(()));
+        wait_until(&mut st, |st| st.phase == Phase::Finished);
+        assert_eq!(
+            st.remote_control(&run, Stop, None),
+            Err(flow_errors::NOT_RUNNING)
+        );
+        assert_eq!(
+            st.remote_control(&run, Rerun, Some("zz")),
+            Err(flow_errors::NODE_NOT_FOUND)
+        );
+        assert_eq!(st.run_record(&run).map(|r| r.id), Some(run.clone()));
+        assert!(st.run_record("other").is_none());
+
+        st.cfg.as_mut().expect("cfg").skip_permissions = true;
+        assert_eq!(
+            st.remote_control(&run, Rerun, Some("a")),
+            Err(flow_errors::SKIPS_PERMISSIONS)
+        );
+        st.cfg.as_mut().expect("cfg").skip_permissions = false;
+        assert_eq!(st.remote_control(&run, Rerun, Some("a")), Ok(()));
+        assert_eq!(st.phase, Phase::Running);
+        assert_eq!(st.remote_control(&run, Stop, None), Ok(()));
+        assert_eq!(st.phase, Phase::Stopped);
+        assert_eq!(st.task_input, "draft");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -25,6 +25,7 @@ mod env_settings;
 mod explorer_menu;
 mod first_run;
 mod floating;
+mod flow_control;
 mod flow_panel;
 mod launch_configs;
 mod output_cards;
@@ -18219,6 +18220,10 @@ impl OrbitApp {
             None
         };
 
+        let changes_flow = matches!(
+            message,
+            RemoteMessage::FlowStart { .. } | RemoteMessage::FlowControl { .. }
+        );
         let mut proto = std::mem::take(&mut self.remote.proto);
         let (outcome, pending_tasks) = {
             let mut backend = DesktopHostBackend {
@@ -18244,6 +18249,9 @@ impl OrbitApp {
                         .into_iter()
                         .map(|(target, msg)| self.send_remote_message(target, msg)),
                 );
+                if changes_flow {
+                    tasks.push(self.publish_flow());
+                }
                 Task::batch(tasks)
             }
             orbit_host::remote::DispatchOutcome::Unhandled(message) => {
@@ -23517,6 +23525,18 @@ impl OrbitApp {
         planner_task: Option<String>,
         target: RunTarget,
     ) -> bool {
+        self.start_orchestrator_run_with(task, planner_task, target, None)
+    }
+
+    /// [`Self::start_orchestrator_run`] with what a paired device chose, which also locks the
+    /// run down (plan approval, no skipped permissions).
+    fn start_orchestrator_run_with(
+        &mut self,
+        task: String,
+        planner_task: Option<String>,
+        target: RunTarget,
+        remote: Option<flow_control::RemoteRun>,
+    ) -> bool {
         let RunTarget {
             cwd,
             workspace_name,
@@ -23524,26 +23544,37 @@ impl OrbitApp {
             session_env,
         } = target;
         let providers = orchestrator_providers(&self.detected_agents);
-        let active =
-            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
-                .cloned();
+        let active = match remote.and_then(|run| run.agent) {
+            // The device named one: no other takes its place.
+            Some(kind) => match providers.iter().find(|p| p.kind == kind && p.available) {
+                Some(provider) => Some(provider.clone()),
+                None => return false,
+            },
+            None => {
+                resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
+                    .cloned()
+            }
+        };
+        let mode = remote
+            .and_then(|run| run.mode)
+            .unwrap_or(self.config.orchestrator_mode);
         if let Some(mut cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
             cfg.session_env = session_env;
-            if self.config.orchestrator_mode == OrchestratorMode::Manual {
+            if mode == OrchestratorMode::Manual {
                 let profile = self
                     .config
                     .orchestrator_manual_profile
                     .clone()
                     .unwrap_or_else(|| ManualProfile::default_for(cfg.kind));
                 cfg = cfg.with_manual(profile, &providers);
-            } else if self.config.orchestrator_mode == OrchestratorMode::Advisor {
+            } else if mode == OrchestratorMode::Advisor {
                 let settings = self
                     .config
                     .orchestrator_advisor
                     .clone()
                     .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
                 cfg = cfg.with_advisor(settings, &providers);
-            } else if self.config.orchestrator_mode == OrchestratorMode::Squad {
+            } else if mode == OrchestratorMode::Squad {
                 cfg = cfg.with_squad(Default::default(), Default::default(), &providers);
             }
             if !vaults.is_empty() {
@@ -23551,6 +23582,9 @@ impl OrbitApp {
                 cfg = cfg.with_vault_context(context, vaults);
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
+            if let Some(run) = remote {
+                run.lock_down(&mut cfg);
+            }
             match planner_task {
                 Some(p) => self
                     .orchestrator
@@ -28162,6 +28196,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::AGENT_OPTIONS.to_string(),
             orbit_core::remote::capabilities::CHAT.to_string(),
             orbit_core::remote::capabilities::FLOW.to_string(),
+            orbit_core::remote::capabilities::FLOW_CONTROL.to_string(),
             orbit_core::remote::capabilities::SESSION_METRICS.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
             orbit_core::remote::capabilities::RESIZE.to_string(),
@@ -28195,6 +28230,47 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
     fn session_metrics(&self) -> Vec<orbit_core::flow::SessionMetrics> {
         self.app.remote_session_metrics()
+    }
+
+    fn flow_start(
+        &mut self,
+        request: &orbit_host::remote::FlowStartRequest,
+    ) -> Result<String, &'static str> {
+        self.app.remote_flow_start(request)
+    }
+
+    fn flow_control(
+        &mut self,
+        run_id: &str,
+        action: orbit_core::remote::FlowControlAction,
+        node_id: Option<&str>,
+    ) -> Result<(), &'static str> {
+        self.app
+            .orchestrator
+            .remote_control(run_id, action, node_id)
+    }
+
+    fn read_flow_node(
+        &self,
+        request_id: &str,
+        run_id: &str,
+        node_id: &str,
+    ) -> Result<RemoteMessage, &'static str> {
+        self.app.remote_flow_node(request_id, run_id, node_id)
+    }
+
+    fn read_flow_diff(
+        &mut self,
+        device_id: &str,
+        request_id: &str,
+        run_id: &str,
+        node_id: &str,
+    ) -> Result<(), &'static str> {
+        let task = self
+            .app
+            .remote_flow_diff(device_id, request_id, run_id, node_id)?;
+        self.pending_tasks.push(task);
+        Ok(())
     }
 
     fn queue_add(

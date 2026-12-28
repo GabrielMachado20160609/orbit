@@ -579,8 +579,41 @@ With `session_metrics`, which only the desktop announces, `request_session_metri
 context, prompt cache and cost of each agent. A client that puts `session_metrics` in its own `hello`
 gets this shorter message instead of a whole `flow_state` when only the metrics changed.
 
-`flow_control` is a reserved name: no host announces it yet. Orbit Server runs no Orchestrator, so its
-`runs` is always empty. The types are in `crates/orbit-core/src/flow.rs`.
+Orbit Server runs no Orchestrator, so its `runs` is always empty. The types are in
+`crates/orbit-core/src/flow.rs`.
+
+### Flow control
+
+A host that announces `flow_control` (today only the desktop) lets a paired device drive the
+Orchestrator. The web app does not use these messages yet.
+
+| Message | Reply | What it does |
+| --- | --- | --- |
+| `flow_start` (`workspace_id`, `task`, optional `mode`, `agent`, `max_cost_micros`, `max_tokens`, `max_nodes`) | `flow_started` (`run_id`, `ok`, `error`) | Plans a new run in that project |
+| `flow_control` (`run_id`, `action`, optional `node_id`) | `flow_control_ack` (`ok`, `error`) | `approve_plan`, `stop` or `rerun` (of `node_id`) |
+| `read_flow_node` (`run_id`, `node_id`) | `flow_node_details` | Result, files, tests and end of the output of a step |
+| `read_flow_diff` (`run_id`, `node_id`) | `flow_diff` | Patch of a step |
+
+Every message carries a `request_id` that the reply echoes; a repeated `flow_start` with the same id
+returns the run already started instead of starting another. `mode` is `sequential` (one step at a
+time), `parallel` or `squad`; without it the mode set on the computer applies. The task takes at most
+8 KiB. `error` is a code from `orbit_core::remote::flow_errors`, such as `WORKSPACE_NOT_FOUND`,
+`ORCHESTRATOR_BUSY` or `CANNOT_RERUN`; a refused `flow_node_details` also has an empty `status`.
+Long details and patches are cut to fit one relay frame and marked `truncated`.
+
+Security guarantees:
+
+- Share links are refused (`read_only`) for all four messages.
+- A run started from a device **always waits for plan approval**, whatever the computer is set to.
+- No message can skip agent permissions: the protocol has no such field, the run is started without
+  them, and a run that does skip them can be stopped from a device but not approved or rerun.
+- The project must be named. An unknown `workspace_id` is an error, never the project on screen.
+- A step is found only by `run_id` and `node_id` among the runs the host knows. No path or git
+  revision comes from the device.
+- Patches have secrets masked and leave out the content of credential files such as `.env`.
+
+The older `send_orchestrator_task` message is unchanged: it follows the mode set on the computer and
+does not force plan approval.
 
 ### Worktrees from the phone
 

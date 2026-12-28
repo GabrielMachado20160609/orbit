@@ -15,9 +15,10 @@ use orbit_core::agent_hooks::Decision;
 use orbit_core::flow::{FlowView, SessionMetrics};
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
 use orbit_core::remote::{
-    capabilities, error_codes, queue_errors, validate_remote_size, CreditWindow, RemoteAgentChoice,
-    RemoteAgentStatus, RemoteMessage, RemoteOrchestratorRun, RemotePushTarget, RemoteSessionKind,
-    RemoteSessionSummary, RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
+    capabilities, error_codes, flow_errors, queue_errors, validate_remote_size, CreditWindow,
+    FlowControlAction, FlowNodeDetails, RemoteAgentChoice, RemoteAgentStatus, RemoteMessage,
+    RemoteOrchestratorRun, RemotePushTarget, RemoteSessionKind, RemoteSessionSummary,
+    RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
 };
 use orbit_core::{AgentKind, SessionId, Workspace, WorkspaceId};
 
@@ -44,6 +45,18 @@ const MAX_REMEMBERED_REQUESTS: usize = 256;
 
 /// Shortest time between two flow updates sent to the same device.
 pub const FLOW_PUSH_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// What a [`RemoteMessage::FlowStart`] asks for. It has no permission setting on purpose.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlowStartRequest {
+    pub workspace_id: String,
+    pub task: String,
+    pub mode: Option<String>,
+    pub agent: Option<String>,
+    pub max_cost_micros: Option<u64>,
+    pub max_tokens: Option<u64>,
+    pub max_nodes: Option<u32>,
+}
 
 /// What to do with a request from a guest (a device that joined by link).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +229,8 @@ pub struct RemoteProtocolState {
     flow_pushed: HashMap<String, Instant>,
     /// Devices whose app follows [`RemoteMessage::SessionMetrics`].
     reads_metrics: BTreeSet<String>,
+    /// Runs already started (device, `request_id`, run id), kept like `queued`.
+    flow_started: VecDeque<(String, String, String)>,
 }
 
 impl RemoteProtocolState {
@@ -352,6 +367,28 @@ impl RemoteProtocolState {
         }
         out.sort_by(|(a, _), (b, _)| a.cmp(b));
         out
+    }
+
+    /// Run a repeated `FlowStart` of the device already started.
+    fn started_run(&self, device_id: &str, request_id: &str) -> Option<String> {
+        self.flow_started
+            .iter()
+            .find(|(device, request, _)| device == device_id && request == request_id)
+            .map(|(_, _, run)| run.clone())
+    }
+
+    fn remember_started(&mut self, device_id: &str, request_id: &str, run_id: &str) {
+        if request_id.is_empty() {
+            return;
+        }
+        if self.flow_started.len() >= MAX_REMEMBERED_REQUESTS {
+            self.flow_started.pop_front();
+        }
+        self.flow_started.push_back((
+            device_id.to_string(),
+            request_id.to_string(),
+            run_id.to_string(),
+        ));
     }
 
     /// `true` if this request from the device was already queued before.
@@ -698,6 +735,40 @@ pub trait HostBackend {
     /// Everything that is going on ([`capabilities::FLOW`]). `None` on a host without it.
     fn flow_view(&self) -> Option<FlowView> {
         None
+    }
+    /// Starts a Flow run ([`capabilities::FLOW_CONTROL`]) and returns its id. The plan must wait
+    /// for approval and no agent may skip permissions. The error is one of [`flow_errors`].
+    fn flow_start(&mut self, _request: &FlowStartRequest) -> Result<String, &'static str> {
+        Err(flow_errors::UNSUPPORTED)
+    }
+    /// Approves, stops or reruns the run `run_id`.
+    fn flow_control(
+        &mut self,
+        _run_id: &str,
+        _action: FlowControlAction,
+        _node_id: Option<&str>,
+    ) -> Result<(), &'static str> {
+        Err(flow_errors::UNSUPPORTED)
+    }
+    /// The `FlowNodeDetails` of a step, found by the two ids alone.
+    fn read_flow_node(
+        &self,
+        _request_id: &str,
+        _run_id: &str,
+        _node_id: &str,
+    ) -> Result<RemoteMessage, &'static str> {
+        Err(flow_errors::UNSUPPORTED)
+    }
+    /// Reads the patch of a step. Git takes a while, so on `Ok` the host sends the `FlowDiff`
+    /// to the device later.
+    fn read_flow_diff(
+        &mut self,
+        _device_id: &str,
+        _request_id: &str,
+        _run_id: &str,
+        _node_id: &str,
+    ) -> Result<(), &'static str> {
+        Err(flow_errors::UNSUPPORTED)
     }
     /// Metrics of the open agents ([`capabilities::SESSION_METRICS`]).
     fn session_metrics(&self) -> Vec<SessionMetrics> {
@@ -1403,6 +1474,108 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             proto.flow_watchers.remove(device_id);
             DispatchOutcome::Handled(Vec::new())
         }
+        RemoteMessage::FlowStart {
+            request_id,
+            workspace_id,
+            task,
+            mode,
+            agent,
+            max_cost_micros,
+            max_tokens,
+            max_nodes,
+        } => {
+            let request = FlowStartRequest {
+                workspace_id,
+                task,
+                mode,
+                agent,
+                max_cost_micros,
+                max_tokens,
+                max_nodes,
+            };
+            let result = if !advertises(backend, capabilities::FLOW_CONTROL) {
+                Err(flow_errors::UNSUPPORTED)
+            } else if let Some(run) = proto.started_run(device_id, &request_id) {
+                Ok(run)
+            } else {
+                backend
+                    .flow_start(&request)
+                    .inspect(|run| proto.remember_started(device_id, &request_id, run))
+            };
+            let reply = RemoteMessage::FlowStarted {
+                request_id,
+                ok: result.is_ok(),
+                error: result.as_ref().err().map(|e| e.to_string()),
+                run_id: result.ok(),
+            };
+            DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
+        }
+        RemoteMessage::FlowControl {
+            request_id,
+            run_id,
+            action,
+            node_id,
+        } => {
+            let result = if !advertises(backend, capabilities::FLOW_CONTROL) {
+                Err(flow_errors::UNSUPPORTED)
+            } else if action == FlowControlAction::Unknown {
+                Err(flow_errors::UNKNOWN_ACTION)
+            } else {
+                backend.flow_control(&run_id, action, node_id.as_deref())
+            };
+            let reply = RemoteMessage::FlowControlAck {
+                request_id,
+                run_id,
+                ok: result.is_ok(),
+                error: result.err().map(str::to_string),
+            };
+            DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
+        }
+        RemoteMessage::ReadFlowNode {
+            request_id,
+            run_id,
+            node_id,
+        } => {
+            let result = if advertises(backend, capabilities::FLOW_CONTROL) {
+                backend.read_flow_node(&request_id, &run_id, &node_id)
+            } else {
+                Err(flow_errors::UNSUPPORTED)
+            };
+            let reply = result.unwrap_or_else(|error| {
+                RemoteMessage::FlowNodeDetails(Box::new(FlowNodeDetails {
+                    request_id,
+                    run_id,
+                    node_id,
+                    error: Some(error.to_string()),
+                    ..FlowNodeDetails::default()
+                }))
+            });
+            DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
+        }
+        RemoteMessage::ReadFlowDiff {
+            request_id,
+            run_id,
+            node_id,
+        } => {
+            let result = if advertises(backend, capabilities::FLOW_CONTROL) {
+                backend.read_flow_diff(device_id, &request_id, &run_id, &node_id)
+            } else {
+                Err(flow_errors::UNSUPPORTED)
+            };
+            let Err(error) = result else {
+                return DispatchOutcome::Handled(Vec::new());
+            };
+            let reply = RemoteMessage::FlowDiff {
+                request_id,
+                run_id,
+                node_id,
+                commit: None,
+                diff: String::new(),
+                truncated: false,
+                error: Some(error.to_string()),
+            };
+            DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
+        }
         RemoteMessage::RequestSessionMetrics => {
             if !advertises(backend, capabilities::SESSION_METRICS) {
                 return DispatchOutcome::Handled(Vec::new());
@@ -1483,6 +1656,8 @@ mod tests {
         paused: bool,
         flow: Option<FlowView>,
         capabilities: Vec<&'static str>,
+        /// Flow control calls that reached the host.
+        flow_calls: std::cell::RefCell<Vec<String>>,
     }
 
     impl FakeBackend {
@@ -1502,6 +1677,7 @@ mod tests {
                 paused: false,
                 flow: None,
                 capabilities: Vec::new(),
+                flow_calls: Default::default(),
             }
         }
     }
@@ -1517,6 +1693,44 @@ mod tests {
 
         fn flow_view(&self) -> Option<FlowView> {
             self.flow.clone()
+        }
+
+        fn flow_start(&mut self, request: &FlowStartRequest) -> Result<String, &'static str> {
+            let mut calls = self.flow_calls.borrow_mut();
+            calls.push(format!("start {}", request.task));
+            Ok(format!("run-{}", calls.len()))
+        }
+
+        fn flow_control(
+            &mut self,
+            run_id: &str,
+            action: FlowControlAction,
+            _node_id: Option<&str>,
+        ) -> Result<(), &'static str> {
+            let call = format!("{action:?} {run_id}");
+            self.flow_calls.borrow_mut().push(call);
+            Ok(())
+        }
+
+        fn read_flow_node(
+            &self,
+            _request_id: &str,
+            run_id: &str,
+            _node_id: &str,
+        ) -> Result<RemoteMessage, &'static str> {
+            self.flow_calls.borrow_mut().push(format!("node {run_id}"));
+            Err(flow_errors::RUN_NOT_FOUND)
+        }
+
+        fn read_flow_diff(
+            &mut self,
+            _device_id: &str,
+            _request_id: &str,
+            run_id: &str,
+            _node_id: &str,
+        ) -> Result<(), &'static str> {
+            self.flow_calls.borrow_mut().push(format!("diff {run_id}"));
+            Ok(())
         }
 
         fn session_metrics(&self) -> Vec<SessionMetrics> {
@@ -2723,5 +2937,112 @@ mod tests {
         );
         assert_eq!(srv.closed, vec![srv.sess_id]);
         assert_eq!(out.len(), 2);
+    }
+
+    fn flow_control_messages() -> [RemoteMessage; 4] {
+        let ids = || ("q".to_string(), "run".to_string(), "a".to_string());
+        let (request_id, run_id, node_id) = ids();
+        let start = RemoteMessage::FlowStart {
+            request_id,
+            workspace_id: "w".into(),
+            task: "do it".into(),
+            mode: None,
+            agent: None,
+            max_cost_micros: None,
+            max_tokens: None,
+            max_nodes: None,
+        };
+        let (request_id, run_id_control, _) = ids();
+        let control = RemoteMessage::FlowControl {
+            request_id,
+            run_id: run_id_control,
+            action: FlowControlAction::Stop,
+            node_id: None,
+        };
+        let node = RemoteMessage::ReadFlowNode {
+            request_id: "q".into(),
+            run_id: run_id.clone(),
+            node_id: node_id.clone(),
+        };
+        let diff = RemoteMessage::ReadFlowDiff {
+            request_id: "q".into(),
+            run_id,
+            node_id,
+        };
+        [start, control, node, diff]
+    }
+
+    #[test]
+    fn guests_never_reach_flow_control() {
+        let mut backend = FakeBackend::new();
+        backend.capabilities = vec![capabilities::FLOW_CONTROL];
+        let mut proto = RemoteProtocolState::new();
+        for message in flow_control_messages() {
+            let shared = backend.sess_id.to_string();
+            assert_eq!(guest_decision(&message, &shared), GuestDecision::Deny);
+            let replies = dispatch(&mut backend, &mut proto, "guest", Some(&shared), message);
+            assert!(matches!(
+                replies.as_slice(),
+                [(_, RemoteMessage::Error { code, .. })] if code == error_codes::READ_ONLY
+            ));
+        }
+        assert!(backend.flow_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_host_without_flow_control_refuses_each_message() {
+        let mut backend = FakeBackend::new();
+        backend.capabilities = vec![capabilities::FLOW];
+        let mut proto = RemoteProtocolState::new();
+        for message in flow_control_messages() {
+            let replies = dispatch(&mut backend, &mut proto, "phone", None, message);
+            let [(_, reply)] = replies.as_slice() else {
+                panic!("one reply: {replies:?}");
+            };
+            let error = match reply {
+                RemoteMessage::FlowStarted { ok, error, .. }
+                | RemoteMessage::FlowControlAck { ok, error, .. } => {
+                    assert!(!ok);
+                    error
+                }
+                RemoteMessage::FlowNodeDetails(details) => &details.error,
+                RemoteMessage::FlowDiff { error, .. } => error,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(error.as_deref(), Some(flow_errors::UNSUPPORTED));
+        }
+        assert!(backend.flow_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn flow_control_reaches_the_host_and_a_repeated_start_runs_once() {
+        let mut backend = FakeBackend::new();
+        backend.capabilities = vec![capabilities::FLOW_CONTROL];
+        let mut proto = RemoteProtocolState::new();
+        let [start, control, node, diff] = flow_control_messages();
+        for _ in 0..2 {
+            let replies = dispatch(&mut backend, &mut proto, "phone", None, start.clone());
+            assert!(matches!(
+                replies.as_slice(),
+                [(_, RemoteMessage::FlowStarted { ok: true, run_id: Some(run), .. })] if run == "run-1"
+            ));
+        }
+        let ack = dispatch(&mut backend, &mut proto, "phone", None, control);
+        assert!(matches!(
+            ack.as_slice(),
+            [(_, RemoteMessage::FlowControlAck { ok: true, .. })]
+        ));
+        let details = dispatch(&mut backend, &mut proto, "phone", None, node);
+        assert!(matches!(
+            details.as_slice(),
+            [(_, RemoteMessage::FlowNodeDetails(details))]
+                if details.error.as_deref() == Some(flow_errors::RUN_NOT_FOUND)
+        ));
+        // The patch comes later from the host.
+        assert!(dispatch(&mut backend, &mut proto, "phone", None, diff).is_empty());
+        assert_eq!(
+            *backend.flow_calls.borrow(),
+            ["start do it", "Stop run", "node run", "diff run"]
+        );
     }
 }

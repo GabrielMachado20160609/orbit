@@ -170,6 +170,12 @@ impl Notes {
     }
 }
 
+/// Commit the changes of the node in `worktree` are measured from, when it was written down.
+pub(crate) fn recorded_base(worktree: &Path) -> Option<String> {
+    let base = Notes::of(worktree).ok()?.read(BASE_FILE)?;
+    Some(base.trim().to_string())
+}
+
 /// Pick the folder of a node, creating its worktree when it needs one.
 pub fn prepare(
     cwd: &Path,

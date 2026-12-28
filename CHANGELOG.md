@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Flow control over Remote** (desktop and protocol only, no web screen yet): a host with the `flow_control` capability lets paired devices start a run in a project with an optional budget, approve its plan, stop it, rerun a step and read the details and patch of each step. Runs started from a device always wait for plan approval and never skip agent permissions, and share links are refused.
+
 ## [0.108.0] - 2026-12-28
 
 ### Added

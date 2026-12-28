@@ -99,8 +99,9 @@ pub mod capabilities {
     /// Host sends one view of the runs, agents, queue and whatever needs the person
     /// ([`super::RemoteMessage::WatchFlow`]).
     pub const FLOW: &str = "flow";
-    /// Host lets clients start, approve and stop Orchestrator runs. Reserved: no host advertises
-    /// it yet, because there are no messages for it.
+    /// Host lets owner devices start Flow runs, approve their plan, stop them, rerun a step and
+    /// read the details and diff of a step ([`super::RemoteMessage::FlowStart`]). A host without
+    /// it refuses those messages. No message of this capability can skip agent permissions.
     pub const FLOW_CONTROL: &str = "flow_control";
     /// Host reports the context, prompt cache and cost of its agents
     /// ([`super::RemoteMessage::RequestSessionMetrics`]). A client that sends it in its `Hello`
@@ -108,6 +109,95 @@ pub mod capabilities {
     /// a whole [`super::RemoteMessage::FlowState`] instead.
     pub const SESSION_METRICS: &str = "session_metrics";
 }
+
+/// Codes in the `error` field of the [`capabilities::FLOW_CONTROL`] replies.
+pub mod flow_errors {
+    /// The host does not advertise [`super::capabilities::FLOW_CONTROL`].
+    pub const UNSUPPORTED: &str = "FLOW_CONTROL_UNSUPPORTED";
+    /// No project has the requested id. The project on screen is never used instead.
+    pub const WORKSPACE_NOT_FOUND: &str = "WORKSPACE_NOT_FOUND";
+    pub const EMPTY_TASK: &str = "EMPTY_TASK";
+    pub const TASK_TOO_LONG: &str = "TASK_TOO_LONG";
+    pub const UNKNOWN_MODE: &str = "UNKNOWN_MODE";
+    pub const UNKNOWN_AGENT: &str = "UNKNOWN_AGENT";
+    /// The agent is known, but it is not installed on the host, or no agent is.
+    pub const AGENT_UNAVAILABLE: &str = "AGENT_UNAVAILABLE";
+    /// A budget limit of zero.
+    pub const INVALID_BUDGET: &str = "INVALID_BUDGET";
+    /// Another run is active; finish or stop it first.
+    pub const BUSY: &str = "ORCHESTRATOR_BUSY";
+    pub const RUN_NOT_FOUND: &str = "RUN_NOT_FOUND";
+    pub const NODE_NOT_FOUND: &str = "NODE_NOT_FOUND";
+    pub const NOT_AWAITING_APPROVAL: &str = "NOT_AWAITING_APPROVAL";
+    pub const NOT_RUNNING: &str = "NOT_RUNNING";
+    /// The step did not finish, a dependency did not succeed or the budget is used up.
+    pub const CANNOT_RERUN: &str = "CANNOT_RERUN";
+    /// The run skips agent permissions, so only the computer may move it forward.
+    pub const SKIPS_PERMISSIONS: &str = "SKIPS_PERMISSIONS";
+    /// An action sent by a newer client.
+    pub const UNKNOWN_ACTION: &str = "UNKNOWN_ACTION";
+    /// The step has no commit and no uncommitted change to show.
+    pub const NO_DIFF: &str = "NO_DIFF";
+    pub const DIFF_FAILED: &str = "DIFF_FAILED";
+}
+
+/// What [`RemoteMessage::FlowControl`] does to a run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowControlAction {
+    /// Run the plan that waits for review.
+    ApprovePlan,
+    /// Stop the active run. A plan still in review is discarded.
+    Stop,
+    /// Run one finished step again, and what was skipped because of it.
+    Rerun,
+    /// Sent by a newer client.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// One step of a run ([`RemoteMessage::FlowNodeDetails`]). A refused request has an empty
+/// `status` and one of [`flow_errors`] in `error`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowNodeDetails {
+    #[serde(default)]
+    pub request_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub title: String,
+    /// Same values as [`crate::flow::FlowNodeState`].
+    #[serde(default)]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FlowNodeFileStat>,
+    /// `"passed: ..."` or `"failed: ..."`, as the step reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<String>,
+    /// End of what the step printed, with secrets masked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// One file changed by a step, as in [`RemoteMessage::FlowNodeDetails`].
+pub type FlowNodeFileStat = crate::orchestrator_outcome::FileStat;
 
 /// Default credit window when subscribing to a terminal session if the caller
 /// does not specify a custom value.
@@ -913,6 +1003,107 @@ pub enum RemoteMessage {
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
     },
+    /// Starts a Flow run in a project ([`capabilities::FLOW_CONTROL`]). The plan always waits
+    /// for approval, and there is deliberately no way to skip agent permissions.
+    FlowStart {
+        /// Chosen by the client and echoed in the reply. A repeated id does not start twice.
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        workspace_id: String,
+        #[serde(default)]
+        task: String,
+        /// `"sequential"`, `"parallel"` or `"squad"`; absent uses the mode of the host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+        /// Provider id of the planning agent; absent uses the one of the host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        /// Millionths of a US dollar.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_cost_micros: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_tokens: Option<u64>,
+        /// Step attempts, reruns included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_nodes: Option<u32>,
+    },
+    /// Reply to [`RemoteMessage::FlowStart`].
+    FlowStarted {
+        #[serde(default)]
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
+        #[serde(default)]
+        ok: bool,
+        /// One of [`flow_errors`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Approves, stops or reruns the run on the host ([`capabilities::FLOW_CONTROL`]).
+    FlowControl {
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        run_id: String,
+        #[serde(default)]
+        action: FlowControlAction,
+        /// Step of [`FlowControlAction::Rerun`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node_id: Option<String>,
+    },
+    /// Reply to [`RemoteMessage::FlowControl`].
+    FlowControlAck {
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        run_id: String,
+        #[serde(default)]
+        ok: bool,
+        /// One of [`flow_errors`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Asks for one step of a current or past run ([`capabilities::FLOW_CONTROL`]).
+    ReadFlowNode {
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        run_id: String,
+        #[serde(default)]
+        node_id: String,
+    },
+    /// Reply to [`RemoteMessage::ReadFlowNode`], boxed because it is much larger than the rest.
+    FlowNodeDetails(Box<FlowNodeDetails>),
+    /// Asks for the patch of one step ([`capabilities::FLOW_CONTROL`]). The host finds it by the
+    /// run and step ids alone: no path or git revision comes from the client.
+    ReadFlowDiff {
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        run_id: String,
+        #[serde(default)]
+        node_id: String,
+    },
+    /// Reply to [`RemoteMessage::ReadFlowDiff`].
+    FlowDiff {
+        #[serde(default)]
+        request_id: String,
+        #[serde(default)]
+        run_id: String,
+        #[serde(default)]
+        node_id: String,
+        /// Absent when the patch is of changes not committed yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        #[serde(default)]
+        diff: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+        /// One of [`flow_errors`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Asks once for the metrics of the open agents ([`capabilities::SESSION_METRICS`]).
     RequestSessionMetrics,
     /// Metrics of the open agents: the reply to [`RemoteMessage::RequestSessionMetrics`], and
@@ -1394,6 +1585,12 @@ pub const MAX_REMOTE_MESSAGE_BYTES: usize = 180 * 1024;
 /// Part of [`MAX_REMOTE_MESSAGE_BYTES`] a file, note or diff may take; the rest is for the
 /// other fields.
 pub(crate) const MAX_REMOTE_TEXT_JSON: usize = 170 * 1024;
+/// Parts of [`RemoteMessage::FlowNodeDetails`] when it does not fit one frame. Together they
+/// stay under [`MAX_REMOTE_TEXT_JSON`].
+const MAX_NODE_TITLE_JSON: usize = 2 * 1024;
+const MAX_NODE_SUMMARY_JSON: usize = 16 * 1024;
+const MAX_NODE_OUTPUT_JSON: usize = 90 * 1024;
+const MAX_NODE_FILES_JSON: usize = 40 * 1024;
 /// Longest diff line sent whole (a minified file is a single line).
 const MAX_REMOTE_DIFF_LINE_JSON: usize = 8 * 1024;
 
@@ -1421,6 +1618,20 @@ pub(crate) fn truncate_json_text(text: &mut String, max: usize) -> bool {
         used += json_char_len(c);
         if used > max {
             text.truncate(at);
+            return true;
+        }
+    }
+    false
+}
+
+/// Cuts the start of `text` so that it takes at most `max` bytes inside JSON. `true` when it
+/// was cut.
+fn keep_json_tail(text: &mut String, max: usize) -> bool {
+    let mut used = 0;
+    for (at, c) in text.char_indices().rev() {
+        used += json_char_len(c);
+        if used > max {
+            text.drain(..at + c.len_utf8());
             return true;
         }
     }
@@ -1465,6 +1676,40 @@ pub fn fit_remote_message(mut message: RemoteMessage) -> RemoteMessage {
             for task in tasks {
                 task.truncated |= truncate_json_text(&mut task.text, share);
             }
+        }
+        RemoteMessage::FlowNodeDetails(details) => {
+            let FlowNodeDetails {
+                title,
+                summary,
+                files,
+                tests,
+                output,
+                error,
+                truncated,
+                ..
+            } = details.as_mut();
+            *truncated |= truncate_json_text(title, MAX_NODE_TITLE_JSON);
+            for (text, max) in [
+                (summary, MAX_NODE_SUMMARY_JSON),
+                (tests, MAX_NODE_TITLE_JSON),
+                (error, MAX_NODE_SUMMARY_JSON),
+            ] {
+                if let Some(text) = text {
+                    *truncated |= truncate_json_text(text, max);
+                }
+            }
+            if let Some(text) = output {
+                // The end of the output says how the step went.
+                *truncated |= keep_json_tail(text, MAX_NODE_OUTPUT_JSON);
+            }
+            let all = files.len();
+            keep_within(files, MAX_NODE_FILES_JSON);
+            *truncated |= files.len() < all;
+        }
+        RemoteMessage::FlowDiff {
+            diff, truncated, ..
+        } => {
+            *truncated |= truncate_json_text(diff, MAX_REMOTE_TEXT_JSON);
         }
         RemoteMessage::FlowState { view, truncated } => {
             let (fitted, cut) = view.fit_bytes(MAX_FLOW_STATE_BYTES - FLOW_ENVELOPE_BYTES);
@@ -3011,6 +3256,192 @@ mod tests {
         };
         assert!(tasks[0].truncated && !tasks[1].truncated);
         assert_eq!(tasks[1].text, "curto");
+    }
+
+    #[test]
+    fn flow_control_messages_roundtrip_in_version_2() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        assert_eq!(capabilities::FLOW_CONTROL, "flow_control");
+        let id = || "r".to_string();
+        for (message, tag) in [
+            (
+                RemoteMessage::FlowStart {
+                    request_id: id(),
+                    workspace_id: "w".into(),
+                    task: "t".into(),
+                    mode: Some("squad".into()),
+                    agent: Some("claude".into()),
+                    max_cost_micros: Some(1),
+                    max_tokens: Some(2),
+                    max_nodes: Some(3),
+                },
+                "flow_start",
+            ),
+            (
+                RemoteMessage::FlowStarted {
+                    request_id: id(),
+                    run_id: Some("run".into()),
+                    ok: true,
+                    error: None,
+                },
+                "flow_started",
+            ),
+            (
+                RemoteMessage::FlowControl {
+                    request_id: id(),
+                    run_id: "run".into(),
+                    action: FlowControlAction::Rerun,
+                    node_id: Some("a".into()),
+                },
+                "flow_control",
+            ),
+            (
+                RemoteMessage::FlowControlAck {
+                    request_id: id(),
+                    run_id: "run".into(),
+                    ok: false,
+                    error: Some(flow_errors::NOT_RUNNING.into()),
+                },
+                "flow_control_ack",
+            ),
+            (
+                RemoteMessage::ReadFlowNode {
+                    request_id: id(),
+                    run_id: "run".into(),
+                    node_id: "a".into(),
+                },
+                "read_flow_node",
+            ),
+            (
+                node_details("done".into(), vec![file("src/lib.rs")]),
+                "flow_node_details",
+            ),
+            (
+                RemoteMessage::ReadFlowDiff {
+                    request_id: id(),
+                    run_id: "run".into(),
+                    node_id: "a".into(),
+                },
+                "read_flow_diff",
+            ),
+            (
+                RemoteMessage::FlowDiff {
+                    request_id: id(),
+                    run_id: "run".into(),
+                    node_id: "a".into(),
+                    commit: Some("abc1234".into()),
+                    diff: "+x".into(),
+                    truncated: false,
+                    error: None,
+                },
+                "flow_diff",
+            ),
+        ] {
+            let json = serde_json::to_value(&message).unwrap();
+            assert_eq!(json["type"], tag);
+            assert!(json.get("skip_permissions").is_none());
+            let back: RemoteMessage = serde_json::from_value(json).unwrap();
+            assert_eq!(back, message);
+        }
+        for (action, text) in [
+            (FlowControlAction::ApprovePlan, "approve_plan"),
+            (FlowControlAction::Stop, "stop"),
+            (FlowControlAction::Rerun, "rerun"),
+        ] {
+            assert_eq!(serde_json::to_value(action).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn flow_control_tolerates_other_versions_and_never_takes_skip_permissions() {
+        let with_skip = r#"{"type":"flow_start","request_id":"r","workspace_id":"w","task":"t",
+            "skip_permissions":true,"later":1}"#;
+        let message: RemoteMessage = serde_json::from_str(with_skip).unwrap();
+        assert_eq!(
+            message,
+            RemoteMessage::FlowStart {
+                request_id: "r".into(),
+                workspace_id: "w".into(),
+                task: "t".into(),
+                mode: None,
+                agent: None,
+                max_cost_micros: None,
+                max_tokens: None,
+                max_nodes: None,
+            }
+        );
+        let json = serde_json::to_string(&message).unwrap();
+        assert!(!json.contains("skip_permissions"), "{json}");
+        let newer = r#"{"type":"flow_control","run_id":"run","action":"pause"}"#;
+        let RemoteMessage::FlowControl { action, .. } = serde_json::from_str(newer).unwrap() else {
+            panic!("not a control");
+        };
+        assert_eq!(action, FlowControlAction::Unknown);
+    }
+
+    fn file(path: &str) -> FlowNodeFileStat {
+        FlowNodeFileStat {
+            path: path.into(),
+            additions: 1,
+            deletions: 0,
+        }
+    }
+
+    fn node_details(text: String, files: Vec<FlowNodeFileStat>) -> RemoteMessage {
+        RemoteMessage::FlowNodeDetails(Box::new(FlowNodeDetails {
+            request_id: "r".into(),
+            run_id: "run".into(),
+            node_id: "a".into(),
+            title: text.clone(),
+            status: "done".into(),
+            role: Some("coder".into()),
+            agent: Some("claude".into()),
+            summary: Some(text.clone()),
+            verdict: None,
+            commit: None,
+            files,
+            tests: Some(text.clone()),
+            output: Some(format!("{text}END")),
+            error: Some(text),
+            truncated: false,
+        }))
+    }
+
+    #[test]
+    fn huge_flow_node_and_diff_are_cut_and_say_so() {
+        let huge = "\u{1}\n\"".repeat(100_000);
+        let files = (0..5000).map(|n| file(&format!("src/{n}.rs"))).collect();
+        let fitted = fit_remote_message(node_details(huge.clone(), files));
+        assert!(json_len(&fitted) <= MAX_REMOTE_MESSAGE_BYTES);
+        let RemoteMessage::FlowNodeDetails(details) = fitted else {
+            panic!("not the details");
+        };
+        let FlowNodeDetails {
+            output,
+            files,
+            truncated,
+            ..
+        } = *details;
+        assert!(truncated && !files.is_empty() && files.len() < 5000);
+        assert!(output.is_some_and(|o| o.ends_with("END")));
+
+        let fitted = fit_remote_message(RemoteMessage::FlowDiff {
+            request_id: "r".into(),
+            run_id: "run".into(),
+            node_id: "a".into(),
+            commit: None,
+            diff: huge,
+            truncated: false,
+            error: None,
+        });
+        assert!(json_len(&fitted) <= MAX_REMOTE_MESSAGE_BYTES);
+        assert!(matches!(
+            fitted,
+            RemoteMessage::FlowDiff {
+                truncated: true,
+                ..
+            }
+        ));
     }
 
     #[test]
