@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.110.0] - 2026-12-28
+
+### Added
+- **Flow and Squad control from your phone**: on hosts with the `flow_control` capability, paired owners can start a run in a project with an optional budget, approve its plan, stop it, rerun a step and read the details and diff of each step from the web app. Runs started this way always wait for plan approval and never skip agent permissions.
+
+### Changed
+- On `flow_control` hosts, the task field in the web app's Graph tab opens the new run form, so the phone no longer queues a follow-up while a run is active. Older hosts keep the previous behavior.
+
 ## [0.109.0] - 2026-12-28
 
 ### Added
