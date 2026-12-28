@@ -1,4 +1,5 @@
-// Read-only Flow view over Orbit Remote protocol v2 (`flow` and `session_metrics` capabilities).
+// Flow view over Orbit Remote protocol v2 (`flow` and `session_metrics` capabilities). Read-only
+// unless a `FlowControl` (flow-control.js) is passed for a host with `flow_control`.
 // Follows the approved flow-v2 visual design: attention first, live Orchestrator pipeline with
 // parallel stage grouping, open agents with context/cache/cost economy, and queued prompts.
 
@@ -300,7 +301,7 @@ function renderBrandBox(provider, agentMark, icon) {
   return `<span class="flow-brand">${mark || icon("bot", "icon-sm")}</span>`;
 }
 
-function renderAttentionCard(item, { escapeHtml, icon, approvals, now }) {
+function renderAttentionCard(item, { escapeHtml, icon, approvals, now, extra = "", shownRunId = "" }) {
   const kindLabel = flowAttentionKindLabel(item.kind);
   const when = item.since_ms ? relativeTime(item.since_ms, now) : "";
   const hasApproval = approvals && approvals.has(item.id);
@@ -311,7 +312,7 @@ function renderAttentionCard(item, { escapeHtml, icon, approvals, now }) {
     action = `<button type="button" class="button compact subtle" data-session="${escapeHtml(item.session_id)}">${t("Abrir sessão")}</button>`;
   } else if (item.run_id && item.node_id) {
     action = `<button type="button" class="button compact subtle" data-flow-run="${escapeHtml(item.run_id)}" data-flow-node="${escapeHtml(item.node_id)}">${t("Ver etapa")}</button>`;
-  } else if (item.run_id) {
+  } else if (item.run_id && !(extra && item.run_id === shownRunId)) {
     action = `<button type="button" class="button compact subtle" data-flow-run-select="${escapeHtml(item.run_id)}">${t("Ver execução")}</button>`;
   }
 
@@ -325,6 +326,7 @@ function renderAttentionCard(item, { escapeHtml, icon, approvals, now }) {
       ${action}
     </div>
     ${item.detail ? `<code class="flow-ask-detail">${escapeHtml(item.detail)}</code>` : ""}
+    ${extra}
   </article>`;
 }
 
@@ -356,7 +358,7 @@ function renderStepRow(node, run, selectedNodeId, { escapeHtml, icon, agentMark 
   </button>`;
 }
 
-function renderRunCard(run, selectedNodeId, { escapeHtml, icon, agentMark, now }) {
+function renderRunCard(run, selectedNodeId, { escapeHtml, icon, agentMark, now, actions = "" }) {
   const info = flowRunStatusInfo(run.status);
   const stages = groupRunStages(run.nodes);
   const pct = runProgressPercent(run);
@@ -393,6 +395,7 @@ function renderRunCard(run, selectedNodeId, { escapeHtml, icon, agentMark, now }
     </div>
     <h4 class="flow-card-task">${escapeHtml(run.task || run.id)}</h4>
     ${run.error ? `<p class="flow-run-error">${escapeHtml(run.error)}</p>` : ""}
+    ${actions}
     <div class="flow-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="${t("Progresso do Flow")}"><i style="width:${pct}%"></i></div>
     <div class="flow-steps">${stagesHtml}</div>
     ${cutNote}
@@ -512,11 +515,22 @@ export function renderFlowView(controller, {
   onServer = false,
   now = Date.now(),
   wide = false,
+  control = null,
+  online = true,
 }) {
   const wsName = new Map(workspaces.map((ws) => [String(ws.id), ws.name]));
   const { attention, runs, agents, queue } = controller.view;
   const activeRun = controller.activeRun();
-  const picked = controller.selectedNode();
+  const picked = control ? null : controller.selectedNode();
+  const runActions = (run, scope) => (control && run ? control.renderRunActions(run, scope, { escapeHtml, online }) : "");
+  // A plan waiting for review can be answered where it asks for attention.
+  const askActions = (item) => {
+    if (!control || item.kind !== "run_plan") return "";
+    return runActions(runs.find((run) => run.id === item.run_id), "ask");
+  };
+  const startButton = control
+    ? `<button type="button" class="button compact primary fc-new" data-fc-new${online ? "" : " disabled"}>${icon("plus", "icon-sm")} ${t("Nova execução")}</button>`
+    : "";
 
   const attentionSection = `<section class="flow-section" aria-label="${t("Precisa de você")}">
     <div class="flow-sec-head">
@@ -524,7 +538,7 @@ export function renderFlowView(controller, {
       <span class="flow-count">${attention.length}</span>
     </div>
     ${attention.length
-      ? `<div class="flow-ask-list">${attention.map((item) => renderAttentionCard(item, { escapeHtml, icon, approvals, now })).join("")}</div>`
+      ? `<div class="flow-ask-list">${attention.map((item) => renderAttentionCard(item, { escapeHtml, icon, approvals, now, extra: askActions(item), shownRunId: activeRun?.id })).join("")}</div>`
       : `<p class="flow-hint">${t("Nada pendente. Os agentes seguem sozinhos.")}</p>`}
   </section>`;
 
@@ -549,7 +563,8 @@ export function renderFlowView(controller, {
           }).join("")}</div>
         </div>`
       : "";
-    runsBody = `${renderRunCard(activeRun, picked?.node?.id ?? null, { escapeHtml, icon, agentMark, now })}
+    const selected = control?.node?.runId === activeRun.id ? control.node.nodeId : picked?.node?.id ?? null;
+    runsBody = `${renderRunCard(activeRun, selected, { escapeHtml, icon, agentMark, now, actions: runActions(activeRun, "run") })}
       ${picked ? renderFlowNodeDetail(picked.run, picked.node, { escapeHtml, icon, agentMark }) : ""}
       ${othersHtml}`;
   }
@@ -557,7 +572,7 @@ export function renderFlowView(controller, {
   const runsSection = `<section class="flow-section" aria-label="${t("Flow ao vivo")}">
     <div class="flow-sec-head">
       <h3>${t("Flow ao vivo")}</h3>
-      ${activeRun ? `<span class="flow-count">${escapeHtml(flowRunStatusInfo(activeRun.status).label)}</span>` : ""}
+      <span class="flow-sec-tools">${activeRun ? `<span class="flow-count">${escapeHtml(flowRunStatusInfo(activeRun.status).label)}</span>` : ""}${startButton}</span>
     </div>
     ${runsBody}
   </section>`;

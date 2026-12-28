@@ -306,6 +306,9 @@ class MockRelay {
       if (remote.type === "watch_flow" && this.flowView) {
         this.sendRemote({ type: "flow_state", view: this.flowView, truncated: false });
       }
+      if (/^(flow_start|flow_control|read_flow_node|read_flow_diff|send_orchestrator_task)$/.test(remote.type) && this.onFlowControl) {
+        this.onFlowControl(remote);
+      }
       if ((remote.type === "check_self_update" || remote.type === "start_self_update") && this.onSelfUpdate) {
         this.onSelfUpdate(remote);
       }
@@ -476,6 +479,25 @@ class MockRelay {
     });
     return find();
   }
+}
+
+async function seedDeviceIdentity(page, baseUrl) {
+  await page.goto(baseUrl);
+  await page.evaluate(async (savedIdentity) => {
+    const database = await new Promise((resolveDb, rejectDb) => {
+      const request = indexedDB.open("orbit-remote", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+      request.onsuccess = () => resolveDb(request.result);
+      request.onerror = () => rejectDb(request.error);
+    });
+    await new Promise((resolveTx, rejectTx) => {
+      const tx = database.transaction("records", "readwrite");
+      tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+      tx.oncomplete = resolveTx;
+      tx.onerror = () => rejectTx(tx.error);
+    });
+    database.close();
+  }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
 }
 
 test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 }, async () => {
@@ -3245,6 +3267,133 @@ test("remote self-update handles unsupported commands, failed codes, unknown, di
 
     assert.deepEqual(errors, []);
     await guestCtx.close();
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone starts, approves, stops and reruns a Flow run and reads a step diff", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["flow", "flow_control"];
+  relay.helloMeta = { device_name: "Office PC", host_kind: "desktop" };
+  relay.versionInfo = { relay_version: "0.108.0", protocol_version: 2, latest_version: "0.108.0", relay_update_available: false };
+  const node = (id, state, depends_on = []) => ({ id, title: `Step ${id}`, state, depends_on });
+  const run = {
+    id: "run-1",
+    task: "Implement idempotent webhook",
+    provider: "claude",
+    status: "review",
+    nodes_done: 0,
+    nodes_total: 2,
+    nodes: [node("plan", "pending"), node("code", "pending", ["plan"])],
+  };
+  const publish = () => relay.sendRemote({
+    type: "flow_state",
+    view: {
+      attention: run.status === "review" ? [{ id: "run:run-1", kind: "run_plan", title: run.task, run_id: run.id }] : [],
+      runs: [run],
+    },
+    truncated: false,
+  });
+  relay.flowView = { attention: [{ id: "run:run-1", kind: "run_plan", title: run.task, run_id: run.id }], runs: [run] };
+  relay.onFlowControl = (remote) => {
+    const reply = { request_id: remote.request_id, run_id: remote.run_id, node_id: remote.node_id };
+    if (remote.type === "flow_control") {
+      relay.sendRemote({ type: "flow_control_ack", ...reply, ok: true });
+      if (remote.action === "approve_plan") Object.assign(run, { status: "running", nodes: [node("plan", "done"), node("code", "running", ["plan"])] });
+      if (remote.action === "stop") run.status = "stopped";
+      publish();
+    } else if (remote.type === "read_flow_node") {
+      relay.sendRemote({
+        type: "flow_node_details", ...reply, title: `Step ${remote.node_id}`, status: "done", role: "coder", agent: "codex",
+        summary: "Claims the event id before crediting.", files: [{ path: "src/pix.rs", additions: 12, deletions: 3 }],
+        tests: "passed: 14 tests", output: "test result: ok", truncated: true,
+      });
+    } else if (remote.type === "read_flow_diff") {
+      relay.sendRemote({
+        type: "flow_diff", ...reply, commit: "a1b2c3d4e5f60718",
+        diff: `diff --git a/src/pix.rs b/src/pix.rs\n@@ -1,2 +1,2 @@\n-credit(&event).await?;\n+if !events.claim(event.id).await? { return Ok(Ack::Duplicate); } // ${"long ".repeat(40)}\n`,
+      });
+    } else if (remote.type === "flow_start") {
+      relay.sendRemote({ type: "flow_started", request_id: remote.request_id, ok: false, error: "ORCHESTRATOR_BUSY" });
+    }
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+    await seedDeviceIdentity(page, baseUrl);
+    await page.goto(`${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator("[data-flow-root]").waitFor();
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const sentOf = (type) => relay.received.filter((m) => m.type === type);
+    const card = page.locator(".flow-card").first();
+
+    // A refused start keeps what was typed; the plan notice is on the form.
+    await page.getByRole("button", { name: "New run" }).click();
+    await page.getByText("The plan always waits for your approval").waitFor();
+    assert.equal(await page.locator("#fc-workspace").inputValue(), "workspace-1");
+    await page.locator("#fc-task").fill("Add retries to the webhook");
+    await page.getByRole("button", { name: "Squad", exact: true }).click();
+    await page.locator("#fc-budget > summary").click();
+    await page.getByRole("button", { name: "US$ 2", exact: true }).click();
+    await page.locator("#fc-tokens").fill("500000");
+    await page.getByRole("button", { name: "Plan run" }).click();
+    await page.getByRole("alert").getByText("Another run is active. Finish or stop it first.").waitFor();
+    assert.equal(await page.locator("#fc-task").inputValue(), "Add retries to the webhook");
+    const [start] = sentOf("flow_start");
+    assert.deepEqual({ ...start, request_id: "" }, {
+      type: "flow_start", request_id: "", workspace_id: "workspace-1", task: "Add retries to the webhook",
+      mode: "squad", max_cost_micros: 2000000, max_tokens: 500000,
+    });
+    assert.ok(start.request_id);
+    assert.ok(await overflow() <= 0);
+    await page.locator('#flow-sheet .sheet-head [data-action="sheet-close"]').click();
+
+    // Approve the plan with one tap.
+    await card.getByRole("button", { name: "Approve plan" }).click();
+    await card.getByText("Plan approved.").waitFor();
+    await card.getByRole("button", { name: "Approve plan" }).waitFor({ state: "detached" });
+
+    // Step details, then its diff; the long line scrolls inside the sheet only.
+    await page.locator('[data-flow-node="plan"]').click();
+    await page.getByText("Claims the event id before crediting.").waitFor();
+    await page.getByText("Part of the content was cut").waitFor();
+    await page.getByRole("tab", { name: "Diff" }).click();
+    await page.locator(".fc-line.add").waitFor();
+    await page.getByText("a1b2c3d4e5f6").waitFor();
+    assert.ok(await overflow() <= 0);
+    assert.ok(await page.locator(".fc-diff").evaluate((el) => el.scrollWidth > el.clientWidth));
+    await page.locator(".fc-diff").evaluate((el) => { el.scrollLeft = 120; });
+    publish();
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator(".fc-diff").evaluate((el) => el.scrollLeft), 120, "a new view keeps the scroll");
+    await page.getByRole("button", { name: "Rerun step" }).click();
+    await page.locator("#flow-sheet").getByText("Step queued to run again.").waitFor();
+    assert.equal(sentOf("flow_control").at(-1).node_id, "plan");
+    await page.locator('#flow-sheet .sheet-head [data-action="sheet-close"]').click();
+
+    // Stopping takes two taps.
+    await card.getByRole("button", { name: "Stop", exact: true }).click();
+    assert.equal(sentOf("flow_control").filter((m) => m.action === "stop").length, 0);
+    await card.getByRole("button", { name: "Keep running" }).click();
+    await card.getByRole("button", { name: "Stop", exact: true }).click();
+    await card.getByRole("button", { name: "Stop run" }).click();
+    await card.getByText("Run stopped.").waitFor();
+    assert.equal(sentOf("flow_control").filter((m) => m.action === "stop").length, 1);
+
+    assert.ok(relay.received.every((m) => !("skip_permissions" in m)));
+    assert.equal(sentOf("send_orchestrator_task").length, 0);
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
     await relay.close();

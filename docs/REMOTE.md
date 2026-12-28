@@ -601,7 +601,23 @@ Orbit Server runs no Orchestrator, so its `runs` is always empty. The types are 
 ### Flow control
 
 A host that announces `flow_control` (today only the desktop) lets a paired device drive the
-Orchestrator. The web app does not use these messages yet.
+Orchestrator. The web app shows the controls in the Flow view only for such a host and only to
+paired owners: with any other host, and in a share link, the view stays read-only.
+
+In the web app:
+
+- **New run** asks for the project, the task (up to 8 KiB), the mode, the planning agent and optional
+  budget caps. The cost cap is typed in US dollars and sent as whole micro-dollars. A form sent again
+  before the reply keeps its `request_id`.
+- A plan waiting for review has **Approve plan** and **Stop**, on the attention card and on the run.
+  A running run has **Stop**. Stopping asks for a second tap.
+- Tapping a step opens its details and its diff. **Rerun step** appears for a finished step of the
+  current run whose dependencies succeeded.
+- Once the host answers `SKIPS_PERMISSIONS` for a run, the app offers only **Stop** for it.
+
+Budgets are best effort. `max_nodes`, `max_tokens` and `max_cost_micros` are checked before each
+step is dispatched, so steps already running are not cut and token and cost totals can end above the cap. Token
+and cost totals only include what the agent CLIs report.
 
 | Message | Reply | What it does |
 | --- | --- | --- |
@@ -628,8 +644,10 @@ Security guarantees:
   revision comes from the device.
 - Patches have secrets masked and leave out the content of credential files such as `.env`.
 
-The older `send_orchestrator_task` message is unchanged: it follows the mode set on the computer and
-does not force plan approval.
+The older `send_orchestrator_task` message is unchanged on the host: it follows the mode set on the
+computer and does not force plan approval. The web app sends it only to hosts without `flow_control`.
+With `flow_control`, the Orchestrator task field on the project's **Graph** tab opens the **New run**
+form instead, and it no longer queues a follow-up while a run is active.
 
 ### Worktrees from the phone
 
