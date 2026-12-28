@@ -306,6 +306,8 @@ Pair your phone or another computer with a QR code or link and keep working away
 - **Your agents' queue on your phone**: see what is running and what comes next, add a request, pause and resume. On an Orbit Server the queue keeps going with your computer off.
 - **Chat with your agents on your phone**: agent tabs open the conversation as messages, with what the agent did summed up in one line and the permission request right below. The terminal is one tap away. Numbered lists, tables and links render in the conversation. Works with Claude Code, Codex and Qwen Code. See [docs/REMOTE.md](docs/REMOTE.md).
 - **A terminal that fits your phone**: opening a tab on your phone resizes it to the phone's columns and rows, and it goes back to the computer's size when you leave or use it there again. See [docs/REMOTE.md](docs/REMOTE.md).
+- **Update from your phone**: paired owners can check for and install a new release of the desktop app or Orbit Server from another device (*Settings > Versions* in the web app). Downloads are verified against the signed `SHA256SUMS`. Releases up to v0.108.0 cannot apply remote updates, so update `orbit-server` by hand once; existing installs add the systemd helper with `install-server.sh --update-helper-only`.
+- **Flow control over Remote** (protocol and desktop only, no web screen yet): hosts with the `flow_control` capability let paired devices start a run with an optional budget, approve its plan, stop it, rerun a step and read step details and patches. Runs started from a device always wait for plan approval; share links are refused.
 - **Review from your phone**: tap a line of a diff to comment on it, see the checks of each pull request and ask the agent for a fix.
 - **Show it instead of describing it**: attach photos and files from your phone or browser to any agent or terminal. Claude Code receives photos as images.
 - **English or Portuguese**: the web app follows your browser's language, and you can pick one in its settings.
@@ -374,6 +376,7 @@ orbit/
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
 │   ├── orbit-api/              # Local HTTP API and MCP server (`orbit mcp`) for programs outside Orbit
+│   ├── orbit-update/           # Shared release download and signature verification for self-update
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)
 ├── apps/
