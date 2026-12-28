@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::orchestrator_outcome::NodeOutcome;
 use crate::orchestrator_plan::{Plan, PlanSubtask, TaskTier};
 
 /// Hard cap on concurrently running subtasks.
@@ -28,6 +29,8 @@ pub enum SubtaskState {
     Done,
     Failed,
     Skipped,
+    /// Cannot go on without a person, e.g. a merge conflict between dependencies.
+    Attention,
 }
 
 impl SubtaskState {
@@ -37,6 +40,7 @@ impl SubtaskState {
         SubtaskState::Done,
         SubtaskState::Failed,
         SubtaskState::Skipped,
+        SubtaskState::Attention,
     ];
 
     pub fn id(self) -> &'static str {
@@ -46,6 +50,7 @@ impl SubtaskState {
             Self::Done => "done",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
+            Self::Attention => "attention",
         }
     }
 
@@ -67,12 +72,16 @@ impl SubtaskState {
             Self::Done => "Concluida",
             Self::Failed => "Falhou",
             Self::Skipped => "Ignorada",
+            Self::Attention => "Needs attention",
         }
     }
 
-    /// Done, Failed and Skipped never change again within a run.
+    /// Done, Failed, Skipped and Attention never change by themselves within a run.
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Done | Self::Failed | Self::Skipped)
+        matches!(
+            self,
+            Self::Done | Self::Failed | Self::Skipped | Self::Attention
+        )
     }
 }
 
@@ -87,6 +96,8 @@ pub struct SubtaskRun {
     pub output_tail: String,
     pub started_at: Option<Instant>,
     pub duration: Option<Duration>,
+    /// What the node hands over to its dependents, once it finished.
+    pub outcome: Option<NodeOutcome>,
 }
 
 impl SubtaskRun {
@@ -104,6 +115,7 @@ impl SubtaskRun {
             output_tail: String::new(),
             started_at: None,
             duration: None,
+            outcome: None,
         }
     }
 
@@ -112,6 +124,7 @@ impl SubtaskRun {
         self.started_at = Some(now);
         self.duration = None;
         self.exit_code = None;
+        self.outcome = None;
     }
 
     /// Record the process exit: code 0 means Done, anything else Failed.
@@ -123,6 +136,12 @@ impl SubtaskRun {
             SubtaskState::Failed
         };
         self.duration = self.started_at.map(|s| now.saturating_duration_since(s));
+    }
+
+    /// Stop at a point only a person can solve.
+    pub fn needs_attention(&mut self, now: Instant) {
+        self.finish(None, now);
+        self.state = SubtaskState::Attention;
     }
 
     /// Elapsed time: final duration, or live time while running.
@@ -191,7 +210,7 @@ pub fn ready_batch(plan: &Plan, runs: &[SubtaskRun], max_parallel: usize) -> Vec
         .collect()
 }
 
-/// Mark as Skipped every Pending subtask with a Failed/Skipped dependency,
+/// Mark as Skipped every Pending subtask with a Failed/Skipped/Attention dependency,
 /// transitively. Returns the ids that changed, in the order they were marked.
 pub fn mark_skips(plan: &Plan, runs: &mut [SubtaskRun]) -> Vec<String> {
     let mut changed = Vec::new();
@@ -206,7 +225,9 @@ pub fn mark_skips(plan: &Plan, runs: &mut [SubtaskRun]) -> Vec<String> {
                 t.depends_on.iter().any(|d| {
                     matches!(
                         states.get(d),
-                        Some(SubtaskState::Failed | SubtaskState::Skipped)
+                        Some(
+                            SubtaskState::Failed | SubtaskState::Skipped | SubtaskState::Attention
+                        )
                     )
                 })
             })
@@ -418,7 +439,7 @@ pub fn consolidate_results(task: &str, runs: &[SubtaskRun], max_tail_lines: usiz
         if tail.is_empty() {
             continue;
         }
-        let label = if r.state == SubtaskState::Failed {
+        let label = if matches!(r.state, SubtaskState::Failed | SubtaskState::Attention) {
             "ultimas linhas"
         } else {
             "saida"
@@ -485,6 +506,11 @@ pub fn display_output_line(line: &str) -> Option<String> {
 /// Final answer text of a headless run: the `result` field of a Claude
 /// `stream-json` result event when present, otherwise the raw output.
 pub fn headless_result_text(raw: &str) -> String {
+    structured_result_text(raw).unwrap_or_else(|| raw.to_string())
+}
+
+/// The `result` field of a Claude `stream-json` result event, when there is one.
+pub fn structured_result_text(raw: &str) -> Option<String> {
     for line in raw.lines().rev() {
         let t = line.trim();
         if !t.starts_with('{') {
@@ -493,12 +519,65 @@ pub fn headless_result_text(raw: &str) -> String {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(t) {
             if v.get("type").and_then(|x| x.as_str()) == Some("result") {
                 if let Some(r) = v.get("result").and_then(|r| r.as_str()) {
-                    return r.to_string();
+                    return Some(r.to_string());
                 }
             }
         }
     }
-    raw.to_string()
+    None
+}
+
+/// Commits a node must start from: the commit of each dependency, in plan order. A dependency
+/// without one (a review, or a node that changed nothing) stands for what it was based on, so
+/// "code -> review -> fix" gives the fix the reviewed code. No duplicates.
+pub fn dependency_commits(plan: &Plan, runs: &[SubtaskRun], id: &str) -> Vec<String> {
+    fn collect<'a>(
+        plan: &'a Plan,
+        runs: &[SubtaskRun],
+        id: &str,
+        seen: &mut Vec<&'a str>,
+        out: &mut Vec<String>,
+    ) {
+        let Some(t) = plan.subtasks.iter().find(|t| t.id == id) else {
+            return;
+        };
+        for dep in &t.depends_on {
+            if seen.contains(&dep.as_str()) {
+                continue;
+            }
+            seen.push(dep);
+            let commit = runs
+                .iter()
+                .find(|r| &r.id == dep)
+                .and_then(|r| r.outcome.as_ref()?.commit.clone());
+            match commit {
+                Some(c) if out.contains(&c) => {}
+                Some(c) => out.push(c),
+                None => collect(plan, runs, dep, seen, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    collect(plan, runs, id, &mut Vec::new(), &mut out);
+    out
+}
+
+/// Outcomes of the direct dependencies of `id`, in plan order.
+pub fn dependency_outcomes(
+    plan: &Plan,
+    runs: &[SubtaskRun],
+    id: &str,
+) -> Vec<(String, NodeOutcome)> {
+    let Some(t) = plan.subtasks.iter().find(|t| t.id == id) else {
+        return Vec::new();
+    };
+    t.depends_on
+        .iter()
+        .filter_map(|dep| {
+            let run = runs.iter().find(|r| &r.id == dep)?;
+            Some((dep.clone(), run.outcome.clone()?))
+        })
+        .collect()
 }
 
 /// Dependency depth of each subtask (0 = no deps), in plan order; used to
@@ -629,6 +708,48 @@ mod tests {
         set(&mut runs, "c", SubtaskState::Done);
         set(&mut runs, "d", SubtaskState::Done);
         assert_eq!(ready_batch(&p, &runs, 3), ["e"]);
+    }
+
+    #[test]
+    fn attention_blocks_dependents_and_can_be_rerun() {
+        let p = plan(&[("1", &[]), ("2", &["1"])]);
+        let mut runs = initial_runs(&p);
+        let t0 = Instant::now();
+        runs[0].start(t0);
+        runs[0].needs_attention(t0 + Duration::from_secs(2));
+        assert!(runs[0].state.is_terminal());
+        assert_eq!(runs[0].duration, Some(Duration::from_secs(2)));
+        assert_eq!(mark_skips(&p, &mut runs), ["2"]);
+        assert_eq!(overall_status(&runs), PlanStatus::Failed);
+        assert_eq!(reset_for_rerun(&p, &mut runs, "1"), ["1", "2"]);
+    }
+
+    #[test]
+    fn commits_come_from_the_nearest_code_dependency() {
+        // code 1 -> review 2 -> fix 3; docs 4 depends on both 3 and 1.
+        let p = plan(&[
+            ("1", &[]),
+            ("2", &["1"]),
+            ("3", &["2"]),
+            ("4", &["3", "1", "2"]),
+        ]);
+        let mut runs = initial_runs(&p);
+        let outcome = |summary: &str, commit: Option<&str>| {
+            Some(NodeOutcome {
+                summary: summary.into(),
+                commit: commit.map(str::to_string),
+                ..NodeOutcome::default()
+            })
+        };
+        runs[0].outcome = outcome("code", Some("c1"));
+        runs[1].outcome = outcome("review", None);
+        assert_eq!(dependency_commits(&p, &runs, "2"), ["c1"]);
+        assert_eq!(dependency_commits(&p, &runs, "3"), ["c1"]);
+        assert_eq!(dependency_outcomes(&p, &runs, "3")[0].1.summary, "review");
+        runs[2].outcome = outcome("fix", Some("c3"));
+        assert_eq!(dependency_commits(&p, &runs, "4"), ["c3", "c1"]);
+        assert!(dependency_commits(&p, &runs, "1").is_empty());
+        assert_eq!(dependency_outcomes(&p, &runs, "4").len(), 3);
     }
 
     #[test]

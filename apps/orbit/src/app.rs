@@ -26690,7 +26690,7 @@ fn view_flow_details<'a>(
     };
     let state = match step.state {
         SubtaskState::Running | SubtaskState::Pending => trace_flow::RunState::Running,
-        SubtaskState::Failed => trace_flow::RunState::Error,
+        SubtaskState::Failed | SubtaskState::Attention => trace_flow::RunState::Error,
         SubtaskState::Skipped => trace_flow::RunState::Stopped,
         SubtaskState::Done => trace_flow::RunState::Done,
     };

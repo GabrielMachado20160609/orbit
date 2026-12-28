@@ -11,6 +11,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 use crate::orchestrator_advisor::{AdvisorPoint, Usage};
+use crate::orchestrator_outcome::NodeOutcome;
 use crate::orchestrator_plan::TaskTier;
 use crate::orchestrator_run::SubtaskState;
 use crate::storage::resolve_config_dir;
@@ -50,6 +51,9 @@ pub struct SubtaskRecord {
     /// Tokens and cost reported by the CLI (ADVISOR mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Bounded result of the node; absent in runs saved by older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<NodeOutcome>,
 }
 
 /// One persisted advisor call (ADVISOR mode).
@@ -280,6 +284,31 @@ pub fn prune_runs_in(dir: &Path, max: usize) -> usize {
 mod tests {
     use super::*;
 
+    #[test]
+    fn outcome_is_optional_in_older_files_and_round_trips() {
+        let old = r#"{"id":"r1","task":"t","provider":"claude","started_at":"2026-12-01T10:00:00Z",
+            "subtasks":[{"id":"1","title":"a","tier":"light","model":"haiku","state":"done"}]}"#;
+        let mut rec: OrchestratorRunRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(rec.subtasks[0].outcome, None);
+        assert!(!serde_json::to_string(&rec).unwrap().contains("outcome"));
+        // Partial outcomes load too.
+        let partial = old.replace(
+            r#""state":"done""#,
+            r#""state":"attention","outcome":{"summary":"s"}"#,
+        );
+        let partial: OrchestratorRunRecord = serde_json::from_str(&partial).unwrap();
+        assert_eq!(partial.subtasks[0].state, SubtaskState::Attention);
+        assert_eq!(partial.subtasks[0].outcome.as_ref().unwrap().summary, "s");
+        rec.subtasks[0].outcome = Some(NodeOutcome {
+            summary: "done".into(),
+            commit: Some("abc".into()),
+            ..NodeOutcome::default()
+        });
+        let back: OrchestratorRunRecord =
+            serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
+        assert_eq!(back, rec);
+    }
+
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("orbit-hist-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -301,6 +330,7 @@ mod tests {
             reason: String::new(),
             provider: None,
             usage: None,
+            outcome: None,
         }
     }
 

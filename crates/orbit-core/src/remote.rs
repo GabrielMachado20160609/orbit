@@ -275,7 +275,8 @@ impl From<SubtaskState> for RemoteSubtaskState {
             SubtaskState::Pending => Self::Pending,
             SubtaskState::Running => Self::Running,
             SubtaskState::Done => Self::Done,
-            SubtaskState::Failed => Self::Failed,
+            // Released phone clients do not know a separate state.
+            SubtaskState::Failed | SubtaskState::Attention => Self::Failed,
             SubtaskState::Skipped => Self::Skipped,
         }
     }
@@ -3328,6 +3329,7 @@ mod tests {
             reason: String::new(),
             provider: None,
             usage: None,
+            outcome: None,
         };
         let mut rec = OrchestratorRunRecord {
             id: "run-9".to_string(),
@@ -3362,6 +3364,7 @@ mod tests {
             (SubtaskState::Done, "done"),
             (SubtaskState::Failed, "failed"),
             (SubtaskState::Skipped, "skipped"),
+            (SubtaskState::Attention, "failed"),
         ] {
             let remote = RemoteSubtaskState::from(core);
             assert_eq!(serde_json::to_value(remote).unwrap(), wire);

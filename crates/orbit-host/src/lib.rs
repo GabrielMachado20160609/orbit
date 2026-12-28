@@ -6,6 +6,10 @@
 //! hoje, o `orbit-server` depois). Este crate nao depende de Iced nem de tokio.
 
 pub mod approvals;
+pub mod flow_process;
+pub mod flow_runner;
+pub mod flow_text;
+pub mod flow_worktree;
 pub mod notices;
 pub mod queue;
 pub mod remote;

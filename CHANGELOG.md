@@ -7,8 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Orchestrator steps build on each other**: Orbit commits what a code step changed on the step's own branch, and a dependent step starts from that commit. With several code dependencies, their commits are merged first; a conflict puts the step in **Needs attention** with the list of files, and it can run again once solved. A review runs in a detached worktree at the reviewed commit.
+- **Step outcomes**: each step hands over a short result (summary, verdict, changed files, tests, commit) to the steps that depend on it, as delimited data and never as raw logs. Outcomes are saved in the run history; older runs still open.
+
 ### Changed
+- **Orchestrator permissions**: steps that change code may edit files, and planning, advice, reviews and other read-only steps may not, with explicit flags for Claude Code, Codex, Antigravity, Copilot, OpenCode and Qwen Code.
+- **Orchestrator isolation**: a step whose git worktree cannot be created now fails with the reason instead of running in the project folder. Outside a git repository, code steps run only in plans with a single step.
+- The orchestrator runner moved to `orbit-host`, without a user interface, so that `orbit-server` can drive it too.
 - **Faster startup**: the window appears before the tabs are reopened. Terminals then come back one at a time, starting with the tab on screen; agent detection, Git, notes, Orchestrator history, icons and snippets are loaded in the background. `ORBIT_STARTUP_TRACE=1` prints the timing of each phase in the terminal.
+
+### Security
+- **Orchestrator commits**: local files copied into the worktree (such as `.env`) stay out of the commit, and a credential file or a detected secret blocks it.
 
 ### Fixed
 - **Orchestrator**: a task sent from the phone to a project that no longer exists is rejected instead of running in the folder of the project on screen.

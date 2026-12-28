@@ -360,7 +360,7 @@ impl FlowTree {
 fn merge_state(a: SubtaskState, b: SubtaskState) -> SubtaskState {
     let rank = |s: SubtaskState| match s {
         SubtaskState::Running | SubtaskState::Pending => 3,
-        SubtaskState::Failed => 2,
+        SubtaskState::Failed | SubtaskState::Attention => 2,
         SubtaskState::Skipped => 1,
         SubtaskState::Done => 0,
     };

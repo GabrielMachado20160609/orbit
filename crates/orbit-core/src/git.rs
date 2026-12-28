@@ -726,7 +726,7 @@ impl fmt::Display for GitError {
 
 impl std::error::Error for GitError {}
 
-pub(crate) fn git_command(cwd: &Path) -> Command {
+pub fn git_command(cwd: &Path) -> Command {
     let mut cmd = git_command_with_magic(cwd);
     // Caminhos vindos do status sao literais: `*`, `?` e `:(` nao viram pathspec.
     cmd.arg("--literal-pathspecs");

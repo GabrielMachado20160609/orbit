@@ -121,6 +121,20 @@ pub fn translate(language: Language, pt: &str) -> &str {
     }
 }
 
+/// Text in the language in use for a message whose source is English, as in the crates without
+/// a catalog of their own (`orbit_host::flow_text`). Without a translation it stays in English.
+pub fn from_english(en: &'static str) -> &'static str {
+    static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    match language() {
+        Language::English => en,
+        Language::Portuguese => TABLE
+            .get_or_init(|| english_table().iter().map(|(pt, en)| (*en, *pt)).collect())
+            .get(en)
+            .copied()
+            .unwrap_or(en),
+    }
+}
+
 /// Texto no idioma em uso.
 pub fn tr(pt: &str) -> &str {
     translate(language(), pt)
@@ -170,6 +184,18 @@ pub fn has_english(pt: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_sources_use_the_same_catalog() {
+        // Tests run in Portuguese, the default until a preference is applied.
+        let en = "retrying on the executor";
+        assert_eq!(translate(Language::English, from_english(en)), en);
+        assert_ne!(from_english(en), en);
+        assert_eq!(
+            from_english("text without a translation"),
+            "text without a translation"
+        );
+    }
     use std::collections::BTreeSet;
     use std::path::Path;
 

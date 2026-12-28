@@ -39,6 +39,7 @@ pub mod orchestrator;
 pub mod orchestrator_advisor;
 pub mod orchestrator_history;
 pub mod orchestrator_manual;
+pub mod orchestrator_outcome;
 pub mod orchestrator_plan;
 pub mod orchestrator_run;
 pub mod os_theme;
@@ -113,15 +114,16 @@ pub use orchestrator_history::{
 pub use orchestrator_manual::{
     model_options, resolve_subtask_model, ManualEntry, ManualProfile, OrchestratorMode,
 };
+pub use orchestrator_outcome::{node_prompt, FileStat, NodeOutcome, TestResult, Verdict};
 pub use orchestrator_plan::{
-    headless_command, model_for, parse_plan, planning_prompt, with_vault_context, ModelChoice,
-    Plan, PlanError, PlanSubtask, TaskTier,
+    headless_command, model_for, parse_plan, planning_prompt, with_vault_context, HeadlessAccess,
+    ModelChoice, Plan, PlanError, PlanSubtask, TaskTier,
 };
 pub use orchestrator_run::{
-    can_rerun, consolidate_results, dependency_levels, display_output_line, format_duration,
-    headless_result_text, initial_runs, is_finished, mark_skips, overall_status, ready_batch,
-    reset_for_rerun, tail_lines, worktree_plan, PlanStatus, SubtaskRun, SubtaskState, WorktreePlan,
-    MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+    can_rerun, consolidate_results, dependency_commits, dependency_levels, dependency_outcomes,
+    display_output_line, format_duration, headless_result_text, initial_runs, is_finished,
+    mark_skips, overall_status, ready_batch, reset_for_rerun, tail_lines, worktree_plan,
+    PlanStatus, SubtaskRun, SubtaskState, WorktreePlan, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 pub use os_theme::system_prefers_dark;
 pub use project_tasks::{detect_tasks, ProjectTask, TaskSource, MAX_PROJECT_TASKS};

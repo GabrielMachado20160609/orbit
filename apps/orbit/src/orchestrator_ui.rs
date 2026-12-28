@@ -1,17 +1,12 @@
-//! AUTO orchestrator engine (process side) and graph canvas.
+//! Orchestrator view state and graph canvas.
 //!
-//! The pure scheduling logic lives in `orbit_core::orchestrator_run`; this
-//! module owns the worker threads and child processes. Workers never touch
-//! UI state: they push [`OrchEvent`]s into a shared queue that the app drains
-//! on a short timer tick while a run is active, so the event loop is never
-//! blocked.
+//! The run itself (planning, processes, worktrees, history) lives in
+//! `orbit_host::flow_runner`, which has no user interface. [`OrchestratorState`] wraps it with
+//! what only the window needs: the draft, the message queue, the selection and the zoom.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Frame, Geometry, LineDash, Path as CanvasPath, Stroke};
@@ -19,25 +14,16 @@ use iced::widget::text_editor;
 use iced::{
     alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
-use orbit_core::orchestrator_advisor::{
-    advisor_graph, after_failure, consolidate_prompt, failure_prompt, parse_usage_line,
-    plan_review_prompt, reviewed_plan, with_advice, AdvisorBudget, AdvisorPoint, AdvisorSettings,
-    FailureStep, Role, Usage,
-};
-use orbit_core::orchestrator_history::{
-    history_dir, prune_runs_in, save_run_in, AdvisorCallRecord, AdvisorRunRecord,
-    OrchestratorRunRecord, SubtaskRecord,
-};
-use orbit_core::worktree_setup::{self, WorktreeSetup};
+use orbit_core::orchestrator_advisor::{advisor_graph, AdvisorPoint};
+use orbit_core::orchestrator_history::{history_dir, OrchestratorRunRecord};
 use orbit_core::{
-    can_rerun, consolidate_results, display_output_line, format_duration, headless_command,
-    headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
-    planning_prompt, ready_batch, reset_for_rerun, resolve_subtask_model, worktree_plan, AgentKind,
-    ManualEntry, ManualProfile, ModelChoice, OrchestratorMode, OrchestratorProvider, Plan,
-    PlanSubtask, SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+    format_duration, AgentKind, OrchestratorProvider, PlanSubtask, SubtaskRun, SubtaskState,
+};
+pub use orbit_host::flow_runner::{
+    advisor_call_index, advisor_node_id, FlowRunner, Phase, RunnerConfig, FAKE_PLAN_ENV,
 };
 
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::theme::ThemeTokens;
 
 /// Provider choice shown in the MANUAL pick lists.
@@ -52,901 +38,8 @@ impl std::fmt::Display for ProviderPick {
     }
 }
 
-/// Env var: path to a plan JSON used instead of calling the planner model
-/// (dev/screenshot mode only; no LLM is contacted).
-pub const FAKE_PLAN_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_PLAN";
-/// Env var: shell command run (via `sh -c`) for each subtask instead of the
-/// provider CLI. Receives `ORBIT_SUBTASK_ID`, `ORBIT_SUBTASK_TIER` and
-/// `ORBIT_SUBTASK_PROMPT`. Defaults to a harmless `printf` in fake-plan mode.
-pub const FAKE_CMD_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_CMD";
-/// Env var: shell command run for each advisor call in fake mode. Receives
-/// `ORBIT_ADVISOR_POINT` (plan, failure, consolidate) and `ORBIT_ADVISOR_PROMPT`.
-pub const FAKE_ADVISOR_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_ADVISOR";
-
-/// Generous per-process timeout.
-pub const PROCESS_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-
-/// Limite do comando de preparo de uma worktree.
-const SETUP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-
-/// Lines of output kept for the summary per subtask.
-const SUMMARY_TAIL_LINES: usize = 12;
-
-#[derive(Debug)]
-pub enum OrchEvent {
-    Planned {
-        generation: u64,
-        result: Result<Plan, String>,
-    },
-    /// `attempt` tells apart a node rerun from the attempt it replaced.
-    Output {
-        generation: u64,
-        id: String,
-        attempt: u64,
-        line: String,
-    },
-    Exited {
-        generation: u64,
-        id: String,
-        attempt: u64,
-        code: Option<i32>,
-    },
-    /// Tokens/cost reported by a CLI run.
-    Usage {
-        generation: u64,
-        role: Role,
-        /// Subtask id or advisor node id; `None` for the planner.
-        node: Option<String>,
-        usage: Usage,
-    },
-    /// Output line of an advisor call (`call` indexes `advisor_calls`).
-    AdvisorOutput {
-        generation: u64,
-        call: usize,
-        line: String,
-    },
-    /// Answer of an advisor call: the result text, or why it failed.
-    Advised {
-        generation: u64,
-        call: usize,
-        result: Result<String, String>,
-    },
-}
-
-/// How subtasks (and the planner) are executed.
-#[derive(Debug, Clone)]
-pub struct RunnerConfig {
-    pub kind: AgentKind,
-    pub provider_name: String,
-    pub program: PathBuf,
-    pub cwd: PathBuf,
-    pub fake_plan: Option<PathBuf>,
-    pub fake_cmd: Option<String>,
-    /// MANUAL mode: tier table + per-subtask overrides. `None` = AUTO.
-    pub manual: Option<ManualSetup>,
-    /// ADVISOR mode: executor and advisor models. `None` = not in ADVISOR.
-    pub advisor: Option<AdvisorSetup>,
-    /// Reference notes from the vaults mapped to the project (opt-in), appended to prompts.
-    pub vault_context: Option<String>,
-    /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
-    pub linked_vaults: Vec<PathBuf>,
-    /// Variáveis do perfil de ambiente do projeto.
-    pub session_env: Vec<(String, String)>,
-    /// O que copiar e rodar em cada worktree nova.
-    pub worktree_setup: WorktreeSetup,
-}
-
-/// ADVISOR-mode selection carried by a run.
-#[derive(Debug, Clone)]
-pub struct AdvisorSetup {
-    pub settings: AdvisorSettings,
-    /// Usable providers and the program that runs each.
-    pub programs: HashMap<AgentKind, PathBuf>,
-}
-
-/// MANUAL-mode selection data carried by a run.
-#[derive(Debug, Clone)]
-pub struct ManualSetup {
-    pub profile: ManualProfile,
-    /// Subtask id -> override chosen before execution.
-    pub overrides: HashMap<String, ManualEntry>,
-    /// Usable providers and the program that runs each.
-    pub programs: HashMap<AgentKind, PathBuf>,
-}
-
-impl RunnerConfig {
-    /// Attach the project's reference-vault context and the vault paths.
-    pub fn with_vault_context(mut self, context: Option<String>, vaults: Vec<PathBuf>) -> Self {
-        self.vault_context = context;
-        self.linked_vaults = vaults;
-        self
-    }
-
-    /// Prompt with the vault context appended (`max_chars` of context).
-    fn prompt_with_vaults(&self, prompt: &str, max_chars: usize) -> String {
-        orbit_core::with_vault_context(prompt, self.vault_context.as_deref(), max_chars)
-    }
-
-    /// Export `ORBIT_PROJECT_VAULTS` (OS path list) to a spawned process.
-    fn apply_vault_env(&self, cmd: &mut Command) {
-        // Perfil de ambiente do projeto (Configurações > Agentes), ex.: Microsoft Foundry.
-        cmd.envs(self.session_env.iter().map(|(k, v)| (k, v)));
-        if self.linked_vaults.is_empty() {
-            return;
-        }
-        if let Ok(joined) = std::env::join_paths(&self.linked_vaults) {
-            cmd.env("ORBIT_PROJECT_VAULTS", joined);
-        }
-    }
-
-    /// Switch this run to MANUAL mode. In fake mode every provider counts as
-    /// available so the table can be exercised without installed CLIs.
-    pub fn with_manual(
-        mut self,
-        profile: ManualProfile,
-        providers: &[OrchestratorProvider],
-    ) -> Self {
-        let programs = self.usable_programs(providers);
-        self.manual = Some(ManualSetup {
-            profile,
-            overrides: HashMap::new(),
-            programs,
-        });
-        self
-    }
-
-    /// Switch this run to ADVISOR mode.
-    pub fn with_advisor(
-        mut self,
-        settings: AdvisorSettings,
-        providers: &[OrchestratorProvider],
-    ) -> Self {
-        let programs = self.usable_programs(providers);
-        self.advisor = Some(AdvisorSetup { settings, programs });
-        self
-    }
-
-    /// Program of every usable provider. In fake mode every provider counts as
-    /// available so the tables can be exercised without installed CLIs.
-    fn usable_programs(&self, providers: &[OrchestratorProvider]) -> HashMap<AgentKind, PathBuf> {
-        let mut programs: HashMap<AgentKind, PathBuf> = providers
-            .iter()
-            .filter(|p| p.available)
-            .map(|p| {
-                (
-                    p.kind,
-                    p.resolved_path
-                        .clone()
-                        .unwrap_or_else(|| PathBuf::from(p.kind.binary())),
-                )
-            })
-            .collect();
-        if self.is_fake() {
-            for &k in AgentKind::ALL {
-                programs
-                    .entry(k)
-                    .or_insert_with(|| PathBuf::from(k.binary()));
-            }
-        }
-        programs
-            .entry(self.kind)
-            .or_insert_with(|| self.program.clone());
-        programs
-    }
-
-    /// Build from the active provider (or fake mode from the environment).
-    /// Returns `None` when there is neither a provider nor a fake plan.
-    pub fn resolve(active: Option<&OrchestratorProvider>, cwd: PathBuf) -> Option<Self> {
-        let fake_plan = std::env::var_os(FAKE_PLAN_ENV)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
-        let fake_cmd = std::env::var(FAKE_CMD_ENV).ok().filter(|v| !v.is_empty());
-        match active {
-            Some(p) => Some(Self {
-                kind: p.kind,
-                provider_name: p.name.clone(),
-                program: p
-                    .resolved_path
-                    .clone()
-                    .unwrap_or_else(|| PathBuf::from(p.kind.binary())),
-                cwd,
-                fake_plan,
-                fake_cmd,
-                manual: None,
-                advisor: None,
-                vault_context: None,
-                linked_vaults: Vec::new(),
-                session_env: Vec::new(),
-                worktree_setup: WorktreeSetup::default(),
-            }),
-            None => fake_plan.map(|fp| Self {
-                kind: AgentKind::Claude,
-                provider_name: AgentKind::Claude.display_name().to_string(),
-                program: PathBuf::from(AgentKind::Claude.binary()),
-                cwd,
-                fake_plan: Some(fp),
-                fake_cmd,
-                manual: None,
-                advisor: None,
-                vault_context: None,
-                linked_vaults: Vec::new(),
-                session_env: Vec::new(),
-                worktree_setup: WorktreeSetup::default(),
-            }),
-        }
-    }
-
-    fn is_fake(&self) -> bool {
-        self.fake_plan.is_some() || self.fake_cmd.is_some()
-    }
-
-    /// Provider and model of a subtask: AUTO tier default, or in MANUAL the
-    /// override / profile entry.
-    pub fn resolve_model(&self, id: &str, tier: TaskTier) -> (AgentKind, ModelChoice) {
-        if let Some(a) = &self.advisor {
-            return self.advisor_entry(&a.settings.executor, &a.programs, TaskTier::Light);
-        }
-        match &self.manual {
-            Some(m) => {
-                let available: Vec<AgentKind> = m.programs.keys().copied().collect();
-                resolve_subtask_model(
-                    OrchestratorMode::Manual,
-                    self.kind,
-                    Some(&m.profile),
-                    m.overrides.get(id),
-                    tier,
-                    &available,
-                )
-            }
-            None => (self.kind, model_for(self.kind, tier)),
-        }
-    }
-
-    /// Entry of the ADVISOR settings, or the active provider's tier default
-    /// when the entry points at a provider that is not available.
-    fn advisor_entry(
-        &self,
-        entry: &ManualEntry,
-        programs: &HashMap<AgentKind, PathBuf>,
-        fallback: TaskTier,
-    ) -> (AgentKind, ModelChoice) {
-        entry
-            .resolved()
-            .filter(|(k, _)| programs.contains_key(k))
-            .unwrap_or_else(|| (self.kind, model_for(self.kind, fallback)))
-    }
-
-    /// Provider and model of the advisor (ADVISOR mode only).
-    pub fn advisor_model(&self) -> Option<(AgentKind, ModelChoice)> {
-        let a = self.advisor.as_ref()?;
-        Some(self.advisor_entry(&a.settings.advisor, &a.programs, TaskTier::Heavy))
-    }
-
-    /// Provider and model of the planner: the executor in ADVISOR mode.
-    fn planner_model(&self) -> (AgentKind, ModelChoice) {
-        match &self.advisor {
-            Some(a) => self.advisor_entry(&a.settings.executor, &a.programs, TaskTier::Light),
-            None => (self.kind, model_for(self.kind, TaskTier::Standard)),
-        }
-    }
-
-    /// Program that runs `kind`.
-    fn program_for(&self, kind: AgentKind) -> PathBuf {
-        self.manual
-            .as_ref()
-            .and_then(|m| m.programs.get(&kind))
-            .or_else(|| self.advisor.as_ref().and_then(|a| a.programs.get(&kind)))
-            .cloned()
-            .unwrap_or_else(|| {
-                if kind == self.kind {
-                    self.program.clone()
-                } else {
-                    PathBuf::from(kind.binary())
-                }
-            })
-    }
-
-    /// Command for one advisor call.
-    fn advisor_command(&self, point: AdvisorPoint, prompt: &str) -> Command {
-        if self.is_fake() {
-            let script = std::env::var(FAKE_ADVISOR_ENV)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "printf 'conselho: %s\\n' \"$ORBIT_ADVISOR_POINT\"".to_string());
-            let mut c = Command::new("sh");
-            c.arg("-c")
-                .arg(script)
-                .env("ORBIT_ADVISOR_POINT", point.id())
-                .env("ORBIT_ADVISOR_PROMPT", prompt);
-            self.apply_vault_env(&mut c);
-            return c;
-        }
-        let (kind, model) = self
-            .advisor_model()
-            .unwrap_or_else(|| (self.kind, model_for(self.kind, TaskTier::Heavy)));
-        let prompt = self.prompt_with_vaults(prompt, 3000);
-        let (_, args) = headless_command(kind, &model, &prompt);
-        let (program, args) = orbit_pty::direct_program(&self.program_for(kind), args);
-        let mut c = Command::new(program);
-        c.args(args);
-        self.apply_vault_env(&mut c);
-        c
-    }
-
-    /// Model label for a subtask (shown in nodes and the inspector).
-    pub fn model_label(&self, id: &str, tier: TaskTier) -> String {
-        self.resolve_model(id, tier).1.to_string()
-    }
-
-    /// Override chosen for a subtask, if any (MANUAL mode).
-    pub fn override_for(&self, id: &str) -> Option<&ManualEntry> {
-        self.manual.as_ref().and_then(|m| m.overrides.get(id))
-    }
-
-    fn subtask_command(&self, t: &PlanSubtask) -> Command {
-        if self.is_fake() {
-            let script = self
-                .fake_cmd
-                .clone()
-                .unwrap_or_else(|| "printf 'simulado: %s\\n' \"$ORBIT_SUBTASK_ID\"".to_string());
-            let mut c = Command::new("sh");
-            c.arg("-c").arg(script);
-            c.env("ORBIT_SUBTASK_ID", &t.id)
-                .env("ORBIT_SUBTASK_TIER", t.tier.id())
-                .env("ORBIT_SUBTASK_PROMPT", &t.prompt);
-            self.apply_vault_env(&mut c);
-            c
-        } else {
-            let (kind, model) = self.resolve_model(&t.id, t.tier);
-            let prompt = self.prompt_with_vaults(&t.prompt, 2000);
-            let (_, args) = headless_command(kind, &model, &prompt);
-            let (program, args) = orbit_pty::direct_program(&self.program_for(kind), args);
-            let mut c = Command::new(program);
-            c.args(args);
-            self.apply_vault_env(&mut c);
-            c
-        }
-    }
-}
-
-type Queue = Arc<Mutex<Vec<OrchEvent>>>;
-
-fn push(queue: &Queue, ev: OrchEvent) {
-    if let Ok(mut q) = queue.lock() {
-        q.push(ev);
-    }
-}
-
-/// Kill a child and, on Unix, its whole process group.
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn spawn_reader<R: Read + Send + 'static>(
-    stream: R,
-    is_err: bool,
-    on_line: Arc<dyn Fn(bool, String) + Send + Sync>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let reader = BufReader::new(stream);
-        for line in reader.lines() {
-            match line {
-                Ok(l) => on_line(is_err, l),
-                Err(_) => break,
-            }
-        }
-    })
-}
-
-/// Run a command to completion with captured stdout/stderr, a timeout and a
-/// cancel flag. Returns the exit code (`None` when killed or not started).
-pub fn run_process(
-    mut cmd: Command,
-    cwd: &Path,
-    timeout: Duration,
-    cancel: &AtomicBool,
-    on_line: Arc<dyn Fn(bool, String) + Send + Sync>,
-) -> Option<i32> {
-    cmd.current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        cmd.process_group(0);
-    }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            on_line(
-                true,
-                trf("erro ao iniciar o processo: {err}", &[("err", &e)]),
-            );
-            return None;
-        }
-    };
-    let mut readers = Vec::new();
-    if let Some(out) = child.stdout.take() {
-        readers.push(spawn_reader(out, false, on_line.clone()));
-    }
-    if let Some(err) = child.stderr.take() {
-        readers.push(spawn_reader(err, true, on_line.clone()));
-    }
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                for r in readers {
-                    let _ = r.join();
-                }
-                return status.code();
-            }
-            Ok(None) => {}
-            Err(e) => {
-                on_line(
-                    true,
-                    trf("erro aguardando o processo: {err}", &[("err", &e)]),
-                );
-                kill_tree(&mut child);
-                return None;
-            }
-        }
-        if cancel.load(Ordering::SeqCst) {
-            kill_tree(&mut child);
-            on_line(true, tr("interrompido").to_string());
-            return None;
-        }
-        if started.elapsed() > timeout {
-            kill_tree(&mut child);
-            on_line(
-                true,
-                trf(
-                    "tempo esgotado ({minutes} min)",
-                    &[("minutes", &(timeout.as_secs() / 60))],
-                ),
-            );
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!s.is_empty()).then(|| PathBuf::from(s))
-}
-
-/// Pick the working directory for a subtask, creating a git worktree when
-/// the plan says so. Falls back to `cwd` (with a notice) on any failure.
-fn prepare_cwd(
-    cfg: &RunnerConfig,
-    run_id: &str,
-    t: &PlanSubtask,
-    cancel: &AtomicBool,
-    on_line: &Arc<dyn Fn(bool, String) + Send + Sync>,
-) -> PathBuf {
-    let notice = |text: String| on_line(true, text);
-    if !t.changes_code {
-        return cfg.cwd.clone();
-    }
-    let top = git_toplevel(&cfg.cwd);
-    let root = top.clone().unwrap_or_else(|| cfg.cwd.clone());
-    let plan = worktree_plan(run_id, &t.id, t.changes_code, &root, top.is_some());
-    if !plan.use_worktree {
-        notice(tr("aviso: fora de um repositório git; executando no diretório atual").into());
-        return cfg.cwd.clone();
-    }
-    if plan.path.join(".git").exists() {
-        // Rerun of the same subtask: keep working in the worktree it already has.
-        notice(trf(
-            "reaproveitando a worktree {branch} em {path}",
-            &[("branch", &plan.branch), ("path", &plan.path.display())],
-        ));
-        if setup_marker(&plan.path).is_some_and(|marker| marker.exists()) {
-            set_up_worktree(&cfg.worktree_setup, &root, &plan.path, cancel, on_line);
-        }
-        return plan.path;
-    }
-    if let Some(parent) = plan.path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let out = Command::new("git")
-        .arg("worktree")
-        .arg("add")
-        .arg("-b")
-        .arg(&plan.branch)
-        .arg(&plan.path)
-        .arg("HEAD")
-        .current_dir(&root)
-        .stdin(Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            notice(trf(
-                "worktree {branch} em {path}",
-                &[("branch", &plan.branch), ("path", &plan.path.display())],
-            ));
-            set_up_worktree(&cfg.worktree_setup, &root, &plan.path, cancel, on_line);
-            plan.path
-        }
-        Ok(o) => {
-            notice(trf(
-                "aviso: git worktree falhou ({err}); executando no diretorio atual",
-                &[("err", &String::from_utf8_lossy(&o.stderr).trim())],
-            ));
-            cfg.cwd.clone()
-        }
-        Err(e) => {
-            notice(trf(
-                "aviso: git indisponivel ({err}); executando no diretorio atual",
-                &[("err", &e)],
-            ));
-            cfg.cwd.clone()
-        }
-    }
-}
-
-/// Existe enquanto o preparo de uma worktree não termina. Fica na pasta do git dela, fora dos
-/// arquivos do projeto.
-fn setup_marker(worktree: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .args(["rev-parse", "--absolute-git-dir"])
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())?;
-    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Some(PathBuf::from(dir).join("orbit-preparo"))
-}
-
-/// Completa uma worktree nova com os arquivos locais e o comando que a pessoa escolheu para o
-/// repositório. Espera o comando, porque a subtarefa pode precisar das dependências; se ele
-/// falhar, a subtarefa roda do mesmo jeito.
-fn set_up_worktree(
-    setup: &WorktreeSetup,
-    root: &Path,
-    worktree: &Path,
-    cancel: &AtomicBool,
-    on_line: &Arc<dyn Fn(bool, String) + Send + Sync>,
-) {
-    let files = worktree_setup::copy_files(root, worktree, setup.copy_text());
-    if !files.is_empty() {
-        let files = files.join(", ");
-        on_line(true, trf("copiado: {files}", &[("files", &files)]));
-    }
-    let Some(command) = setup.command() else {
-        return;
-    };
-    on_line(true, trf("preparo: {command}", &[("command", &command)]));
-    // Interrompido no meio, o preparo roda de novo quando a subtarefa for reexecutada.
-    let marker = setup_marker(worktree);
-    if let Some(marker) = &marker {
-        let _ = std::fs::write(marker, "");
-    }
-    if cancel.load(Ordering::SeqCst) {
-        return;
-    }
-    let mut shell = crate::bang_command::shell_command(command);
-    shell.env("GIT_TERMINAL_PROMPT", "0");
-    let code = run_process(shell, worktree, SETUP_TIMEOUT, cancel, on_line.clone());
-    if cancel.load(Ordering::SeqCst) {
-        return;
-    }
-    if let Some(marker) = &marker {
-        let _ = std::fs::remove_file(marker);
-    }
-    if code != Some(0) {
-        on_line(
-            true,
-            tr("aviso: o preparo falhou; a subtarefa segue sem ele").to_string(),
-        );
-    }
-}
-
-fn spawn_planner(
-    cfg: RunnerConfig,
-    task: String,
-    providers: Vec<OrchestratorProvider>,
-    generation: u64,
-    queue: Queue,
-    cancel: Arc<AtomicBool>,
-) {
-    std::thread::spawn(move || {
-        let result = if let Some(path) = &cfg.fake_plan {
-            std::fs::read_to_string(path)
-                .map_err(|e| {
-                    trf(
-                        "nao foi possivel ler {path}: {err}",
-                        &[("path", &path.display()), ("err", &e)],
-                    )
-                })
-                .and_then(|raw| parse_plan(&raw).map_err(|e| e.to_string()))
-        } else {
-            let prompt = cfg.prompt_with_vaults(&planning_prompt(&task, &providers), 6000);
-            let (kind, model) = cfg.planner_model();
-            let (_, args) = headless_command(kind, &model, &prompt);
-            let mut cmd = Command::new(cfg.program_for(kind));
-            cmd.args(args);
-            cfg.apply_vault_env(&mut cmd);
-            let stdout = Arc::new(Mutex::new(String::new()));
-            let stderr = Arc::new(Mutex::new(String::new()));
-            let (o, e) = (stdout.clone(), stderr.clone());
-            let code = run_process(
-                cmd,
-                &cfg.cwd,
-                PROCESS_TIMEOUT,
-                &cancel,
-                Arc::new(move |is_err, line| {
-                    let buf = if is_err { &e } else { &o };
-                    if let Ok(mut b) = buf.lock() {
-                        b.push_str(&line);
-                        b.push('\n');
-                    }
-                }),
-            );
-            let out = stdout.lock().map(|s| s.clone()).unwrap_or_default();
-            for usage in out.lines().filter_map(parse_usage_line) {
-                push(
-                    &queue,
-                    OrchEvent::Usage {
-                        generation,
-                        role: Role::Executor,
-                        node: None,
-                        usage,
-                    },
-                );
-            }
-            if code != Some(0) && out.trim().is_empty() {
-                let err = stderr.lock().map(|s| s.clone()).unwrap_or_default();
-                let last = err.lines().last().unwrap_or(tr("sem saida")).to_string();
-                Err(trf("o planejador falhou ({last})", &[("last", &last)]))
-            } else {
-                parse_plan(&headless_result_text(&out)).map_err(|e| e.to_string())
-            }
-        };
-        push(&queue, OrchEvent::Planned { generation, result });
-    });
-}
-
-fn spawn_advisor(
-    cfg: RunnerConfig,
-    point: AdvisorPoint,
-    prompt: String,
-    call: usize,
-    generation: u64,
-    queue: Queue,
-    cancel: Arc<AtomicBool>,
-) {
-    std::thread::spawn(move || {
-        let stdout = Arc::new(Mutex::new(String::new()));
-        let last_err = Arc::new(Mutex::new(String::new()));
-        let (o, e, q) = (stdout.clone(), last_err.clone(), queue.clone());
-        let code = run_process(
-            cfg.advisor_command(point, &prompt),
-            &cfg.cwd,
-            PROCESS_TIMEOUT,
-            &cancel,
-            Arc::new(move |is_err, line| {
-                if let Some(usage) = parse_usage_line(&line) {
-                    push(
-                        &q,
-                        OrchEvent::Usage {
-                            generation,
-                            role: Role::Advisor,
-                            node: Some(advisor_node_id(call)),
-                            usage,
-                        },
-                    );
-                }
-                if let Some(text) = display_output_line(&line) {
-                    push(
-                        &q,
-                        OrchEvent::AdvisorOutput {
-                            generation,
-                            call,
-                            line: text,
-                        },
-                    );
-                }
-                if is_err {
-                    if let Ok(mut b) = e.lock() {
-                        *b = line;
-                    }
-                } else if let Ok(mut b) = o.lock() {
-                    b.push_str(&line);
-                    b.push('\n');
-                }
-            }),
-        );
-        let out = stdout.lock().map(|s| s.clone()).unwrap_or_default();
-        let text = headless_result_text(&out);
-        let result = if code == Some(0) && !text.trim().is_empty() {
-            Ok(text)
-        } else {
-            let err = last_err.lock().map(|s| s.clone()).unwrap_or_default();
-            let why = if err.trim().is_empty() {
-                tr("sem resposta").to_string()
-            } else {
-                err
-            };
-            Err(trf("o conselheiro falhou ({why})", &[("why", &why)]))
-        };
-        push(
-            &queue,
-            OrchEvent::Advised {
-                generation,
-                call,
-                result,
-            },
-        );
-    });
-}
-
-fn spawn_subtask(
-    cfg: RunnerConfig,
-    run_id: String,
-    t: PlanSubtask,
-    generation: u64,
-    attempt: u64,
-    queue: Queue,
-    cancel: Arc<AtomicBool>,
-) {
-    std::thread::spawn(move || {
-        let id = t.id.clone();
-        let q = queue.clone();
-        let line_id = id.clone();
-        let on_line: Arc<dyn Fn(bool, String) + Send + Sync> = Arc::new(move |_is_err, line| {
-            if let Some(usage) = parse_usage_line(&line) {
-                push(
-                    &q,
-                    OrchEvent::Usage {
-                        generation,
-                        role: Role::Executor,
-                        node: Some(line_id.clone()),
-                        usage,
-                    },
-                );
-            }
-            if let Some(text) = display_output_line(&line) {
-                push(
-                    &q,
-                    OrchEvent::Output {
-                        generation,
-                        id: line_id.clone(),
-                        attempt,
-                        line: text,
-                    },
-                );
-            }
-        });
-        let cwd = prepare_cwd(&cfg, &run_id, &t, &cancel, &on_line);
-        // Interrompida durante o preparo: o agente nem começa.
-        let code = if cancel.load(Ordering::SeqCst) {
-            None
-        } else {
-            run_process(
-                cfg.subtask_command(&t),
-                &cwd,
-                PROCESS_TIMEOUT,
-                &cancel,
-                on_line,
-            )
-        };
-        push(
-            &queue,
-            OrchEvent::Exited {
-                generation,
-                id,
-                attempt,
-                code,
-            },
-        );
-    });
-}
-
 /// Quanto do resumo anterior entra como contexto de uma mensagem em fila.
 const FOLLOWUP_CONTEXT_CHARS: usize = 4000;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Phase {
-    Idle,
-    Planning,
-    /// MANUAL mode: plan ready, waiting for the user to review and execute.
-    Review,
-    Running,
-    Finished,
-    Stopped,
-    Error(String),
-}
-
-/// Append `line` to an output tail, keeping its last `max_lines` lines.
-fn push_tail(tail: &mut String, line: &str, max_lines: usize) {
-    if !tail.is_empty() {
-        tail.push('\n');
-    }
-    tail.push_str(line.trim_end_matches(['\r', '\n']));
-    let count = tail.lines().count();
-    if count > max_lines {
-        *tail = tail
-            .lines()
-            .skip(count - max_lines)
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-}
-
-/// One advisor call of an ADVISOR-mode run.
-#[derive(Debug, Clone)]
-pub struct AdvisorCall {
-    pub point: AdvisorPoint,
-    /// Subtask the call is about (repeated failure only).
-    pub subtask: Option<String>,
-    /// Running, then Done or Failed.
-    pub state: SubtaskState,
-    pub started_at: Instant,
-    pub duration: Option<Duration>,
-    pub output_tail: String,
-    /// What the run did with the answer, in Portuguese.
-    pub outcome: Option<String>,
-    /// Provider and model that answered.
-    pub kind: AgentKind,
-    pub model: String,
-}
-
-fn millis(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-impl AdvisorCall {
-    /// Duration so far (running) or final duration.
-    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
-        match self.state {
-            SubtaskState::Running => Some(now.saturating_duration_since(self.started_at)),
-            _ => self.duration,
-        }
-    }
-}
-
-/// Prefix of advisor node ids on the graph and in the selection.
-pub const ADVISOR_NODE_PREFIX: &str = "conselheiro:";
-
-/// Graph/selection id of advisor call `call`.
-pub fn advisor_node_id(call: usize) -> String {
-    format!("{ADVISOR_NODE_PREFIX}{call}")
-}
-
-/// Call index of an advisor node id.
-pub fn advisor_call_index(id: &str) -> Option<usize> {
-    id.strip_prefix(ADVISOR_NODE_PREFIX)?.parse().ok()
-}
 
 /// Projeto em que uma rodada trabalha.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -977,479 +70,106 @@ pub struct Followup {
 
 /// All orchestrator state owned by the app.
 pub struct OrchestratorState {
+    runner: FlowRunner,
     pub task_input: String,
-    /// Mensagens enviadas com o orquestrador ocupado; rodam em ordem ao terminar.
+    /// Messages sent while the orchestrator was busy; they run in order when it finishes.
     pub queued: Vec<QueuedTask>,
-    pub task: String,
-    pub phase: Phase,
-    pub plan: Option<Plan>,
-    pub runs: Vec<SubtaskRun>,
     pub selected: Option<String>,
-    pub summary: Option<String>,
     pub summary_content: text_editor::Content,
-    pub cfg: Option<RunnerConfig>,
-    pub started_at: Option<Instant>,
-    pub finished_at: Option<Instant>,
-    /// Persisted past runs, newest first.
-    pub history: Vec<OrchestratorRunRecord>,
-    /// Id of the past run open in read-only mode.
-    pub viewing: Option<String>,
+    /// Summary currently in `summary_content`.
+    shown_summary: Option<String>,
     /// Zoom/pan of the graph (in memory only).
     pub graph_view: GraphView,
-    /// Where finished runs are written (overridable in tests).
-    pub history_dir: PathBuf,
-    view_models: HashMap<String, String>,
-    view_providers: HashMap<String, String>,
-    view_provider: String,
-    started_rfc: String,
-    stopped: bool,
-    run_id: String,
-    generation: u64,
-    queue: Queue,
-    cancel: Arc<AtomicBool>,
-    /// Latest attempt per subtask; events from older attempts are ignored.
-    attempts: HashMap<String, u64>,
-    /// Cancel flag of each subtask's latest attempt.
-    node_cancels: HashMap<String, Arc<AtomicBool>>,
-    /// How many times each subtask was started in this run.
-    starts: HashMap<String, u64>,
-    /// ADVISOR mode: calls made in this run, in order.
-    pub advisor_calls: Vec<AdvisorCall>,
-    /// Tokens and cost per role in this run.
-    pub usage: HashMap<Role, Usage>,
-    /// Tokens and cost per graph node (subtask or advisor call).
-    pub node_usage: HashMap<String, Usage>,
-    /// Call limit of the ADVISOR run opened from history.
-    view_advisor_limit: Option<u32>,
-    budget: AdvisorBudget,
-    /// Executor failures per subtask (ADVISOR mode).
-    failures: HashMap<String, u32>,
-    /// Advisor guidance per subtask, added to its next prompt.
-    advice: HashMap<String, String>,
-    /// Plan waiting for the advisor's review.
-    pending_plan: Option<Plan>,
-    /// The advisor is writing the final result.
-    consolidating: bool,
 }
-
-/// Runs kept on disk.
-pub const HISTORY_KEEP: usize = 100;
 
 impl Default for OrchestratorState {
     fn default() -> Self {
-        Self {
-            task_input: String::new(),
-            queued: Vec::new(),
-            task: String::new(),
-            phase: Phase::Idle,
-            plan: None,
-            runs: Vec::new(),
-            selected: None,
-            summary: None,
-            summary_content: text_editor::Content::new(),
-            cfg: None,
-            started_at: None,
-            finished_at: None,
-            history: Vec::new(),
-            viewing: None,
-            graph_view: GraphView::FIT,
-            // Unit tests never touch the user's real history.
-            history_dir: if cfg!(test) {
-                std::env::temp_dir().join(format!("orbit-orch-hist-{}", std::process::id()))
-            } else {
-                history_dir()
-            },
-            view_models: HashMap::new(),
-            view_providers: HashMap::new(),
-            view_provider: String::new(),
-            started_rfc: String::new(),
-            stopped: false,
-            run_id: String::new(),
-            generation: 0,
-            queue: Arc::new(Mutex::new(Vec::new())),
-            cancel: Arc::new(AtomicBool::new(false)),
-            attempts: HashMap::new(),
-            node_cancels: HashMap::new(),
-            starts: HashMap::new(),
-            advisor_calls: Vec::new(),
-            usage: HashMap::new(),
-            node_usage: HashMap::new(),
-            view_advisor_limit: None,
-            budget: AdvisorBudget::new(0),
-            failures: HashMap::new(),
-            advice: HashMap::new(),
-            pending_plan: None,
-            consolidating: false,
-        }
+        orbit_host::flow_text::set_localizer(crate::i18n::from_english);
+        // Unit tests never touch the user's real history.
+        Self::with_history(if cfg!(test) {
+            std::env::temp_dir().join(format!("orbit-orch-hist-{}", std::process::id()))
+        } else {
+            history_dir()
+        })
+    }
+}
+
+/// Reads go straight to the runner. What changes the run and also the view has its own method
+/// below.
+impl Deref for OrchestratorState {
+    type Target = FlowRunner;
+
+    fn deref(&self) -> &FlowRunner {
+        &self.runner
+    }
+}
+
+impl DerefMut for OrchestratorState {
+    fn deref_mut(&mut self) -> &mut FlowRunner {
+        &mut self.runner
     }
 }
 
 impl OrchestratorState {
-    pub fn is_active(&self) -> bool {
-        matches!(self.phase, Phase::Planning | Phase::Review | Phase::Running)
+    fn with_history(dir: PathBuf) -> Self {
+        Self {
+            runner: FlowRunner::new(dir),
+            task_input: String::new(),
+            queued: Vec::new(),
+            selected: None,
+            summary_content: text_editor::Content::new(),
+            shown_summary: None,
+            graph_view: GraphView::FIT,
+        }
     }
 
-    /// Adds the persisted runs read at startup. A run finished meanwhile is already listed and
-    /// newer than its file, so it stays.
-    pub fn merge_history(&mut self, loaded: Vec<OrchestratorRunRecord>) {
-        for run in loaded {
-            if !self.history.iter().any(|r| r.id == run.id) {
-                self.history.push(run);
+    /// Change the run, then bring the selection and the summary text up to date.
+    fn update<T>(&mut self, change: impl FnOnce(&mut FlowRunner) -> T) -> T {
+        let had_plan = self.runner.plan.is_some();
+        let out = change(&mut self.runner);
+        match &self.runner.plan {
+            None => self.selected = None,
+            Some(plan) if !had_plan => {
+                self.selected = plan.subtasks.first().map(|t| t.id.clone());
             }
+            Some(_) => {}
         }
+        if self.shown_summary != self.runner.summary {
+            self.shown_summary = self.runner.summary.clone();
+            let text = self.shown_summary.as_deref().unwrap_or("");
+            self.summary_content = text_editor::Content::with_text(text);
+        }
+        out
     }
 
-    #[cfg(test)]
-    fn load_history(&mut self) {
-        self.merge_history(orbit_core::orchestrator_history::load_runs_in(
-            &self.history_dir,
-        ));
-    }
-
-    /// Read-only view of a past run?
-    pub fn is_viewing(&self) -> bool {
-        self.viewing.is_some()
-    }
-
-    /// Model label shown for a subtask (live config or stored record).
-    pub fn model_label(&self, id: &str, tier: TaskTier) -> String {
-        if let Some(m) = self.view_models.get(id) {
-            return m.clone();
-        }
-        self.cfg
-            .as_ref()
-            .map_or_else(String::new, |c| c.model_label(id, tier))
-    }
-
-    /// Provider display name of a subtask (live config or stored record).
-    pub fn subtask_provider_name(&self, id: &str, tier: TaskTier) -> String {
-        if let Some(p) = self.view_providers.get(id) {
-            return p.clone();
-        }
-        match &self.cfg {
-            Some(c) => c.resolve_model(id, tier).0.display_name().to_string(),
-            None => self.view_provider.clone(),
-        }
-    }
-
-    /// MANUAL override (provider/model) for a subtask; only before executing.
-    pub fn set_override(&mut self, id: &str, entry: ManualEntry) {
-        if self.phase != Phase::Review {
-            return;
-        }
-        if let Some(m) = self.cfg.as_mut().and_then(|c| c.manual.as_mut()) {
-            m.overrides.insert(id.to_string(), entry);
-        }
-    }
-
-    pub fn clear_override(&mut self, id: &str) {
-        if self.phase != Phase::Review {
-            return;
-        }
-        if let Some(m) = self.cfg.as_mut().and_then(|c| c.manual.as_mut()) {
-            m.overrides.remove(id);
-        }
-    }
-
-    /// Leave the review step and dispatch the plan.
-    pub fn confirm_run(&mut self) {
-        if self.phase != Phase::Review {
-            return;
-        }
-        let now = Instant::now();
-        self.phase = Phase::Running;
-        self.started_at = Some(now);
-        self.dispatch(now);
-    }
-
-    /// Drop a plan that was never executed, keeping the task text editable.
-    fn discard_review(&mut self) {
-        let task = self.task.clone();
-        self.new_generation();
-        self.plan = None;
-        self.runs.clear();
-        self.selected = None;
-        self.set_summary(None);
-        self.phase = Phase::Idle;
-        self.started_at = None;
-        self.finished_at = None;
-        self.task_input = task;
-        self.task.clear();
-    }
-
-    /// Id of the run highlighted in the sidebar.
-    pub fn current_run_id(&self) -> Option<&str> {
-        if let Some(v) = &self.viewing {
-            return Some(v);
-        }
-        matches!(self.phase, Phase::Finished | Phase::Stopped).then_some(self.run_id.as_str())
-    }
-
-    /// Back to the planning state ("Nova").
+    /// Back to the planning state ("New").
     pub fn reset(&mut self) {
         if self.is_active() {
             return;
         }
-        self.new_generation();
-        self.viewing = None;
+        self.update(FlowRunner::reset);
         self.graph_view = GraphView::FIT;
-        self.view_models.clear();
-        self.view_providers.clear();
-        self.view_provider.clear();
         self.task_input.clear();
         self.queued.clear();
-        self.task.clear();
-        self.plan = None;
-        self.runs.clear();
-        self.selected = None;
-        self.set_summary(None);
-        self.phase = Phase::Idle;
-        self.started_at = None;
-        self.finished_at = None;
-        self.stopped = false;
     }
 
-    /// Open a stored run read-only: rebuilds graph, inspector and summary
-    /// without dispatching any process.
+    /// Open a stored run read-only.
     pub fn open_record(&mut self, rec: &OrchestratorRunRecord, now: Instant) {
         if self.is_active() || rec.subtasks.is_empty() {
             return;
         }
-        self.new_generation();
-        self.view_models = rec
-            .subtasks
-            .iter()
-            .map(|s| (s.id.clone(), s.model.clone()))
-            .collect();
-        self.view_providers = rec
-            .subtasks
-            .iter()
-            .filter_map(|s| {
-                let kind = AgentKind::from_id(s.provider.as_deref()?)?;
-                Some((s.id.clone(), kind.display_name().to_string()))
-            })
-            .collect();
-        self.view_provider = orbit_core::orchestrator_providers(&[])
-            .iter()
-            .find(|p| p.id == rec.provider)
-            .map_or_else(|| rec.provider.clone(), |p| p.name.clone());
-        let plan = Plan {
-            subtasks: rec
-                .subtasks
-                .iter()
-                .map(|s| PlanSubtask {
-                    id: s.id.clone(),
-                    title: s.title.clone(),
-                    prompt: String::new(),
-                    tier: s.tier,
-                    reason: s.reason.clone(),
-                    depends_on: s.depends_on.clone(),
-                    changes_code: s.changes_code,
-                })
-                .collect(),
-        };
-        let total = Duration::from_millis(rec.total_duration_ms().unwrap_or(0));
-        let run_start = now.checked_sub(total).unwrap_or(now);
-        self.runs = plan
-            .subtasks
-            .iter()
-            .zip(&rec.subtasks)
-            .map(|(t, s)| {
-                let mut r = SubtaskRun::from_subtask(t);
-                r.state = s.state;
-                r.output_tail = s.output_tail.clone().unwrap_or_default();
-                r.duration = s.duration_ms.map(Duration::from_millis);
-                if let (Some(off), Some(_)) = (s.start_ms, s.duration_ms) {
-                    r.started_at = Some(run_start + Duration::from_millis(off));
-                }
-                r
-            })
-            .collect();
-        self.selected = plan.subtasks.first().map(|t| t.id.clone());
-        self.plan = Some(plan);
-        self.task = rec.task.clone();
+        self.update(|r| r.open_record(rec, now));
+        self.selected = rec.subtasks.first().map(|s| s.id.clone());
         self.task_input = rec.task.clone();
-        self.set_summary(rec.summary.clone());
-        self.cfg = None;
-        self.stopped = rec.stopped;
-        self.phase = if rec.stopped {
-            Phase::Stopped
-        } else {
-            Phase::Finished
-        };
-        self.finished_at = Some(now);
-        self.started_at = Some(run_start);
-        self.viewing = Some(rec.id.clone());
         self.graph_view = GraphView::FIT;
-        if let Some(a) = &rec.advisor {
-            self.restore_advisor(rec, a, run_start);
-        }
-    }
-
-    /// Rebuild the ADVISOR part (nodes, consumption) of a stored run.
-    fn restore_advisor(
-        &mut self,
-        rec: &OrchestratorRunRecord,
-        a: &AdvisorRunRecord,
-        base: Instant,
-    ) {
-        self.view_advisor_limit = Some(a.limit);
-        self.budget = AdvisorBudget {
-            limit: a.limit,
-            used: u32::try_from(a.calls.len()).unwrap_or(u32::MAX),
-        };
-        self.usage = HashMap::from([
-            (Role::Executor, a.executor_usage),
-            (Role::Advisor, a.advisor_usage),
-        ]);
-        for s in &rec.subtasks {
-            if let Some(u) = s.usage {
-                self.node_usage.insert(s.id.clone(), u);
-            }
-        }
-        self.advisor_calls = a
-            .calls
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                if let Some(u) = c.usage {
-                    self.node_usage.insert(advisor_node_id(i), u);
-                }
-                AdvisorCall {
-                    point: c.point,
-                    subtask: c.subtask.clone(),
-                    state: c.state,
-                    started_at: base + Duration::from_millis(c.start_ms.unwrap_or(0)),
-                    duration: c.duration_ms.map(Duration::from_millis),
-                    output_tail: c.output_tail.clone().unwrap_or_default(),
-                    outcome: c.outcome.clone(),
-                    kind: AgentKind::from_id(&c.provider).unwrap_or(AgentKind::Claude),
-                    model: c.model.clone(),
-                }
-            })
-            .collect();
-    }
-
-    /// Snapshot of the current run for persistence.
-    pub fn to_record(&self) -> Option<OrchestratorRunRecord> {
-        let plan = self.plan.as_ref()?;
-        let cfg = self.cfg.as_ref()?;
-        let subtasks = plan
-            .subtasks
-            .iter()
-            .map(|t| {
-                let run = self.runs.iter().find(|r| r.id == t.id);
-                SubtaskRecord {
-                    id: t.id.clone(),
-                    title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
-                    tier: t.tier,
-                    model: cfg.model_label(&t.id, t.tier),
-                    provider: cfg
-                        .manual
-                        .as_ref()
-                        .map(|_| cfg.resolve_model(&t.id, t.tier).0.id().to_string()),
-                    changes_code: t.changes_code,
-                    state: run.map_or(SubtaskState::Pending, |r| r.state),
-                    output_tail: run.map(|r| r.output_tail.clone()).filter(|o| !o.is_empty()),
-                    duration_ms: run
-                        .and_then(|r| r.duration)
-                        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-                    start_ms: run.and_then(|r| r.started_at).and_then(|st| {
-                        let base = self.started_at?;
-                        let d = st.saturating_duration_since(base);
-                        Some(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-                    }),
-                    depends_on: t.depends_on.clone(),
-                    reason: t.reason.clone(),
-                    usage: Some(self.usage_of(&t.id))
-                        .filter(|u| self.is_advisor() && !u.is_empty()),
-                }
-            })
-            .collect();
-        let advisor = cfg.advisor.as_ref().map(|a| AdvisorRunRecord {
-            limit: a.settings.call_limit(),
-            calls: self
-                .advisor_calls
-                .iter()
-                .enumerate()
-                .map(|(i, c)| AdvisorCallRecord {
-                    point: c.point,
-                    subtask: c.subtask.clone(),
-                    state: c.state,
-                    provider: c.kind.id().to_string(),
-                    model: c.model.clone(),
-                    start_ms: self
-                        .started_at
-                        .map(|base| millis(c.started_at.saturating_duration_since(base))),
-                    duration_ms: c.duration.map(millis),
-                    output_tail: Some(c.output_tail.clone()).filter(|o| !o.is_empty()),
-                    outcome: c.outcome.clone(),
-                    usage: Some(self.usage_of(&advisor_node_id(i))).filter(|u| !u.is_empty()),
-                })
-                .collect(),
-            executor_usage: self.usage_for(Role::Executor),
-            advisor_usage: self.usage_for(Role::Advisor),
-        });
-        Some(OrchestratorRunRecord {
-            id: self.run_id.clone(),
-            task: self.task.clone(),
-            provider: cfg.kind.id().to_string(),
-            started_at: self.started_rfc.clone(),
-            finished_at: Some(chrono::Local::now().to_rfc3339()),
-            summary: self.summary.clone(),
-            subtasks,
-            stopped: self.stopped,
-            advisor,
-        })
-    }
-
-    /// Persist the finished run (background thread) and list it in the sidebar.
-    fn finalize(&mut self) {
-        let Some(rec) = self.to_record() else {
-            return;
-        };
-        self.history.retain(|r| r.id != rec.id);
-        self.history.insert(0, rec.clone());
-        self.history.truncate(HISTORY_KEEP);
-        let dir = self.history_dir.clone();
-        std::thread::spawn(move || {
-            if save_run_in(&dir, &rec).is_ok() {
-                prune_runs_in(&dir, HISTORY_KEEP);
-            }
-        });
-    }
-
-    fn new_generation(&mut self) {
-        self.cancel_all_nodes();
-        self.attempts.clear();
-        self.starts.clear();
-        self.advisor_calls.clear();
-        self.usage.clear();
-        self.failures.clear();
-        self.advice.clear();
-        self.pending_plan = None;
-        self.consolidating = false;
-        self.node_usage.clear();
-        self.view_advisor_limit = None;
-        self.reset_budget();
-        self.cancel.store(true, Ordering::SeqCst);
-        self.cancel = Arc::new(AtomicBool::new(false));
-        self.generation += 1;
-        self.run_id = format!(
-            "{}-{}",
-            chrono::Local::now().format("%Y%m%d-%H%M%S"),
-            self.generation
-        );
     }
 
     /// Start planning + execution for `task` in the background.
     pub fn start(&mut self, cfg: RunnerConfig, task: String, providers: Vec<OrchestratorProvider>) {
-        let planner_task = task.clone();
-        self.start_with_context(cfg, task, planner_task, providers);
+        self.update(|r| r.start(cfg, task, providers));
     }
 
-    /// Como `start`, mas o planejador recebe `planner_task` (pedido + contexto) enquanto a
-    /// tela e o resumo mostram só `task`.
+    /// Like `start`, with a longer text for the planner than the one shown.
     pub fn start_with_context(
         &mut self,
         cfg: RunnerConfig,
@@ -1457,34 +177,54 @@ impl OrchestratorState {
         planner_task: String,
         providers: Vec<OrchestratorProvider>,
     ) {
-        self.new_generation();
-        self.viewing = None;
-        self.view_models.clear();
-        self.view_providers.clear();
-        self.view_provider.clear();
-        self.stopped = false;
-        self.started_rfc = chrono::Local::now().to_rfc3339();
-        self.task = task.clone();
-        self.plan = None;
-        self.runs.clear();
-        self.selected = None;
-        self.set_summary(None);
-        self.phase = Phase::Planning;
-        self.started_at = Some(Instant::now());
-        self.finished_at = None;
-        self.cfg = Some(cfg.clone());
-        self.reset_budget();
-        spawn_planner(
-            cfg,
-            planner_task,
-            providers,
-            self.generation,
-            self.queue.clone(),
-            self.cancel.clone(),
-        );
+        self.update(|r| r.start_with_context(cfg, task, planner_task, providers));
     }
 
-    /// Guarda uma mensagem enviada com o orquestrador ocupado.
+    /// Leave the review step and dispatch the plan.
+    pub fn confirm_run(&mut self) {
+        self.update(FlowRunner::confirm_run);
+    }
+
+    /// Run the current plan again from scratch.
+    pub fn rerun(&mut self) {
+        self.update(FlowRunner::rerun);
+    }
+
+    /// Run one finished subtask again.
+    pub fn rerun_node(&mut self, id: &str) {
+        self.update(|r| r.rerun_node(id));
+    }
+
+    /// Stop one running subtask.
+    pub fn stop_node(&mut self, id: &str) {
+        self.update(|r| r.stop_node(id));
+    }
+
+    /// Abort the run. A plan still in review is dropped and its task goes back to the input.
+    pub fn stop(&mut self) {
+        if !self.is_active() {
+            return;
+        }
+        if self.phase == Phase::Review {
+            self.task_input = self.task.clone();
+        } else {
+            self.queued.clear();
+        }
+        self.update(FlowRunner::stop);
+    }
+
+    /// Apply what the workers reported. Called on every tick while a run is active.
+    pub fn poll(&mut self, now: Instant) {
+        self.update(|r| r.poll(now));
+    }
+
+    #[cfg(test)]
+    fn load_history(&mut self) {
+        let runs = orbit_core::orchestrator_history::load_runs_in(&self.history_dir);
+        self.merge_history(runs);
+    }
+
+    /// Keep a message sent while the orchestrator is busy.
     pub fn enqueue(&mut self, message: &str, target: RunTarget) {
         let text = message.trim().to_string();
         if !text.is_empty() {
@@ -1492,14 +232,14 @@ impl OrchestratorState {
         }
     }
 
-    /// Tira a proxima mensagem da fila quando a rodada terminou bem.
+    /// Take the next queued message once the run finished well.
     pub fn take_next_followup(&mut self) -> Option<Followup> {
         if self.phase != Phase::Finished || self.queued.is_empty() || self.viewing.is_some() {
             return None;
         }
         let QueuedTask { text: next, target } = self.queued.remove(0);
         if self.cfg.as_ref().is_some_and(|cfg| cfg.cwd != target.cwd) {
-            // Outro projeto: o que a rodada anterior fez nao diz respeito a este pedido.
+            // Another project: what the previous run did has nothing to do with this request.
             return Some(Followup {
                 task: next.clone(),
                 planner_task: next,
@@ -1520,618 +260,9 @@ impl OrchestratorState {
         })
     }
 
-    /// Run the current plan again from scratch.
-    pub fn rerun(&mut self) {
-        let (Some(plan), Some(_)) = (self.plan.clone(), self.cfg.clone()) else {
-            return;
-        };
-        self.new_generation();
-        self.stopped = false;
-        self.started_rfc = chrono::Local::now().to_rfc3339();
-        self.runs = initial_runs(&plan);
-        self.set_summary(None);
-        self.phase = Phase::Running;
-        self.started_at = Some(Instant::now());
-        self.finished_at = None;
-        self.dispatch(Instant::now());
-    }
-
-    /// Abort everything in flight: running subtasks become Failed, pending
-    /// ones Skipped; late events from killed processes are ignored.
-    pub fn stop(&mut self) {
-        if !self.is_active() {
-            return;
-        }
-        if self.phase == Phase::Review {
-            self.discard_review();
-            return;
-        }
-        self.queued.clear();
-        self.cancel.store(true, Ordering::SeqCst);
-        self.cancel_all_nodes();
-        self.generation += 1;
-        let now = Instant::now();
-        for r in &mut self.runs {
-            match r.state {
-                SubtaskState::Running => {
-                    r.finish(None, now);
-                    r.push_output(tr("interrompido pelo usuário"), OUTPUT_TAIL_LINES);
-                }
-                SubtaskState::Pending => r.state = SubtaskState::Skipped,
-                _ => {}
-            }
-        }
-        for c in &mut self.advisor_calls {
-            if c.state == SubtaskState::Running {
-                c.state = SubtaskState::Failed;
-                c.duration = Some(now.saturating_duration_since(c.started_at));
-                c.outcome = Some(tr("Interrompido pelo usuário.").to_string());
-            }
-        }
-        self.pending_plan = None;
-        self.consolidating = false;
-        self.phase = Phase::Stopped;
-        self.stopped = true;
-        self.finished_at = Some(now);
-        if !self.runs.is_empty() {
-            let md = self.summary_markdown(None);
-            self.set_summary(Some(md));
-            self.finalize();
-        }
-    }
-
-    fn reset_budget(&mut self) {
-        self.budget = AdvisorBudget::new(
-            self.cfg
-                .as_ref()
-                .and_then(|c| c.advisor.as_ref())
-                .map_or(0, |a| a.settings.call_limit()),
-        );
-    }
-
-    /// True when the live run is in ADVISOR mode.
-    pub fn is_advisor(&self) -> bool {
-        self.cfg.as_ref().is_some_and(|c| c.advisor.is_some()) || self.view_advisor_limit.is_some()
-    }
-
-    /// Advisor call shown by a graph node id.
-    pub fn advisor_call(&self, id: &str) -> Option<&AdvisorCall> {
-        self.advisor_calls.get(advisor_call_index(id)?)
-    }
-
-    /// Tokens and cost of one graph node.
-    pub fn usage_of(&self, id: &str) -> Usage {
-        self.node_usage.get(id).copied().unwrap_or_default()
-    }
-
-    /// The advisor is reviewing the planner's plan.
-    pub fn advisor_reviewing_plan(&self) -> bool {
-        self.pending_plan.is_some()
-    }
-
-    /// Advisor calls used and allowed in this run.
-    pub fn advisor_budget(&self) -> (u32, u32) {
-        (self.budget.used, self.budget.limit)
-    }
-
-    /// Tokens and cost spent by `role` in this run.
-    pub fn usage_for(&self, role: Role) -> Usage {
-        self.usage.get(&role).copied().unwrap_or_default()
-    }
-
-    /// Start an advisor call; its answer arrives as [`OrchEvent::Advised`].
-    fn call_advisor(
-        &mut self,
-        point: AdvisorPoint,
-        subtask: Option<String>,
-        prompt: String,
-        now: Instant,
-    ) {
-        let Some(cfg) = self.cfg.clone() else {
-            return;
-        };
-        let call = self.advisor_calls.len();
-        let (kind, model) = cfg
-            .advisor_model()
-            .unwrap_or_else(|| (cfg.kind, model_for(cfg.kind, TaskTier::Heavy)));
-        self.advisor_calls.push(AdvisorCall {
-            point,
-            subtask,
-            state: SubtaskState::Running,
-            started_at: now,
-            duration: None,
-            output_tail: String::new(),
-            outcome: None,
-            kind,
-            model: model.to_string(),
-        });
-        spawn_advisor(
-            cfg,
-            point,
-            prompt,
-            call,
-            self.generation,
-            self.queue.clone(),
-            self.cancel.clone(),
-        );
-    }
-
-    /// Take a plan (from the planner or the advisor's review) and get ready to
-    /// run it. Returns true when execution should start now.
-    fn accept_plan(&mut self, plan: Plan) -> bool {
-        self.runs = initial_runs(&plan);
-        self.selected = plan.subtasks.first().map(|t| t.id.clone());
-        self.plan = Some(plan);
-        if self.cfg.as_ref().is_some_and(|c| c.manual.is_some()) {
-            self.phase = Phase::Review;
-            false
-        } else {
-            self.phase = Phase::Running;
-            true
-        }
-    }
-
-    /// Summary of the run: the advisor's text first (when there is one), the
-    /// table of subtasks and, in ADVISOR mode, tokens and cost per role.
-    fn summary_markdown(&self, advisor_text: Option<&str>) -> String {
-        let mut md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
-        if let Some(text) = advisor_text.map(str::trim).filter(|t| !t.is_empty()) {
-            md = format!("{text}\n\n---\n\n{md}");
-        }
-        if self.is_advisor() {
-            let (used, limit) = self.advisor_budget();
-            md.push_str(&format!(
-                "\n\n**Consumo por papel** (conselheiro chamado {used} de {limit} vezes)\n\n\
-                 | Papel | Consumo |\n|---|---|\n"
-            ));
-            for role in [Role::Executor, Role::Advisor] {
-                let u = self.usage_for(role);
-                let value = if u.is_empty() {
-                    tr("sem dados").to_string()
-                } else {
-                    u.to_string()
-                };
-                md.push_str(&format!("| {} | {value} |\n", role.display_name()));
-            }
-        }
-        md
-    }
-
-    fn finish_run(&mut self, now: Instant, advisor_text: Option<&str>) {
-        self.phase = Phase::Finished;
-        self.finished_at = Some(now);
-        let md = self.summary_markdown(advisor_text);
-        self.set_summary(Some(md));
-        self.finalize();
-    }
-
-    /// Apply an advisor answer. Returns true when the schedule should advance.
-    fn on_advised(&mut self, call: usize, result: Result<String, String>, now: Instant) -> bool {
-        let Some(c) = self.advisor_calls.get_mut(call) else {
-            return false;
-        };
-        if c.state != SubtaskState::Running {
-            return false;
-        }
-        c.state = if result.is_ok() {
-            SubtaskState::Done
-        } else {
-            SubtaskState::Failed
-        };
-        c.duration = Some(now.saturating_duration_since(c.started_at));
-        if let Err(e) = &result {
-            push_tail(&mut c.output_tail, e, OUTPUT_TAIL_LINES);
-        }
-        let point = c.point;
-        let subtask = c.subtask.clone();
-        let (outcome, advance) = match point {
-            AdvisorPoint::Plan => {
-                let Some(original) = self.pending_plan.take() else {
-                    return false;
-                };
-                let (plan, used) = match &result {
-                    Ok(text) => reviewed_plan(original, text),
-                    Err(_) => (original, false),
-                };
-                let outcome = if used {
-                    tr("Plano revisado pelo conselheiro.")
-                } else {
-                    tr("Mantido o plano do executor.")
-                };
-                (outcome.to_string(), self.accept_plan(plan))
-            }
-            AdvisorPoint::Failure => {
-                let Some(id) = subtask else {
-                    return false;
-                };
-                let Some(r) = self
-                    .runs
-                    .iter_mut()
-                    .find(|r| r.id == id && r.state == SubtaskState::Running)
-                else {
-                    return false;
-                };
-                match result {
-                    Ok(text) => {
-                        r.state = SubtaskState::Pending;
-                        r.push_output(
-                            tr("nova tentativa com a orientacao do conselheiro"),
-                            OUTPUT_TAIL_LINES,
-                        );
-                        self.advice.insert(id, text);
-                        (tr("Orientação enviada ao executor.").to_string(), true)
-                    }
-                    Err(e) => {
-                        r.state = SubtaskState::Failed;
-                        r.push_output(&e, OUTPUT_TAIL_LINES);
-                        (tr("Etapa encerrada sem orientação.").to_string(), true)
-                    }
-                }
-            }
-            AdvisorPoint::Consolidate => {
-                self.consolidating = false;
-                if self.phase == Phase::Running && is_finished(&self.runs) {
-                    self.finish_run(now, result.as_deref().ok());
-                }
-                let outcome = if result.is_ok() {
-                    tr("Resultado consolidado pelo conselheiro.")
-                } else {
-                    tr("Resultado consolidado sem o conselheiro.")
-                };
-                (outcome.to_string(), false)
-            }
-        };
-        if let Some(c) = self.advisor_calls.get_mut(call) {
-            c.outcome = Some(outcome);
-        }
-        advance
-    }
-
-    fn cancel_all_nodes(&mut self) {
-        for flag in self.node_cancels.values() {
-            flag.store(true, Ordering::SeqCst);
-        }
-        self.node_cancels.clear();
-    }
-
-    fn is_current(&self, id: &str, attempt: u64) -> bool {
-        self.attempts.get(id) == Some(&attempt)
-    }
-
-    /// True for the history entry of the run that is live again after a
-    /// step rerun, so the sidebar lists it once.
-    pub fn is_live_record(&self, id: &str) -> bool {
-        self.is_active() && self.viewing.is_none() && self.run_id == id
-    }
-
-    /// Whether the inspector can offer "Parar etapa" for `id`.
-    pub fn can_stop_node(&self, id: &str) -> bool {
-        self.phase == Phase::Running
-            && self
-                .runs
-                .iter()
-                .any(|r| r.id == id && r.state == SubtaskState::Running)
-    }
-
-    /// Fim do caminho da worktree de cada subtarefa que está rodando.
-    pub fn running_worktrees(&self) -> Vec<PathBuf> {
-        self.runs
-            .iter()
-            .filter(|run| run.state == SubtaskState::Running)
-            .map(|run| worktree_plan(&self.run_id, &run.id, true, Path::new("r"), true).path)
-            .collect()
-    }
-
-    /// Whether the inspector can offer "Reexecutar etapa" for `id`: a live
-    /// run (not one reopened from history) whose subtask finished and whose
-    /// dependencies all succeeded.
-    pub fn can_rerun_node(&self, id: &str) -> bool {
-        self.viewing.is_none()
-            && self.cfg.is_some()
-            && !self.consolidating
-            && matches!(
-                self.phase,
-                Phase::Running | Phase::Finished | Phase::Stopped
-            )
-            && self
-                .plan
-                .as_ref()
-                .is_some_and(|plan| can_rerun(plan, &self.runs, id))
-    }
-
-    /// Titles of the subtasks `id` depends on, in plan order.
-    pub fn dependency_titles(&self, id: &str) -> Vec<String> {
-        let Some(plan) = self.plan.as_ref() else {
-            return Vec::new();
-        };
-        let Some(t) = plan.subtasks.iter().find(|t| t.id == id) else {
-            return Vec::new();
-        };
-        t.depends_on
-            .iter()
-            .map(|d| {
-                self.runs
-                    .iter()
-                    .find(|r| &r.id == d)
-                    .map_or_else(|| d.clone(), |r| r.title.clone())
-            })
-            .collect()
-    }
-
-    /// How many times `id` was started in this run (reruns included).
-    pub fn attempt_count(&self, id: &str) -> u64 {
-        self.starts.get(id).copied().unwrap_or(0)
-    }
-
-    /// Why a skipped subtask cannot be rerun by itself, when that is the case.
-    pub fn skipped_hint(&self, id: &str) -> Option<String> {
-        let run = self.runs.iter().find(|r| r.id == id)?;
-        if run.state != SubtaskState::Skipped || self.can_rerun_node(id) || self.viewing.is_some() {
-            return None;
-        }
-        let plan = self.plan.as_ref()?;
-        let t = plan.subtasks.iter().find(|t| t.id == id)?;
-        let blocker = t.depends_on.iter().find_map(|d| {
-            self.runs
-                .iter()
-                .find(|r| &r.id == d && r.state != SubtaskState::Done)
-        })?;
-        Some(trf(
-            "Ignorada porque \"{title}\" não concluiu. Reexecute essa etapa para continuar daqui.",
-            &[("title", &blocker.title)],
-        ))
-    }
-
-    /// Stop one running subtask. It becomes Failed, the subtasks that depend
-    /// on it are Skipped and the rest of the run goes on.
-    pub fn stop_node(&mut self, id: &str) {
-        if !self.can_stop_node(id) {
-            return;
-        }
-        if let Some(flag) = self.node_cancels.remove(id) {
-            flag.store(true, Ordering::SeqCst);
-        }
-        // Late output and the exit of the killed process belong to an old attempt.
-        *self.attempts.entry(id.to_string()).or_insert(0) += 1;
-        let now = Instant::now();
-        if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
-            r.finish(None, now);
-            r.push_output(tr("etapa interrompida pelo usuário"), OUTPUT_TAIL_LINES);
-        }
-        self.dispatch(now);
-    }
-
-    /// Run one finished subtask again, plus the subtasks that were skipped
-    /// because of it. A finished or stopped run becomes active again and is
-    /// saved over the same history entry when it ends.
-    pub fn rerun_node(&mut self, id: &str) {
-        if !self.can_rerun_node(id) {
-            return;
-        }
-        let Some(plan) = self.plan.clone() else {
-            return;
-        };
-        let reset = reset_for_rerun(&plan, &mut self.runs, id);
-        if reset.is_empty() {
-            return;
-        }
-        for r in &reset {
-            self.failures.remove(r);
-            self.advice.remove(r);
-        }
-        if self.phase == Phase::Stopped {
-            // Stop cancelled the shared flag; calls from now on need a fresh one.
-            self.cancel = Arc::new(AtomicBool::new(false));
-        }
-        if self.phase != Phase::Running {
-            self.phase = Phase::Running;
-            self.stopped = false;
-            self.finished_at = None;
-            self.set_summary(None);
-        }
-        self.dispatch(Instant::now());
-    }
-
-    fn set_summary(&mut self, md: Option<String>) {
-        self.summary_content = text_editor::Content::with_text(md.as_deref().unwrap_or(""));
-        self.summary = md;
-    }
-
-    /// Launch every ready subtask (respecting the parallelism cap).
-    fn dispatch(&mut self, now: Instant) {
-        let (Some(plan), Some(cfg)) = (self.plan.clone(), self.cfg.clone()) else {
-            return;
-        };
-        mark_skips(&plan, &mut self.runs);
-        for id in ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS) {
-            let Some(mut t) = plan.subtasks.iter().find(|t| t.id == id).cloned() else {
-                continue;
-            };
-            if let Some(advice) = self.advice.get(&id) {
-                t.prompt = with_advice(&t.prompt, advice);
-            }
-            if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
-                r.start(now);
-            }
-            let attempt = {
-                let n = self.attempts.entry(id.clone()).or_insert(0);
-                *n += 1;
-                *n
-            };
-            *self.starts.entry(id.clone()).or_insert(0) += 1;
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.node_cancels.insert(id.clone(), cancel.clone());
-            spawn_subtask(
-                cfg.clone(),
-                self.run_id.clone(),
-                t,
-                self.generation,
-                attempt,
-                self.queue.clone(),
-                cancel,
-            );
-        }
-        if is_finished(&self.runs) && !self.consolidating {
-            if self.is_advisor() && self.budget.take() {
-                // The advisor writes the final result; the run ends when it answers.
-                self.consolidating = true;
-                let results = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
-                let prompt = consolidate_prompt(&self.task, &results);
-                self.call_advisor(AdvisorPoint::Consolidate, None, prompt, now);
-            } else {
-                self.finish_run(now, None);
-            }
-        }
-    }
-
-    /// Drain worker events and advance the schedule. Called on every tick
-    /// while a run is active.
-    pub fn poll(&mut self, now: Instant) {
-        let events: Vec<OrchEvent> = match self.queue.lock() {
-            Ok(mut q) => std::mem::take(&mut *q),
-            Err(_) => return,
-        };
-        let mut advance = false;
-        for ev in events {
-            match ev {
-                OrchEvent::Planned { generation, result } if generation == self.generation => {
-                    match result {
-                        Ok(plan) => {
-                            if self.is_advisor() && self.budget.take() {
-                                let prompt = plan_review_prompt(&self.task, &plan);
-                                self.pending_plan = Some(plan);
-                                self.call_advisor(AdvisorPoint::Plan, None, prompt, now);
-                            } else {
-                                advance |= self.accept_plan(plan);
-                            }
-                        }
-                        Err(e) => {
-                            self.phase = Phase::Error(e);
-                            self.finished_at = Some(now);
-                        }
-                    }
-                }
-                OrchEvent::Output {
-                    generation,
-                    id,
-                    attempt,
-                    line,
-                } if generation == self.generation && self.is_current(&id, attempt) => {
-                    if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
-                        for l in line.lines() {
-                            r.push_output(l, OUTPUT_TAIL_LINES);
-                        }
-                    }
-                }
-                OrchEvent::Exited {
-                    generation,
-                    id,
-                    attempt,
-                    code,
-                } if generation == self.generation && self.is_current(&id, attempt) => {
-                    let step = (self.is_advisor() && code != Some(0)).then(|| {
-                        let n = self.failures.entry(id.clone()).or_insert(0);
-                        *n += 1;
-                        after_failure(*n, self.budget.remaining())
-                    });
-                    let mut ask = None;
-                    if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
-                        r.finish(code, now);
-                        match step {
-                            Some(FailureStep::Retry) => {
-                                r.state = SubtaskState::Pending;
-                                r.push_output(tr("nova tentativa no executor"), OUTPUT_TAIL_LINES);
-                            }
-                            Some(FailureStep::AskAdvisor) => {
-                                // Held as running while the advisor answers.
-                                r.state = SubtaskState::Running;
-                                r.push_output(tr("consultando o conselheiro"), OUTPUT_TAIL_LINES);
-                                ask = Some(orbit_core::tail_lines(&r.output_tail, 40));
-                            }
-                            Some(FailureStep::GiveUp) | None => {}
-                        }
-                    }
-                    if let Some(tail) = ask {
-                        let sub = self
-                            .plan
-                            .as_ref()
-                            .and_then(|p| p.subtasks.iter().find(|t| t.id == id).cloned());
-                        if let (Some(sub), true) = (sub, self.budget.take()) {
-                            let prompt = failure_prompt(&self.task, &sub, &tail);
-                            self.call_advisor(AdvisorPoint::Failure, Some(id), prompt, now);
-                        }
-                    }
-                    advance = true;
-                }
-                OrchEvent::Usage {
-                    generation,
-                    role,
-                    node,
-                    usage,
-                } if generation == self.generation => {
-                    self.usage.entry(role).or_default().add(usage);
-                    if let Some(node) = node {
-                        self.node_usage.entry(node).or_default().add(usage);
-                    }
-                }
-                OrchEvent::AdvisorOutput {
-                    generation,
-                    call,
-                    line,
-                } if generation == self.generation => {
-                    if let Some(c) = self.advisor_calls.get_mut(call) {
-                        for l in line.lines() {
-                            push_tail(&mut c.output_tail, l, OUTPUT_TAIL_LINES);
-                        }
-                    }
-                }
-                OrchEvent::Advised {
-                    generation,
-                    call,
-                    result,
-                } if generation == self.generation => {
-                    advance |= self.on_advised(call, result, now);
-                }
-                _ => {}
-            }
-        }
-        if advance && self.phase == Phase::Running {
-            self.dispatch(now);
-        }
-    }
-
-    /// "3 de 5 etapas concluidas": only subtasks that finished successfully,
-    /// matching the persisted history (`OrchestratorRunRecord::progress`).
-    pub fn progress(&self) -> (usize, usize) {
-        let done = self
-            .runs
-            .iter()
-            .filter(|r| r.state == SubtaskState::Done)
-            .count();
-        (done, self.runs.len())
-    }
-
-    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
-        let start = self.started_at?;
-        Some(
-            self.finished_at
-                .unwrap_or(now)
-                .saturating_duration_since(start),
-        )
-    }
-
     pub fn selected_run(&self) -> Option<&SubtaskRun> {
         let id = self.selected.as_ref()?;
         self.runs.iter().find(|r| &r.id == id)
-    }
-
-    pub fn subtask_tier(&self, id: &str) -> Option<TaskTier> {
-        self.plan
-            .as_ref()?
-            .subtasks
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| t.tier)
     }
 
     pub fn selected_subtask(&self) -> Option<&PlanSubtask> {
@@ -2147,6 +278,7 @@ pub fn state_color(state: SubtaskState, t: &ThemeTokens) -> Color {
         SubtaskState::Done => t.success,
         SubtaskState::Failed => t.danger,
         SubtaskState::Skipped => t.text_muted,
+        SubtaskState::Attention => t.warning,
     }
 }
 
@@ -2936,6 +1068,10 @@ impl<Message> canvas::Program<Message> for WaterfallCanvas<Message> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use orbit_core::orchestrator_advisor::{AdvisorSettings, Role};
+    use orbit_core::worktree_setup::WorktreeSetup;
+    use orbit_core::{model_for, ManualEntry, ManualProfile, TaskTier, MAX_PARALLEL_SUBTASKS};
+    use std::path::Path;
 
     fn fake_cfg(cmd: &str, plan: &Path) -> RunnerConfig {
         RunnerConfig {
@@ -2951,6 +1087,7 @@ mod tests {
             linked_vaults: Vec::new(),
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
+            skip_permissions: false,
         }
     }
 
@@ -2976,103 +1113,13 @@ mod tests {
     }
 
     fn state_in(history_dir: PathBuf) -> OrchestratorState {
-        OrchestratorState {
-            history_dir,
-            ..OrchestratorState::default()
-        }
+        OrchestratorState::with_history(history_dir)
     }
 
     fn write_plan(name: &str, json: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("orbit-orch-{name}-{}.json", std::process::id()));
         std::fs::write(&p, json).unwrap();
         p
-    }
-
-    #[test]
-    fn vault_context_is_exported_and_appended_to_prompts() {
-        let vaults = vec![PathBuf::from("/v/a"), PathBuf::from("/v/b")];
-        let cfg = fake_cfg(
-            "printf '%s' \"$ORBIT_PROJECT_VAULTS\"",
-            Path::new("/nao-usado"),
-        )
-        .with_vault_context(Some("## Notas\n- x".into()), vaults.clone());
-        let t = PlanSubtask {
-            id: "1".into(),
-            title: String::new(),
-            prompt: "p".into(),
-            tier: TaskTier::Light,
-            reason: String::new(),
-            depends_on: Vec::new(),
-            changes_code: false,
-        };
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let l = lines.clone();
-        let code = run_process(
-            cfg.subtask_command(&t),
-            &std::env::temp_dir(),
-            Duration::from_secs(10),
-            &AtomicBool::new(false),
-            Arc::new(move |_, s| l.lock().unwrap().push(s)),
-        );
-        assert_eq!(code, Some(0));
-        let joined = std::env::join_paths(&vaults).unwrap();
-        assert_eq!(
-            lines.lock().unwrap().clone(),
-            vec![joined.to_string_lossy().to_string()]
-        );
-        assert_eq!(
-            cfg.prompt_with_vaults("tarefa", 100),
-            "tarefa\n\n## Notas\n- x"
-        );
-        let plain = fake_cfg("true", Path::new("/nao-usado"));
-        assert_eq!(plain.prompt_with_vaults("tarefa", 100), "tarefa");
-        assert!(plain.linked_vaults.is_empty());
-    }
-
-    #[test]
-    fn run_process_captures_output_and_exit_code() {
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let l = lines.clone();
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "printf 'a\\nb\\n'; printf 'e\\n' >&2; exit 3"]);
-        let code = run_process(
-            cmd,
-            &std::env::temp_dir(),
-            Duration::from_secs(10),
-            &AtomicBool::new(false),
-            Arc::new(move |is_err, s| l.lock().unwrap().push((is_err, s))),
-        );
-        assert_eq!(code, Some(3));
-        let got = lines.lock().unwrap().clone();
-        assert!(got.contains(&(false, "a".into())));
-        assert!(got.contains(&(false, "b".into())));
-        assert!(got.contains(&(true, "e".into())));
-    }
-
-    #[test]
-    fn run_process_honors_timeout_and_cancel() {
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 30"]);
-        let t0 = Instant::now();
-        let code = run_process(
-            cmd,
-            &std::env::temp_dir(),
-            Duration::from_millis(200),
-            &AtomicBool::new(false),
-            Arc::new(|_, _| {}),
-        );
-        assert_eq!(code, None);
-        assert!(t0.elapsed() < Duration::from_secs(5));
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 30"]);
-        let code = run_process(
-            cmd,
-            &std::env::temp_dir(),
-            Duration::from_secs(60),
-            &AtomicBool::new(true),
-            Arc::new(|_, _| {}),
-        );
-        assert_eq!(code, None);
     }
 
     fn manual_profile() -> ManualProfile {
@@ -3126,10 +1173,8 @@ mod tests {
             "gemini-omni-1.2-flash (low)"
         );
         assert_eq!(st.model_label("2", TaskTier::Heavy), "gpt-5 (high)");
-        st.set_override(
-            "2",
-            st.cfg.as_ref().unwrap().override_for("1").unwrap().clone(),
-        );
+        let first = st.cfg.as_ref().unwrap().override_for("1").unwrap().clone();
+        st.set_override("2", first);
         st.clear_override("2");
         assert!(st.cfg.as_ref().unwrap().override_for("2").is_none());
 
@@ -3161,126 +1206,6 @@ mod tests {
             "gemini-omni-1.2-flash (low)"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn manual_command_uses_override_provider_and_model() {
-        let mut cfg = RunnerConfig {
-            kind: AgentKind::Claude,
-            provider_name: "Claude Code".into(),
-            program: PathBuf::from("/usr/bin/claude"),
-            cwd: std::env::temp_dir(),
-            fake_plan: None,
-            fake_cmd: None,
-            manual: None,
-            advisor: None,
-            vault_context: None,
-            linked_vaults: Vec::new(),
-            session_env: Vec::new(),
-            worktree_setup: WorktreeSetup::default(),
-        };
-        let providers = orbit_core::orchestrator_providers(&[
-            orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
-            orbit_core::DetectedAgent::new(AgentKind::Codex, Some("/opt/codex".into())),
-        ]);
-        let t = PlanSubtask {
-            id: "9".into(),
-            title: "t".into(),
-            prompt: "faca".into(),
-            tier: TaskTier::Heavy,
-            reason: String::new(),
-            depends_on: vec![],
-            changes_code: false,
-        };
-        // AUTO: tier default of the active provider.
-        let c = cfg.subtask_command(&t);
-        assert_eq!(c.get_program(), "/usr/bin/claude");
-        assert!(c.get_args().any(|a| a == "opus"));
-
-        // MANUAL: profile sends Heavy to codex.
-        cfg = cfg.with_manual(manual_profile(), &providers);
-        let c = cfg.subtask_command(&t);
-        assert_eq!(c.get_program(), "/opt/codex");
-        let args: Vec<_> = c
-            .get_args()
-            .map(|a| a.to_string_lossy().to_string())
-            .collect();
-        assert_eq!(args[0], "exec");
-        assert!(args.contains(&"gpt-5".to_string()));
-
-        // Override beats the profile; an uninstalled provider is ignored.
-        cfg.manual.as_mut().unwrap().overrides.insert(
-            "9".into(),
-            ManualEntry {
-                provider: "claude".into(),
-                model: "sonnet".into(),
-                effort: None,
-            },
-        );
-        let c = cfg.subtask_command(&t);
-        assert_eq!(c.get_program(), "/usr/bin/claude");
-        assert!(c.get_args().any(|a| a == "sonnet"));
-        cfg.manual.as_mut().unwrap().overrides.insert(
-            "9".into(),
-            ManualEntry {
-                provider: "agy".into(),
-                model: "gemini-omni-1.2-flash".into(),
-                effort: None,
-            },
-        );
-        // agy not installed -> falls back to the profile entry (codex).
-        assert_eq!(cfg.subtask_command(&t).get_program(), "/opt/codex");
-    }
-
-    #[test]
-    fn advisor_commands_use_the_executor_and_advisor_models() {
-        let providers = orbit_core::orchestrator_providers(&[
-            orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
-            orbit_core::DetectedAgent::new(AgentKind::Codex, Some("/opt/codex".into())),
-        ]);
-        let settings = AdvisorSettings {
-            executor: ManualEntry::new(
-                AgentKind::Codex,
-                &model_for(AgentKind::Codex, TaskTier::Light),
-            ),
-            advisor: ManualEntry::new(
-                AgentKind::Claude,
-                &model_for(AgentKind::Claude, TaskTier::Heavy),
-            ),
-            max_calls: 2,
-        };
-        let cfg = RunnerConfig {
-            kind: AgentKind::Claude,
-            provider_name: "Claude Code".into(),
-            program: PathBuf::from("/usr/bin/claude"),
-            cwd: std::env::temp_dir(),
-            fake_plan: None,
-            fake_cmd: None,
-            manual: None,
-            advisor: None,
-            vault_context: None,
-            linked_vaults: Vec::new(),
-            session_env: Vec::new(),
-            worktree_setup: WorktreeSetup::default(),
-        }
-        .with_advisor(settings, &providers);
-        let t = PlanSubtask {
-            id: "1".into(),
-            title: "t".into(),
-            prompt: "faca".into(),
-            tier: TaskTier::Heavy,
-            reason: String::new(),
-            depends_on: vec![],
-            changes_code: false,
-        };
-        // Every subtask runs on the executor, whatever its tier.
-        let c = cfg.subtask_command(&t);
-        assert_eq!(c.get_program(), "/opt/codex");
-        assert!(c.get_args().any(|a| a == "gpt-5-mini"));
-        assert_eq!(cfg.planner_model().0, AgentKind::Codex);
-        let c = cfg.advisor_command(AdvisorPoint::Plan, "revise");
-        assert_eq!(c.get_program(), "/usr/bin/claude");
-        assert!(c.get_args().any(|a| a == "opus"));
     }
 
     #[test]
@@ -3496,105 +1421,6 @@ mod tests {
     }
 
     #[test]
-    fn worktree_is_created_for_code_changes_in_git_repo() {
-        let base = std::env::temp_dir().join(format!("orbit-wt-{}", std::process::id()));
-        let repo = base.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| {
-            Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .output()
-                .unwrap()
-        };
-        git(&["init", "-q"]);
-        git(&[
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "i",
-        ]);
-        std::fs::write(repo.join(".git/info/exclude"), ".env\n").unwrap();
-        std::fs::write(repo.join(".env"), "A=1").unwrap();
-        let cfg = RunnerConfig {
-            cwd: repo.clone(),
-            worktree_setup: WorktreeSetup {
-                copy: None,
-                command: "echo pronto > preparo.txt && echo rodou".into(),
-            },
-            ..fake_cfg("pwd", Path::new("/nao-usado"))
-        };
-        let t = PlanSubtask {
-            id: "s1".into(),
-            title: String::new(),
-            prompt: "p".into(),
-            tier: TaskTier::Light,
-            reason: String::new(),
-            depends_on: Vec::new(),
-            changes_code: true,
-        };
-        let notes = Arc::new(Mutex::new(Vec::new()));
-        let sink = notes.clone();
-        let on_line: Arc<dyn Fn(bool, String) + Send + Sync> =
-            Arc::new(move |_, s| sink.lock().unwrap().push(s));
-        let cancel = AtomicBool::new(false);
-        let prepare = |t: &PlanSubtask| prepare_cwd(&cfg, "run1", t, &cancel, &on_line);
-        let cwd = prepare(&t);
-        assert_eq!(cwd, base.join(".orbit-worktrees/run1/s1"));
-        assert!(cwd.join(".git").exists());
-        // O que o git ignora veio junto e o comando rodou na worktree.
-        assert_eq!(std::fs::read_to_string(cwd.join(".env")).unwrap(), "A=1");
-        assert!(cwd.join("preparo.txt").exists() && !repo.join("preparo.txt").exists());
-        let count = |text: &str| {
-            let notes = notes.lock().unwrap();
-            notes.iter().filter(|n| n.contains(text)).count()
-        };
-        assert_eq!((count("rodou"), count("copiado: .env")), (2, 1));
-        // Not changing code: stays in cwd.
-        let t2 = PlanSubtask {
-            changes_code: false,
-            ..t.clone()
-        };
-        assert_eq!(prepare(&t2), repo);
-        // Rerun of the same subtask: reuses its worktree instead of falling back
-        // to the user's own checkout.
-        let again = prepare(&t);
-        assert_eq!(again, cwd);
-        assert_eq!(count("copiado"), 1);
-        assert!(notes
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|n| n.contains("reaproveitando")));
-        // Branch exists but its worktree is gone: falls back with a notice.
-        let _ = std::fs::remove_dir_all(&cwd);
-        git(&["worktree", "prune"]);
-        let fallback = prepare(&t);
-        assert_eq!(fallback, repo);
-        // Interrompida durante o preparo: a mesma worktree é preparada de novo, uma vez.
-        let t3 = PlanSubtask {
-            id: "3".into(),
-            ..t.clone()
-        };
-        cancel.store(true, Ordering::SeqCst);
-        let cwd = prepare(&t3);
-        assert!(!cwd.join("preparo.txt").exists());
-        cancel.store(false, Ordering::SeqCst);
-        assert_eq!(prepare(&t3), cwd);
-        assert!(cwd.join("preparo.txt").exists());
-        std::fs::remove_file(cwd.join("preparo.txt")).unwrap();
-        assert_eq!(prepare(&t3), cwd);
-        assert!(!cwd.join("preparo.txt").exists());
-        assert!(notes.lock().unwrap().iter().any(|n| n.contains("aviso")));
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
     fn zoom_keeps_point_under_cursor_fixed() {
         let v = GraphView {
             scale: 1.0,
@@ -3698,7 +1524,7 @@ mod tests {
         assert!(st.can_rerun_node("1"));
         assert!(!st.can_rerun_node("2"));
         assert!(st.skipped_hint("2").unwrap().contains("Um"));
-        let run_id = st.run_id.clone();
+        let run_id = st.run_id().to_string();
 
         std::fs::write(&marker, "").unwrap();
         st.rerun_node("1");
@@ -3753,9 +1579,9 @@ mod tests {
         assert_eq!(st.advisor_calls[1].subtask.as_deref(), Some("1"));
         assert_eq!(st.advisor_budget(), (3, 4));
         let summary = st.summary.clone().unwrap_or_default();
-        assert!(summary.starts_with("conselho: consolidate"), "{summary}");
-        assert!(summary.contains("Consumo por papel"));
-        assert!(summary.contains("3 de 4"));
+        assert!(summary.starts_with("advice: consolidate"), "{summary}");
+        assert!(summary.contains("Usage by role"));
+        assert!(summary.contains("3 of 4"));
         assert!(st.runs[0].output_tail.contains("nova tentativa"));
         assert_eq!(st.usage_of("2").output_tokens, 20);
         assert_eq!(st.usage_for(Role::Executor).input_tokens, 100);
@@ -3822,8 +1648,8 @@ mod tests {
         assert_eq!(st.advisor_calls.len(), 1);
         assert_eq!(st.advisor_budget(), (1, 1));
         let summary = st.summary.clone().unwrap_or_default();
-        assert!(!summary.starts_with("conselho"));
-        assert!(summary.contains("1 de 1"));
+        assert!(!summary.starts_with("advice"));
+        assert!(summary.contains("1 of 1"));
     }
 
     #[test]
@@ -3899,8 +1725,8 @@ mod tests {
             labels.push(orbit_core::agent_options::effort_label(e));
         }
         for label in labels {
-            // "Executor" is the same word in English.
-            if label != "Executor" {
+            // These are already in English.
+            if !["Executor", "Needs attention"].contains(&label) {
                 assert!(crate::i18n::has_english(label), "{label:?}");
             }
         }
@@ -3917,20 +1743,18 @@ mod tests {
 
     #[test]
     fn a_queued_message_runs_in_the_project_it_was_sent_from() {
-        let mut st = OrchestratorState {
-            task: "primeira".into(),
-            phase: Phase::Finished,
-            cfg: Some(RunnerConfig {
-                cwd: PathBuf::from("/api"),
-                ..fake_cfg("true", Path::new("plano.json"))
-            }),
-            ..Default::default()
-        };
+        let mut st = state_in(std::env::temp_dir());
+        st.task = "first request".into();
+        st.phase = Phase::Finished;
+        st.cfg = Some(RunnerConfig {
+            cwd: PathBuf::from("/api"),
+            ..fake_cfg("true", Path::new("plano.json"))
+        });
         st.enqueue("no mesmo projeto", target("/api"));
         st.enqueue("em outro projeto", target("/site"));
         let same = st.take_next_followup().expect("follow-up");
         assert_eq!(same.target.cwd, PathBuf::from("/api"));
-        assert!(same.planner_task.contains("primeira"));
+        assert!(same.planner_task.contains("first request"));
         // O contexto do projeto anterior não vai junto.
         let other = st.take_next_followup().expect("follow-up");
         assert_eq!(other.target.cwd, PathBuf::from("/site"));
@@ -3939,10 +1763,8 @@ mod tests {
 
     #[test]
     fn queued_messages_wait_for_a_finished_run_and_carry_its_context() {
-        let mut st = OrchestratorState {
-            task: "primeira".into(),
-            ..Default::default()
-        };
+        let mut st = state_in(std::env::temp_dir());
+        st.task = "first request".into();
         st.enqueue("  segunda  ", target("/projeto"));
         st.enqueue("   ", target("/projeto"));
         assert_eq!(st.queued.len(), 1);
@@ -3952,12 +1774,12 @@ mod tests {
         assert!(st.take_next_followup().is_none());
 
         st.phase = Phase::Finished;
-        st.summary = Some("resumo da primeira".into());
+        st.summary = Some("first summary".into());
         let next = st.take_next_followup().expect("follow-up");
         let planner = next.planner_task;
         assert_eq!(next.task, "segunda");
         assert_eq!(next.target, target("/projeto"));
-        assert!(planner.contains("primeira") && planner.contains("resumo da primeira"));
+        assert!(planner.contains("first request") && planner.contains("first summary"));
         assert!(planner.ends_with("segunda"));
         assert!(st.queued.is_empty());
         assert!(st.take_next_followup().is_none());
@@ -3965,10 +1787,8 @@ mod tests {
 
     #[test]
     fn stopping_or_resetting_drops_the_queue() {
-        let mut st = OrchestratorState {
-            phase: Phase::Running,
-            ..Default::default()
-        };
+        let mut st = state_in(std::env::temp_dir());
+        st.phase = Phase::Running;
         st.enqueue("outra", target("/projeto"));
         st.stop();
         assert!(st.queued.is_empty());

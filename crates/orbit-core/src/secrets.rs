@@ -231,9 +231,84 @@ pub const MAX_STAGED_SECRETS: usize = 50;
 /// Tamanho máximo do trecho mostrado de cada linha.
 const PREVIEW_CHARS: usize = 80;
 
+/// File names that hold credentials, wherever they are in the repository. Templates such as
+/// `.env.example` are fine.
+pub fn is_sensitive_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.to_ascii_lowercase();
+    if name == ".env" || name == ".envrc" || name.starts_with(".env.") {
+        const TEMPLATES: &[&str] = &["example", "sample", "template", "dist", "defaults"];
+        return !name.split('.').any(|part| TEMPLATES.contains(&part));
+    }
+    const NAMES: &[&str] = &[
+        ".netrc",
+        ".pgpass",
+        ".git-credentials",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "credentials.json",
+        "settings.local.json",
+    ];
+    const EXTENSIONS: &[&str] = &[".p12", ".pfx", ".keystore", ".jks", ".kdbx", ".ppk"];
+    NAMES.contains(&name.as_str()) || EXTENSIONS.iter().any(|e| name.ends_with(e))
+}
+
+/// Like [`scan_added_lines`], for commits made without a person looking at them: it also finds
+/// private keys and, because nobody can wave a false alarm through, ignores a `password = expr`
+/// of source code whose value is an expression and not a literal.
+pub fn scan_unattended_commit(diff: &str) -> Vec<StagedSecret> {
+    scan_diff(diff, |path, line| {
+        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY") {
+            return Some("private key".to_string());
+        }
+        let (masked, found) = mask_secrets(line);
+        (found > code_passwords(path, line)).then_some(masked)
+    })
+}
+
+/// How many `password = value` matches of `line` are plain code: the file is source code and
+/// the value is an expression outside any string, an empty literal or a placeholder.
+fn code_passwords(path: &str, line: &str) -> usize {
+    const SOURCE: &[&str] = &[
+        "rs", "js", "jsx", "mjs", "cjs", "ts", "tsx", "py", "go", "java", "kt", "kts", "swift",
+        "c", "h", "cc", "cpp", "hpp", "cs", "rb", "php", "scala", "dart", "vue", "svelte",
+    ];
+    let is_source = path
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| SOURCE.contains(&ext.to_ascii_lowercase().as_str()));
+    if !is_source {
+        return 0;
+    }
+    patterns()
+        .password
+        .captures_iter(line)
+        .filter(|c| {
+            let value = &c[3];
+            if value.starts_with(['"', '\'']) {
+                return value.len() <= 2;
+            }
+            let before = &line[..c.get(0).map_or(0, |m| m.start())];
+            let in_string = ['"', '\'', '`']
+                .iter()
+                .any(|q| before.matches(*q).count() % 2 == 1);
+            !in_string || value.starts_with(['{', '$', '%', '<'])
+        })
+        .count()
+}
+
 /// Varre um diff unificado (`git diff --cached`) e olha só as linhas adicionadas (`+`).
 /// Linhas removidas e de contexto não contam: tirar um segredo do código não deve bloquear.
 pub fn scan_added_lines(diff: &str) -> Vec<StagedSecret> {
+    scan_diff(diff, |_, line| {
+        let (masked, n) = mask_secrets(line);
+        (n > 0).then_some(masked)
+    })
+}
+
+/// Runs `check` (path, line) on every added line; it returns the masked line of a finding.
+fn scan_diff(diff: &str, check: impl Fn(&str, &str) -> Option<String>) -> Vec<StagedSecret> {
     let mut found = Vec::new();
     let mut path: Option<String> = None;
     let mut new_line = 0usize;
@@ -262,8 +337,10 @@ pub fn scan_added_lines(diff: &str) -> Vec<StagedSecret> {
             Some(b'+') => {
                 let content = &raw[1..];
                 if let Some(file) = &path {
-                    let (masked, n) = mask_secrets(content);
-                    if n > 0 && found.len() < MAX_STAGED_SECRETS {
+                    let hit = (found.len() < MAX_STAGED_SECRETS)
+                        .then(|| check(file, content))
+                        .flatten();
+                    if let Some(masked) = hit {
                         found.push(StagedSecret {
                             path: file.clone(),
                             line: new_line,
@@ -321,6 +398,49 @@ mod tests {
     fn pat(len: usize) -> String {
         let base = "Ab3dEf9hIj0LmN1pQr8TuV5xYz2CgKoSwB7DeFhJkMnPqRtUvXyZ";
         base.chars().cycle().take(len).collect()
+    }
+
+    #[test]
+    fn sensitive_names_and_templates() {
+        for path in [
+            ".env",
+            "apps/web/.env.local",
+            ".ENV.production",
+            "keys/id_ed25519",
+            "a\\b\\.netrc",
+            "cert.p12",
+            ".claude/settings.local.json",
+        ] {
+            assert!(is_sensitive_path(path), "{path}");
+        }
+        for path in [
+            ".env.example",
+            ".env.local.sample",
+            "environment.rs",
+            "src/env.ts",
+            "id_rsa.pub",
+        ] {
+            assert!(!is_sensitive_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn unattended_scan_blocks_literals_and_lets_code_through() {
+        let hits = |path: &str, line: &str| {
+            let diff =
+                format!("diff --git a/{path} b/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+{line}\n");
+            scan_unattended_commit(&diff).len()
+        };
+        assert_eq!(hits("a.rs", "let password = form.password.trim();"), 0);
+        assert_eq!(hits("a.py", "login(user=user, password=password)"), 0);
+        assert_eq!(hits("a.ts", "const password = \"\";"), 0);
+        assert_eq!(hits("a.js", "const url = `x?password=${pw}`;"), 0);
+        assert_eq!(hits("a.ts", "const password = \"hunter2!\";"), 1);
+        assert_eq!(hits("a.cs", "var c = \"Server=x;Password=hunter2;\";"), 1);
+        assert_eq!(hits("app.properties", "password=hunter2"), 1);
+        assert_eq!(hits("k.txt", "-----BEGIN OPENSSH PRIVATE KEY-----"), 1);
+        let key = format!("let k = \"sk-{}\"; let password = x;", "a1".repeat(12));
+        assert_eq!(hits("a.rs", &key), 1);
     }
 
     #[test]

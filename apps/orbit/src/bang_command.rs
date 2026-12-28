@@ -6,8 +6,10 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
+
+use orbit_host::flow_process::shell_command;
 
 use crate::i18n::{tr, trf};
 
@@ -151,25 +153,6 @@ fn cap_output(mut text: String) -> String {
     text.truncate(end);
     text.push_str("\n[saída truncada]");
     text
-}
-
-/// `command` no shell do sistema: `sh -c` ou `cmd /C`.
-pub fn shell_command(command: &str) -> Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(command);
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd
-    }
-    #[cfg(not(windows))]
-    {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(command);
-        cmd
-    }
 }
 
 /// Roda `command` no shell do sistema em `cwd`, sem entrada (nada fica esperando teclado),

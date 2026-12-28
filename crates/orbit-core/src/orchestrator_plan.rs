@@ -95,6 +95,65 @@ pub fn model_for(provider: AgentKind, tier: TaskTier) -> ModelChoice {
     }
 }
 
+/// What a headless run may do to the files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeadlessAccess {
+    /// Planner, advisor, reviews and any node that does not change code.
+    ReadOnly,
+    /// Edits files without asking; everything else follows the CLI's own rules.
+    Edit,
+    /// Edits files and runs any command without asking.
+    Unrestricted,
+}
+
+impl HeadlessAccess {
+    /// Skipping permissions only widens a node that already changes code: a read-only node
+    /// stays read-only.
+    pub fn for_node(changes_code: bool, skip_permissions: bool) -> Self {
+        match (changes_code, skip_permissions) {
+            (false, _) => Self::ReadOnly,
+            (true, false) => Self::Edit,
+            (true, true) => Self::Unrestricted,
+        }
+    }
+}
+
+/// Permission flags of each CLI. A headless run has nobody to answer a prompt, so the mode is
+/// always explicit and does not depend on the person's interactive default.
+///
+/// - Claude: a request nobody approved is denied (`dontAsk`), without the edit tools.
+/// - Codex: its own sandbox.
+/// - Copilot: denies what no rule allows; the deny rule also wins over `COPILOT_ALLOW_ALL`.
+/// - OpenCode: its built-in `plan` and `build` agents.
+/// - Antigravity and Qwen Code: their `plan` mode.
+pub fn permission_args(provider: AgentKind, access: HeadlessAccess) -> &'static [&'static str] {
+    use HeadlessAccess::{Edit, ReadOnly, Unrestricted};
+    match (provider, access) {
+        (AgentKind::Claude, ReadOnly) => &[
+            "--permission-mode",
+            "dontAsk",
+            "--disallowedTools",
+            "Edit,Write,NotebookEdit",
+        ],
+        (AgentKind::Claude, Edit) => &["--permission-mode", "acceptEdits"],
+        (AgentKind::Claude | AgentKind::Agy, Unrestricted) => &["--dangerously-skip-permissions"],
+        (AgentKind::Codex, ReadOnly) => &["--sandbox", "read-only"],
+        (AgentKind::Codex, Edit) => &["--sandbox", "workspace-write"],
+        (AgentKind::Codex, Unrestricted) => &["--dangerously-bypass-approvals-and-sandbox"],
+        (AgentKind::Agy, ReadOnly) => &["--mode", "plan"],
+        (AgentKind::Agy, Edit) => &["--mode", "accept-edits"],
+        (AgentKind::Copilot, ReadOnly) => &["--deny-tool=write"],
+        (AgentKind::Copilot, Edit) => &["--allow-tool=write"],
+        (AgentKind::Copilot, Unrestricted) => &["--allow-all-tools"],
+        (AgentKind::OpenCode, ReadOnly) => &["--agent", "plan"],
+        (AgentKind::OpenCode, Edit) => &["--agent", "build"],
+        (AgentKind::OpenCode, Unrestricted) => &["--agent", "build", "--auto"],
+        (AgentKind::Qwen, ReadOnly) => &["--approval-mode", "plan"],
+        (AgentKind::Qwen, Edit) => &["--approval-mode", "auto-edit"],
+        (AgentKind::Qwen, Unrestricted) => &["--approval-mode", "yolo"],
+    }
+}
+
 /// Build the headless (non-interactive) command line without running it.
 ///
 /// The program is the bare binary name; the caller resolves it via `PATH` or
@@ -103,12 +162,15 @@ pub fn headless_command(
     provider: AgentKind,
     model: &ModelChoice,
     prompt: &str,
+    access: HeadlessAccess,
 ) -> (PathBuf, Vec<String>) {
     let s = |v: &str| v.to_string();
+    let permissions = permission_args(provider, access).iter().map(|a| s(a));
     let mut args: Vec<String> = Vec::new();
     match provider {
         AgentKind::Claude => {
             args.extend([s("-p"), s(prompt), s("--model"), s(&model.model)]);
+            args.extend(permissions);
             args.extend([s("--output-format"), s("stream-json"), s("--verbose")]);
             if let Some(e) = &model.effort {
                 args.extend([s("--effort"), e.clone()]);
@@ -119,12 +181,14 @@ pub fn headless_command(
             if let Some(e) = &model.effort {
                 args.extend([s("-c"), format!("model_reasoning_effort=\"{e}\"")]);
             }
+            args.extend(permissions);
             args.push(s(prompt));
         }
         AgentKind::Agy => {
             if let Some(e) = &model.effort {
                 args.extend([s("--effort"), e.clone()]);
             }
+            args.extend(permissions);
             args.extend([s("-p"), s(prompt)]);
         }
         AgentKind::Copilot => {
@@ -133,18 +197,21 @@ pub fn headless_command(
             if let Some(e) = &model.effort {
                 args.extend([s("--reasoning-effort"), e.clone()]);
             }
+            args.extend(permissions);
         }
         AgentKind::OpenCode => {
             args.push(s("run"));
             if model.model != AUTO_MODEL {
                 args.extend([s("-m"), s(&model.model)]);
             }
+            args.extend(permissions);
             args.push(s(prompt));
         }
         AgentKind::Qwen => {
             if model.model != AUTO_MODEL {
                 args.extend([s("--model"), s(&model.model)]);
             }
+            args.extend(permissions);
             args.extend([s("-p"), s(prompt)]);
         }
     }
@@ -365,59 +432,125 @@ mod tests {
     }
 
     #[test]
-    fn headless_args() {
-        let (p, a) = headless_command(AgentKind::Claude, &choice("opus", None), "oi");
-        assert_eq!(p, PathBuf::from("claude"));
-        assert_eq!(
-            a,
-            [
-                "-p",
-                "oi",
-                "--model",
-                "opus",
-                "--output-format",
-                "stream-json",
-                "--verbose"
-            ]
-        );
-        let (_, a) = headless_command(AgentKind::Claude, &choice("opus", Some("high")), "oi");
-        assert_eq!(&a[a.len() - 2..], ["--effort", "high"]);
+    fn headless_args_per_cli_and_access() {
+        use HeadlessAccess::{Edit, ReadOnly, Unrestricted};
+        // (CLI, effort, args before the permissions, permissions per access, args after them)
+        type Case<'a> = (AgentKind, Option<&'a str>, &'a str, [&'a str; 3], &'a str);
+        let cases: &[Case] = &[
+            (
+                AgentKind::Claude,
+                Some("high"),
+                "-p PROMPT --model m",
+                [
+                    "--permission-mode dontAsk --disallowedTools Edit,Write,NotebookEdit",
+                    "--permission-mode acceptEdits",
+                    "--dangerously-skip-permissions",
+                ],
+                "--output-format stream-json --verbose --effort high",
+            ),
+            (
+                AgentKind::Codex,
+                Some("high"),
+                "exec -m m -c model_reasoning_effort=\"high\"",
+                [
+                    "--sandbox read-only",
+                    "--sandbox workspace-write",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                ],
+                "PROMPT",
+            ),
+            (
+                AgentKind::Agy,
+                Some("low"),
+                "--effort low",
+                [
+                    "--mode plan",
+                    "--mode accept-edits",
+                    "--dangerously-skip-permissions",
+                ],
+                "-p PROMPT",
+            ),
+            (
+                AgentKind::Copilot,
+                Some("low"),
+                "-p PROMPT --silent --model m --reasoning-effort low",
+                [
+                    "--deny-tool=write",
+                    "--allow-tool=write",
+                    "--allow-all-tools",
+                ],
+                "",
+            ),
+            (
+                AgentKind::OpenCode,
+                None,
+                "run -m m",
+                ["--agent plan", "--agent build", "--agent build --auto"],
+                "PROMPT",
+            ),
+            (
+                AgentKind::Qwen,
+                None,
+                "--model m",
+                [
+                    "--approval-mode plan",
+                    "--approval-mode auto-edit",
+                    "--approval-mode yolo",
+                ],
+                "-p PROMPT",
+            ),
+        ];
+        let covered: Vec<AgentKind> = cases.iter().map(|c| c.0).collect();
+        assert!(AgentKind::ALL.iter().all(|k| covered.contains(k)));
+        for (kind, effort, before, permissions, after) in cases {
+            for (access, flags) in [ReadOnly, Edit, Unrestricted].into_iter().zip(permissions) {
+                // The prompt stays one argument, whatever it contains.
+                let prompt = "fix --yolo; it's \"broken\"";
+                let (program, args) =
+                    headless_command(*kind, &choice("m", *effort), prompt, access);
+                assert_eq!(program, PathBuf::from(kind.binary()));
+                let want: Vec<String> = [*before, *flags, *after]
+                    .iter()
+                    .flat_map(|part| part.split_whitespace())
+                    .map(|a| a.replace("PROMPT", prompt))
+                    .collect();
+                assert_eq!(args, want, "{kind:?} {access:?}");
+            }
+        }
+    }
 
-        let auto = model_for(AgentKind::Copilot, TaskTier::Heavy);
-        let (p, a) = headless_command(AgentKind::Copilot, &auto, "oi");
-        assert_eq!(p, PathBuf::from("copilot"));
-        assert_eq!(a, ["-p", "oi", "--silent", "--model", "auto"]);
-        let (p, a) = headless_command(AgentKind::OpenCode, &auto, "oi");
-        assert_eq!(p, PathBuf::from("opencode"));
-        assert_eq!(a, ["run", "oi"]);
-        let (_, a) = headless_command(AgentKind::OpenCode, &choice("a/b", None), "oi");
-        assert_eq!(a, ["run", "-m", "a/b", "oi"]);
-        let qwen_auto = model_for(AgentKind::Qwen, TaskTier::Heavy);
-        let (p, a) = headless_command(AgentKind::Qwen, &qwen_auto, "oi");
-        assert_eq!(p, PathBuf::from("qwen"));
-        assert_eq!(a, ["-p", "oi"]);
-        let (_, a) = headless_command(AgentKind::Qwen, &choice("qwen3-coder-plus", None), "oi");
-        assert_eq!(a, ["--model", "qwen3-coder-plus", "-p", "oi"]);
-
-        let (p, a) = headless_command(AgentKind::Codex, &choice("gpt-5", None), "oi");
-        assert_eq!(p, PathBuf::from("codex"));
-        assert_eq!(a, ["exec", "-m", "gpt-5", "oi"]);
-        let (_, a) = headless_command(AgentKind::Codex, &choice("gpt-5", Some("high")), "oi");
+    #[test]
+    fn headless_defaults_leave_out_optional_flags() {
+        let args = |kind| {
+            let model = model_for(kind, TaskTier::Light);
+            headless_command(kind, &model, "hi", HeadlessAccess::Edit).1
+        };
+        assert!(!args(AgentKind::Claude).contains(&"--effort".to_string()));
         assert_eq!(
-            a,
+            args(AgentKind::Codex),
             [
                 "exec",
                 "-m",
-                "gpt-5",
-                "-c",
-                "model_reasoning_effort=\"high\"",
-                "oi"
+                "gpt-5-mini",
+                "--sandbox",
+                "workspace-write",
+                "hi"
             ]
         );
+        assert_eq!(args(AgentKind::OpenCode), ["run", "--agent", "build", "hi"]);
+        assert_eq!(
+            args(AgentKind::Qwen),
+            ["--approval-mode", "auto-edit", "-p", "hi"]
+        );
+    }
 
-        let (p, a) = headless_command(AgentKind::Agy, &choice("m", Some("low")), "oi");
-        assert_eq!(p, PathBuf::from("agy"));
-        assert_eq!(a, ["--effort", "low", "-p", "oi"]);
+    #[test]
+    fn skipping_permissions_never_widens_a_read_only_node() {
+        use HeadlessAccess::{Edit, ReadOnly, Unrestricted};
+        assert_eq!(HeadlessAccess::for_node(false, false), ReadOnly);
+        assert_eq!(HeadlessAccess::for_node(false, true), ReadOnly);
+        assert_eq!(HeadlessAccess::for_node(true, false), Edit);
+        assert_eq!(HeadlessAccess::for_node(true, true), Unrestricted);
     }
 
     #[test]
