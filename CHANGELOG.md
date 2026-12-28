@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Continue clean** (`Ctrl+K`, or the context card): opens a new tab of the same agent, in the same folder and with the same model, that starts from a short handover with the goal, files touched, key decisions, remaining steps and Git state. Works with Claude Code, Codex, Antigravity, Copilot, OpenCode and Qwen Code. The previous tab stays open.
+- **Prompt cache in the status bar**: Claude tabs show how long the cache still lasts (`cache 42m`) and when it is cold. Orbit never sends anything to keep it alive.
+
+### Changed
+- **Compact agent context** only runs while the agent is idle. With the agent working, asking something or holding unsent text, Orbit says why instead of typing the command.
+- **Context notice**: now a card on the agent's tab, shown at 60% of the context window (or 250k tokens on larger windows) and again at 80%. *Settings > Agents > Costs and usage* changes the first level.
+
+### Fixed
+- **Claude cost estimate**: cache writes kept for 1 hour are priced at 2 times the input, not 1.25. The estimate is used when the Orbit status line is off or blocked, and was too low for those sessions.
+
 ## [0.104.0] - 2026-12-28
 
 Update the relay (`orbit-relay`) as well to see Desktop, Server, and Relay versions with update checks in the web app.

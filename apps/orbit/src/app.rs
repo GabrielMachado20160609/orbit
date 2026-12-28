@@ -16,6 +16,7 @@ mod approvals;
 mod away;
 mod bell;
 mod closed_tabs;
+mod context_guard;
 mod conversations;
 mod detached;
 mod disk_conflict;
@@ -59,12 +60,14 @@ use iced::{
     Task, Theme,
 };
 use orbit_core::agent_costs::{self, Billing, StatusSnapshot, UsageHistory};
+use orbit_core::agent_options::AgentRunOptions;
 use orbit_core::agent_resume::{self, LaunchMode};
 use orbit_core::agent_trace::{ClaudeTraceReader, StepKind, TraceStep, TraceTurn};
 use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart, Worker};
 use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
+use orbit_core::context_guard::ContextHealth;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry, LspSeverity};
 use orbit_core::orchestrator_advisor::{AdvisorSettings, Role, Usage};
 use orbit_core::{
@@ -991,6 +994,8 @@ pub enum Message {
     CostsSettings(costs_panel::SettingsMsg),
     /// Cartão do aviso de gasto.
     Spend(spend::Msg),
+    /// Context card, clean continuation and compaction.
+    ContextGuard(context_guard::Msg),
     PrNotices(pr_notices::Msg),
     SetNotifyPrChecks(bool),
     /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
@@ -1543,8 +1548,8 @@ pub struct OrbitApp {
     /// Quando cada agente foi iniciado; liga a aba do Codex ao rollout criado depois disso.
     agent_launched_at: HashMap<SessionId, DateTime<Utc>>,
     usage_polling: bool,
-    /// Sessoes ja avisadas de contexto perto do limite (sai quando o uso volta a cair).
-    context_warned: HashSet<SessionId>,
+    /// Context levels already pointed out and the card on screen.
+    context_guard: context_guard::ContextGuard,
     session_titles: HashMap<SessionId, String>,
     /// Primeiro pedido de cada aba de agente, nome dela enquanto a CLI não dá um título.
     agent_topics: HashMap<SessionId, String>,
@@ -2206,7 +2211,7 @@ impl OrbitApp {
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
             usage_polling: false,
-            context_warned: HashSet::new(),
+            context_guard: Default::default(),
             session_titles: HashMap::new(),
             agent_topics: HashMap::new(),
             title_settle: Default::default(),
@@ -4123,8 +4128,14 @@ impl OrbitApp {
                     let tracks_cost =
                         matches!(reader, UsageReader::Claude(_) | UsageReader::Status);
                     self.usage_readers.insert(sid, reader);
-                    if let Some(usage) = &usage {
-                        self.warn_agent_context(sid, usage);
+                    let mut usage = usage;
+                    if let Some(usage) = &mut usage {
+                        // Claude's transcript lacks the window; its status line reports it.
+                        usage.context_window = usage.context_window.or_else(|| {
+                            let context = status.as_ref().and_then(|s| s.context)?;
+                            Some(context.window)
+                        });
+                        self.note_context(sid, usage);
                     }
                     let seen = status.clone();
                     if tracks_cost {
@@ -4145,6 +4156,7 @@ impl OrbitApp {
             Message::Costs(msg) => return self.handle_costs(msg),
             Message::CostsOpen => return self.open_costs(),
             Message::Spend(msg) => self.handle_spend(msg),
+            Message::ContextGuard(msg) => return self.handle_context_guard(msg),
             Message::PrNotices(msg) => return self.handle_pr_notices(msg),
             Message::SetNotifyPrChecks(on) => self.set_notify_pr_checks(on),
             Message::CostsSettings(msg) => {
@@ -9026,7 +9038,7 @@ impl OrbitApp {
         .spacing(6)
         .align_y(Alignment::Center);
         if let Some(context) = context {
-            let near = context.level() == agent_usage::ContextLevel::Near;
+            let near = self.context_health(context) == ContextHealth::Critical;
             label = label.push(
                 text(trf(
                     "contexto {percent}%",
@@ -9040,6 +9052,21 @@ impl OrbitApp {
                     tokens.text_muted
                 })
                 .wrapping(Wrapping::None),
+            );
+        }
+        let now = Utc::now();
+        if let Some(cache) = &usage.cache {
+            let (cache_text, warn) = context_guard::cache_label(cache, now);
+            label = label.push(
+                text(cache_text)
+                    .size(size)
+                    .font(tokens.font_regular())
+                    .color(if warn {
+                        tokens.warning
+                    } else {
+                        tokens.text_muted
+                    })
+                    .wrapping(Wrapping::None),
             );
         }
         let line = |name: &str, value: u64| {
@@ -9069,11 +9096,22 @@ impl OrbitApp {
         if usage.totals.cache_creation > 0 {
             detail = detail.push(line(tr("Cache gravado"), usage.totals.cache_creation));
         }
+        if usage.totals.cache_creation_1h > 0 {
+            detail = detail.push(line("Kept for 1 hour", usage.totals.cache_creation_1h));
+        }
+        if let Some(cache) = &usage.cache {
+            detail = detail.push(
+                text(context_guard::cache_detail(cache, now))
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_secondary),
+            );
+        }
         if let Some(context) = context {
             detail = detail.push(
                 text(trf(
-                    // O Antigravity informa a janela; nos outros ela é estimada pelo modelo.
-                    if usage.context_window.is_some() && usage.responses == 0 {
+                    // Without a window reported by the CLI, it is estimated from the model.
+                    if usage.context_window.is_some() {
                         "Contexto: {used} de {window}"
                     } else {
                         "Contexto: {used} de {window} (estimado)"
@@ -9134,63 +9172,6 @@ impl OrbitApp {
             .gap(6)
             .into(),
         )
-    }
-
-    /// Avisa uma vez quando o contexto da sessao passa do limite de aviso.
-    fn warn_agent_context(&mut self, sid: SessionId, usage: &SessionUsage) {
-        let Some(context) = usage.context() else {
-            return;
-        };
-        if context.level() == agent_usage::ContextLevel::Ok {
-            self.context_warned.remove(&sid);
-            return;
-        }
-        if self.context_warned.insert(sid) {
-            let name = self
-                .session_ref(sid)
-                .and_then(|s| s.agent_kind)
-                .map_or(tr("agente"), |k| k.binary());
-            self.block_notice = Some(trf(
-                "O contexto do {name} está em {percent}%. Use \"Compactar contexto do agente\" na paleta para resumir a conversa.",
-                &[("name", &name), ("percent", &context.percent())],
-            ));
-        }
-    }
-
-    /// Manda ao agente ativo o comando de compactar a conversa da propria CLI.
-    fn compact_agent_context(&mut self) {
-        let Some(sid) = self.active_session_id() else {
-            return;
-        };
-        let command = match self.session_ref(sid).and_then(|s| s.agent_kind) {
-            Some(
-                AgentKind::Claude | AgentKind::Codex | AgentKind::Copilot | AgentKind::OpenCode,
-            ) => "/compact",
-            Some(AgentKind::Qwen) => "/compress",
-            Some(AgentKind::Agy) => {
-                self.block_notice = Some(
-                    tr("O Antigravity não tem um comando para compactar a conversa").to_string(),
-                );
-                return;
-            }
-            None => {
-                self.block_notice =
-                    Some(tr("Abra uma aba de agente para compactar o contexto").to_string());
-                return;
-            }
-        };
-        if !self.host.contains(sid) {
-            self.block_notice = Some(tr("O agente desta aba não está rodando").to_string());
-            return;
-        }
-        if let Some(tracker) = self.agent_trackers.get_mut(&sid) {
-            tracker.on_user_input();
-        }
-        self.write_to_pty(sid, format!("{command}\r").as_bytes());
-        self.block_notice = Some(trf(
-            "Compactando a conversa ({command})",
-            &[("command", &command)],
-        ));
     }
 
     /// `--settings` com a linha de status do Orbit, que grava custo e limites de uso da aba.
@@ -9455,6 +9436,7 @@ impl OrbitApp {
         self.session_billing.retain(|sid, _| alive.contains(sid));
         self.claude_dirs.retain(|sid, _| alive.contains(sid));
         self.agent_usage.retain(|sid, _| alive.contains(sid));
+        self.context_guard.retain(|sid| alive.contains(sid));
         self.agent_launched_at.retain(|sid, _| alive.contains(sid));
         if sessions.is_empty() {
             return Task::none();
@@ -10925,7 +10907,12 @@ impl OrbitApp {
         if let Some(alerts) = self.view_spend_alerts() {
             overlay = overlay.push(mouse_area(alerts).interaction(iced::mouse::Interaction::Idle));
         }
-        let alone = self.view_agent_notifications().is_none() && self.view_spend_alerts().is_none();
+        let mut alone =
+            self.view_agent_notifications().is_none() && self.view_spend_alerts().is_none();
+        if let Some(card) = self.view_context_card(alone) {
+            overlay = overlay.push(mouse_area(card).interaction(iced::mouse::Interaction::Idle));
+            alone = false;
+        }
         if let Some(cards) = self.view_pr_notices(alone) {
             overlay = overlay.push(mouse_area(cards).interaction(iced::mouse::Interaction::Idle));
         }
@@ -17449,6 +17436,7 @@ impl OrbitApp {
             }
             Command::RescanAgents => self.rescan_agents(),
             Command::CompactAgentContext => self.compact_agent_context(),
+            Command::ContinueClean => return self.continue_clean_active(),
             Command::ShowAgentRun => return self.open_agent_run(),
             Command::ShowCosts => return self.open_costs(),
             Command::ToggleAgentFlow => return self.toggle_agent_flow(),
@@ -19503,6 +19491,21 @@ impl OrbitApp {
         cwd: Option<PathBuf>,
         model: Option<String>,
     ) -> Result<SessionId, String> {
+        let options = AgentRunOptions {
+            model,
+            effort: None,
+        };
+        self.start_agent_tab_with(workspace_id, kind, cwd, options)
+    }
+
+    /// [`Self::start_agent_tab`] with a model and effort already chosen.
+    fn start_agent_tab_with(
+        &mut self,
+        workspace_id: WorkspaceId,
+        kind: AgentKind,
+        cwd: Option<PathBuf>,
+        options: AgentRunOptions,
+    ) -> Result<SessionId, String> {
         let binary_path = self
             .detected_agents
             .iter()
@@ -19519,7 +19522,7 @@ impl OrbitApp {
             let session_id = workspace.add_agent_session(kind);
             if let Some(session) = workspace.session_mut(session_id) {
                 session.cwd.clone_from(&cwd);
-                session.agent_options.model = model;
+                session.agent_options = options;
             }
             (session_id, cwd)
         };
@@ -22750,11 +22753,7 @@ impl OrbitApp {
     }
 
     /// Guarda a escolha e reinicia o agente com os argumentos novos.
-    fn apply_agent_options(
-        &mut self,
-        session_id: SessionId,
-        options: orbit_core::agent_options::AgentRunOptions,
-    ) {
+    fn apply_agent_options(&mut self, session_id: SessionId, options: AgentRunOptions) {
         let Some((kind, cwd)) = self.session_mut(session_id).and_then(|s| {
             s.agent_options = options;
             Some((s.agent_kind?, s.cwd.clone()))

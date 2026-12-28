@@ -13,9 +13,11 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::agent_costs::CacheState;
 use crate::ui_language::Language;
 
 /// Maximo lido por chamada, para um transcript enorme nao prender a thread de uma vez.
@@ -28,12 +30,21 @@ pub struct TokenUsage {
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
+    /// Every cache write, whatever its lifetime.
     pub cache_creation: u64,
+    /// The part of `cache_creation` kept for 1 hour, which costs more. Histories saved before
+    /// this field existed load as zero.
+    pub cache_creation_1h: u64,
 }
 
 impl TokenUsage {
     pub fn total(&self) -> u64 {
         self.input + self.output + self.cache_read + self.cache_creation
+    }
+
+    /// Cache writes kept for 5 minutes.
+    pub fn cache_creation_5m(&self) -> u64 {
+        self.cache_creation.saturating_sub(self.cache_creation_1h)
     }
 
     /// Tokens de contexto enviados ao modelo numa chamada (tudo menos a saida).
@@ -46,6 +57,7 @@ impl TokenUsage {
         self.output += other.output;
         self.cache_read += other.cache_read;
         self.cache_creation += other.cache_creation;
+        self.cache_creation_1h += other.cache_creation_1h;
     }
 }
 
@@ -59,17 +71,24 @@ pub struct SessionUsage {
     pub model: Option<String>,
     /// Contexto da resposta mais recente (entrada + cache), base para avisos de contexto.
     pub last_prompt: u64,
-    /// Janela de contexto informada pela CLI (o Codex informa; o Claude Code não).
+    /// Context window reported by the CLI. Claude's transcript does not have it; the Orbit status
+    /// line does.
     pub context_window: Option<u64>,
     /// Tokens por modelo, base da estimativa de custo (o Claude Code pode trocar de modelo no
     /// meio da sessão). Vazio no Codex.
     pub by_model: BTreeMap<String, TokenUsage>,
+    /// Prompt cache as of the latest response. Claude Code only.
+    pub cache: Option<CacheState>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Line {
     #[serde(rename = "type", default)]
     kind: String,
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default, rename = "isSidechain")]
+    sidechain: bool,
     #[serde(default)]
     message: Option<Message>,
 }
@@ -94,6 +113,36 @@ struct Usage {
     cache_read_input_tokens: u64,
     #[serde(default)]
     cache_creation_input_tokens: u64,
+    /// The same writes split by lifetime. Older transcripts only have the flat field.
+    #[serde(default)]
+    cache_creation: Option<CacheCreation>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CacheCreation {
+    #[serde(default)]
+    ephemeral_5m_input_tokens: u64,
+    #[serde(default)]
+    ephemeral_1h_input_tokens: u64,
+}
+
+impl Usage {
+    fn tokens(&self) -> TokenUsage {
+        let split = self.cache_creation.as_ref();
+        let (five_min, one_hour) = split.map_or((0, 0), |c| {
+            (c.ephemeral_5m_input_tokens, c.ephemeral_1h_input_tokens)
+        });
+        TokenUsage {
+            input: self.input_tokens,
+            output: self.output_tokens,
+            cache_read: self.cache_read_input_tokens,
+            // Whatever the split leaves out counts as a 5-minute write.
+            cache_creation: self
+                .cache_creation_input_tokens
+                .max(five_min.saturating_add(one_hour)),
+            cache_creation_1h: one_hour,
+        }
+    }
 }
 
 /// Leitor incremental de um transcript do Claude Code.
@@ -111,6 +160,7 @@ pub struct ClaudeUsageReader {
     anonymous: usize,
     model: Option<String>,
     last_prompt: u64,
+    cache: Option<CacheState>,
 }
 
 impl ClaudeUsageReader {
@@ -170,12 +220,7 @@ impl ClaudeUsageReader {
         let Some(usage) = message.usage else {
             return;
         };
-        let usage = TokenUsage {
-            input: usage.input_tokens,
-            output: usage.output_tokens,
-            cache_read: usage.cache_read_input_tokens,
-            cache_creation: usage.cache_creation_input_tokens,
-        };
+        let usage = usage.tokens();
         if usage.total() == 0 {
             // Respostas sinteticas (erros locais, interrupcoes) gravam uso zerado.
             return;
@@ -192,6 +237,13 @@ impl ClaudeUsageReader {
             self.model = Some(model);
         }
         self.last_prompt = usage.prompt();
+        // A subagent has its own cache.
+        if !line.sidechain {
+            let at = line.timestamp.and_then(|t| t.parse::<DateTime<Utc>>().ok());
+            if let Some(at) = at {
+                self.cache = CacheState::after_response(self.cache.as_ref(), &usage, at);
+            }
+        }
     }
 
     pub fn summary(&self) -> SessionUsage {
@@ -213,6 +265,7 @@ impl ClaudeUsageReader {
             last_prompt: self.last_prompt,
             context_window: None,
             by_model,
+            cache: self.cache,
         }
     }
 }
@@ -235,17 +288,6 @@ pub fn find_claude_transcript(config_dir: &Path, session_id: Uuid) -> Option<Pat
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 /// Janela estendida (modelos com contexto de 1 milhao).
 pub const EXTENDED_CONTEXT_WINDOW: u64 = 1_000_000;
-/// A partir daqui o contexto aparece em destaque e o app avisa uma vez.
-pub const CONTEXT_WARN_PERCENT: u64 = 80;
-
-/// Como esta o contexto da conversa.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContextLevel {
-    Ok,
-    /// Perto do limite: hora de compactar.
-    Near,
-}
-
 /// Uso do contexto da resposta mais recente.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextUse {
@@ -275,14 +317,6 @@ impl ContextUse {
             return 0;
         }
         (self.used.saturating_mul(100) / self.window).min(100)
-    }
-
-    pub fn level(&self) -> ContextLevel {
-        if self.percent() >= CONTEXT_WARN_PERCENT {
-            ContextLevel::Near
-        } else {
-            ContextLevel::Ok
-        }
     }
 }
 
@@ -388,10 +422,71 @@ mod tests {
                 output: 47,
                 cache_read: 230,
                 cache_creation: 20,
+                cache_creation_1h: 0,
             }
         );
         assert_eq!(s.model.as_deref(), Some("claude-b"));
         assert_eq!(s.last_prompt, 133);
+    }
+
+    fn cached(id: &str, at: &str, usage: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"{at}","message":{{"id":"{id}","model":"m","usage":{usage}}}}}"#
+        ) + "\n"
+    }
+
+    #[test]
+    fn splits_cache_writes_by_lifetime() {
+        let mut reader = ClaudeUsageReader::default();
+        for line in [
+            cached(
+                "a",
+                "2026-12-28T00:00:00.000Z",
+                r#"{"input_tokens":1,"cache_creation_input_tokens":300,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":200}}"#,
+            ),
+            // Only the split is present.
+            cached(
+                "b",
+                "2026-12-28T00:01:00.000Z",
+                r#"{"input_tokens":1,"cache_creation":{"ephemeral_1h_input_tokens":50}}"#,
+            ),
+            // Only the flat field, as older versions wrote it.
+            cached(
+                "c",
+                "2026-12-28T00:02:00.000Z",
+                r#"{"input_tokens":1,"cache_creation_input_tokens":40}"#,
+            ),
+        ] {
+            reader.feed(line.as_bytes());
+        }
+        let totals = reader.summary().totals;
+        assert_eq!(totals.cache_creation, 390);
+        assert_eq!(totals.cache_creation_1h, 250);
+        assert_eq!(totals.cache_creation_5m(), 140);
+        assert_eq!(totals.total(), 393);
+    }
+
+    #[test]
+    fn tracks_the_cache_of_the_main_conversation() {
+        let mut reader = ClaudeUsageReader::default();
+        assert_eq!(reader.summary().cache, None);
+        let write = r#"{"input_tokens":1,"cache_creation_input_tokens":70,"cache_creation":{"ephemeral_1h_input_tokens":70}}"#;
+        reader.feed(cached("a", "2026-12-28T00:00:00.000Z", write).as_bytes());
+        let read = r#"{"input_tokens":1,"cache_read_input_tokens":70}"#;
+        reader.feed(cached("b", "2026-12-28T00:10:00.000Z", read).as_bytes());
+        let subagent = cached(
+            "c",
+            "2026-12-28T00:20:00.000Z",
+            r#"{"input_tokens":1,"cache_creation_input_tokens":9}"#,
+        )
+        .replace(r#""type""#, r#""isSidechain":true,"type""#);
+        reader.feed(subagent.as_bytes());
+        let cache = reader.summary().cache.unwrap();
+        assert_eq!((cache.ttl_secs, cache.cached_tokens), (3600, 70));
+        assert_eq!(
+            cache.last_activity,
+            "2026-12-28T00:10:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
     }
 
     #[test]
@@ -440,10 +535,8 @@ mod tests {
         let small = ContextUse::estimate(50_000, Some("claude-sonnet-x"));
         assert_eq!(small.window, DEFAULT_CONTEXT_WINDOW);
         assert_eq!(small.percent(), 25);
-        assert_eq!(small.level(), ContextLevel::Ok);
         let near = ContextUse::estimate(165_000, None);
         assert_eq!(near.percent(), 82);
-        assert_eq!(near.level(), ContextLevel::Near);
         // Passou da janela padrao: so pode ser a estendida.
         assert_eq!(
             ContextUse::estimate(250_000, None).window,

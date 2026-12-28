@@ -269,6 +269,14 @@ fn content_text(content: &Value) -> Option<String> {
 
 /// Uma linha, sem espaços repetidos nem caracteres de controle, cortada em `max` caracteres.
 fn one_line(text: &str, max: usize) -> String {
+    // Masked before the cut: a secret split by it would no longer be recognized later.
+    let masked;
+    let text = if text.chars().count() > max {
+        masked = crate::secrets::mask_secrets(text).0;
+        masked.as_str()
+    } else {
+        text
+    };
     let mut out = String::new();
     let mut count = 0;
     for word in text

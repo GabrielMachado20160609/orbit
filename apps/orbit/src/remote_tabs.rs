@@ -46,6 +46,7 @@ pub fn on_remote_tab(command: &Command) -> OnRemoteTab {
         Command::SendInterrupt => OnRemoteTab::Interrupt,
         Command::NextTab | Command::PrevTab => OnRemoteTab::BackToLocal,
         Command::CompactAgentContext
+        | Command::ContinueClean
         | Command::AgentVoice
         | Command::AgentDictateAgy
         | Command::SplitVertical

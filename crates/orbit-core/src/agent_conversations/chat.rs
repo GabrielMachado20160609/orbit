@@ -3,7 +3,7 @@
 //!
 //! Só o fim do arquivo é lido, porque um transcript cresce sem limite.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -82,6 +82,37 @@ pub fn for_phone(
     }
 }
 
+/// The recent part of a conversation, for a handover to a new session.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Recap {
+    pub items: Vec<RemoteChatItem>,
+    /// Steps of the agent's own task list that are not done.
+    pub open_steps: Vec<String>,
+    /// The conversation started before the first item.
+    pub earlier: bool,
+}
+
+/// Reads the end of conversation `id`. `None` when its CLI has no transcript Orbit can read, or
+/// nothing was written yet. Reads files: call it off the interface thread.
+pub fn recap(sources: &Sources, agent: AgentKind, id: &str) -> Option<Recap> {
+    let path = chat_file(sources, agent, id)?;
+    let (chat, earlier) = read_chat(agent, &path)?;
+    if chat.items.is_empty() {
+        return None;
+    }
+    let mut steps = chat.steps;
+    steps.extend(chat.tasks.into_values());
+    Some(Recap {
+        items: chat.items,
+        open_steps: steps
+            .into_iter()
+            .filter(|step| !step.done)
+            .map(|step| step.text)
+            .collect(),
+        earlier,
+    })
+}
+
 fn chat_file(sources: &Sources, agent: AgentKind, id: &str) -> Option<PathBuf> {
     if !valid_id(id) {
         return None;
@@ -119,10 +150,12 @@ fn keep_newest(items: &mut Vec<RemoteChatItem>) -> bool {
 
 /// Itens do fim da conversa e se havia mais antes deles.
 fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
+    read_chat(agent, path).map_or_else(Default::default, |(chat, cut)| (chat.items, cut))
+}
+
+fn read_chat(agent: AgentKind, path: &Path) -> Option<(Chat, bool)> {
     let mut chat = Chat::default();
-    let Some((raw, cut)) = tail(path) else {
-        return (Vec::new(), false);
-    };
+    let (raw, cut) = tail(path)?;
     // A primeira linha de um pedaço vem pela metade. A última também pode vir, com a CLI
     // escrevendo: ela não se lê e aparece na próxima vez.
     for line in raw.split(|b| *b == b'\n').skip(usize::from(cut)) {
@@ -136,7 +169,7 @@ fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
             AgentKind::Agy | AgentKind::Copilot | AgentKind::OpenCode => {}
         }
     }
-    (chat.items, cut)
+    Some((chat, cut))
 }
 
 fn tail(path: &Path) -> Option<(Vec<u8>, bool)> {
@@ -156,6 +189,20 @@ struct Chat {
     /// Quantos itens havia depois de cada linha do Claude Code. Quando a pessoa volta a um ponto
     /// da conversa, o pedido novo aponta para a linha dele e o que veio depois não vale mais.
     after: HashMap<String, usize>,
+    /// Latest task list sent as a whole (`TodoWrite`, `update_plan`).
+    steps: Vec<Step>,
+    /// Task list kept one task at a time (`TaskCreate`, `TaskUpdate`), by task number.
+    tasks: BTreeMap<u64, Step>,
+}
+
+/// A step of the agent's own task list.
+struct Step {
+    text: String,
+    done: bool,
+}
+
+fn is_done(status: Option<&str>) -> bool {
+    matches!(status, Some("completed" | "cancelled" | "deleted"))
 }
 
 impl Chat {
@@ -194,6 +241,52 @@ impl Chat {
             self.actions.insert(id.to_string(), (at, actions.len()));
         }
         actions.push(action);
+    }
+
+    /// Follows the agent's task list through the tools that change it.
+    fn note_steps(&mut self, tool: &str, input: &Value) {
+        let list = match tool {
+            "TodoWrite" | "todo_write" => input.get("todos"),
+            "update_plan" => input.get("plan"),
+            "TaskUpdate" => {
+                let id = input
+                    .get("taskId")
+                    .and_then(|id| id.as_u64().or_else(|| id.as_str()?.parse().ok()));
+                if let Some(task) = id.and_then(|id| self.tasks.get_mut(&id)) {
+                    if let Some(status) = text_field(input, "status") {
+                        task.done = is_done(Some(status));
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        if let Some(list) = list.and_then(Value::as_array) {
+            self.steps = list
+                .iter()
+                .filter_map(|step| {
+                    let text = text_field(step, "content").or_else(|| text_field(step, "step"))?;
+                    Some(Step {
+                        text: text.to_string(),
+                        done: is_done(text_field(step, "status")),
+                    })
+                })
+                .collect();
+        }
+    }
+
+    /// `TaskCreate` only tells the task number in its result.
+    fn note_created_task(&mut self, result: &str) {
+        let Some((id, text)) = result
+            .strip_prefix("Task #")
+            .and_then(|rest| rest.split_once(" created successfully: "))
+        else {
+            return;
+        };
+        if let Ok(id) = id.parse() {
+            let text = text.trim().to_string();
+            self.tasks.insert(id, Step { text, done: false });
+        }
     }
 
     fn fail(&mut self, id: &str) {
@@ -240,9 +333,13 @@ impl Chat {
             return;
         };
         for block in content.as_array().into_iter().flatten() {
-            if text_field(block, "type") == Some("tool_result")
-                && block.get("is_error").and_then(Value::as_bool) == Some(true)
-            {
+            if text_field(block, "type") != Some("tool_result") {
+                continue;
+            }
+            if let Some(result) = block.get("content").and_then(content_text) {
+                self.note_created_task(&result);
+            }
+            if block.get("is_error").and_then(Value::as_bool) == Some(true) {
                 self.fail(text_field(block, "tool_use_id").unwrap_or_default());
             }
         }
@@ -266,6 +363,7 @@ impl Chat {
                 Some("tool_use") => {
                     let name = text_field(block, "name").unwrap_or("?");
                     let input = block.get("input").unwrap_or(&Value::Null);
+                    self.note_steps(name, input);
                     self.action(text_field(block, "id"), action(name, input));
                 }
                 _ => {}
@@ -296,6 +394,7 @@ impl Chat {
                 let input = text_field(payload, "arguments")
                     .and_then(|raw| serde_json::from_str(raw).ok())
                     .unwrap_or(Value::Null);
+                self.note_steps(name, &input);
                 self.action(None, action(name, &input));
             }
             Some("custom_tool_call") => {
@@ -335,6 +434,7 @@ impl Chat {
                         } else if let Some(call) = part.get("functionCall") {
                             let name = text_field(call, "name").unwrap_or("?");
                             let input = call.get("args").unwrap_or(&Value::Null);
+                            self.note_steps(name, input);
                             self.action(text_field(call, "id"), action(name, input));
                         }
                     }
@@ -388,10 +488,19 @@ fn written(text: &str) -> bool {
     path || as_prompt(text).is_some()
 }
 
+/// The first `max` characters and whether anything was left out. A text that has to be cut is
+/// masked first: a secret split by the cut would no longer be recognized later.
 fn clip(text: &str, max: usize) -> (String, bool) {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => (text[..at].to_string(), true),
-        None => (text.to_string(), false),
+    if text.char_indices().nth(max).is_none() {
+        return (text.to_string(), false);
+    }
+    let mut masked = crate::secrets::mask_secrets(text).0;
+    match masked.char_indices().nth(max) {
+        Some((at, _)) => {
+            masked.truncate(at);
+            (masked, true)
+        }
+        None => (masked, false),
     }
 }
 
@@ -554,6 +663,86 @@ mod tests {
 
     fn replied(uuid: &str, blocks: Value) -> Value {
         json!({"type": "assistant", "uuid": uuid, "message": {"content": blocks}})
+    }
+
+    fn tool(name: &str, input: Value) -> Value {
+        json!([{"type": "tool_use", "id": name, "name": name, "input": input}])
+    }
+
+    #[test]
+    fn a_secret_across_the_text_limit_does_not_reach_the_handover() {
+        let lab = Lab::new();
+        let head = "We decided on postgres://admin:ReplySecretPassw0rd";
+        // The limit falls right before the `@`.
+        let filler = MAX_TEXT_CHARS - head.len() - ". ".len();
+        let reply = format!("{}. {head}@db.internal/app for this.", "a".repeat(filler));
+        lab.claude(&[
+            said("u1", "", "Fix the login"),
+            replied("a1", json!([{ "type": "text", "text": reply }])),
+        ]);
+        let sources = Sources {
+            claude: Some(lab.0.join("claude")),
+            ..Sources::default()
+        };
+        let found = recap(&sources, AgentKind::Claude, ID).unwrap();
+        let text = crate::context_guard::Handover::default()
+            .with_recap(&found, None)
+            .render();
+        assert!(text.contains("We decided on postgres://admin:"), "{text}");
+        assert!(!text.contains("ReplySecret"), "{text}");
+    }
+
+    #[test]
+    fn a_recap_lists_the_steps_that_are_not_done() {
+        let lab = Lab::new();
+        let sources = Sources {
+            claude: Some(lab.0.join("claude")),
+            codex: Some(lab.0.join("codex")),
+            ..Sources::default()
+        };
+        assert_eq!(recap(&sources, AgentKind::Claude, ID), None);
+        let created = |n: u32, name: &str| {
+            json!({"type": "user", "message": {"content": [{
+                "type": "tool_result", "tool_use_id": "t",
+                "content": format!("Task #{n} created successfully: {name}"),
+            }]}})
+        };
+        lab.claude(&[
+            said("1", "", "ship it"),
+            replied(
+                "2",
+                tool(
+                    "TodoWrite",
+                    json!({"todos": [
+                        {"content": "write", "status": "completed"},
+                        {"content": "test", "status": "in_progress"},
+                    ]}),
+                ),
+            ),
+            created(1, "review"),
+            created(2, "release"),
+            replied(
+                "3",
+                tool("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
+            ),
+        ]);
+        let found = recap(&sources, AgentKind::Claude, ID).unwrap();
+        assert_eq!(found.open_steps, ["test", "release"]);
+        assert_eq!(found.items[0], user("ship it"));
+        assert!(!found.earlier);
+
+        let plan = json!({"plan": [
+            {"step": "read", "status": "completed"},
+            {"step": "fix", "status": "pending"},
+        ]});
+        lab.write(
+            &format!("codex/sessions/2026/12/24/rollout-2026-12-24T10-00-00-{ID}.jsonl"),
+            &[json!({"type": "response_item", "payload": {
+                "type": "function_call", "name": "update_plan", "arguments": plan.to_string(),
+            }})],
+        );
+        let found = recap(&sources, AgentKind::Codex, ID).unwrap();
+        assert_eq!(found.open_steps, ["fix"]);
     }
 
     #[test]

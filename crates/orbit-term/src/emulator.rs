@@ -550,6 +550,36 @@ impl TerminalEmulator {
         out
     }
 
+    /// [`Self::scrollback_text`] with soft-wrapped rows joined back into one line, so a word
+    /// split by the width of the terminal reads whole.
+    pub fn unwrapped_text(&self) -> String {
+        let grid = self.term.grid();
+        let last = Column(grid.columns() - 1);
+        let history = grid.history_size() as i64;
+        let mut out = String::new();
+        let mut line_start = 0;
+        for abs in 0..history + grid.screen_lines() as i64 {
+            let row = &grid[Line((abs - history) as i32)];
+            for cell in (0..=last.0).map(|col| &row[Column(col)]) {
+                if !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    && !cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    out.push(if cell.c == '\0' { ' ' } else { cell.c });
+                }
+            }
+            if !row[last].flags.contains(CellFlags::WRAPLINE) {
+                out.truncate(line_start + out[line_start..].trim_end().len());
+                out.push('\n');
+                line_start = out.len();
+            }
+        }
+        out.truncate(out.trim_end().len());
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out
+    }
+
     /// Saved form of the main screen for restoring a session later: every line above
     /// the cursor (the current prompt line is left out), the newest `max_lines` only,
     /// with colors and text styles as SGR escapes. Soft-wrapped lines stay joined so
@@ -1344,6 +1374,17 @@ mod tests {
         assert!(emu.scrollback_ansi(100).is_none());
         emu.feed(b"x\r\n\x1b[?1049h");
         assert!(emu.scrollback_ansi(100).is_none());
+    }
+
+    #[test]
+    fn unwrapped_text_joins_soft_wrapped_rows() {
+        let mut emu = TerminalEmulator::new(10, 4, 100);
+        emu.feed(b"abcdefghijklmnopqrstuvwxy\r\nnext \xe6\x97\xa5\r\n");
+        assert_eq!(
+            emu.unwrapped_text(),
+            "abcdefghijklmnopqrstuvwxy\nnext \u{65e5}\n"
+        );
+        assert_eq!(TerminalEmulator::new(10, 4, 100).unwrapped_text(), "");
     }
 
     #[test]

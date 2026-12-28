@@ -436,3 +436,32 @@ fn snippets_and_titles_are_cut_on_characters() {
         "{got}"
     );
 }
+
+#[test]
+fn a_secret_across_the_title_limit_does_not_reach_the_handover() {
+    let orbit = Home::new("title-secret");
+    let head = "postgres://admin:TitleSecretPassw0rd";
+    // The limit falls right before the `@`.
+    let filler = "a ".repeat((TITLE_CHARS - head.len()) / 2);
+    remember_seen(
+        &orbit.0,
+        SeenConversation {
+            id: A.into(),
+            cwd: orbit.0.clone(),
+            title: format!("{filler}{head}@db.internal/app"),
+            updated: Utc::now(),
+        },
+    )
+    .unwrap();
+    let listed = list(&Sources {
+        orbit: Some(orbit.0.clone()),
+        ..Sources::default()
+    });
+    let text = crate::context_guard::Handover {
+        goal: Some(listed[0].title.clone()),
+        ..Default::default()
+    }
+    .render();
+    assert!(text.contains("postgres://admin:"), "{text}");
+    assert!(!text.contains("TitleSecret"), "{text}");
+}

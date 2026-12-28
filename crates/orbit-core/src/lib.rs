@@ -17,6 +17,7 @@ pub mod background_save;
 pub mod codex_usage;
 pub mod command_history;
 pub mod config_reload;
+pub mod context_guard;
 pub mod copilot_hooks;
 pub mod credential_prompt;
 pub mod custom_agents;

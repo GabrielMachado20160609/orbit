@@ -35,6 +35,8 @@ pub enum Command {
     LaunchCustomAgent(String),
     RescanAgents,
     CompactAgentContext,
+    /// Opens a clean session of the same agent with a handover of the current one.
+    ContinueClean,
     ShowAgentRun,
     /// Tela "Custos e uso" do Claude.
     ShowCosts,
@@ -443,6 +445,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "compactar compact compress contexto context resumir conversa tokens limite agente",
+    },
+    StaticCommand {
+        command: Command::ContinueClean,
+        title: "Continue clean",
+        category: "Agents",
+        shortcut: None,
+        keywords: "handover handoff context fresh new session clean tokens cache agent",
     },
     StaticCommand {
         command: Command::ShowAgentRun,
@@ -2751,8 +2760,8 @@ mod tests {
 
     #[test]
     fn every_palette_text_has_english() {
-        // Nomes proprios que ficam iguais em ingles.
-        let same = ["Git", "Docker"];
+        // Proper names, and titles written in English from the start.
+        let same = ["Git", "Docker", "Continue clean"];
         for cmd in STATIC_COMMANDS {
             assert!(
                 same.contains(&cmd.title) || crate::i18n::has_english(cmd.title),

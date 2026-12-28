@@ -70,6 +70,7 @@ impl CodexTokens {
             output: self.output_tokens,
             cache_read: cached,
             cache_creation: 0,
+            cache_creation_1h: 0,
         }
     }
 }
@@ -212,6 +213,7 @@ impl CodexUsageReader {
             last_prompt: self.last_prompt,
             context_window: self.context_window,
             by_model: Default::default(),
+            cache: None,
         }
     }
 }

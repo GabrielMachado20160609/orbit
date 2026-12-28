@@ -2019,6 +2019,7 @@ host = "-oProxyCommand=x"
                 billing: crate::agent_costs::BillingPreference::Api,
                 read_status_line: false,
                 follow_agent: false,
+                context_warn_pct: 45,
             },
             environment: Default::default(),
             panels: PanelVisibility {

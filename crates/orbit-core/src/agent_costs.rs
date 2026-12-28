@@ -39,8 +39,10 @@ pub struct ModelPrice {
     pub input: f64,
     pub output: f64,
     pub cache_read: f64,
-    /// Gravação de cache de 5 minutos (1,25 vez a entrada). O transcript não separa a de 1 hora.
+    /// Cache write kept for 5 minutes: 1.25 times the input price.
     pub cache_write: f64,
+    /// Cache write kept for 1 hour: 2 times the input price.
+    pub cache_write_1h: f64,
 }
 
 const fn price(input: f64, output: f64, cache_read: f64) -> ModelPrice {
@@ -49,6 +51,7 @@ const fn price(input: f64, output: f64, cache_read: f64) -> ModelPrice {
         output,
         cache_read,
         cache_write: input * 1.25,
+        cache_write_1h: input * 2.0,
     }
 }
 
@@ -144,7 +147,8 @@ pub fn estimate(tokens: &TokenUsage, price: ModelPrice) -> f64 {
     (tokens.input as f64 * price.input
         + tokens.output as f64 * price.output
         + tokens.cache_read as f64 * price.cache_read
-        + tokens.cache_creation as f64 * price.cache_write)
+        + tokens.cache_creation_5m() as f64 * price.cache_write
+        + tokens.cache_creation_1h as f64 * price.cache_write_1h)
         / 1_000_000.0
 }
 
@@ -160,6 +164,93 @@ pub fn estimate_by_model(by_model: &BTreeMap<String, TokenUsage>) -> (f64, bool)
         }
     }
     (total, missing)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompt cache lifetime
+// ---------------------------------------------------------------------------------------------
+
+/// Lifetime of a default cache write.
+pub const CACHE_TTL_5M_SECS: u64 = 5 * 60;
+/// Lifetime of an extended cache write.
+pub const CACHE_TTL_1H_SECS: u64 = 60 * 60;
+
+/// Prompt cache of a Claude session as of its latest response.
+///
+/// Orbit only reports it: it never sends anything to keep a cache alive, because that would spend
+/// the user's tokens without being asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheState {
+    /// Lifetime of the latest cache write.
+    pub ttl_secs: u64,
+    /// Latest response that wrote or read the cache. Reading renews the lifetime.
+    pub last_activity: DateTime<Utc>,
+    /// Tokens in the cache.
+    pub cached_tokens: u64,
+}
+
+impl CacheState {
+    /// State after a response with `usage`. `previous` keeps the lifetime when the response only
+    /// read the cache; `None` when it did not use the cache at all.
+    pub fn after_response(
+        previous: Option<&Self>,
+        usage: &TokenUsage,
+        at: DateTime<Utc>,
+    ) -> Option<Self> {
+        let cached_tokens = usage.cache_read + usage.cache_creation;
+        if cached_tokens == 0 {
+            return None;
+        }
+        let ttl_secs = if usage.cache_creation_1h > 0 {
+            CACHE_TTL_1H_SECS
+        } else if usage.cache_creation > 0 {
+            CACHE_TTL_5M_SECS
+        } else {
+            previous.map_or(CACHE_TTL_5M_SECS, |p| p.ttl_secs)
+        };
+        Some(Self {
+            ttl_secs,
+            last_activity: at,
+            cached_tokens,
+        })
+    }
+
+    /// Seconds until the cache expires; zero once it has. A clock behind the transcript never
+    /// yields more than the lifetime.
+    pub fn remaining_secs(&self, now: DateTime<Utc>) -> u64 {
+        let age = now
+            .signed_duration_since(self.last_activity)
+            .num_seconds()
+            .max(0) as u64;
+        self.ttl_secs.saturating_sub(age)
+    }
+
+    pub fn is_warm(&self, now: DateTime<Utc>) -> bool {
+        self.remaining_secs(now) > 0
+    }
+
+    pub fn is_cold(&self, now: DateTime<Utc>) -> bool {
+        !self.is_warm(now)
+    }
+
+    /// Still warm, with `threshold_secs` or less to go.
+    pub fn is_expiring_soon(&self, now: DateTime<Utc>, threshold_secs: u64) -> bool {
+        self.is_warm(now) && self.remaining_secs(now) <= threshold_secs
+    }
+
+    /// How early to flag the expiry: 1 minute for a 5-minute cache, 5 minutes for a 1-hour one.
+    pub fn expiry_notice_secs(&self) -> u64 {
+        (self.ttl_secs / 5).min(CACHE_TTL_5M_SECS)
+    }
+
+    /// Time left in short form, `42m` or `50s`; `None` once cold.
+    pub fn time_left(&self, now: DateTime<Utc>) -> Option<String> {
+        match self.remaining_secs(now) {
+            0 => None,
+            secs if secs < 60 => Some(format!("{secs}s")),
+            secs => Some(format!("{}m", secs / 60)),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -242,6 +333,7 @@ impl StatusSnapshot {
             last_prompt: self.context.map_or(0, |c| c.used),
             context_window: self.context.map(|c| c.window),
             by_model: BTreeMap::new(),
+            cache: None,
         })
     }
 }
@@ -655,6 +747,14 @@ pub struct UsageSettings {
     /// termina, e responder daqui ou do celular.
     #[serde(skip_serializing_if = "is_true")]
     pub follow_agent: bool,
+    /// Context usage, in percent, from which Orbit suggests compacting or continuing in a clean
+    /// session ([`crate::context_guard`]).
+    #[serde(skip_serializing_if = "is_default_context_warn")]
+    pub context_warn_pct: u64,
+}
+
+fn is_default_context_warn(percent: &u64) -> bool {
+    *percent == crate::context_guard::DEFAULT_WARN_PERCENT
 }
 
 fn is_auto(p: &BillingPreference) -> bool {
@@ -672,6 +772,7 @@ impl Default for UsageSettings {
             billing: BillingPreference::Auto,
             read_status_line: true,
             follow_agent: true,
+            context_warn_pct: crate::context_guard::DEFAULT_WARN_PERCENT,
         }
     }
 }
@@ -1506,6 +1607,7 @@ mod tests {
             output,
             cache_read: read,
             cache_creation: write,
+            cache_creation_1h: 0,
         }
     }
 
@@ -1544,6 +1646,88 @@ mod tests {
         assert!(!missing);
         by_model.insert("modelo-x".to_string(), tokens(10, 10, 0, 0));
         assert!(estimate_by_model(&by_model).1);
+    }
+
+    #[test]
+    fn one_hour_cache_writes_cost_twice_the_input() {
+        let price = price_for("claude-opus-5-5").unwrap();
+        assert_eq!(price.cache_write, price.input * 1.25);
+        assert_eq!(price.cache_write_1h, price.input * 2.0);
+        let write = |total, one_hour| TokenUsage {
+            cache_creation: total,
+            cache_creation_1h: one_hour,
+            ..TokenUsage::default()
+        };
+        let cost = |usage| estimate(&usage, price);
+        assert!((cost(write(1_000_000, 0)) - 5.0).abs() < 1e-9);
+        assert!((cost(write(1_000_000, 1_000_000)) - 8.0).abs() < 1e-9);
+        // 400k at 1.25x and 600k at 2x.
+        assert!((cost(write(1_000_000, 600_000)) - 6.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_history_saved_before_the_1h_split_still_loads() {
+        let old = r#"{"input":1,"output":2,"cache_read":3,"cache_creation":4}"#;
+        let usage: TokenUsage = serde_json::from_str(old).unwrap();
+        assert_eq!(usage, tokens(1, 2, 3, 4));
+        assert_eq!(usage.cache_creation_5m(), 4);
+    }
+
+    #[test]
+    fn cache_goes_from_warm_to_expiring_to_cold() {
+        let start = Utc::now();
+        let at = |secs| start + Duration::seconds(secs);
+        for (ttl_secs, notice) in [(CACHE_TTL_5M_SECS, 60), (CACHE_TTL_1H_SECS, 300)] {
+            let cache = CacheState {
+                ttl_secs,
+                last_activity: start,
+                cached_tokens: 10,
+            };
+            assert_eq!(cache.expiry_notice_secs(), notice);
+            let ttl = ttl_secs as i64;
+            let soon = ttl - notice as i64;
+            assert!(cache.is_warm(at(0)) && !cache.is_cold(at(0)));
+            assert!(!cache.is_expiring_soon(at(soon - 1), notice));
+            assert!(cache.is_expiring_soon(at(soon), notice));
+            assert!(cache.is_warm(at(ttl - 1)));
+            assert!(cache.is_cold(at(ttl)));
+            assert!(!cache.is_expiring_soon(at(ttl), notice));
+            assert_eq!(cache.time_left(at(ttl)), None);
+            assert_eq!(cache.time_left(at(ttl - 50)).as_deref(), Some("50s"));
+            assert_eq!(cache.time_left(at(ttl - 250)).as_deref(), Some("4m"));
+            // The local clock is behind the transcript.
+            assert_eq!(cache.remaining_secs(at(-30)), ttl_secs);
+        }
+    }
+
+    #[test]
+    fn cache_lifetime_follows_the_latest_write() {
+        let now = Utc::now();
+        let one_hour = TokenUsage {
+            cache_creation_1h: 50,
+            ..tokens(1, 1, 0, 50)
+        };
+        let first = CacheState::after_response(None, &one_hour, now).unwrap();
+        assert_eq!((first.ttl_secs, first.cached_tokens), (3600, 50));
+        // A read renews the cache and keeps its lifetime.
+        let later = now + Duration::minutes(30);
+        let read = CacheState::after_response(Some(&first), &tokens(1, 1, 50, 0), later).unwrap();
+        assert_eq!((read.ttl_secs, read.last_activity), (3600, later));
+        let short = CacheState::after_response(Some(&read), &tokens(1, 1, 50, 5), later).unwrap();
+        assert_eq!((short.ttl_secs, short.cached_tokens), (300, 55));
+        assert_eq!(
+            CacheState::after_response(Some(&short), &tokens(9, 9, 0, 0), later),
+            None
+        );
+    }
+
+    #[test]
+    fn context_warning_percent_is_optional_in_the_config() {
+        let settings: UsageSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.context_warn_pct, 60);
+        assert!(!serde_json::to_string(&settings)
+            .unwrap()
+            .contains("context_warn_pct"));
     }
 
     const SUBSCRIPTION: &str = r#"{"session_id":"abc","model":{"id":"claude-opus-5-5","display_name":"Opus"},

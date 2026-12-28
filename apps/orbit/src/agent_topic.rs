@@ -43,13 +43,20 @@ fn is_text(c: char) -> bool {
 }
 
 fn tidy(text: &str) -> Option<String> {
-    let text: String = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect();
+    let flat = |text: &str| -> String {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect()
+    };
+    let mut line = flat(text);
+    // Masked before the cut: a secret split by it would no longer be recognized later.
+    if line.chars().count() > MAX_CHARS {
+        line = flat(&orbit_core::secrets::mask_secrets(text).0);
+    }
+    let text = line;
     if !text.chars().any(char::is_alphanumeric) {
         return None;
     }
@@ -132,5 +139,24 @@ mod tests {
         assert_eq!(long, "Troque a biblioteca de datas, porque a atual…");
         let glued = from_prompt(&"á".repeat(200)).unwrap();
         assert_eq!(glued.chars().count(), MAX_CHARS);
+    }
+
+    #[test]
+    fn secrets_are_masked_before_the_topic_is_cut() {
+        // The 48-character cut falls inside the password, before the `@`.
+        let prompt = "Fix the login of postgres://admin:TopicSecretPassw0rd@db.internal/app";
+        let topics = [
+            from_prompt(prompt),
+            from_terminal_title(CLAUDE, &format!("\u{2733} {prompt}")),
+        ];
+        for topic in topics {
+            let handover = orbit_core::context_guard::Handover {
+                goal: topic,
+                ..Default::default()
+            }
+            .render();
+            assert!(handover.contains("postgres://admin:"), "{handover}");
+            assert!(!handover.contains("Topic"), "{handover}");
+        }
     }
 }

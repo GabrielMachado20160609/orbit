@@ -850,6 +850,7 @@ pub enum SettingsMsg {
     Billing(BillingPick),
     ReadStatusLine(bool),
     FollowAgent(bool),
+    ContextWarn(ContextPick),
     Open,
 }
 
@@ -887,6 +888,11 @@ pub fn update_settings(
             settings.follow_agent = on;
             changed
         }
+        SettingsMsg::ContextWarn(pick) => {
+            let changed = settings.context_warn_pct != pick.0;
+            settings.context_warn_pct = pick.0;
+            changed
+        }
         SettingsMsg::Open => false,
     }
 }
@@ -920,6 +926,15 @@ pub fn view_settings<'a>(
     .text_size(12)
     .padding([5, 8])
     .width(Length::Fixed(170.0))
+    .style(theme::settings_pick_list);
+    let context = iced::widget::pick_list(
+        context_picks(settings.context_warn_pct),
+        Some(ContextPick(settings.context_warn_pct)),
+        SettingsMsg::ContextWarn,
+    )
+    .text_size(12)
+    .padding([5, 8])
+    .width(Length::Fixed(110.0))
     .style(theme::settings_pick_list);
     let (typed, valid) = panel.amount_field(settings);
     let amount = iced::widget::text_input(tr("Desligado"), &typed)
@@ -965,6 +980,12 @@ pub fn view_settings<'a>(
                 .spacing(10)
                 .align_y(Alignment::Center),
             note(amount_note),
+            row![name("Context notice at"), context]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            note(
+                "Orbit suggests continuing in a clean session or compacting from this share of the context window, or from 250k tokens on larger windows. It warns again at 80%."
+            ),
             row![
                 name(tr("Ler pelo Claude Code")),
                 iced::widget::toggler(settings.read_status_line)
@@ -996,6 +1017,26 @@ pub fn view_settings<'a>(
     .into()
 }
 
+/// A percentage in the context notice picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextPick(pub u64);
+
+impl std::fmt::Display for ContextPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}%", self.0)
+    }
+}
+
+/// The offered percentages, plus the current one when `config.toml` has another.
+fn context_picks(current: u64) -> Vec<ContextPick> {
+    let mut picks = vec![40, 50, 60, 70];
+    if !picks.contains(&current) {
+        picks.push(current);
+        picks.sort_unstable();
+    }
+    picks.into_iter().map(ContextPick).collect()
+}
+
 /// Opção do seletor de cobrança em Configurações.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BillingPick(pub BillingPreference);
@@ -1018,6 +1059,25 @@ pub fn billing_picks() -> Vec<BillingPick> {
 mod tests {
     use super::*;
     use orbit_core::agent_costs::{RateLimits, SessionUpdate, StatusSnapshot};
+
+    #[test]
+    fn context_notice_keeps_a_percentage_typed_in_the_config() {
+        let shown = |current| -> Vec<String> {
+            let picks = context_picks(current);
+            picks.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(shown(60), ["40%", "50%", "60%", "70%"]);
+        assert_eq!(shown(45), ["40%", "45%", "50%", "60%", "70%"]);
+        let mut settings = UsageSettings::default();
+        let mut panel = CostsPanel::default();
+        let mut pick = |p| {
+            let msg = SettingsMsg::ContextWarn(ContextPick(p));
+            update_settings(&mut panel, &mut settings, msg)
+        };
+        assert!(pick(50));
+        assert!(!pick(50));
+        assert_eq!(settings.context_warn_pct, 50);
+    }
 
     #[test]
     fn formats_time_left_and_percent() {
