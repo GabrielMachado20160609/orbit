@@ -23543,6 +23543,8 @@ impl OrbitApp {
                     .clone()
                     .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
                 cfg = cfg.with_advisor(settings, &providers);
+            } else if self.config.orchestrator_mode == OrchestratorMode::Squad {
+                cfg = cfg.with_squad(Default::default(), Default::default(), &providers);
             }
             if !vaults.is_empty() {
                 let context = build_ai_vault_context(&vaults, &workspace_name, Some(&task), 6000);

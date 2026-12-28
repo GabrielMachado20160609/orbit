@@ -17,6 +17,8 @@ pub enum OrchestratorMode {
     Manual,
     /// Cheap executor for every step, strong advisor at three points.
     Advisor,
+    /// Roles spread over the installed CLIs, with cross-review.
+    Squad,
 }
 
 impl OrchestratorMode {
@@ -29,6 +31,7 @@ impl OrchestratorMode {
             Self::Auto => "Auto",
             Self::Manual => "Manual",
             Self::Advisor => "Advisor",
+            Self::Squad => "Squad",
         }
     }
 }

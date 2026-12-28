@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Squad mode (engine)**: set `orchestrator_mode = "squad"` to give each Flow step a role, spread the steps over the installed agent CLIs and have another CLI review the code. A review that asks for changes reopens the step, at most twice. The planner also receives a short structural index of the repository. Screens to configure it come later.
+
 ## [0.107.0] - 2026-12-28
 
 ### Added

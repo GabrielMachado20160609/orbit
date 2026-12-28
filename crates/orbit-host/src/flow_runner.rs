@@ -6,7 +6,7 @@
 //! [`OrchEvent`]s into a queue that the owner drains with [`FlowRunner::poll`] on a short timer
 //! while [`FlowRunner::is_active`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +32,10 @@ use orbit_core::{
     worktree_plan, AgentKind, HeadlessAccess, ManualEntry, ManualProfile, ModelChoice, NodeOutcome,
     OrchestratorMode, OrchestratorProvider, Plan, PlanSubtask, SubtaskRun, SubtaskState, TaskTier,
     Verdict, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+};
+use orbit_core::{
+    codebase_map, depends_on, review_instructions, squad_planning_prompt, squad_ready_batch,
+    with_review_feedback, AgentRole, FlowBudget, FlowSpend, SquadPolicy,
 };
 
 use crate::flow_process::{run_process, OnLine};
@@ -125,6 +129,8 @@ pub struct RunnerConfig {
     pub manual: Option<ManualSetup>,
     /// ADVISOR mode: executor and advisor models. `None` = not in ADVISOR.
     pub advisor: Option<AdvisorSetup>,
+    /// SQUAD mode: roles, cross-review and budget. `None` = not in SQUAD.
+    pub squad: Option<SquadSetup>,
     /// Reference notes from the vaults mapped to the project (opt-in), appended to prompts.
     pub vault_context: Option<String>,
     /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
@@ -143,6 +149,29 @@ pub struct AdvisorSetup {
     pub settings: AdvisorSettings,
     /// Usable providers and the program that runs each.
     pub programs: HashMap<AgentKind, PathBuf>,
+}
+
+/// SQUAD-mode selection carried by a run.
+#[derive(Debug, Clone)]
+pub struct SquadSetup {
+    pub policy: SquadPolicy,
+    pub budget: FlowBudget,
+    /// Usable providers and the program that runs each.
+    pub programs: HashMap<AgentKind, PathBuf>,
+    /// Give the planner the structural index of the repository.
+    pub codebase_map: bool,
+    /// Provider and tier of each subtask, filled when the plan is accepted.
+    pub assignments: HashMap<String, (AgentKind, TaskTier)>,
+}
+
+impl SquadSetup {
+    fn available(&self) -> Vec<AgentKind> {
+        AgentKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| self.programs.contains_key(k))
+            .collect()
+    }
 }
 
 /// MANUAL-mode selection data carried by a run.
@@ -207,6 +236,24 @@ impl RunnerConfig {
         self
     }
 
+    /// Switch this run to SQUAD mode.
+    pub fn with_squad(
+        mut self,
+        policy: SquadPolicy,
+        budget: FlowBudget,
+        providers: &[OrchestratorProvider],
+    ) -> Self {
+        let programs = self.usable_programs(providers);
+        self.squad = Some(SquadSetup {
+            policy,
+            budget,
+            programs,
+            codebase_map: true,
+            assignments: HashMap::new(),
+        });
+        self
+    }
+
     /// Program of every usable provider. In fake mode every provider counts as
     /// available so the tables can be exercised without installed CLIs.
     fn usable_programs(&self, providers: &[OrchestratorProvider]) -> HashMap<AgentKind, PathBuf> {
@@ -255,6 +302,7 @@ impl RunnerConfig {
                 fake_cmd,
                 manual: None,
                 advisor: None,
+                squad: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
                 session_env: Vec::new(),
@@ -270,6 +318,7 @@ impl RunnerConfig {
                 fake_cmd,
                 manual: None,
                 advisor: None,
+                squad: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
                 session_env: Vec::new(),
@@ -286,6 +335,14 @@ impl RunnerConfig {
     /// Provider and model of a subtask: AUTO tier default, or in MANUAL the
     /// override / profile entry.
     pub fn resolve_model(&self, id: &str, tier: TaskTier) -> (AgentKind, ModelChoice) {
+        if let Some(squad) = &self.squad {
+            let (kind, tier) = squad
+                .assignments
+                .get(id)
+                .copied()
+                .unwrap_or((self.kind, tier));
+            return (kind, model_for(kind, tier));
+        }
         if let Some(a) = &self.advisor {
             return self.advisor_entry(&a.settings.executor, &a.programs, TaskTier::Light);
         }
@@ -327,6 +384,16 @@ impl RunnerConfig {
 
     /// Provider and model of the planner: the executor in ADVISOR mode.
     fn planner_model(&self) -> (AgentKind, ModelChoice) {
+        if let Some(squad) = &self.squad {
+            let architect = PlanSubtask {
+                role: Some(AgentRole::Architect),
+                ..PlanSubtask::default()
+            };
+            let (kind, tier) = squad
+                .policy
+                .route(&architect, self.kind, &squad.available(), None);
+            return (kind, model_for(kind, tier));
+        }
         match &self.advisor {
             Some(a) => self.advisor_entry(&a.settings.executor, &a.programs, TaskTier::Light),
             None => (self.kind, model_for(self.kind, TaskTier::Standard)),
@@ -339,6 +406,7 @@ impl RunnerConfig {
             .as_ref()
             .and_then(|m| m.programs.get(&kind))
             .or_else(|| self.advisor.as_ref().and_then(|a| a.programs.get(&kind)))
+            .or_else(|| self.squad.as_ref().and_then(|s| s.programs.get(&kind)))
             .cloned()
             .unwrap_or_else(|| {
                 if kind == self.kind {
@@ -399,6 +467,11 @@ impl RunnerConfig {
 
     /// Command of a node. `dependencies` go into the prompt as delimited data.
     fn subtask_command(&self, t: &PlanSubtask, dependencies: &[(String, NodeOutcome)]) -> Command {
+        let review = t.reviews.as_deref().filter(|_| self.squad.is_some());
+        let task = match review {
+            Some(target) => format!("{}\n\n{}", t.prompt, review_instructions(target)),
+            None => t.prompt.clone(),
+        };
         if self.is_fake() {
             let script = self
                 .fake_cmd
@@ -408,12 +481,12 @@ impl RunnerConfig {
             c.arg("-c").arg(script);
             c.env("ORBIT_SUBTASK_ID", &t.id)
                 .env("ORBIT_SUBTASK_TIER", t.tier.id())
-                .env("ORBIT_SUBTASK_PROMPT", node_prompt(&t.prompt, dependencies));
+                .env("ORBIT_SUBTASK_PROMPT", node_prompt(&task, dependencies));
             self.apply_vault_env(&mut c);
             c
         } else {
             let (kind, model) = self.resolve_model(&t.id, t.tier);
-            let prompt = node_prompt(&self.prompt_with_vaults(&t.prompt, 2000), dependencies);
+            let prompt = node_prompt(&self.prompt_with_vaults(&task, 2000), dependencies);
             let access = HeadlessAccess::for_node(t.changes_code, self.skip_permissions);
             self.agent_command(kind, &model, &prompt, access)
         }
@@ -447,7 +520,14 @@ fn spawn_planner(
                 })
                 .and_then(|raw| parse_plan(&raw).map_err(|e| e.to_string()))
         } else {
-            let prompt = cfg.prompt_with_vaults(&planning_prompt(&task, &providers), 6000);
+            let base = match &cfg.squad {
+                Some(squad) => {
+                    let map = squad.codebase_map.then(|| codebase_map(&cfg.cwd)).flatten();
+                    squad_planning_prompt(&task, &providers, map.as_deref())
+                }
+                None => planning_prompt(&task, &providers),
+            };
+            let prompt = cfg.prompt_with_vaults(&base, 6000);
             let (kind, model) = cfg.planner_model();
             let cmd = cfg.agent_command(kind, &model, &prompt, HeadlessAccess::ReadOnly);
             let stdout = Arc::new(Mutex::new(String::new()));
@@ -854,6 +934,16 @@ pub struct FlowRunner {
     pending_plan: Option<Plan>,
     /// The advisor is writing the final result.
     consolidating: bool,
+    /// SQUAD mode: times each node was reopened by a review.
+    review_rounds: HashMap<String, u8>,
+    /// SQUAD mode: review findings per node, added to its next prompt.
+    feedback: HashMap<String, Vec<(String, NodeOutcome)>>,
+    /// SQUAD mode: reviewed nodes with a verdict still to be acted on.
+    unsettled: HashSet<String>,
+    /// Node attempts started, for the budget.
+    dispatched: usize,
+    /// Why the budget stopped the run from starting more nodes.
+    budget_notice: Option<String>,
 }
 
 impl Default for FlowRunner {
@@ -898,6 +988,11 @@ impl FlowRunner {
             advice: HashMap::new(),
             pending_plan: None,
             consolidating: false,
+            review_rounds: HashMap::new(),
+            feedback: HashMap::new(),
+            unsettled: HashSet::new(),
+            dispatched: 0,
+            budget_notice: None,
         }
     }
 
@@ -1097,6 +1192,9 @@ impl FlowRunner {
                     reason: s.reason.clone(),
                     depends_on: s.depends_on.clone(),
                     changes_code: s.changes_code,
+                    role: s.role,
+                    agent: None,
+                    reviews: s.reviews.clone(),
                 })
                 .collect(),
         };
@@ -1117,6 +1215,12 @@ impl FlowRunner {
                 }
                 r
             })
+            .collect();
+        self.review_rounds = rec
+            .subtasks
+            .iter()
+            .filter(|s| s.review_rounds > 0)
+            .map(|s| (s.id.clone(), s.review_rounds))
             .collect();
         self.plan = Some(plan);
         self.task = rec.task.clone();
@@ -1194,10 +1298,8 @@ impl FlowRunner {
                     title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
                     tier: t.tier,
                     model: cfg.model_label(&t.id, t.tier),
-                    provider: cfg
-                        .manual
-                        .as_ref()
-                        .map(|_| cfg.resolve_model(&t.id, t.tier).0.id().to_string()),
+                    provider: (cfg.manual.is_some() || cfg.squad.is_some())
+                        .then(|| cfg.resolve_model(&t.id, t.tier).0.id().to_string()),
                     changes_code: t.changes_code,
                     state: run.map_or(SubtaskState::Pending, |r| r.state),
                     output_tail: run.map(|r| r.output_tail.clone()).filter(|o| !o.is_empty()),
@@ -1214,6 +1316,9 @@ impl FlowRunner {
                     usage: Some(self.usage_of(&t.id))
                         .filter(|u| self.is_advisor() && !u.is_empty()),
                     outcome: run.and_then(|r| r.outcome.clone()),
+                    role: t.role,
+                    reviews: t.reviews.clone(),
+                    review_rounds: self.review_rounds.get(&t.id).copied().unwrap_or(0),
                 }
             })
             .collect();
@@ -1280,6 +1385,11 @@ impl FlowRunner {
         self.advice.clear();
         self.pending_plan = None;
         self.consolidating = false;
+        self.review_rounds.clear();
+        self.feedback.clear();
+        self.unsettled.clear();
+        self.dispatched = 0;
+        self.budget_notice = None;
         self.node_usage.clear();
         self.view_advisor_limit = None;
         self.reset_budget();
@@ -1473,6 +1583,12 @@ impl FlowRunner {
     /// run it. Returns true when execution should start now.
     fn accept_plan(&mut self, plan: Plan) -> bool {
         self.runs = initial_runs(&plan);
+        if let Some(cfg) = self.cfg.as_mut() {
+            let active = cfg.kind;
+            if let Some(squad) = cfg.squad.as_mut() {
+                squad.assignments = squad.policy.assign(&plan, active, &squad.available());
+            }
+        }
         self.plan = Some(plan);
         if self.cfg.as_ref().is_some_and(|c| c.manual.is_some()) {
             self.phase = Phase::Review;
@@ -1489,6 +1605,11 @@ impl FlowRunner {
         let mut md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
         if let Some(text) = advisor_text.map(str::trim).filter(|t| !t.is_empty()) {
             md = format!("{text}\n\n---\n\n{md}");
+        }
+        if let Some(reason) = &self.budget_notice {
+            md.push_str(&format!(
+                "\n\n**Budget:** {reason}. No further steps were started."
+            ));
         }
         if self.is_advisor() {
             let (used, limit) = self.advisor_budget();
@@ -1642,6 +1763,8 @@ impl FlowRunner {
                 self.phase,
                 Phase::Running | Phase::Finished | Phase::Stopped
             )
+            // Resetting a step that the budget cannot start again would lose its result.
+            && self.over_budget().is_none()
             && self
                 .plan
                 .as_ref()
@@ -1675,7 +1798,12 @@ impl FlowRunner {
     /// Why a skipped subtask cannot be rerun by itself, when that is the case.
     pub fn skipped_hint(&self, id: &str) -> Option<String> {
         let run = self.runs.iter().find(|r| r.id == id)?;
-        if run.state != SubtaskState::Skipped || self.can_rerun_node(id) || self.viewing.is_some() {
+        // Over budget nothing can be rerun, so there is no step to point the user to.
+        if run.state != SubtaskState::Skipped
+            || self.can_rerun_node(id)
+            || self.viewing.is_some()
+            || self.over_budget().is_some()
+        {
             return None;
         }
         let plan = self.plan.as_ref()?;
@@ -1724,10 +1852,22 @@ impl FlowRunner {
         if reset.is_empty() {
             return;
         }
+        if self.cfg.as_ref().is_some_and(|c| c.squad.is_some()) {
+            // A review of the old version says nothing about the new one.
+            for t in &plan.subtasks {
+                if t.reviews.as_ref().is_some_and(|r| reset.contains(r)) && !reset.contains(&t.id) {
+                    self.restart_node(t);
+                }
+            }
+        }
         for r in &reset {
             self.failures.remove(r);
             self.advice.remove(r);
+            self.review_rounds.remove(r);
+            self.feedback.remove(r);
+            self.unsettled.remove(r);
         }
+        self.budget_notice = None;
         if self.phase == Phase::Stopped {
             // Stop cancelled the shared flag; calls from now on need a fresh one.
             self.cancel = Arc::new(AtomicBool::new(false));
@@ -1741,8 +1881,140 @@ impl FlowRunner {
         self.dispatch(Instant::now());
     }
 
+    /// Put a node back to Pending, cancelling the attempt that is running.
+    fn restart_node(&mut self, t: &PlanSubtask) {
+        let Some(r) = self.runs.iter_mut().find(|r| r.id == t.id) else {
+            return;
+        };
+        if r.state == SubtaskState::Running {
+            if let Some(flag) = self.node_cancels.remove(&t.id) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            // What it still reports belongs to an old attempt.
+            *self.attempts.entry(t.id.clone()).or_insert(0) += 1;
+        }
+        *r = SubtaskRun::from_subtask(t);
+    }
+
+    /// Whether the step budget covers reopening `target`: what is still pending, `target`
+    /// itself and everything already started on top of it.
+    fn can_afford_rework(&self, plan: &Plan, target: &str) -> bool {
+        let Some(squad) = self.cfg.as_ref().and_then(|c| c.squad.as_ref()) else {
+            return true;
+        };
+        let needed = self
+            .runs
+            .iter()
+            .filter(|r| match r.state {
+                SubtaskState::Pending => true,
+                SubtaskState::Skipped => false,
+                _ => r.id == target || depends_on(plan, &r.id, target),
+            })
+            .count();
+        squad.budget.fits_nodes(self.dispatched, needed)
+    }
+
     fn set_summary(&mut self, md: Option<String>) {
         self.summary = md;
+    }
+
+    /// Why the next node may not start (SQUAD mode).
+    fn over_budget(&self) -> Option<String> {
+        let squad = self.cfg.as_ref()?.squad.as_ref()?;
+        let mut used = Usage::default();
+        for usage in self.usage.values() {
+            used.add(*usage);
+        }
+        squad.budget.exceeded(FlowSpend {
+            cost_micros: (used.cost_usd.unwrap_or(0.0) * 1_000_000.0).round() as u64,
+            tokens: used.total_tokens(),
+            nodes: self.dispatched,
+        })
+    }
+
+    /// Skip what has not started. Running nodes finish normally.
+    fn stop_dispatching(&mut self, reason: String) {
+        let message = format!("Not started: {reason}.");
+        for r in &mut self.runs {
+            if r.state == SubtaskState::Pending {
+                r.state = SubtaskState::Skipped;
+                r.push_output(&message, OUTPUT_TAIL_LINES);
+            }
+        }
+        self.budget_notice = Some(reason);
+    }
+
+    /// Why the budget stopped this run, if it did.
+    pub fn budget_notice(&self) -> Option<&str> {
+        self.budget_notice.as_deref()
+    }
+
+    /// Times a review reopened `id` in this run.
+    pub fn review_rounds(&self, id: &str) -> u8 {
+        self.review_rounds.get(id).copied().unwrap_or(0)
+    }
+
+    /// Remember that a reviewer answered; [`Self::settle_review`] acts on it.
+    fn note_review(&mut self, reviewer: &str) {
+        if !self.cfg.as_ref().is_some_and(|c| c.squad.is_some()) {
+            return;
+        }
+        let target = self
+            .plan
+            .as_ref()
+            .and_then(|p| p.subtasks.iter().find(|t| t.id == reviewer))
+            .and_then(|t| t.reviews.clone());
+        self.unsettled.extend(target);
+    }
+
+    /// Cross-review: once every reviewer of `target` ended, however it ended, reopen the node
+    /// when one of them asked for changes and the policy still allows a round. Everything built
+    /// on the old version runs again too.
+    fn settle_review(&mut self, plan: &Plan, max_rounds: u8, target: &str) {
+        let is_reviewer = |t: &PlanSubtask| t.reviews.as_deref() == Some(target);
+        let mut findings = Vec::new();
+        for reviewer in plan.subtasks.iter().filter(|t| is_reviewer(t)) {
+            let Some(run) = self.runs.iter().find(|r| r.id == reviewer.id) else {
+                continue;
+            };
+            if !run.state.is_terminal() {
+                return;
+            }
+            if let Some(o) = &run.outcome {
+                if o.verdict == Some(Verdict::ChangesRequested) {
+                    findings.push((reviewer.id.clone(), o.clone()));
+                }
+            }
+        }
+        self.unsettled.remove(target);
+        if findings.is_empty() {
+            self.feedback.remove(target);
+            return;
+        }
+        if self.review_rounds(target) >= max_rounds
+            || self.over_budget().is_some()
+            || !self.can_afford_rework(plan, target)
+        {
+            for (reviewer, _) in &findings {
+                if let Some(r) = self.runs.iter_mut().find(|r| r.id == *reviewer) {
+                    r.push_output(
+                        "Changes are still requested, but no further review round is allowed.",
+                        OUTPUT_TAIL_LINES,
+                    );
+                }
+            }
+            return;
+        }
+        if reset_for_rerun(plan, &mut self.runs, target).is_empty() {
+            return;
+        }
+        for t in &plan.subtasks {
+            if depends_on(plan, &t.id, target) {
+                self.restart_node(t);
+            }
+        }
+        *self.review_rounds.entry(target.to_string()).or_insert(0) += 1;
+        self.feedback.insert(target.to_string(), findings);
     }
 
     /// Launch every ready subtask (respecting the parallelism cap).
@@ -1751,13 +2023,35 @@ impl FlowRunner {
             return;
         };
         mark_skips(&plan, &mut self.runs);
-        for id in ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS) {
+        if let Some(squad) = &cfg.squad {
+            for t in &plan.subtasks {
+                if self.unsettled.contains(&t.id) {
+                    self.settle_review(&plan, squad.policy.max_review_rounds, &t.id);
+                }
+            }
+            // A reopened reviewer may still depend on a step that failed.
+            mark_skips(&plan, &mut self.runs);
+        }
+        let batch = if cfg.squad.is_some() {
+            squad_ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS)
+        } else {
+            ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS)
+        };
+        for id in batch {
+            if let Some(reason) = self.over_budget() {
+                self.stop_dispatching(reason);
+                break;
+            }
             let Some(mut t) = plan.subtasks.iter().find(|t| t.id == id).cloned() else {
                 continue;
             };
             if let Some(advice) = self.advice.get(&id) {
                 t.prompt = with_advice(&t.prompt, advice);
             }
+            if let Some(reviews) = self.feedback.get(&id) {
+                t.prompt = with_review_feedback(&t.prompt, reviews);
+            }
+            self.dispatched += 1;
             if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
                 r.start(now);
             }
@@ -1888,6 +2182,7 @@ impl FlowRunner {
                             Some(FailureStep::GiveUp) | None => {}
                         }
                     }
+                    self.note_review(&id);
                     if let Some(tail) = ask {
                         let sub = self
                             .plan
@@ -1980,6 +2275,7 @@ mod tests {
             fake_cmd: None,
             manual: None,
             advisor: None,
+            squad: None,
             vault_context: None,
             linked_vaults: Vec::new(),
             session_env: Vec::new(),
@@ -2018,6 +2314,7 @@ mod tests {
             reason: String::new(),
             depends_on: Vec::new(),
             changes_code,
+            ..PlanSubtask::default()
         }
     }
 

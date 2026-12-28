@@ -14,6 +14,7 @@ pub mod autonomy;
 pub mod azure_boards;
 pub mod background;
 pub mod background_save;
+pub mod codebase_map;
 pub mod codex_usage;
 pub mod command_history;
 pub mod config_reload;
@@ -56,6 +57,7 @@ pub mod request_undo;
 pub mod secrets;
 pub mod snippets;
 pub mod spend_alert;
+pub mod squad;
 pub mod ssh;
 pub mod storage;
 pub mod text_fold;
@@ -85,6 +87,7 @@ pub use background::{
     MAX_BACKGROUND_TILES_PER_AXIS, RESIZE_REDECODE_MIN_DELTA_PX, RESIZE_REDECODE_RATIO_THRESHOLD,
     SUPPORTED_BACKGROUND_EXTENSIONS,
 };
+pub use codebase_map::{codebase_map, CODEBASE_MAP_MAX_CHARS};
 pub use credential_prompt::{
     detect_credential_prompt, ActiveCredentialPrompt, CredentialPromptKind, CredentialPromptTracker,
 };
@@ -123,8 +126,9 @@ pub use orchestrator_manual::{
 };
 pub use orchestrator_outcome::{node_prompt, FileStat, NodeOutcome, TestResult, Verdict};
 pub use orchestrator_plan::{
-    headless_command, model_for, parse_plan, planning_prompt, with_vault_context, HeadlessAccess,
-    ModelChoice, Plan, PlanError, PlanSubtask, TaskTier,
+    headless_command, model_for, parse_plan, planning_prompt, squad_planning_prompt,
+    with_codebase_map, with_vault_context, AgentRole, HeadlessAccess, ModelChoice, Plan, PlanError,
+    PlanSubtask, TaskTier,
 };
 pub use orchestrator_run::{
     can_rerun, consolidate_results, dependency_commits, dependency_levels, dependency_outcomes,
@@ -138,6 +142,10 @@ pub use remote::{
     CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteOrchestratorRun, RemoteSessionKind,
     RemoteSessionSummary, RemoteSubtask, RemoteSubtaskState, RemoteWorkspaceSummary,
     SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
+};
+pub use squad::{
+    depends_on, review_instructions, squad_ready_batch, with_review_feedback, FlowBudget,
+    FlowSpend, RolePreference, SquadPolicy, SquadPreset, DEFAULT_MAX_REVIEW_ROUNDS,
 };
 pub use storage::{
     atomic_write, atomic_write_private, clamp_window_opacity, persist_blocks, resolve_config_dir,

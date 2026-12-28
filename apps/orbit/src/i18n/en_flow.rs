@@ -86,4 +86,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("quente", "warm"),
     ("Detalhes", "Details"),
     ("Voltar ao Flow", "Back to Flow"),
+    ("Os agentes dividem as etapas e se revisam", "Agents share the steps and review each other"),
 ];

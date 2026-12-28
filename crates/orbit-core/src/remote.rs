@@ -3574,6 +3574,9 @@ mod tests {
             provider: None,
             usage: None,
             outcome: None,
+            role: None,
+            reviews: None,
+            review_rounds: 0,
         };
         let mut rec = OrchestratorRunRecord {
             id: "run-9".to_string(),

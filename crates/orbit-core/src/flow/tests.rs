@@ -24,6 +24,9 @@ fn node(id: &str, state: SubtaskState) -> SubtaskRecord {
         provider: None,
         usage: None,
         outcome: None,
+        role: None,
+        reviews: None,
+        review_rounds: 0,
     }
 }
 

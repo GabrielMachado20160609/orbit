@@ -715,6 +715,9 @@ impl OrbitApp {
             OrchestratorMode::Manual => {
                 from_english("Review plan and override models before running").to_string()
             }
+            OrchestratorMode::Squad => {
+                from_english("Agents share the steps and review each other").to_string()
+            }
         };
 
         let presets = row![

@@ -1402,6 +1402,7 @@ mod tests {
             fake_cmd: Some(cmd.to_string()),
             manual: None,
             advisor: None,
+            squad: None,
             vault_context: None,
             linked_vaults: Vec::new(),
             session_env: Vec::new(),
@@ -1432,6 +1433,8 @@ mod tests {
     }
 
     fn state_in(history_dir: PathBuf) -> OrchestratorState {
+        // Registered here too, so that no test depends on another one having run first.
+        orbit_host::flow_text::set_localizer(crate::i18n::from_english);
         OrchestratorState::with_history(history_dir)
     }
 

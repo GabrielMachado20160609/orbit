@@ -189,6 +189,16 @@ fn state_map(runs: &[SubtaskRun]) -> HashMap<&str, SubtaskState> {
 /// more than `max_parallel` (and never more than [`MAX_PARALLEL_SUBTASKS`])
 /// run at once.
 pub fn ready_batch(plan: &Plan, runs: &[SubtaskRun], max_parallel: usize) -> Vec<String> {
+    ready_batch_where(plan, runs, max_parallel, |_| true)
+}
+
+/// [`ready_batch`] restricted to the subtasks `allowed` accepts.
+pub(crate) fn ready_batch_where(
+    plan: &Plan,
+    runs: &[SubtaskRun],
+    max_parallel: usize,
+    allowed: impl Fn(&PlanSubtask) -> bool,
+) -> Vec<String> {
     let states = state_map(runs);
     let running = runs
         .iter()
@@ -205,6 +215,7 @@ pub fn ready_batch(plan: &Plan, runs: &[SubtaskRun], max_parallel: usize) -> Vec
                 .iter()
                 .all(|d| states.get(d.as_str()) == Some(&SubtaskState::Done))
         })
+        .filter(|t| allowed(t))
         .take(cap)
         .map(|t| t.id.clone())
         .collect()
