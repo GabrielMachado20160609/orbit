@@ -242,7 +242,7 @@ pub fn spawn_hold_repeat(writer: orbit_pty::PtyWriter, stop: Arc<AtomicBool>) {
             }
         });
     if let Err(err) = spawned {
-        eprintln!("orbit: não deu para repetir o Espaço da voz: {err}");
+        eprintln!("orbit: could not repeat the voice Space key: {err}");
     }
 }
 

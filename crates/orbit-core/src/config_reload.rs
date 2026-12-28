@@ -49,7 +49,7 @@ pub fn parse_config(raw: &str) -> Result<AppConfig, ConfigError> {
                 .map(|span| raw[..span.start.min(raw.len())].matches('\n').count() + 1);
             Err(ConfigError {
                 line,
-                message: err.message().lines().next().unwrap_or("erro").to_string(),
+                message: err.message().lines().next().unwrap_or("error").to_string(),
             })
         }
     }

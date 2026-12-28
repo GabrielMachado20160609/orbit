@@ -233,8 +233,8 @@ mod tests {
     fn push_target(endpoint: &str) -> RemotePushTarget {
         RemotePushTarget {
             endpoint: endpoint.to_string(),
-            p256dh: "chave-publica".to_string(),
-            auth: "segredo".to_string(),
+            p256dh: "public-key".to_string(),
+            auth: "secret".to_string(),
             vapid_key: "vapid".to_string(),
         }
     }
@@ -246,15 +246,15 @@ mod tests {
                 id: WorkspaceId::new_v4(),
                 name: "orbit".to_string(),
                 path: PathBuf::from("/srv/orbit"),
-                linked_vaults: vec![PathBuf::from("/srv/notas")],
+                linked_vaults: vec![PathBuf::from("/srv/notes")],
                 sessions: vec![
                     PersistedSession {
                         id: SessionId::new_v4(),
-                        title: "agente".to_string(),
+                        title: "agent".to_string(),
                         kind: SessionKind::Agent,
                         agent_kind: Some(AgentKind::Codex),
-                        conversation: Some("conversa-1".to_string()),
-                        model: Some("modelo-x".to_string()),
+                        conversation: Some("conversation-1".to_string()),
+                        model: Some("model-x".to_string()),
                         skip_permissions: true,
                         cwd: PathBuf::from("/srv/orbit"),
                         cols: 120,
@@ -295,12 +295,12 @@ mod tests {
     fn corrupt_identity_is_an_error_and_the_file_is_left_in_place() {
         let tmp = TempState::new("identity-corrupt");
         let path = tmp.path().join(IDENTITY_FILE);
-        write_private(&path, "{ nao e json");
+        write_private(&path, "{ not json");
 
         let err = load_or_create_identity(tmp.path()).unwrap_err();
         assert!(err.contains("Invalid identity"), "{err}");
         // Does not generate another identity over the one that could not be read.
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{ nao e json");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
     }
 
     #[cfg(unix)]
@@ -322,7 +322,10 @@ mod tests {
         let tmp = TempState::new("devices-missing");
         assert_eq!(load_devices(tmp.path()).unwrap(), Vec::new());
         // A state directory that does not exist is also just "no devices".
-        assert_eq!(load_devices(&tmp.path().join("nada")).unwrap(), Vec::new());
+        assert_eq!(
+            load_devices(&tmp.path().join("nothing")).unwrap(),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -348,7 +351,7 @@ mod tests {
         let tmp = TempState::new("devices-corrupt");
         let path = tmp.path().join(DEVICES_FILE);
 
-        write_private(&path, "isto nao e uma lista");
+        write_private(&path, "this is not a list");
         let err = load_devices(tmp.path()).unwrap_err();
         assert!(err.contains("Invalid device list"), "{err}");
 
@@ -380,7 +383,7 @@ mod tests {
     fn corrupt_push_targets_load_empty_instead_of_failing() {
         let tmp = TempState::new("push-corrupt");
         let path = tmp.path().join(PUSH_FILE);
-        write_private(&path, "{ quebrado");
+        write_private(&path, "{ broken");
 
         // Losing the notices does not stop the server from starting.
         assert!(load_push_targets(tmp.path()).unwrap().is_empty());
@@ -467,7 +470,7 @@ mod tests {
         let tmp = TempState::new("queue-roundtrip");
         let workspace_id = WorkspaceId::new_v4();
         let raw = format!(
-            r#"{{"queue":{{"tasks":[[{{"id":3,"workspace":"{workspace_id}","text":"rodar os testes"}},"waiting"]],"next_id":3}},"received":[["dev-1","req-1"],["dev-1","req-2"]]}}"#
+            r#"{{"queue":{{"tasks":[[{{"id":3,"workspace":"{workspace_id}","text":"run the tests"}},"waiting"]],"next_id":3}},"received":[["dev-1","req-1"],["dev-1","req-2"]]}}"#
         );
         write_private(&tmp.path().join(QUEUE_FILE), &raw);
 
@@ -478,7 +481,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(tmp.path().join(QUEUE_FILE)).unwrap())
                 .unwrap();
         assert_eq!(saved["queue"]["next_id"], 3);
-        assert_eq!(saved["queue"]["tasks"][0][0]["text"], "rodar os testes");
+        assert_eq!(saved["queue"]["tasks"][0][0]["text"], "run the tests");
         assert_eq!(saved["queue"]["tasks"][0][1], "waiting");
         assert_eq!(
             saved["received"],
@@ -490,18 +493,18 @@ mod tests {
     fn corrupt_queue_file_is_moved_aside_and_loads_default() {
         let tmp = TempState::new("queue-corrupt");
         let path = tmp.path().join(QUEUE_FILE);
-        write_private(&path, "{ fila quebrada");
+        write_private(&path, "{ broken queue");
 
         let loaded = load_queue(tmp.path());
 
         // The unreadable file is kept aside, not deleted or overwritten by the next save.
         assert!(!path.exists());
         let aside = tmp.path().join(format!("{QUEUE_FILE}.bad"));
-        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ fila quebrada");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ broken queue");
 
         save_queue(tmp.path(), &loaded).unwrap();
         assert!(path.exists());
-        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ fila quebrada");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ broken queue");
     }
 
     #[test]
@@ -515,25 +518,25 @@ mod tests {
         save_scrollbacks(
             tmp.path(),
             &[
-                (kept, "tela que fica".to_string()),
-                (dropped, "tela que sai".to_string()),
+                (kept, "screen that stays".to_string()),
+                (dropped, "screen that goes".to_string()),
             ],
             &[kept, dropped],
         );
         assert_eq!(
             load_scrollback(tmp.path(), kept).as_deref(),
-            Some("tela que fica")
+            Some("screen that stays")
         );
         assert_eq!(
             load_scrollback(tmp.path(), dropped).as_deref(),
-            Some("tela que sai")
+            Some("screen that goes")
         );
 
         // Overwrites the saved screen and deletes the one of whoever is no longer alive.
-        save_scrollbacks(tmp.path(), &[(kept, "tela nova".to_string())], &[kept]);
+        save_scrollbacks(tmp.path(), &[(kept, "new screen".to_string())], &[kept]);
         assert_eq!(
             load_scrollback(tmp.path(), kept).as_deref(),
-            Some("tela nova")
+            Some("new screen")
         );
         assert_eq!(load_scrollback(tmp.path(), dropped), None);
     }

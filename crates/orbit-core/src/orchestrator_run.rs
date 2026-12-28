@@ -320,10 +320,10 @@ pub enum PlanStatus {
 impl PlanStatus {
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Running => "Em andamento",
-            Self::Done => "Concluido",
-            Self::DoneWithFailures => "Concluido com falhas",
-            Self::Failed => "Falhou",
+            Self::Running => "In progress",
+            Self::Done => "Done",
+            Self::DoneWithFailures => "Done with failures",
+            Self::Failed => "Failed",
         }
     }
 }
@@ -414,12 +414,25 @@ pub fn tail_lines(text: &str, max_lines: usize) -> String {
     }
     let hidden = lines.len() - max_lines;
     format!(
-        "... ({hidden} linhas omitidas)\n{}",
+        "... ({hidden} lines omitted)\n{}",
         lines[lines.len() - max_lines..].join("\n")
     )
 }
 
-/// Markdown (PT-BR) summary of a finished (or stopped) run.
+/// State name for the summary. [`SubtaskState::display_name`] returns the Portuguese
+/// keys that the desktop translates, so it cannot be written out as is.
+fn english_state_name(state: SubtaskState) -> &'static str {
+    match state {
+        SubtaskState::Pending => "Pending",
+        SubtaskState::Running => "Running",
+        SubtaskState::Done => "Done",
+        SubtaskState::Failed => "Failed",
+        SubtaskState::Skipped => "Skipped",
+        SubtaskState::Attention => "Needs attention",
+    }
+}
+
+/// Markdown (English) summary of a finished (or stopped) run.
 pub fn consolidate_results(task: &str, runs: &[SubtaskRun], max_tail_lines: usize) -> String {
     let status = overall_status(runs);
     let done = runs
@@ -427,20 +440,20 @@ pub fn consolidate_results(task: &str, runs: &[SubtaskRun], max_tail_lines: usiz
         .filter(|r| r.state == SubtaskState::Done)
         .count();
     let mut md = format!(
-        "# {}\n\n**Status:** {} ({} de {} subtarefas concluidas)\n\n",
+        "# {}\n\n**Status:** {} ({} of {} subtasks done)\n\n",
         task.trim(),
         status.display_name(),
         done,
         runs.len()
     );
-    md.push_str("| Subtarefa | Estado | Exit | Duração |\n|---|---|---|---|\n");
+    md.push_str("| Subtask | State | Exit | Duration |\n|---|---|---|---|\n");
     for r in runs {
         let exit = r.exit_code.map_or("-".to_string(), |c| c.to_string());
         let dur = r.duration.map_or("-".to_string(), format_duration);
         md.push_str(&format!(
             "| {} | {} | {} | {} |\n",
             r.title.replace('|', "/"),
-            r.state.display_name(),
+            english_state_name(r.state),
             exit,
             dur
         ));
@@ -451,9 +464,9 @@ pub fn consolidate_results(task: &str, runs: &[SubtaskRun], max_tail_lines: usiz
             continue;
         }
         let label = if matches!(r.state, SubtaskState::Failed | SubtaskState::Attention) {
-            "ultimas linhas"
+            "last lines"
         } else {
-            "saida"
+            "output"
         };
         md.push_str(&format!(
             "\n## {} ({})\n\n```\n{}\n```\n",
@@ -495,7 +508,7 @@ pub fn display_output_line(line: &str) -> Option<String> {
                             Some("tool_use") => it
                                 .get("name")
                                 .and_then(|n| n.as_str())
-                                .map(|n| format!("> ferramenta: {n}")),
+                                .map(|n| format!("> tool: {n}")),
                             _ => None,
                         })
                         .filter(|s| !s.is_empty())
@@ -884,46 +897,46 @@ mod tests {
         let mut runs = initial_runs(&p);
         let t0 = Instant::now();
         runs[0].start(t0);
-        runs[0].push_output("tudo certo", 50);
+        runs[0].push_output("all good", 50);
         runs[0].finish(Some(0), t0 + Duration::from_secs(18));
         runs[1].start(t0);
         for i in 0..10 {
-            runs[1].push_output(&format!("erro {i}"), 50);
+            runs[1].push_output(&format!("error {i}"), 50);
         }
         runs[1].finish(Some(2), t0 + Duration::from_secs(112));
         mark_skips(&p, &mut runs);
-        let md = consolidate_results("Corrigir teste", &runs, 3);
-        assert!(md.starts_with("# Corrigir teste\n"));
-        assert!(md.contains("Concluido com falhas (1 de 3"));
-        assert!(md.contains("| T1 | Concluida | 0 | 18 s |"));
-        assert!(md.contains("| T2 | Falhou | 2 | 1:52 |"));
-        assert!(md.contains("| T3 | Ignorada | - | - |"));
-        assert!(md.contains("## T2 (ultimas linhas)"));
-        assert!(md.contains("(7 linhas omitidas)"));
-        assert!(md.contains("erro 9"));
-        assert!(!md.contains("erro 6"));
-        assert!(md.contains("## T1 (saida)"));
+        let md = consolidate_results("Fix test", &runs, 3);
+        assert!(md.starts_with("# Fix test\n"));
+        assert!(md.contains("Done with failures (1 of 3"));
+        assert!(md.contains("| T1 | Done | 0 | 18 s |"));
+        assert!(md.contains("| T2 | Failed | 2 | 1:52 |"));
+        assert!(md.contains("| T3 | Skipped | - | - |"));
+        assert!(md.contains("## T2 (last lines)"));
+        assert!(md.contains("(7 lines omitted)"));
+        assert!(md.contains("error 9"));
+        assert!(!md.contains("error 6"));
+        assert!(md.contains("## T1 (output)"));
         assert!(!md.contains("## T3"));
     }
 
     #[test]
     fn stream_json_lines_are_reduced() {
-        let a = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Ola"},{"type":"tool_use","name":"Bash"}]}}"#;
+        let a = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"},{"type":"tool_use","name":"Bash"}]}}"#;
         assert_eq!(
             display_output_line(a).as_deref(),
-            Some("Ola\n> ferramenta: Bash")
+            Some("Hello\n> tool: Bash")
         );
         assert_eq!(
             display_output_line(r#"{"type":"system","subtype":"init"}"#),
             None
         );
         assert_eq!(
-            display_output_line(r#"{"type":"result","result":"fim"}"#).as_deref(),
-            Some("fim")
+            display_output_line(r#"{"type":"result","result":"end"}"#).as_deref(),
+            Some("end")
         );
         assert_eq!(
-            display_output_line("texto puro").as_deref(),
-            Some("texto puro")
+            display_output_line("plain text").as_deref(),
+            Some("plain text")
         );
         assert_eq!(display_output_line("   "), None);
         let raw =

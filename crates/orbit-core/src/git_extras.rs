@@ -116,7 +116,7 @@ fn https_url(url: &str) -> Option<String> {
 /// Le a saida de `gh pr list --json` com [`GH_PR_FIELDS`].
 pub fn parse_gh_prs(json: &str) -> Result<Vec<PullRequest>, String> {
     let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let items = value.as_array().ok_or("resposta sem lista")?;
+    let items = value.as_array().ok_or("response has no list")?;
     Ok(items
         .iter()
         .filter_map(|item| {
@@ -160,7 +160,7 @@ pub fn github_pulls_api_url(owner: &str, repo: &str) -> Option<String> {
 /// Le a resposta de `GET /repos/{owner}/{repo}/pulls`.
 pub fn parse_github_api_pulls(json: &str) -> Result<Vec<PullRequest>, String> {
     let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let items = value.as_array().ok_or("resposta sem lista")?;
+    let items = value.as_array().ok_or("response has no list")?;
     Ok(items
         .iter()
         .filter_map(|item| {

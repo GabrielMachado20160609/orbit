@@ -1,7 +1,7 @@
-# Imagem opcional do orbit-server (Linux ARM64 / x86_64).
-# Aviso: o container precisa das ferramentas de cada projeto (git, node, rust, claude, codex, agy)
-# montadas ou instaladas; para a maquina Oracle Always Free com Coolify, prefira a unidade
-# systemd em `packaging/orbit-server.service` rodando como usuario dedicado `orbit`.
+# Optional orbit-server image (Linux ARM64 / x86_64).
+# Note: the container needs each project's tools (git, node, rust, claude, codex, agy) mounted
+# or installed; on the Oracle Always Free machine with Coolify, prefer the systemd unit in
+# `packaging/orbit-server.service`, running as the dedicated `orbit` user.
 
 FROM rust:1.86-bookworm AS builder
 WORKDIR /src
@@ -9,9 +9,9 @@ COPY . .
 RUN cargo build --release --package orbit-server
 
 FROM debian:bookworm-slim
-# DL3008 ignorado de proposito: fixar a versao exata de cada pacote apt
-# quebraria o build quando o repositorio do bookworm removesse aquela
-# versao; a imagem e opcional e deve pegar as correcoes da base atual.
+# DL3008 is ignored on purpose: pinning the exact version of each apt package
+# would break the build once the bookworm repository dropped that version;
+# the image is optional and should pick up the current base fixes.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git curl bash openssh-client \
@@ -22,7 +22,7 @@ RUN apt-get update \
 
 COPY --from=builder /src/target/release/orbit-server /usr/local/bin/orbit-server
 
-# UID numerico do usuario orbit criado acima (mesmo usuario, sem nome).
+# Numeric UID of the orbit user created above (same user, no name).
 USER 10001
 WORKDIR /home/orbit
 ENV ORBIT_SERVER_CONFIG=/home/orbit/.config/orbit-server/config.toml

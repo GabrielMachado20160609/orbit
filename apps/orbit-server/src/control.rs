@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(value["connected_to_relay"], true);
         assert_eq!(value["uptime_secs"], 42);
 
-        // Round-trip: o JSON emitido volta a ser o mesmo relatorio.
+        // Round-trip: the emitted JSON parses back into the same report.
         let parsed: StatusReport = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, report);
     }
@@ -791,7 +791,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("access.log");
-        std::fs::write(&path, "um\ndois\n").unwrap();
+        std::fs::write(&path, "one\ntwo\n").unwrap();
 
         let (client, server) = tokio::io::duplex(4096);
         let (server_reader, server_writer) = tokio::io::split(server);
@@ -816,20 +816,20 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(log_lines_from_response(&initial).unwrap(), ["dois"]);
+        assert_eq!(log_lines_from_response(&initial).unwrap(), ["two"]);
 
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap();
-        writeln!(file, "tres").unwrap();
+        writeln!(file, "three").unwrap();
         drop(file);
         let next = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(log_lines_from_response(&next).unwrap(), ["tres"]);
+        assert_eq!(log_lines_from_response(&next).unwrap(), ["three"]);
 
         // The client disconnects (Ctrl-C): the server task ends.
         drop(lines);

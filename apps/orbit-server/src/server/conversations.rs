@@ -456,7 +456,7 @@ mod tests {
         core.proto.device_connected("phone".to_string());
         let claude = talk(AgentKind::Claude, &project);
         assert_eq!(code(&asked(&mut core, None)), errors::GONE);
-        let moved = talk(AgentKind::Claude, &base.join("apagada"));
+        let moved = talk(AgentKind::Claude, &base.join("deleted"));
         assert_eq!(code(&asked(&mut core, Some(moved))), errors::FOLDER);
         assert_eq!(code(&asked(&mut core, Some(claude.clone()))), errors::AGENT);
         let (script, _) = fake_agent(&base);

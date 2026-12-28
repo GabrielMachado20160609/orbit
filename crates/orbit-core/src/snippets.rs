@@ -68,16 +68,16 @@ pub fn parse(raw: &str) -> Result<Vec<Snippet>, String> {
 }
 
 /// Example written the first time the user opens the file.
-pub const SAMPLE_FILE: &str = r#"# Snippets do Orbit: rode pela paleta (Ctrl+K), digitando o nome.
-# Variáveis: {{nome}} pede um valor; {{nome:padrão}} já vem preenchida.
+pub const SAMPLE_FILE: &str = r#"# Orbit snippets: run them from the palette (Ctrl+K) by typing the name.
+# Variables: {{name}} asks for a value; {{name:default}} comes prefilled.
 
 [[snippet]]
-name = "Procurar texto"
-description = "Busca recursiva com número da linha"
-command = "grep -rn \"{{texto}}\" {{pasta:.}}"
+name = "Search text"
+description = "Recursive search with line numbers"
+command = "grep -rn \"{{text}}\" {{folder:.}}"
 
 [[snippet]]
-name = "Novo branch a partir da main"
+name = "New branch from main"
 command = "git fetch && git switch -c {{branch}} origin/main"
 "#;
 

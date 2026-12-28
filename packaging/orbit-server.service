@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Usuario dedicado, NUNCA root e FORA do grupo docker (Coolify controla o Docker da maquina).
+# Dedicated user, NEVER root and OUTSIDE the docker group (Coolify controls the machine's Docker).
 User=orbit
 Group=orbit
 
@@ -15,24 +15,24 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=20
 
-# Diretorios gerenciados pelo systemd ($STATE_DIRECTORY e $RUNTIME_DIRECTORY)
+# Directories managed by systemd ($STATE_DIRECTORY and $RUNTIME_DIRECTORY)
 StateDirectory=orbit-server
 StateDirectoryMode=0700
 RuntimeDirectory=orbit-server
 RuntimeDirectoryMode=0700
 
-# Endurecimento minimo (ajuste ReadWritePaths= para as pastas dos seus projetos e logins de agentes)
+# Minimal hardening (adjust ReadWritePaths= to the folders of your projects and agent logins)
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-# O "-" deixa o servico abrir sem a pasta de um agente que voce nao usa.
+# The "-" lets the service start without the folder of an agent you do not use.
 ReadWritePaths=/home/orbit/projects /home/orbit/.claude -/home/orbit/.codex -/home/orbit/.gemini -/home/orbit/.agents -/home/orbit/.config
 PrivateTmp=yes
-# O Claude Code guarda as respostas dele (como "confiar nesta pasta") em ~/.claude.json, que
-# ProtectHome deixa so para leitura. Com isto elas ficam em ~/.claude, onde ele pode gravar.
+# Claude Code keeps its answers (such as "trust this folder") in ~/.claude.json, which
+# ProtectHome makes read-only. This moves them to ~/.claude, where it can write.
 Environment=CLAUDE_CONFIG_DIR=/home/orbit/.claude
 
-# Protecao de memoria para agentes nao derrubarem o Coolify na maquina Oracle Always Free (12 GB)
+# Memory guard so agents do not take down Coolify on the Oracle Always Free machine (12 GB)
 MemoryHigh=5G
 MemoryMax=6G
 

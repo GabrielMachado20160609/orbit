@@ -310,9 +310,9 @@ impl GraphicsError {
         match self {
             Self::NotSupported(what) => format!("ENOTSUPPORTED:{what}"),
             Self::Invalid(what) => format!("EINVAL:{what}"),
-            Self::NotFound => "ENOENT:imagem nao encontrada".to_string(),
+            Self::NotFound => "ENOENT:image not found".to_string(),
             Self::BadData(what) => format!("EBADPNG:{what}"),
-            Self::TooBig => "EFBIG:imagem grande demais".to_string(),
+            Self::TooBig => "EFBIG:image too large".to_string(),
         }
     }
 }

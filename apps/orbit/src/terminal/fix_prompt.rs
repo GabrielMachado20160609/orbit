@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn appends_vault_context_when_present() {
-        let ctx = "## Anotações de referência (Obsidian)\n- /vault";
+        let ctx = "## Reference notes (Obsidian)\n- /vault";
         let prompt = build_fix_prompt("false", "", Some(1), None, Some(ctx));
         assert!(prompt.ends_with(ctx));
         let without = build_fix_prompt("false", "", Some(1), None, Some("  "));

@@ -198,8 +198,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Concluida", "Done"),
     ("Falhou", "Failed"),
     ("Ignorada", "Skipped"),
-    ("Concluido", "Done"),
-    ("Concluido com falhas", "Done with failures"),
     ("Revisão do plano", "Plan review"),
     ("Falha repetida", "Repeated failure"),
     ("Consolidação", "Consolidation"),

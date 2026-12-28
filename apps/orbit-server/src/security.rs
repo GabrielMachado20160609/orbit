@@ -332,21 +332,21 @@ mod tests {
     fn tail_open_returns_last_lines_and_poll_only_new_ones() {
         let dir = tail_dir("incremental");
         let path = dir.join("access.log");
-        fs::write(&path, "um\ndois\ntres\n").unwrap();
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
 
         let (initial, mut tail) = AccessLogTail::open(&path, 2);
-        assert_eq!(initial, ["dois", "tres"]);
+        assert_eq!(initial, ["two", "three"]);
         assert!(tail.poll().is_empty());
 
-        append(&path, "quatro\n");
-        assert_eq!(tail.poll(), ["quatro"]);
+        append(&path, "four\n");
+        assert_eq!(tail.poll(), ["four"]);
         assert!(tail.poll().is_empty());
 
         // A line still without \n does not go out split; it is completed on the next read.
-        append(&path, "cin");
+        append(&path, "fi");
         assert!(tail.poll().is_empty());
-        append(&path, "co\nseis\n");
-        assert_eq!(tail.poll(), ["cinco", "seis"]);
+        append(&path, "ve\nsix\n");
+        assert_eq!(tail.poll(), ["five", "six"]);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -355,12 +355,12 @@ mod tests {
     fn tail_open_with_zero_lines_starts_at_the_end() {
         let dir = tail_dir("zero");
         let path = dir.join("access.log");
-        fs::write(&path, "antiga\n").unwrap();
+        fs::write(&path, "old\n").unwrap();
 
         let (initial, mut tail) = AccessLogTail::open(&path, 0);
         assert!(initial.is_empty());
-        append(&path, "nova\n");
-        assert_eq!(tail.poll(), ["nova"]);
+        append(&path, "new\n");
+        assert_eq!(tail.poll(), ["new"]);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -369,14 +369,14 @@ mod tests {
     fn tail_survives_truncation() {
         let dir = tail_dir("truncate");
         let path = dir.join("access.log");
-        fs::write(&path, "linha bem longa um\nlinha bem longa dois\n").unwrap();
+        fs::write(&path, "a very long line one\na very long line two\n").unwrap();
         let (_, mut tail) = AccessLogTail::open(&path, 50);
 
         // copytruncate: same file, content smaller than the offset.
-        fs::write(&path, "depois\n").unwrap();
-        assert_eq!(tail.poll(), ["depois"]);
-        append(&path, "seguinte\n");
-        assert_eq!(tail.poll(), ["seguinte"]);
+        fs::write(&path, "after\n").unwrap();
+        assert_eq!(tail.poll(), ["after"]);
+        append(&path, "next\n");
+        assert_eq!(tail.poll(), ["next"]);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -385,20 +385,20 @@ mod tests {
     fn tail_survives_rotation_and_missing_file() {
         let dir = tail_dir("rotate");
         let path = dir.join("access.log");
-        fs::write(&path, "antes da rotacao\n").unwrap();
+        fs::write(&path, "before rotation\n").unwrap();
         let (_, mut tail) = AccessLogTail::open(&path, 50);
 
         // Rotation: rename and recreate; only the lines of the new file go out, even if it is
         // larger than the old offset.
         fs::rename(&path, dir.join("access.log.1")).unwrap();
-        fs::write(&path, "arquivo novo um\narquivo novo dois\n").unwrap();
-        assert_eq!(tail.poll(), ["arquivo novo um", "arquivo novo dois"]);
+        fs::write(&path, "new file one\nnew file two\n").unwrap();
+        assert_eq!(tail.poll(), ["new file one", "new file two"]);
 
         // Window without a file: empty poll, and the recreated file is read from the beginning.
         fs::remove_file(&path).unwrap();
         assert!(tail.poll().is_empty());
-        fs::write(&path, "recriado\n").unwrap();
-        assert_eq!(tail.poll(), ["recriado"]);
+        fs::write(&path, "recreated\n").unwrap();
+        assert_eq!(tail.poll(), ["recreated"]);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -412,8 +412,8 @@ mod tests {
         assert!(initial.is_empty());
         assert!(tail.poll().is_empty());
 
-        fs::write(&path, "primeira\n").unwrap();
-        assert_eq!(tail.poll(), ["primeira"]);
+        fs::write(&path, "first\n").unwrap();
+        assert_eq!(tail.poll(), ["first"]);
 
         let _ = fs::remove_dir_all(&dir);
     }

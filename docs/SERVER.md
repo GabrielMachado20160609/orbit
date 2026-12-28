@@ -307,7 +307,7 @@ sudo bash packaging/uninstall-server.sh --dry-run  # only shows the plan
 ```
 
 The configuration (`/etc/orbit-server`) and the state (`/var/lib/orbit-server`) are only deleted
-with `--purge`, which asks you to type `APAGAR` (Portuguese for "delete"; or `--purge --yes`, with
+with `--purge`, which asks you to type `DELETE` (or `--purge --yes`, with
 no question): with the identity deleted there, every device has to pair again on a reinstall.
 The script can run twice without breaking and never deletes the `orbit` user, `/home/orbit`, the
 projects or the agent logins. If you want to remove those too, do it manually after checking what

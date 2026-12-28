@@ -113,11 +113,11 @@ pub fn parse(raw: &str) -> Result<Vec<LaunchConfig>, String> {
         .collect())
 }
 
-/// Cabeçalho escrito quando o arquivo ainda não existe.
-pub const FILE_HEADER: &str = r#"# Layouts do Orbit: abra pela paleta (Ctrl+K) digitando "Layout".
-# Cada [[layout]] tem abas ([[layout.tab]]) e painéis ([[layout.tab.pane]]).
-# Num painel: cwd (relativo ao workspace, ou ~/...), commands = ["..."] rodados ao abrir,
-# agent = "claude" | "codex" | "agy" | "copilot" | "opencode" | "qwen" para abrir um agente no lugar do shell.
+/// Header written when the file does not exist yet.
+pub const FILE_HEADER: &str = r#"# Orbit layouts: open them from the palette (Ctrl+K) by typing "Layout".
+# Each [[layout]] has tabs ([[layout.tab]]) and panes ([[layout.tab.pane]]).
+# In a pane: cwd (relative to the workspace, or ~/...), commands = ["..."] run on open,
+# agent = "claude" | "codex" | "agy" | "copilot" | "opencode" | "qwen" to open an agent instead of the shell.
 "#;
 
 /// Nome livre: `base`, ou `base 2`, `base 3`... se já existir.

@@ -151,7 +151,7 @@ fn cap_output(mut text: String) -> String {
         end -= 1;
     }
     text.truncate(end);
-    text.push_str("\n[saída truncada]");
+    text.push_str("\n[output truncated]");
     text
 }
 
@@ -339,7 +339,7 @@ mod tests {
     fn output_is_capped_on_a_char_boundary() {
         let text = "ç".repeat(MAX_OUTPUT_BYTES);
         let capped = cap_output(text);
-        assert!(capped.ends_with("[saída truncada]"));
+        assert!(capped.ends_with("[output truncated]"));
         assert!(capped.len() <= MAX_OUTPUT_BYTES + 20);
     }
 

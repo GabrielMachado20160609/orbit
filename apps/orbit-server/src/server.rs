@@ -2279,7 +2279,7 @@ mod tests {
         core.drain_ptys();
         assert!(asking(&core));
         core.write_input(sid, "1");
-        drain_until(&mut core, "responder no terminal", |core| !asking(core));
+        drain_until(&mut core, "answer in the terminal", |core| !asking(core));
         assert_eq!(
             core.trackers[&sid].status(),
             orbit_core::AgentStatus::Running
@@ -2353,7 +2353,7 @@ mod tests {
             None,
         )
         .expect("reopen");
-        drain_until(&mut core, "reabrir", |_| launched().lines().count() == 2);
+        drain_until(&mut core, "reopen", |_| launched().lines().count() == 2);
         assert!(launched()
             .trim_end()
             .ends_with(&format!("--session {id} --standalone")));
@@ -2373,24 +2373,24 @@ mod tests {
 
         // The initial request only goes after the agent has drawn the screen, and it is sent.
         let sid = ServerBackend { core: &mut core }
-            .start_agent(ws, AgentKind::Claude, "linha 1\nlinha 2")
+            .start_agent(ws, AgentKind::Claude, "line 1\nline 2")
             .expect("open the agent");
         drain_until(&mut core, "first request", |_| {
             reads().lines().any(|l| l == "0d")
         });
         assert_eq!(
             reads().lines().collect::<Vec<_>>(),
-            [hex("\x1b[200~linha 1\nlinha 2\x1b[201~").as_str(), "0d"]
+            [hex("\x1b[200~line 1\nline 2\x1b[201~").as_str(), "0d"]
         );
 
         // Text and Enter that arrive together from the phone also go out separately.
         let mut backend = ServerBackend { core: &mut core };
-        backend.write(sid, b"oi");
+        backend.write(sid, b"hi");
         backend.write(sid, b"\r");
-        drain_until(&mut core, "segundo envio", |_| reads().lines().count() >= 4);
+        drain_until(&mut core, "second send", |_| reads().lines().count() >= 4);
         assert_eq!(
             reads().lines().skip(2).collect::<Vec<_>>(),
-            [hex("oi").as_str(), "0d"]
+            [hex("hi").as_str(), "0d"]
         );
         core.host.close_all();
         let _ = std::fs::remove_dir_all(&base);
@@ -2452,7 +2452,7 @@ mod tests {
         let agent = session(SessionKind::Agent, Some(AgentKind::Codex));
         let away = PersistedWorkspace {
             id: WorkspaceId::new_v4(),
-            name: "disco".to_string(),
+            name: "disk".to_string(),
             path: disk.clone(),
             linked_vaults: Vec::new(),
             sessions: vec![session(SessionKind::Shell, None)],
@@ -2465,7 +2465,7 @@ mod tests {
         save_sessions(&state_dir, &saved).unwrap();
         save_scrollbacks(
             &state_dir,
-            &[(away.sessions[0].id, "tela".to_string())],
+            &[(away.sessions[0].id, "screen".to_string())],
             &[away.sessions[0].id],
         );
 

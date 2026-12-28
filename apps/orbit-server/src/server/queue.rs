@@ -420,18 +420,18 @@ mod tests {
         let watched = dispatch(&mut core, RemoteMessage::WatchQueue);
         assert!(matches!(&watched[0], RemoteMessage::QueueState { .. }));
 
-        add(&mut core, "r1", "um");
-        add(&mut core, "r1", "um");
-        add(&mut core, "r2", "dois");
-        add(&mut core, "r3", "tres");
-        assert_eq!(waiting(&core), ["um", "dois", "tres"]);
+        add(&mut core, "r1", "one");
+        add(&mut core, "r1", "one");
+        add(&mut core, "r2", "two");
+        add(&mut core, "r3", "three");
+        assert_eq!(waiting(&core), ["one", "two", "three"]);
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::Claude, "")
             .expect("open the agent");
         drain_until(&mut core, "first request", |_| {
             reads().lines().any(|line| line == "0d")
         });
-        assert_eq!((sent("um"), sent("dois")), (1, 0));
+        assert_eq!((sent("one"), sent("two")), (1, 0));
 
         // Finished: the next one goes out, and the person sees it working.
         let prompt = |core: &mut RuntimeCore| {
@@ -445,9 +445,9 @@ mod tests {
             session: sid,
             message: None,
         });
-        drain_until(&mut core, "second request", |_| sent("dois") == 1);
+        drain_until(&mut core, "second request", |_| sent("two") == 1);
         prompt(&mut core);
-        assert_eq!(waiting(&core), ["tres"]);
+        assert_eq!(waiting(&core), ["three"]);
         let RemoteMessage::QueueState { agents, .. } = core.queue_state() else {
             unreachable!()
         };
@@ -462,7 +462,7 @@ mod tests {
         let state_dir = core.state_dir.clone();
         drop(core);
         let mut core = RuntimeCore::boot(config, state_dir).expect("back");
-        assert_eq!(waiting(&core), ["tres"]);
+        assert_eq!(waiting(&core), ["three"]);
         assert_eq!(core.queue.list.pause(), Some(Pause::Interrupted));
         // What was running stays in the list until the person deletes it.
         let stopped = |core: &RuntimeCore| {
@@ -475,12 +475,12 @@ mod tests {
         let [(id, text)] = &stopped(&core)[..] else {
             panic!("a stopped request")
         };
-        assert_eq!(text, "dois");
+        assert_eq!(text, "two");
         dispatch(&mut core, RemoteMessage::QueueRemove { id: *id });
         assert!(stopped(&core).is_empty());
         // The phone did not learn that the third one was accepted and sends it again.
-        add(&mut core, "r3", "tres");
-        assert_eq!(waiting(&core), ["tres"]);
+        add(&mut core, "r3", "three");
+        assert_eq!(waiting(&core), ["three"]);
         core.host.close_all();
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -504,18 +504,18 @@ mod tests {
         let file = core.state_dir.join(crate::state::QUEUE_FILE);
         let _ = std::fs::remove_file(&file);
         std::fs::create_dir(&file).unwrap();
-        add(&mut core, "r1", "um");
+        add(&mut core, "r1", "one");
         for _ in 0..3 {
             core.queue.next_look = None;
             core.drain_ptys();
-            assert_eq!(waiting(&core), ["um"]);
+            assert_eq!(waiting(&core), ["one"]);
         }
         std::fs::remove_dir(&file).unwrap();
         core.queue.next_look = None;
         core.drain_ptys();
         assert!(waiting(&core).is_empty());
 
-        add(&mut core, "r2", "dois");
+        add(&mut core, "r2", "two");
         assert!(core.queue_hold_for_review());
         assert_eq!(core.queue.list.pause(), Some(Pause::Asked));
         assert!(!core.queue_hold_for_review());
@@ -537,7 +537,7 @@ mod tests {
             .expect("open the agent");
         let hold = |core: &RuntimeCore| core.with_agent(sid, |agent| agent.hold(Utc::now()));
         drain_until(&mut core, "free agent", |core| hold(core) == Some(None));
-        let question = "Posso rodar?\r\n❯ 1. Yes\r\n  2. No\r\n".as_bytes();
+        let question = "May I run it?\r\n❯ 1. Yes\r\n  2. No\r\n".as_bytes();
         core.emulators.get_mut(&sid).unwrap().feed(question);
         assert_eq!(hold(&core), Some(Some(Hold::Asking)));
 
@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(hold(&core), Some(Some(Hold::Working)));
         drain_until(&mut core, "free agent", |core| hold(core) == Some(None));
 
-        ServerBackend { core: &mut core }.write(sid, b"meu texto");
+        ServerBackend { core: &mut core }.write(sid, b"my text");
         assert_eq!(hold(&core), Some(Some(Hold::Draft)));
         ServerBackend { core: &mut core }.write(sid, b"\x15");
         let message = Some("You've hit your session limit · resets 3:45pm".to_string());
@@ -595,10 +595,10 @@ mod tests {
             message,
         });
         assert!(matches!(hold(&core), Some(Some(Hold::UsageLimit(Some(_))))));
-        add(&mut core, "r1", "um");
+        add(&mut core, "r1", "one");
         core.queue.next_look = None;
         core.drain_ptys();
-        assert_eq!(waiting(&core), ["um"]);
+        assert_eq!(waiting(&core), ["one"]);
         core.apply_hook_event(HookEvent::Finished {
             session: sid,
             message: None,
@@ -608,7 +608,7 @@ mod tests {
         });
 
         // Closing the tab halfway through a request pauses what is left.
-        add(&mut core, "r2", "dois");
+        add(&mut core, "r2", "two");
         ServerBackend { core: &mut core }
             .close_session(sid)
             .unwrap();

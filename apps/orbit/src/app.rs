@@ -18635,12 +18635,12 @@ impl OrbitApp {
         let task = task.trim();
         if task.is_empty() || task.len() > 8192 {
             return Err(QueueTaskError::invalid(
-                "A tarefa precisa ter entre 1 e 8192 bytes.",
+                "The task must be between 1 and 8192 bytes.",
             ));
         }
         if self.orchestrator.phase == Phase::Review {
             return Err(QueueTaskError::invalid(
-                "Orquestrador aguardando revisão de plano no desktop.",
+                "The Orchestrator is waiting for a plan review on the desktop.",
             ));
         }
         let target = match requested_workspace(&self.workspaces, workspace_id)? {

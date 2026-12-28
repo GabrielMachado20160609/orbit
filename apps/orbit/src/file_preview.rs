@@ -217,7 +217,7 @@ impl FilePreview {
             .padding(24)
             .into(),
             Parsed::Csv(table) => view_csv(table, tokens, mono),
-            Parsed::Svg(_) => unreachable!("SVG tem view própria"),
+            Parsed::Svg(_) => unreachable!("SVG has its own view"),
         };
         let horizontal = matches!(self.parsed, Parsed::Csv(_));
         let scroll = scrollable(container(body).width(if horizontal {

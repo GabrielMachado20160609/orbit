@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Servidor Linux sem janela do Orbit: mantem terminais e agentes 24h acessiveis pelo relay cifrado."
+description = "Headless Orbit Linux server: keeps terminals and agents reachable 24/7 through the encrypted relay."
 
 [[bin]]
 name = "orbit-server"

@@ -1005,18 +1005,18 @@ pub fn build_ai_vault_context(
         return None;
     }
 
-    let mut out = String::from("## Anotações de referência (Obsidian)\n\n");
+    let mut out = String::from("## Reference notes (Obsidian)\n\n");
     out.push_str(&format!(
-        "Vaults mapeados ao projeto \"{}\" (abra qualquer arquivo completo pelo caminho):\n",
+        "Vaults mapped to project \"{}\" (open any full file by its path):\n",
         workspace_name.trim()
     ));
     for vault in index.vaults() {
         out.push_str(&format!("- {}\n", vault.display()));
     }
 
-    // Índice: no máximo 50 notas e um terço do orçamento.
+    // Index: at most 50 notes and a third of the budget.
     let index_budget = max_chars / 3;
-    let mut listing = String::from("\nÍndice de notas:\n");
+    let mut listing = String::from("\nNote index:\n");
     let total = index.notes().len();
     for note in index.notes().iter().take(50) {
         let mut line = format!("- {} - {}", note.relative_path, note.title);
@@ -1031,7 +1031,7 @@ pub fn build_ai_vault_context(
         listing.push_str(&line);
     }
     if total > 50 {
-        listing.push_str(&format!("- ... e mais {} notas\n", total - 50));
+        listing.push_str(&format!("- ... and {} more notes\n", total - 50));
     }
     out.push_str(&listing);
 
@@ -1050,7 +1050,7 @@ pub fn build_ai_vault_context(
         });
         if let Some(note) = project_note {
             seen.push(note.path.clone());
-            sections.push(("Nota do projeto".to_string(), note));
+            sections.push(("Project note".to_string(), note));
         }
     }
     if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
@@ -1062,14 +1062,14 @@ pub fn build_ai_vault_context(
                 continue;
             }
             seen.push(note.path.clone());
-            sections.push(("Nota relevante".to_string(), note));
+            sections.push(("Relevant note".to_string(), note));
         }
     }
 
     let mut used = out.chars().count();
     for (label, note) in sections {
         let remaining = max_chars.saturating_sub(used);
-        // Cabeçalho + algum conteúdo: não vale a pena abrir seção sem espaço.
+        // Header + some content: a section without room is not worth opening.
         if remaining < 120 {
             break;
         }
@@ -2099,20 +2099,20 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         let missing = v.path.join("nao-existe");
         let ctx = build_ai_vault_context(&[v.path.clone(), missing], "Orbit", Some("proxy"), 4000)
             .unwrap();
-        assert!(ctx.starts_with("## Anotações de referência (Obsidian)"));
+        assert!(ctx.starts_with("## Reference notes (Obsidian)"));
         let root = canonicalize_or_clone(&v.path);
         assert!(ctx.contains(&root.display().to_string()));
         assert!(!ctx.contains("nao-existe"));
         assert!(ctx.contains("- Projects/Orbit.md - Orbit"));
         assert!(ctx.contains("- Redes/Proxy.md - Proxy [#infra]"));
-        assert!(ctx.contains("### Nota do projeto: Projects/Orbit.md"));
+        assert!(ctx.contains("### Project note: Projects/Orbit.md"));
         assert!(ctx.contains("Decisão central do projeto."));
         assert!(!ctx.contains("tags: [x]"));
-        assert!(ctx.contains("### Nota relevante: Redes/Proxy.md"));
+        assert!(ctx.contains("### Relevant note: Redes/Proxy.md"));
         assert!(ctx.contains("Configurar proxy corporativo."));
         assert!(!ctx.contains("Nada a ver."));
         assert!(
-            ctx.find("Nota do projeto").unwrap() < ctx.find("Nota relevante").unwrap(),
+            ctx.find("Project note").unwrap() < ctx.find("Relevant note").unwrap(),
             "project note comes first"
         );
         assert!(ctx.chars().count() <= 4000);
@@ -2124,7 +2124,7 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         v.write("Docs/qualquer.md", "# Meu Projeto\n\nConteudo especial.");
         let ctx = build_ai_vault_context(std::slice::from_ref(&v.path), "meu projeto", None, 3000)
             .unwrap();
-        assert!(ctx.contains("Nota do projeto: Docs/qualquer.md"));
+        assert!(ctx.contains("Project note: Docs/qualquer.md"));
         assert!(ctx.contains("Conteudo especial."));
     }
 
@@ -2162,7 +2162,7 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         }
         let ctx = build_ai_vault_context(std::slice::from_ref(&v.path), "X", None, 20_000).unwrap();
         assert_eq!(ctx.matches("\n- n").count(), 50);
-        assert!(ctx.contains("e mais 10 notas"));
+        assert!(ctx.contains("and 10 more notes"));
     }
 
     #[test]

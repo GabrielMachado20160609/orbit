@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Website**: prevented sunrise glare from washing out text in the download section.
 
+### Changed
+- **English cleanup (first pass of the remaining leftovers)**: the Orchestrator run summary and follow-up context, the server install and uninstall scripts, the `orbit-server` systemd unit and Dockerfile, the sample snippets and layout headers, and several error messages are now in English. `packaging/uninstall-server.sh --purge` asks you to type `DELETE` (it was `APAGAR`), and the regular confirmation takes `y`/`yes` (it was `s`/`sim`).
+
 ## [0.107.0] - 2026-12-28
 
 ### Added
