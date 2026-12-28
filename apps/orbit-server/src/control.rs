@@ -1,7 +1,7 @@
-//! Controle local via socket Unix (`$RUNTIME_DIRECTORY/orbit-server.sock`, permissao 0600).
+//! Local control over a Unix socket (`$RUNTIME_DIRECTORY/orbit-server.sock`, permission 0600).
 //!
-//! Os subcomandos `pair`, `devices`, `revoke`, `status` e `log` falam com o servidor em
-//! execucao por este socket local (somente o mesmo usuario). Nenhuma porta TCP e aberta.
+//! The `pair`, `devices`, `revoke`, `status` and `log` subcommands talk to the running server over
+//! this local socket (same user only). No TCP port is opened.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use tokio::sync::watch;
 
 use crate::security::AccessLogTail;
 
-/// Requisicao enviada pelo CLI local para o daemon `orbit-server run`.
+/// Request sent by the local CLI to the `orbit-server run` daemon.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ControlRequest {
@@ -27,17 +27,16 @@ pub enum ControlRequest {
     Status,
     Log {
         lines: usize,
-        /// `log --follow`: depois das ultimas `lines`, o servidor mantem a
-        /// conexao aberta e envia uma resposta `Log` por lote de linhas
-        /// novas do `access.log`, ate o cliente desconectar ou o servidor
-        /// parar. Ausente (cliente antigo) vale `false`, resposta unica;
-        /// servidor antigo ignora o campo e responde uma vez so.
+        /// `log --follow`: after the last `lines`, the server keeps the connection open and sends
+        /// one `Log` response per batch of new `access.log` lines, until the client disconnects or
+        /// the server stops. Absent (old client) means `false`, a single response; an old server
+        /// ignores the field and replies only once.
         #[serde(default)]
         follow: bool,
     },
 }
 
-/// Resposta devolvida pelo daemon `orbit-server run` ao CLI local.
+/// Response returned by the `orbit-server run` daemon to the local CLI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlResponse {
@@ -64,7 +63,7 @@ pub enum ControlResponse {
         uptime_secs: u64,
         #[serde(default)]
         queue_waiting: usize,
-        /// Por que a fila de pedidos parou (`asked`, `restored`, `interrupted`).
+        /// Why the request queue stopped (`asked`, `restored`, `interrupted`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queue_pause: Option<String>,
     },
@@ -76,21 +75,19 @@ pub enum ControlResponse {
     },
 }
 
-/// Versao do schema JSON emitido por `orbit-server status --json`.
+/// Version of the JSON schema emitted by `orbit-server status --json`.
 ///
-/// O schema e estavel dentro da versao: campos novos so entram junto de um
-/// bump aqui, e nenhum campo carrega segredo (sem chave, token, codigo de
-/// pareamento ou credencial). Scripts devem conferir este numero antes de
-/// confiar nos demais campos.
+/// The schema is stable within a version: new fields only come with a bump here, and no field
+/// carries a secret (no key, token, pairing code or credential). Scripts should check this number
+/// before trusting the other fields.
 pub const STATUS_JSON_SCHEMA_VERSION: u32 = 1;
 
-/// Saida de `orbit-server status --json`: os mesmos dados do status em texto,
-/// com os mesmos nomes de campo da resposta de controle.
+/// Output of `orbit-server status --json`: the same data as the text status, with the same field
+/// names as the control response.
 ///
-/// `relay_url` vai sanitizada (sem userinfo, query ou fragmento, onde um
-/// token poderia estar embutido por engano na configuracao) e `queue_pause`
-/// esta sempre presente (`null` quando a fila nao esta pausada), para o
-/// conjunto de campos nao variar entre execucoes.
+/// `relay_url` is sanitized (no userinfo, query or fragment, where a token could be embedded in the
+/// configuration by mistake) and `queue_pause` is always present (`null` when the queue is not
+/// paused), so that the set of fields does not vary between runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusReport {
     pub schema_version: u32,
@@ -107,8 +104,8 @@ pub struct StatusReport {
 }
 
 impl StatusReport {
-    /// Converte a resposta de controle de status; `None` para qualquer outra
-    /// resposta (o chamador trata como inesperada, sem despejar o conteudo).
+    /// Converts the status control response; `None` for any other response (the caller treats it as
+    /// unexpected, without dumping the content).
     pub fn from_response(resp: &ControlResponse) -> Option<Self> {
         match resp {
             ControlResponse::Status {
@@ -139,35 +136,35 @@ impl StatusReport {
         }
     }
 
-    /// Serializa o relatorio como um unico objeto JSON (pretty-printed).
+    /// Serializes the report as a single JSON object (pretty-printed).
     pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(self).map_err(|e| format!("Falha ao gerar JSON: {e}"))
+        serde_json::to_string_pretty(self).map_err(|e| format!("Failed to generate JSON: {e}"))
     }
 }
 
-/// Saida de erro de `orbit-server status --json`: stdout continua sendo um
-/// objeto JSON parseavel mesmo quando o servidor nao responde; o processo
-/// ainda sai com codigo diferente de zero e a mensagem tambem vai ao stderr.
+/// Error output of `orbit-server status --json`: stdout is still a parseable JSON object even when
+/// the server does not answer; the process still exits with a non-zero code and the message also
+/// goes to stderr.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusErrorReport {
     pub schema_version: u32,
     pub error: String,
 }
 
-/// Serializa `message` no formato de erro do `status --json`.
+/// Serializes `message` in the `status --json` error format.
 pub fn status_error_json(message: &str) -> String {
     let report = StatusErrorReport {
         schema_version: STATUS_JSON_SCHEMA_VERSION,
         error: message.to_string(),
     };
-    // Serializar duas strings nao falha; o fallback mantem o stdout parseavel.
+    // Serializing two strings does not fail; the fallback keeps stdout parseable.
     serde_json::to_string_pretty(&report)
-        .unwrap_or_else(|_| "{\"schema_version\":1,\"error\":\"erro desconhecido\"}".to_string())
+        .unwrap_or_else(|_| "{\"schema_version\":1,\"error\":\"unknown error\"}".to_string())
 }
 
-/// Remove da URL do relay as partes que podem carregar credencial: userinfo
-/// (`https://usuario:senha@host`), query (`?token=...`) e fragmento. Esquema,
-/// host, porta e caminho ficam, como no status em texto.
+/// Removes from the relay URL the parts that may carry a credential: userinfo
+/// (`https://user:password@host`), query (`?token=...`) and fragment. Scheme, host, port and path
+/// stay, as in the text status.
 pub fn sanitize_relay_url(url: &str) -> String {
     let trimmed = url.trim();
     let end = trimmed.find(['?', '#']).unwrap_or(trimmed.len());
@@ -185,16 +182,16 @@ pub fn sanitize_relay_url(url: &str) -> String {
     format!("{scheme}{host}{path}")
 }
 
-/// Argumentos aceitos depois de `orbit-server status`.
+/// Arguments accepted after `orbit-server status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusArgs {
     pub json: bool,
     pub socket_path: Option<PathBuf>,
 }
 
-/// Le os argumentos depois de `status`: `--json` e `--socket PATH`, em
-/// qualquer ordem. Argumento desconhecido ou `--socket` sem valor e erro,
-/// para um typo nao virar silenciosamente um status em texto.
+/// Reads the arguments after `status`: `--json` and `--socket PATH`, in any order. An unknown
+/// argument or `--socket` without a value is an error, so that a typo does not silently become a
+/// text status.
 pub fn parse_status_args(args: &[String]) -> Result<StatusArgs, String> {
     let mut parsed = StatusArgs {
         json: false,
@@ -209,14 +206,14 @@ pub fn parse_status_args(args: &[String]) -> Result<StatusArgs, String> {
                     .next()
                     .filter(|v| !v.starts_with("--"))
                     .ok_or_else(|| {
-                        "Uso: orbit-server status [--json] [--socket PATH]".to_string()
+                        "Usage: orbit-server status [--json] [--socket PATH]".to_string()
                     })?;
                 parsed.socket_path = Some(PathBuf::from(value));
             }
             other => {
                 return Err(format!(
-                    "Argumento desconhecido para status: {other}. \
-                     Uso: orbit-server status [--json] [--socket PATH]"
+                    "Unknown argument for status: {other}. \
+                     Usage: orbit-server status [--json] [--socket PATH]"
                 ));
             }
         }
@@ -224,14 +221,14 @@ pub fn parse_status_args(args: &[String]) -> Result<StatusArgs, String> {
     Ok(parsed)
 }
 
-/// Linhas iniciais padrao do `log` (o servidor limita a 500).
+/// Default initial lines of `log` (the server caps at 500).
 pub const LOG_DEFAULT_LINES: usize = 50;
-/// Teto de linhas iniciais do `log`, aplicado pelo servidor.
+/// Cap of initial `log` lines, applied by the server.
 pub const LOG_MAX_LINES: usize = 500;
 
-const LOG_USAGE: &str = "Uso: orbit-server log [--lines N] [--follow] [--socket PATH]";
+const LOG_USAGE: &str = "Usage: orbit-server log [--lines N] [--follow] [--socket PATH]";
 
-/// Argumentos aceitos depois de `orbit-server log`.
+/// Arguments accepted after `orbit-server log`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogArgs {
     pub lines: usize,
@@ -239,11 +236,10 @@ pub struct LogArgs {
     pub socket_path: Option<PathBuf>,
 }
 
-/// Le os argumentos depois de `log`: `--lines N`, `--follow`/`-f` e
-/// `--socket PATH`, em qualquer ordem. Argumento desconhecido, `--lines`
-/// sem valor ou nao numerico e erro de uso (antes `--lines` invalido caia
-/// em 50 em silencio e um typo em `--follow` nao seguia nada).
-/// `--lines 0 --follow` mostra so as linhas novas.
+/// Reads the arguments after `log`: `--lines N`, `--follow`/`-f` and `--socket PATH`, in any order.
+/// An unknown argument, or `--lines` without a value or not numeric, is a usage error (before, an
+/// invalid `--lines` silently fell back to 50 and a typo in `--follow` followed nothing). `--lines
+/// 0 --follow` shows only the new lines.
 pub fn parse_log_args(args: &[String]) -> Result<LogArgs, String> {
     let mut parsed = LogArgs {
         lines: LOG_DEFAULT_LINES,
@@ -256,9 +252,9 @@ pub fn parse_log_args(args: &[String]) -> Result<LogArgs, String> {
             "--follow" | "-f" => parsed.follow = true,
             "--lines" => {
                 let value = iter.next().ok_or_else(|| LOG_USAGE.to_string())?;
-                parsed.lines = value.parse::<usize>().map_err(|_| {
-                    format!("--lines espera um numero inteiro: {value}. {LOG_USAGE}")
-                })?;
+                parsed.lines = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("--lines expects an integer: {value}. {LOG_USAGE}"))?;
             }
             "--socket" => {
                 let value = iter
@@ -268,20 +264,18 @@ pub fn parse_log_args(args: &[String]) -> Result<LogArgs, String> {
                 parsed.socket_path = Some(PathBuf::from(value));
             }
             other => {
-                return Err(format!(
-                    "Argumento desconhecido para log: {other}. {LOG_USAGE}"
-                ));
+                return Err(format!("Unknown argument for log: {other}. {LOG_USAGE}"));
             }
         }
     }
     Ok(parsed)
 }
 
-/// Renderiza uma URL em QR code compacto de blocos Unicode (`▀`, `▄`, `█`, ` `) usando a crate
-/// `qrcode` ja presente no `Cargo.lock`.
+/// Renders a URL as a compact QR code of Unicode blocks (`▀`, `▄`, `█`, ` `) using the `qrcode`
+/// crate already in `Cargo.lock`.
 pub fn render_unicode_qr(text: &str) -> Result<String, String> {
     let code = QrCode::with_error_correction_level(text.as_bytes(), EcLevel::M)
-        .map_err(|e| format!("Falha ao gerar QR: {e}"))?;
+        .map_err(|e| format!("Failed to generate the QR code: {e}"))?;
     let width = code.width();
     let quiet = 2usize;
     let total = width + quiet * 2;
@@ -315,7 +309,7 @@ pub fn render_unicode_qr(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Envia um comando pelo socket Unix local e devolve a resposta.
+/// Sends a command over the local Unix socket and returns the response.
 #[cfg(unix)]
 pub async fn send_control(
     socket_path: &Path,
@@ -325,7 +319,7 @@ pub async fn send_control(
 
     let stream = UnixStream::connect(socket_path).await.map_err(|e| {
         format!(
-            "Nao foi possivel conectar em {} ({e}). O `orbit-server run` esta rodando?",
+            "Could not connect to {} ({e}). Is `orbit-server run` running?",
             socket_path.display()
         )
     })?;
@@ -335,18 +329,18 @@ pub async fn send_control(
     writer
         .write_all(line.as_bytes())
         .await
-        .map_err(|e| format!("Falha ao enviar comando: {e}"))?;
+        .map_err(|e| format!("Failed to send the command: {e}"))?;
     writer.shutdown().await.ok();
 
     let mut buf = String::new();
     let mut br = BufReader::new(reader);
     br.read_line(&mut buf)
         .await
-        .map_err(|e| format!("Falha ao ler resposta do servidor: {e}"))?;
+        .map_err(|e| format!("Failed to read the server response: {e}"))?;
     if buf.trim().is_empty() {
-        return Err("Servidor encerrou a conexao sem responder.".to_string());
+        return Err("The server closed the connection without replying.".to_string());
     }
-    serde_json::from_str(&buf).map_err(|e| format!("Resposta invalida do servidor: {e}"))
+    serde_json::from_str(&buf).map_err(|e| format!("Invalid server response: {e}"))
 }
 
 #[cfg(not(unix))]
@@ -354,29 +348,28 @@ pub async fn send_control(
     _socket_path: &Path,
     _req: ControlRequest,
 ) -> Result<ControlResponse, String> {
-    Err("orbit-server e suportado apenas em Linux/Unix.".to_string())
+    Err("orbit-server is only supported on Linux/Unix.".to_string())
 }
 
-/// Intervalo de leitura do `access.log` no `log --follow` (lado servidor).
+/// Read interval of `access.log` in `log --follow` (server side).
 pub const LOG_FOLLOW_POLL: Duration = Duration::from_millis(250);
 
-/// Extrai as linhas de uma resposta do fluxo do `log --follow`. Resposta
-/// inesperada nao e despejada (poderia carregar codigo de pareamento).
+/// Extracts the lines of a `log --follow` stream response. An unexpected response is not dumped (it
+/// could carry a pairing code).
 fn log_lines_from_response(line: &str) -> Result<Vec<String>, String> {
     match serde_json::from_str::<ControlResponse>(line)
-        .map_err(|e| format!("Resposta invalida do servidor: {e}"))?
+        .map_err(|e| format!("Invalid server response: {e}"))?
     {
         ControlResponse::Log { lines } => Ok(lines),
         ControlResponse::Error { message } => Err(message),
-        _ => Err("Resposta inesperada do servidor.".to_string()),
+        _ => Err("Unexpected server response.".to_string()),
     }
 }
 
-/// `log --follow` (lado cliente): pede as ultimas `lines` linhas e imprime
-/// as novas conforme chegam pelo socket de controle, ate Ctrl-C (saida
-/// limpa, codigo 0), o servidor parar (conexao fechada depois da primeira
-/// resposta) ou o stdout fechar (ex.: `| head`). A metade de escrita fica
-/// aberta: e o fechamento dela que avisa o servidor que o cliente saiu.
+/// `log --follow` (client side): asks for the last `lines` lines and prints new ones as they arrive
+/// over the control socket, until Ctrl-C (clean exit, code 0), the server stops (connection closed
+/// after the first response) or stdout closes (e.g. `| head`). The write half stays open: closing
+/// it is what tells the server that the client left.
 #[cfg(unix)]
 pub async fn follow_log(socket_path: &Path, lines: usize) -> Result<(), String> {
     use std::io::Write as _;
@@ -384,7 +377,7 @@ pub async fn follow_log(socket_path: &Path, lines: usize) -> Result<(), String> 
 
     let stream = UnixStream::connect(socket_path).await.map_err(|e| {
         format!(
-            "Nao foi possivel conectar em {} ({e}). O `orbit-server run` esta rodando?",
+            "Could not connect to {} ({e}). Is `orbit-server run` running?",
             socket_path.display()
         )
     })?;
@@ -398,7 +391,7 @@ pub async fn follow_log(socket_path: &Path, lines: usize) -> Result<(), String> 
     writer
         .write_all(request.as_bytes())
         .await
-        .map_err(|e| format!("Falha ao enviar comando: {e}"))?;
+        .map_err(|e| format!("Failed to send the command: {e}"))?;
 
     let mut br = BufReader::new(reader);
     let mut received_any = false;
@@ -408,14 +401,14 @@ pub async fn follow_log(socket_path: &Path, lines: usize) -> Result<(), String> 
             _ = tokio::signal::ctrl_c() => return Ok(()),
             read = br.read_line(&mut buf) => read,
         };
-        let read = read.map_err(|e| format!("Falha ao ler resposta do servidor: {e}"))?;
+        let read = read.map_err(|e| format!("Failed to read the server response: {e}"))?;
         if read == 0 {
-            // Servidor parou (ou e antigo e respondeu uma vez so): fim limpo
-            // depois da primeira resposta; sem nenhuma, e erro.
+            // The server stopped (or is old and replied only once): clean end after the first
+            // response; with none, it is an error.
             return if received_any {
                 Ok(())
             } else {
-                Err("Servidor encerrou a conexao sem responder.".to_string())
+                Err("The server closed the connection without replying.".to_string())
             };
         }
         if buf.trim().is_empty() {
@@ -428,28 +421,27 @@ pub async fn follow_log(socket_path: &Path, lines: usize) -> Result<(), String> 
             match writeln!(out, "{line}") {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
-                Err(e) => return Err(format!("Falha ao escrever no stdout: {e}")),
+                Err(e) => return Err(format!("Failed to write to stdout: {e}")),
             }
         }
         match out.flush() {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
-            Err(e) => return Err(format!("Falha ao escrever no stdout: {e}")),
+            Err(e) => return Err(format!("Failed to write to stdout: {e}")),
         }
     }
 }
 
 #[cfg(not(unix))]
 pub async fn follow_log(_socket_path: &Path, _lines: usize) -> Result<(), String> {
-    Err("orbit-server e suportado apenas em Linux/Unix.".to_string())
+    Err("orbit-server is only supported on Linux/Unix.".to_string())
 }
 
-/// `log --follow` (lado servidor): envia as ultimas `lines` linhas do
-/// `access.log` em `log_path` e depois um lote por leitura incremental
-/// (`AccessLogTail`, com rotacao/truncamento), ate o cliente desconectar
-/// (EOF na metade de leitura), a escrita falhar ou `stop` virar `true`
-/// (desligamento do servidor). Roda na tarefa da conexao, fora do laco
-/// principal, entao nao bloqueia os demais comandos de controle.
+/// `log --follow` (server side): sends the last `lines` lines of `access.log` at `log_path` and
+/// then one batch per incremental read (`AccessLogTail`, with rotation/truncation), until the
+/// client disconnects (EOF on the read half), the write fails or `stop` becomes `true` (server
+/// shutdown). Runs in the connection task, outside the main loop, so it does not block the other
+/// control commands.
 pub async fn serve_log_follow<R, W>(
     mut reader: R,
     mut writer: W,
@@ -478,7 +470,7 @@ pub async fn serve_log_follow<R, W>(
         tokio::select! {
             changed = stop.changed() => {
                 if changed.is_err() || *stop.borrow() {
-                    // Ultimo lote (ex.: a linha `stop` do desligamento).
+                    // Last batch (e.g. the `stop` line of the shutdown).
                     let new_lines = tail.poll();
                     if !new_lines.is_empty() {
                         send(&mut writer, new_lines).await;
@@ -487,8 +479,8 @@ pub async fn serve_log_follow<R, W>(
                 }
             }
             _ = reader.read(&mut probe) => {
-                // Cliente saiu (Ctrl-C fecha o socket) ou mandou algo fora
-                // do protocolo: encerra o acompanhamento.
+                // The client left (Ctrl-C closes the socket) or sent something outside the
+                // protocol: stop following.
                 return;
             }
             _ = tokio::time::sleep(poll_interval) => {
@@ -501,23 +493,27 @@ pub async fn serve_log_follow<R, W>(
     }
 }
 
-/// Abre o socket Unix de controle em `socket_path` com permissao `0600` (apenas o mesmo usuario).
+/// Opens the Unix control socket at `socket_path` with `0600` permission (same user only).
 #[cfg(unix)]
 pub fn bind_control_socket(socket_path: &Path) -> Result<tokio::net::UnixListener, String> {
     use std::os::unix::fs::PermissionsExt;
 
     if let Some(parent) = socket_path.parent() {
-        crate::config::ensure_private_dir(parent)
-            .map_err(|e| format!("Falha ao criar pasta do socket {}: {e}", parent.display()))?;
+        crate::config::ensure_private_dir(parent).map_err(|e| {
+            format!(
+                "Failed to create the socket folder {}: {e}",
+                parent.display()
+            )
+        })?;
     }
     if socket_path.exists() {
         let _ = std::fs::remove_file(socket_path);
     }
     let listener = tokio::net::UnixListener::bind(socket_path)
-        .map_err(|e| format!("Falha ao abrir socket {}: {e}", socket_path.display()))?;
+        .map_err(|e| format!("Failed to open socket {}: {e}", socket_path.display()))?;
     std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
         format!(
-            "Falha ao ajustar 0600 no socket {}: {e}",
+            "Failed to set 0600 on socket {}: {e}",
             socket_path.display()
         )
     })?;
@@ -534,7 +530,7 @@ mod tests {
 
     fn status_response(relay_url: &str, queue_pause: Option<&str>) -> ControlResponse {
         ControlResponse::Status {
-            server_name: "servidor-teste".to_string(),
+            server_name: "test-server".to_string(),
             relay_url: relay_url.to_string(),
             desktop_id: "desktop-123".to_string(),
             connected_to_relay: true,
@@ -563,8 +559,7 @@ mod tests {
                 socket_path: None
             }
         );
-        // --socket e --json em qualquer ordem; o valor do socket nao e
-        // confundido com a flag.
+        // --socket and --json in any order; the socket value is not mistaken for the flag.
         for parts in [
             vec!["--socket", "/tmp/orbit.sock", "--json"],
             vec!["--json", "--socket", "/tmp/orbit.sock"],
@@ -584,16 +579,19 @@ mod tests {
 
     #[test]
     fn status_json_has_stable_field_set_without_secrets() {
-        // Mesmo com credencial embutida por engano na relay_url, nada dela
-        // pode aparecer na saida.
+        // Even with a credential embedded in relay_url by mistake, none of it may show up in the
+        // output.
         let resp = status_response(
-            "https://usuario:senha-secreta@relay.example.com:8443/relay?token=tok-secreto#frag",
+            "https://secret-user:secret-password@relay.example.com:8443/relay?token=secret-token#frag",
             Some("restored"),
         );
         let report = StatusReport::from_response(&resp).unwrap();
         let json = report.to_json().unwrap();
-        for secret in ["senha-secreta", "tok-secreto", "usuario"] {
-            assert!(!json.contains(secret), "segredo vazou no JSON: {json}");
+        for secret in ["secret-password", "secret-token", "secret-user"] {
+            assert!(
+                !json.contains(secret),
+                "secret leaked into the JSON: {json}"
+            );
         }
 
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -616,8 +614,8 @@ mod tests {
                 "workspaces",
             ]
         );
-        // Nenhum nome de campo sugere segredo: se um campo assim entrar um
-        // dia, este teste obriga a revisar o schema antes.
+        // No field name suggests a secret: if such a field is ever added, this test forces a review
+        // of the schema first.
         for key in object.keys() {
             for forbidden in [
                 "token",
@@ -629,7 +627,10 @@ mod tests {
                 "key",
                 "auth",
             ] {
-                assert!(!key.contains(forbidden), "campo suspeito no schema: {key}");
+                assert!(
+                    !key.contains(forbidden),
+                    "suspicious field in the schema: {key}"
+                );
             }
         }
         assert_eq!(value["schema_version"], STATUS_JSON_SCHEMA_VERSION);
@@ -656,7 +657,7 @@ mod tests {
     #[test]
     fn status_report_rejects_other_responses() {
         assert!(StatusReport::from_response(&ControlResponse::Error {
-            message: "falhou".to_string()
+            message: "failed".to_string()
         })
         .is_none());
         assert!(StatusReport::from_response(&ControlResponse::Log { lines: vec![] }).is_none());
@@ -689,7 +690,7 @@ mod tests {
     #[test]
     fn status_error_json_is_parseable() {
         let value: serde_json::Value =
-            serde_json::from_str(&status_error_json("sem servidor")).unwrap();
+            serde_json::from_str(&status_error_json("no server")).unwrap();
         let mut keys: Vec<&str> = value
             .as_object()
             .unwrap()
@@ -699,7 +700,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, ["error", "schema_version"]);
         assert_eq!(value["schema_version"], STATUS_JSON_SCHEMA_VERSION);
-        assert_eq!(value["error"], "sem servidor");
+        assert_eq!(value["error"], "no server");
     }
 
     #[test]
@@ -727,14 +728,14 @@ mod tests {
                 .socket_path,
             Some(PathBuf::from("/tmp/orbit.sock"))
         );
-        // --lines 0 --follow: so linhas novas.
+        // --lines 0 --follow: only new lines.
         assert_eq!(
             parse_log_args(&args(&["--lines", "0", "-f"]))
                 .unwrap()
                 .lines,
             0
         );
-        // Erro de uso em vez de fallback silencioso.
+        // A usage error instead of a silent fallback.
         assert!(parse_log_args(&args(&["--folow"])).is_err());
         assert!(parse_log_args(&args(&["--lines"])).is_err());
         assert!(parse_log_args(&args(&["--lines", "abc"])).is_err());
@@ -746,7 +747,7 @@ mod tests {
 
     #[test]
     fn log_request_follow_is_backward_compatible() {
-        // Cliente antigo (sem o campo) continua valido no servidor novo.
+        // An old client (without the field) is still valid on the new server.
         let old: ControlRequest = serde_json::from_str(r#"{"cmd":"log","lines":10}"#).unwrap();
         assert!(matches!(
             old,
@@ -770,16 +771,16 @@ mod tests {
             ["a", "b"]
         );
         assert_eq!(
-            log_lines_from_response(r#"{"type":"error","message":"falhou"}"#).unwrap_err(),
-            "falhou"
+            log_lines_from_response(r#"{"type":"error","message":"failed"}"#).unwrap_err(),
+            "failed"
         );
-        // Resposta inesperada (ex.: pareamento) nao e ecoada.
+        // An unexpected response (e.g. pairing) is not echoed.
         let err = log_lines_from_response(
             r#"{"type":"pair","code":"AB12","pairing_url":"https://x","expires_at":"2026-12-25T00:00:00Z"}"#,
         )
         .unwrap_err();
         assert!(!err.contains("AB12"), "{err}");
-        assert!(log_lines_from_response("nao e json").is_err());
+        assert!(log_lines_from_response("not json").is_err());
     }
 
     #[tokio::test]
@@ -830,7 +831,7 @@ mod tests {
             .unwrap();
         assert_eq!(log_lines_from_response(&next).unwrap(), ["tres"]);
 
-        // Cliente desconecta (Ctrl-C): a tarefa do servidor encerra.
+        // The client disconnects (Ctrl-C): the server task ends.
         drop(lines);
         drop(_client_writer);
         tokio::time::timeout(Duration::from_secs(5), task)

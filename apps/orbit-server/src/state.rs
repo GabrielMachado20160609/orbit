@@ -1,10 +1,10 @@
-//! Persistencia do estado do `orbit-server` em `$STATE_DIRECTORY`:
-//! - `identity.json` (0600, chave X25519 estatica)
-//! - `devices.json` (0600, aparelhos pareados)
-//! - `push.json` (0600, para onde mandar os avisos de cada celular)
-//! - `sessions.json` (workspaces e sessoes vivas para restauracao)
-//! - `agent_queue.json` (0600, fila de pedidos para os agentes)
-//! - `scrollback/<session_id>.ansi` (telas salvas via `OrbitStorage`)
+//! Persistence of the `orbit-server` state in `$STATE_DIRECTORY`:
+//! - `identity.json` (0600, static X25519 key)
+//! - `devices.json` (0600, paired devices)
+//! - `push.json` (0600, where to send the notices of each phone)
+//! - `sessions.json` (workspaces and live sessions to restore)
+//! - `agent_queue.json` (0600, request queue for the agents)
+//! - `scrollback/<session_id>.ansi` (screens saved through `OrbitStorage`)
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -35,10 +35,11 @@ pub struct PersistedSession {
         deserialize_with = "orbit_core::agent::deserialize_optional_agent_kind"
     )]
     pub agent_kind: Option<AgentKind>,
-    /// Conversa da CLI retomada pelo celular, quando nao e a de id igual ao da sessao.
+    /// CLI conversation resumed by the phone, when it is not the one with the same id as the
+    /// session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
-    /// Modelo escolhido no celular ao abrir o agente.
+    /// Model chosen on the phone when opening the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default)]
@@ -66,24 +67,24 @@ pub struct PersistedServerState {
     pub workspaces: Vec<PersistedWorkspace>,
 }
 
-/// Carrega ou cria a identidade X25519 em `state_dir/identity.json`, recusando iniciar se o
-/// arquivo existente tiver permissao mais aberta que `0600`.
+/// Loads or creates the X25519 identity in `state_dir/identity.json`, refusing to start if the
+/// existing file has a permission more open than `0600`.
 pub fn load_or_create_identity(state_dir: &Path) -> Result<DesktopIdentity, String> {
     crate::config::ensure_private_dir(state_dir)
-        .map_err(|e| format!("Falha ao preparar diretorio de estado: {e}"))?;
+        .map_err(|e| format!("Failed to prepare the state directory: {e}"))?;
     let path = state_dir.join(IDENTITY_FILE);
     if path.exists() {
         verify_secret_file_mode(&path)?;
         let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("Falha ao ler {}: {e}", path.display()))?;
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
         serde_json::from_str(&raw)
-            .map_err(|e| format!("Identidade invalida em {}: {e}", path.display()))
+            .map_err(|e| format!("Invalid identity in {}: {e}", path.display()))
     } else {
         let identity = DesktopIdentity::generate();
         let json = serde_json::to_vec_pretty(&identity)
-            .map_err(|e| format!("Falha ao serializar identidade: {e}"))?;
+            .map_err(|e| format!("Failed to serialize the identity: {e}"))?;
         write_secret_file(&path, &json)
-            .map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))?;
+            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
         Ok(identity)
     }
 }
@@ -95,15 +96,15 @@ pub fn load_devices(state_dir: &Path) -> Result<Vec<PairedDevice>, String> {
     }
     verify_secret_file_mode(&path)?;
     let raw =
-        fs::read_to_string(&path).map_err(|e| format!("Falha ao ler {}: {e}", path.display()))?;
-    serde_json::from_str(&raw).map_err(|e| format!("Lista de aparelhos invalida: {e}"))
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid device list: {e}"))
 }
 
 pub fn save_devices(state_dir: &Path, devices: &[PairedDevice]) -> Result<(), String> {
     let path = state_dir.join(DEVICES_FILE);
     let json = serde_json::to_vec_pretty(devices)
-        .map_err(|e| format!("Falha ao serializar aparelhos: {e}"))?;
-    write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
+        .map_err(|e| format!("Failed to serialize the devices: {e}"))?;
+    write_secret_file(&path, &json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
 pub fn load_push_targets(state_dir: &Path) -> Result<BTreeMap<String, RemotePushTarget>, String> {
@@ -113,8 +114,8 @@ pub fn load_push_targets(state_dir: &Path) -> Result<BTreeMap<String, RemotePush
     }
     verify_secret_file_mode(&path)?;
     let raw =
-        fs::read_to_string(&path).map_err(|e| format!("Falha ao ler {}: {e}", path.display()))?;
-    // Perder os avisos nao e motivo para o servidor nao subir.
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    // Losing the notices is no reason for the server not to start.
     Ok(serde_json::from_str(&raw).unwrap_or_default())
 }
 
@@ -124,8 +125,8 @@ pub fn save_push_targets(
 ) -> Result<(), String> {
     let path = state_dir.join(PUSH_FILE);
     let json = serde_json::to_vec_pretty(targets)
-        .map_err(|e| format!("Falha ao serializar os avisos: {e}"))?;
-    write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
+        .map_err(|e| format!("Failed to serialize the notices: {e}"))?;
+    write_secret_file(&path, &json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
 pub fn load_sessions(state_dir: &Path) -> PersistedServerState {
@@ -139,19 +140,18 @@ pub fn load_sessions(state_dir: &Path) -> PersistedServerState {
 pub fn save_sessions(state_dir: &Path, state: &PersistedServerState) -> Result<(), String> {
     let path = state_dir.join(SESSIONS_FILE);
     let json = serde_json::to_vec_pretty(state)
-        .map_err(|e| format!("Falha ao serializar sessoes: {e}"))?;
-    write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
+        .map_err(|e| format!("Failed to serialize the sessions: {e}"))?;
+    write_secret_file(&path, &json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
-/// Fila de pedidos. Um arquivo que nao da para ler fica guardado ao lado, para nao ser apagado
-/// pela proxima gravacao.
+/// Request queue. A file that cannot be read is kept aside, so the next save does not erase it.
 pub(crate) fn load_queue(state_dir: &Path) -> StoredQueue {
     let path = state_dir.join(QUEUE_FILE);
     let Ok(raw) = fs::read_to_string(&path) else {
         return StoredQueue::default();
     };
     serde_json::from_str(&raw).unwrap_or_else(|err| {
-        tracing::warn!(%err, "agent_queue.json invalido; guardado como agent_queue.json.bad");
+        tracing::warn!(%err, "invalid agent_queue.json; kept as agent_queue.json.bad");
         let _ = fs::rename(&path, state_dir.join(format!("{QUEUE_FILE}.bad")));
         StoredQueue::default()
     })
@@ -159,9 +159,9 @@ pub(crate) fn load_queue(state_dir: &Path) -> StoredQueue {
 
 pub(crate) fn save_queue(state_dir: &Path, queue: &StoredQueue) -> Result<(), String> {
     let path = state_dir.join(QUEUE_FILE);
-    let json =
-        serde_json::to_vec_pretty(queue).map_err(|e| format!("Falha ao serializar a fila: {e}"))?;
-    write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
+    let json = serde_json::to_vec_pretty(queue)
+        .map_err(|e| format!("Failed to serialize the queue: {e}"))?;
+    write_secret_file(&path, &json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
 pub fn save_scrollbacks(state_dir: &Path, entries: &[(SessionId, String)], keep: &[SessionId]) {
@@ -177,7 +177,7 @@ pub fn load_scrollback(state_dir: &Path, id: SessionId) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// Diretorio de estado descartavel: nenhum teste toca o estado real.
+    /// Disposable state directory: no test touches the real state.
     struct TempState(PathBuf);
 
     impl TempState {
@@ -199,8 +199,8 @@ mod tests {
         }
     }
 
-    /// Grava um arquivo de fixture ja com 0600, para a leitura passar da
-    /// verificacao de permissao e chegar no conteudo.
+    /// Writes a fixture file already with 0600, so the read passes the permission check and reaches
+    /// the content.
     fn write_private(path: &Path, contents: &str) {
         fs::write(path, contents).unwrap();
         #[cfg(unix)]
@@ -215,7 +215,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "{} deveria ser 0600", path.display());
+            assert_eq!(mode, 0o600, "{} should be 0600", path.display());
         }
         #[cfg(not(unix))]
         let _ = path;
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn identity_is_created_when_missing_and_reloaded_unchanged() {
         let tmp = TempState::new("identity-new");
-        // Nem o diretorio de estado existe ainda.
+        // The state directory does not even exist yet.
         let state_dir = tmp.path().join("state");
 
         let created = load_or_create_identity(&state_dir).unwrap();
@@ -298,8 +298,8 @@ mod tests {
         write_private(&path, "{ nao e json");
 
         let err = load_or_create_identity(tmp.path()).unwrap_err();
-        assert!(err.contains("Identidade invalida"), "{err}");
-        // Nao gera outra identidade por cima da que nao deu para ler.
+        assert!(err.contains("Invalid identity"), "{err}");
+        // Does not generate another identity over the one that could not be read.
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ nao e json");
     }
 
@@ -314,24 +314,24 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
         let err = load_or_create_identity(tmp.path()).unwrap_err();
-        assert!(err.contains("Permissao insegura"), "{err}");
+        assert!(err.contains("Insecure permission"), "{err}");
     }
 
     #[test]
     fn devices_missing_file_loads_empty() {
         let tmp = TempState::new("devices-missing");
         assert_eq!(load_devices(tmp.path()).unwrap(), Vec::new());
-        // Diretorio de estado que nem existe tambem e so "nenhum aparelho".
+        // A state directory that does not exist is also just "no devices".
         assert_eq!(load_devices(&tmp.path().join("nada")).unwrap(), Vec::new());
     }
 
     #[test]
     fn devices_roundtrip_through_disk() {
         let tmp = TempState::new("devices-roundtrip");
-        // A gravacao cria o diretorio de estado que falta.
+        // Saving creates the missing state directory.
         let state_dir = tmp.path().join("state");
         let devices = vec![
-            paired_device("dev-1", "celular"),
+            paired_device("dev-1", "phone"),
             paired_device("dev-2", "tablet"),
         ];
 
@@ -350,9 +350,9 @@ mod tests {
 
         write_private(&path, "isto nao e uma lista");
         let err = load_devices(tmp.path()).unwrap_err();
-        assert!(err.contains("Lista de aparelhos invalida"), "{err}");
+        assert!(err.contains("Invalid device list"), "{err}");
 
-        // JSON valido, mas nao e a lista de aparelhos.
+        // Valid JSON, but not the device list.
         write_private(&path, r#"{"device_id":"dev-1"}"#);
         assert!(load_devices(tmp.path()).is_err());
     }
@@ -382,10 +382,10 @@ mod tests {
         let path = tmp.path().join(PUSH_FILE);
         write_private(&path, "{ quebrado");
 
-        // Perder os avisos nao impede o servidor de subir.
+        // Losing the notices does not stop the server from starting.
         assert!(load_push_targets(tmp.path()).unwrap().is_empty());
 
-        // E a proxima gravacao volta a deixar um arquivo legivel.
+        // And the next save leaves a readable file again.
         let targets =
             BTreeMap::from([("dev-1".to_string(), push_target("https://push.example/1"))]);
         save_push_targets(tmp.path(), &targets).unwrap();
@@ -423,7 +423,7 @@ mod tests {
         let tmp = TempState::new("sessions-legacy");
         let workspace_id = WorkspaceId::new_v4();
         let session_id = SessionId::new_v4();
-        // Formato antigo: sem linked_vaults e sem os campos opcionais da sessao.
+        // Old format: without linked_vaults and without the optional session fields.
         let raw = format!(
             r#"{{"version":1,"workspaces":[{{"id":"{workspace_id}","name":"orbit","path":"/srv/orbit","sessions":[{{"id":"{session_id}","title":"shell","kind":"Shell","cwd":"/srv/orbit","cols":80,"rows":24}}]}}]}}"#
         );
@@ -449,7 +449,7 @@ mod tests {
         save_queue(tmp.path(), &loaded).unwrap();
         assert_private_mode(&tmp.path().join(QUEUE_FILE));
 
-        // O que foi gravado recarrega e regrava igual.
+        // What was written reloads and writes back the same.
         let reloaded = load_queue(tmp.path());
         let other = TempState::new("queue-missing-copy");
         save_queue(other.path(), &reloaded).unwrap();
@@ -494,8 +494,7 @@ mod tests {
 
         let loaded = load_queue(tmp.path());
 
-        // O arquivo ilegivel fica guardado ao lado, nao e apagado nem
-        // sobrescrito pela proxima gravacao.
+        // The unreadable file is kept aside, not deleted or overwritten by the next save.
         assert!(!path.exists());
         let aside = tmp.path().join(format!("{QUEUE_FILE}.bad"));
         assert_eq!(fs::read_to_string(&aside).unwrap(), "{ fila quebrada");
@@ -530,7 +529,7 @@ mod tests {
             Some("tela que sai")
         );
 
-        // Sobrescreve a tela guardada e apaga a de quem nao esta mais vivo.
+        // Overwrites the saved screen and deletes the one of whoever is no longer alive.
         save_scrollbacks(tmp.path(), &[(kept, "tela nova".to_string())], &[kept]);
         assert_eq!(
             load_scrollback(tmp.path(), kept).as_deref(),

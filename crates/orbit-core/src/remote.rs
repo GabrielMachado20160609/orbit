@@ -19,6 +19,7 @@
 //!    [`CreditWindow::on_ack`] advances `last_acked_seq` (ignoring stale or
 //!    out-of-range acks) and drains newly eligible chunks up to the window limit.
 
+use crate::i18n::{tr, trf};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -119,10 +120,10 @@ pub mod error_codes {
     pub const WORKSPACE_NOT_FOUND: &str = "workspace_not_found";
     pub const APPROVAL_NOT_FOUND: &str = "approval_not_found";
     pub const INVALID_PAYLOAD: &str = "invalid_payload";
-    /// O arquivo de um `InputWithFiles` nao chegou inteiro ou ja foi esquecido.
+    /// The file of an `InputWithFiles` did not arrive whole or was already forgotten.
     pub const UPLOAD_NOT_FOUND: &str = "upload_not_found";
     pub const INTERNAL_ERROR: &str = "internal_error";
-    /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
+    /// The device joined by a share link: it only reads one tab.
     pub const READ_ONLY: &str = "read_only";
     /// The note changed after the client read it, so it was not saved.
     pub const NOTE_CHANGED: &str = "note_changed";
@@ -217,7 +218,10 @@ impl From<SessionKind> for RemoteSessionKind {
 }
 
 /// Lifecycle state of a remote session / AI agent.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Decoding is tolerant: a value this version does not know (from a newer host) reads as
+/// [`RemoteAgentStatus::Idle`], so it never fails the whole message that carries it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteAgentStatus {
     #[default]
@@ -227,6 +231,20 @@ pub enum RemoteAgentStatus {
     AwaitingApproval,
     Done,
     Error,
+}
+
+impl<'de> Deserialize<'de> for RemoteAgentStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "running" => Self::Running,
+            "awaiting_input" => Self::AwaitingInput,
+            "awaiting_approval" => Self::AwaitingApproval,
+            "done" => Self::Done,
+            "error" => Self::Error,
+            // "idle" and anything added by a newer version.
+            _ => Self::Idle,
+        })
+    }
 }
 
 impl From<AgentStatus> for RemoteAgentStatus {
@@ -361,16 +379,16 @@ impl From<&OrchestratorRunRecord> for RemoteOrchestratorRun {
     }
 }
 
-/// Inscricao de push do celular, com a chave VAPID que o proprio celular criou. Quem tem isto
-/// consegue mandar avisos a ele: so viaja cifrado e fica no arquivo privado do host.
+/// Push subscription of the phone, with the VAPID key the phone itself created. Whoever has it can
+/// send notices to it: it only travels encrypted and stays in the host's private file.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemotePushTarget {
     pub endpoint: String,
-    /// Chave publica P-256 do navegador, base64url.
+    /// Browser P-256 public key, base64url.
     pub p256dh: String,
-    /// Segredo do navegador, base64url.
+    /// Browser secret, base64url.
     pub auth: String,
-    /// Escalar privado P-256 da chave VAPID, base64url.
+    /// P-256 private scalar of the VAPID key, base64url.
     pub vapid_key: String,
 }
 
@@ -507,20 +525,21 @@ impl From<&crate::github_cli::BranchPr> for RemotePr {
     }
 }
 
-/// O que o agente quer, por extenso, num [`RemoteMessage::ApprovalRequest`].
+/// What the agent wants, in full, in a [`RemoteMessage::ApprovalRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAsk {
     pub kind: AskKind,
-    /// Nome da aba.
+    /// Tab name.
     pub tab: String,
-    /// "quer rodar um comando", "fez uma pergunta".
+    /// "wants to run a command", "asked a question".
     pub wants: String,
-    /// Comando, arquivo ou pergunta, em uma linha.
+    /// Command, file or question, in one line.
     pub subject: String,
-    /// Comando inteiro, trecho que muda ou plano.
+    /// Whole command, changed snippet or plan.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
-    /// `detail` não traz o pedido inteiro: o aparelho manda ver a aba em vez de permitir.
+    /// `detail` does not carry the whole request: the device asks to open the tab instead of
+    /// allowing it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cut: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -756,12 +775,12 @@ pub enum RemoteMessage {
     ApprovalRequest {
         id: String,
         session_id: String,
-        /// Uma linha que ja se entende sozinha (clientes antigos so mostram isto).
+        /// A line that is understandable on its own (old clients show only this).
         summary: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask: Option<RemoteAsk>,
     },
-    /// O pedido foi respondido em outro lugar, ou deixou de valer.
+    /// The request was answered elsewhere, or no longer applies.
     ApprovalResolved { id: String },
     /// Mobile user's decision for a pending [`RemoteMessage::ApprovalRequest`].
     ApprovalDecision {
@@ -769,7 +788,7 @@ pub enum RemoteMessage {
         approve: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
-        /// Respostas das perguntas, na ordem do pedido.
+        /// Answers to the questions, in the order of the request.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         answers: Vec<String>,
     },
@@ -1467,7 +1486,7 @@ pub fn fit_remote_message(mut message: RemoteMessage) -> RemoteMessage {
     }
     RemoteMessage::Error {
         code: error_codes::INTERNAL_ERROR.to_string(),
-        message: "Resposta grande demais para o acesso remoto.".to_string(),
+        message: tr("Resposta grande demais para o acesso remoto.").to_string(),
     }
 }
 
@@ -2179,7 +2198,14 @@ pub fn git_workspace_commit(
                     workspace_id,
                     op: "commit".to_string(),
                     ok: false,
-                    message: format!("Possível segredo em {}:{}{}", first.path, first.line, extra),
+                    message: trf(
+                        "Possível segredo em {path}:{line}{extra}",
+                        &[
+                            ("path", &first.path),
+                            ("line", &first.line),
+                            ("extra", &extra),
+                        ],
+                    ),
                     secret_warning: true,
                 }];
             }
@@ -2191,7 +2217,7 @@ pub fn git_workspace_commit(
                 workspace_id: workspace_id.clone(),
                 op: "commit".to_string(),
                 ok: true,
-                message: format!("Commit {short} criado"),
+                message: trf("Commit {hash} criado", &[("hash", &short)]),
                 secret_warning: false,
             },
             git_workspace_status(&root, workspace_id.clone()),
@@ -2222,8 +2248,8 @@ pub fn git_workspace_sync(cwd: &Path, workspace_id: String, op: &str) -> Vec<Rem
         }
     };
     let result = match op {
-        "fetch" => crate::git_history::fetch_all(&root).map(|()| "Fetch concluído".to_string()),
-        "pull" => crate::git_history::pull(&root, false).map(|()| "Pull concluído".to_string()),
+        "fetch" => crate::git_history::fetch_all(&root).map(|()| tr("Fetch concluído").to_string()),
+        "pull" => crate::git_history::pull(&root, false).map(|()| tr("Pull concluído").to_string()),
         "push" => match crate::git_history::read_refs(&root) {
             Ok(refs) => {
                 let Some(head) = refs.head_ref() else {
@@ -2231,14 +2257,14 @@ pub fn git_workspace_sync(cwd: &Path, workspace_id: String, op: &str) -> Vec<Rem
                         workspace_id,
                         op: "push".to_string(),
                         ok: false,
-                        message: "HEAD destacado: selecione uma branch antes de enviar."
+                        message: tr("HEAD destacado: selecione uma branch antes de enviar.")
                             .to_string(),
                         secret_warning: false,
                     }];
                 };
                 let remote = refs.default_remote();
                 crate::git_history::push(&root, &head.name, head.upstream.is_some(), remote, false)
-                    .map(|()| format!("Push de {} concluído", head.name))
+                    .map(|()| trf("Push de {branch} concluído", &[("branch", &head.name)]))
             }
             Err(e) => Err(e),
         },
@@ -2247,7 +2273,7 @@ pub fn git_workspace_sync(cwd: &Path, workspace_id: String, op: &str) -> Vec<Rem
                 workspace_id,
                 op: op.to_string(),
                 ok: false,
-                message: format!("Operação inválida: {op}"),
+                message: trf("Operação inválida: {op}", &[("op", &op)]),
                 secret_warning: false,
             }];
         }
@@ -2368,7 +2394,7 @@ pub fn git_workspace_checkout(
                 workspace_id: workspace_id.clone(),
                 op: "checkout".to_string(),
                 ok: true,
-                message: format!("Branch atual: {switched}"),
+                message: trf("Branch atual: {branch}", &[("branch", &switched)]),
                 secret_warning: false,
             },
             git_workspace_status(&root, workspace_id.clone()),
@@ -2485,7 +2511,7 @@ pub fn read_vault_note(
     let Some(vault_root) = vaults.get(vault_index) else {
         return RemoteMessage::Error {
             code: error_codes::INVALID_PAYLOAD.to_string(),
-            message: "Nenhum vault de notas configurado.".to_string(),
+            message: tr("Nenhum vault de notas configurado.").to_string(),
         };
     };
     match read_workspace_file(vault_root, rel_path) {
@@ -2493,7 +2519,7 @@ pub fn read_vault_note(
             if binary {
                 return RemoteMessage::Error {
                     code: error_codes::INVALID_PAYLOAD.to_string(),
-                    message: "Arquivo binário não pode ser aberto como nota.".to_string(),
+                    message: tr("Arquivo binário não pode ser aberto como nota.").to_string(),
                 };
             }
             let title = content
@@ -2550,20 +2576,20 @@ pub fn save_vault_note(
     let Some(vault_root) = vaults.get(vault_index) else {
         return vec![RemoteMessage::Error {
             code: error_codes::INVALID_PAYLOAD.to_string(),
-            message: "Nenhum vault de notas configurado.".to_string(),
+            message: tr("Nenhum vault de notas configurado.").to_string(),
         }];
     };
     if content.len() > MAX_REMOTE_FILE_BYTES {
         return vec![RemoteMessage::Error {
             code: error_codes::INVALID_PAYLOAD.to_string(),
-            message: "Nota excede o limite de 256 KiB.".to_string(),
+            message: tr("Nota excede o limite de 256 KiB.").to_string(),
         }];
     }
     let saved_rel = if create {
         if crate::notes::note_file_name(rel_path).is_ok_and(|name| vault_root.join(name).exists()) {
             return vec![RemoteMessage::Error {
                 code: error_codes::INVALID_PAYLOAD.to_string(),
-                message: "Já existe uma nota com esse nome.".to_string(),
+                message: tr("Já existe uma nota com esse nome.").to_string(),
             }];
         }
         match crate::notes::create_note_in_vault(vault_root, rel_path, None) {
@@ -2573,13 +2599,13 @@ pub fn save_vault_note(
                 let Ok(canon_root) = dunce::canonicalize(vault_root) else {
                     return vec![RemoteMessage::Error {
                         code: error_codes::INTERNAL_ERROR.to_string(),
-                        message: "Vault indisponível.".to_string(),
+                        message: tr("Vault indisponível.").to_string(),
                     }];
                 };
                 if !full_path.starts_with(&canon_root) {
                     return vec![RemoteMessage::Error {
                         code: error_codes::INVALID_PAYLOAD.to_string(),
-                        message: "Caminho fora do vault.".to_string(),
+                        message: tr("Caminho fora do vault.").to_string(),
                     }];
                 }
                 if !content.trim().is_empty() {
@@ -2608,7 +2634,7 @@ pub fn save_vault_note(
             Ok(_) => {
                 return vec![RemoteMessage::Error {
                     code: error_codes::INVALID_PAYLOAD.to_string(),
-                    message: "Caminho de nota inválido.".to_string(),
+                    message: tr("Caminho de nota inválido.").to_string(),
                 }];
             }
             Err(message) => {
@@ -2621,9 +2647,10 @@ pub fn save_vault_note(
         if !note_was_sent_whole(&target) {
             return vec![RemoteMessage::Error {
                 code: error_codes::INVALID_PAYLOAD.to_string(),
-                message:
-                    "Esta nota é grande demais para editar daqui. Abra no Orbit do computador."
-                        .to_string(),
+                message: tr(
+                    "Esta nota é grande demais para editar daqui. Abra no Orbit do computador.",
+                )
+                .to_string(),
             }];
         }
         let old = std::fs::read(&target).unwrap_or_default();
@@ -2632,7 +2659,7 @@ pub fn save_vault_note(
         if changed && new.as_bytes() != old {
             return vec![RemoteMessage::Error {
                 code: error_codes::NOTE_CHANGED.to_string(),
-                message: "A nota mudou depois de aberta. Nada foi gravado.".to_string(),
+                message: tr("A nota mudou depois de aberta. Nada foi gravado.").to_string(),
             }];
         }
         if let Err(e) = crate::storage::atomic_write(&target, new.as_bytes()) {

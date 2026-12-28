@@ -1,9 +1,9 @@
 {
   "id": "./",
-  "name": "Orbit Remoto",
+  "name": "Orbit Remote",
   "short_name": "Orbit",
-  "description": "Acesse seu Orbit desktop com criptografia de ponta a ponta.",
-  "lang": "pt-BR",
+  "description": "Access your Orbit desktop with end-to-end encryption.",
+  "lang": "en",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

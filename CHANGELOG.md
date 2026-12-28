@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Flow view in the Relay web app** (read-only): paired devices connected to a host with the `flow` capability now show the live Flow screen with pending attention items, Orchestrator runs with parallel step grouping and read-only step inspection, open agents with live context/prompt-cache/cost metrics (`session_metrics`), and the request queue. Flow is the default home on new installs and one tap away on existing installs; hosts without the `flow` capability keep the previous interface.
 
+### Changed
+- **Remaining Portuguese strings**: core messages (Git, Azure DevOps, agents, notes and remote replies) are now English until a language is chosen, and the whole `orbit-server` command line (help, errors, logs) is in English, so Orbit Server no longer answers in Portuguese; the web app manifest, the release version check and the WinGet workflow messages are in English too.
+
+### Fixed
+- An agent status added by a newer host no longer makes an older client fail to read the whole Flow view; it shows as idle.
+
 ## [0.106.0] - 2026-12-28
 
 ### Added

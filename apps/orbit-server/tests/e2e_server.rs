@@ -1,7 +1,7 @@
-//! Teste de integracao ponta a ponta do `orbit-server` (Fase 1a + v2 + Fase 4):
-//! sobe um `orbit-relay` local + `orbit-server`, pareia um `DeviceHandle` pelo socket
-//! de controle 0600, abre shell, manda `echo ORBIT_SRV_OK`, testa arquivos remotos,
-//! desconecta, reconecta e confere que o retrato da tela mantem `ORBIT_SRV_OK`.
+//! End-to-end integration test of `orbit-server` (Phase 1a + v2 + Phase 4): starts a local
+//! `orbit-relay` + `orbit-server`, pairs a `DeviceHandle` through the 0600 control socket, opens a
+//! shell, sends `echo ORBIT_SRV_OK`, tests remote files, disconnects, reconnects and checks that
+//! the screen snapshot still has `ORBIT_SRV_OK`.
 
 #[cfg(unix)]
 #[tokio::test]
@@ -29,7 +29,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
     std::fs::create_dir_all(&ws_dir).unwrap();
     std::fs::write(ws_dir.join("hello.txt"), "orbit-server-ok\n").unwrap();
 
-    // 1. Sobe orbit-relay local em porta efemera.
+    // 1. Start a local orbit-relay on an ephemeral port.
     let relay = RelayServer::bind(
         RelayConfig {
             bind: "127.0.0.1:0".to_string(),
@@ -53,7 +53,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             .await;
     });
 
-    // 2. Sobe orbit-server conectado ao relay local.
+    // 2. Start orbit-server connected to the local relay.
     let cfg = ServerConfig {
         relay_url: relay_url.clone(),
         server_name: "Oracle Test".to_string(),
@@ -84,7 +84,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         .await
     });
 
-    // Espera o servidor conectar no relay via `ControlRequest::Status`.
+    // Wait for the server to connect to the relay through `ControlRequest::Status`.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Ok(ControlResponse::Status {
@@ -96,22 +96,23 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         }
         assert!(
             Instant::now() < deadline,
-            "orbit-server nao conectou ao relay"
+            "orbit-server did not connect to the relay"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // 3. Pede pareamento local (socket 0600) e pareia um DeviceHandle.
+    // 3. Ask for local pairing (0600 socket) and pair a DeviceHandle.
     let pairing_url = match send_control(&socket_path, ControlRequest::Pair)
         .await
         .expect("pair via socket")
     {
         ControlResponse::Pair { pairing_url, .. } => {
-            // O relay montou `http://127.0.0.1/pair#...` sem a porta efemera: injeta relay_url.
+            // The relay built `http://127.0.0.1/pair#...` without the ephemeral port: inject
+            // relay_url.
             let frag = pairing_url.split('#').nth(1).unwrap();
             format!("{relay_url}/pair#{frag}")
         }
-        other => panic!("esperava Pair, veio {other:?}"),
+        other => panic!("expected Pair, got {other:?}"),
     };
 
     let dev_identity = DeviceIdentity::generate();
@@ -120,7 +121,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             .await
             .expect("pair device");
 
-    // 4. Hello anuncia capabilities v2 de servidor.
+    // 4. Hello announces the server v2 capabilities.
     device
         .send(RemoteMessage::Hello {
             version: PROTOCOL_VERSION,
@@ -150,10 +151,10 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             assert!(caps.iter().any(|c| c == capabilities::FILES));
             assert!(caps.iter().any(|c| c == capabilities::PUSH));
         }
-        other => panic!("esperava Hello, veio {other:?}"),
+        other => panic!("expected Hello, got {other:?}"),
     }
 
-    // 5. Lista workspaces e abre um shell com OpenShell.
+    // 5. List workspaces and open a shell with OpenShell.
     device.send(RemoteMessage::ListWorkspaces).await.unwrap();
     let ws_id = match recv_msg(&mut dev_rx).await {
         RemoteMessage::Workspaces { workspaces } => {
@@ -161,7 +162,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             assert_eq!(workspaces[0].name, "demo");
             workspaces[0].id.clone()
         }
-        other => panic!("esperava Workspaces, veio {other:?}"),
+        other => panic!("expected Workspaces, got {other:?}"),
     };
 
     device
@@ -176,7 +177,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         match recv_msg(&mut dev_rx).await {
             RemoteMessage::SessionOpened { session_id } => break session_id,
             RemoteMessage::Workspaces { .. } => continue,
-            other => panic!("esperava SessionOpened, veio {other:?}"),
+            other => panic!("expected SessionOpened, got {other:?}"),
         }
     };
 
@@ -198,7 +199,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
 
     wait_terminal_contains(&device, &mut dev_rx, &session_id, "ORBIT_SRV_OK").await;
 
-    // 7. Fase 4 no servidor: ReadFile funciona pelo mesmo protocolo.
+    // 7. Phase 4 on the server: ReadFile works over the same protocol.
     device
         .send(RemoteMessage::ReadFile {
             workspace_id: ws_id.clone(),
@@ -213,11 +214,12 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
                 break;
             }
             RemoteMessage::TerminalOutput { .. } => continue,
-            other => panic!("esperava FileContent, veio {other:?}"),
+            other => panic!("expected FileContent, got {other:?}"),
         }
     }
 
-    // 7b. Um arquivo do celular chega em pedacos, cai na pasta do servidor e vai num comando.
+    // 7b. A file from the phone arrives in pieces, lands in the server folder and goes into a
+    // command.
     let photo: Vec<u8> = (0..250_000u32).map(|n| (n % 251) as u8).collect();
     let mut sent = 0;
     while sent < photo.len() {
@@ -225,7 +227,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         device
             .send(RemoteMessage::UploadChunk {
                 upload_id: "foto-1".into(),
-                name: "../Erro na tela.png".into(),
+                name: "../Error on screen.png".into(),
                 size: photo.len() as u64,
                 offset: sent as u64,
                 data: base64::engine::general_purpose::STANDARD.encode(&photo[sent..end]),
@@ -240,7 +242,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
                     break;
                 }
                 RemoteMessage::TerminalOutput { .. } => continue,
-                other => panic!("esperava UploadProgress, veio {other:?}"),
+                other => panic!("expected UploadProgress, got {other:?}"),
             }
         }
     }
@@ -265,14 +267,14 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(saved.len(), 1);
-    assert!(saved[0].to_string_lossy().ends_with("-Erro-na-tela.png"));
+    assert!(saved[0].to_string_lossy().ends_with("-Error-on-screen.png"));
     assert_eq!(std::fs::read(&saved[0]).unwrap(), photo);
 
-    // 7c. O celular diz para onde mandar os avisos; o servidor guarda em disco e so para ele.
+    // 7c. The phone says where to send the notices; the server stores it on disk, only for it.
     let target = |endpoint: &str| {
         RemotePushTarget {
         endpoint: endpoint.into(),
-        // Par de chaves de exemplo da RFC 8291.
+        // Sample key pair from RFC 8291.
         p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
         auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
         vapid_key: "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw".into(),
@@ -296,7 +298,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
                     break;
                 }
                 RemoteMessage::TerminalOutput { .. } => continue,
-                other => panic!("esperava PushSet, veio {other:?}"),
+                other => panic!("expected PushSet, got {other:?}"),
             }
         }
         let text = std::fs::read_to_string(&push_file).unwrap_or_default();
@@ -308,7 +310,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    // 8. Desconecta, reconecta e confere que o retrato da tela traz `ORBIT_SRV_OK`.
+    // 8. Disconnect, reconnect and check that the screen snapshot has `ORBIT_SRV_OK`.
     let desktop_pub_b64 = {
         let frag = pairing_url.split('#').nth(1).unwrap();
         frag.split('&')
@@ -358,7 +360,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         .expect("server join");
     assert!(srv_res.is_ok(), "server returned error: {srv_res:?}");
 
-    // Confirma que identity.json e sessions.json foram gravados com permissao 0600.
+    // Confirms that identity.json and sessions.json were written with 0600 permission.
     assert!(state_dir.join("identity.json").is_file());
     assert!(state_dir.join("sessions.json").is_file());
     assert!(state_dir.join("access.log").is_file());
@@ -376,8 +378,8 @@ async fn recv_msg(
     loop {
         let ev = tokio::time::timeout(deadline, rx.recv())
             .await
-            .expect("timeout aguardando mensagem")
-            .expect("canal fechado");
+            .expect("timed out waiting for a message")
+            .expect("channel closed");
         if let orbit_remote_client::DeviceEvent::MessageReceived(msg) = ev {
             return msg;
         }
@@ -428,5 +430,5 @@ async fn wait_terminal_contains(
             }
         }
     }
-    panic!("esperava `{needle}` na saida do terminal; recebido: {acc:?}");
+    panic!("expected `{needle}` in the terminal output; received: {acc:?}");
 }

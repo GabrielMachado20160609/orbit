@@ -203,4 +203,87 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Escreva aqui o papel deste agente e como ele deve trabalhar.", "Write this agent's role and how it should work here."),
     ("Escreva aqui o pedido que este comando manda ao agente.", "Write the request this command sends to the agent here."),
     ("Escreva aqui o que o agente precisa saber.", "Write what the agent needs to know here."),
+    (
+        "Resposta grande demais para o acesso remoto.",
+        "The response is too large for remote access.",
+    ),
+    (
+        "Nenhum vault de notas configurado.",
+        "No notes vault is configured.",
+    ),
+    (
+        "Arquivo binário não pode ser aberto como nota.",
+        "A binary file cannot be opened as a note.",
+    ),
+    (
+        "Nota excede o limite de 256 KiB.",
+        "The note exceeds the 256 KiB limit.",
+    ),
+    (
+        "Já existe uma nota com esse nome.",
+        "A note with that name already exists.",
+    ),
+    (
+        "Vault indisponível.",
+        "The vault is unavailable.",
+    ),
+    (
+        "Caminho fora do vault.",
+        "The path is outside the vault.",
+    ),
+    (
+        "Caminho de nota inválido.",
+        "Invalid note path.",
+    ),
+    (
+        "Esta nota é grande demais para editar daqui. Abra no Orbit do computador.",
+        "This note is too large to edit from here. Open it in Orbit on the computer.",
+    ),
+    (
+        "A nota mudou depois de aberta. Nada foi gravado.",
+        "The note changed after it was opened. Nothing was saved.",
+    ),
+    (
+        "Possível segredo em {path}:{line}{extra}",
+        "Possible secret in {path}:{line}{extra}",
+    ),
+    (
+        "Commit {hash} criado",
+        "Commit {hash} created",
+    ),
+    (
+        "Fetch concluído",
+        "Fetch completed",
+    ),
+    (
+        "Pull concluído",
+        "Pull completed",
+    ),
+    (
+        "HEAD destacado: selecione uma branch antes de enviar.",
+        "Detached HEAD: select a branch before pushing.",
+    ),
+    (
+        "Push de {branch} concluído",
+        "Push of {branch} completed",
+    ),
+    (
+        "Operação inválida: {op}",
+        "Invalid operation: {op}",
+    ),
+    (
+        "Branch atual: {branch}",
+        "Current branch: {branch}",
+    ),
+    (
+        "Sessão do agente iniciada",
+        "Agent session started",
+    ),
+    (
+        "O arquivo não está mais no computador. Envie de novo.",
+        "The file is no longer on the computer. Send it again.",
+    ),
+    ("Não encontrei a pasta do usuário.", "Could not find the user's home folder."),
+    ("HEAD destacado em {commit}", "Detached HEAD at {commit}"),
+    ("HEAD destacado", "Detached HEAD"),
 ];

@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
-# Confere que uma tag de release (vX.Y.Z) bate com a versao do workspace
-# no Cargo.toml e que o CHANGELOG.md tem uma secao nao vazia para ela.
+# Checks that a release tag (vX.Y.Z) matches the workspace version in
+# Cargo.toml and that CHANGELOG.md has a non-empty section for it.
 #
-# Uso: bash packaging/check-release-version.sh <tag> [raiz-do-repo]
-#   tag           ex.: v0.93.0 (pre-release tambem: v0.94.0-beta.1)
-#   raiz-do-repo  opcional; padrao: a pasta acima deste script
+# Usage: bash packaging/check-release-version.sh <tag> [repo-root]
+#   tag        e.g. v0.93.0 (pre-releases too: v0.94.0-beta.1)
+#   repo-root  optional; default: the folder above this script
 #
-# Sai com 0 se estiver tudo certo, 1 se a tag divergir do Cargo.toml ou
-# faltar a secao do CHANGELOG, e 2 em erro de uso (tag invalida, arquivo
-# ausente, versao nao encontrada). O CI roda isto nas tags v* (job check
-# do .github/workflows/ci.yml), antes de qualquer release ser publicada.
+# Exits with 0 when everything matches, 1 when the tag differs from Cargo.toml
+# or the CHANGELOG section is missing, and 2 on a usage error (invalid tag,
+# missing file, version not found). CI runs this on v* tags (check job of
+# .github/workflows/ci.yml), before any release is published.
 set -euo pipefail
 
 die() {
-    echo "erro: $*" >&2
+    echo "error: $*" >&2
     exit 1
 }
 
 usage() {
-    echo "Uso: bash packaging/check-release-version.sh <tag> [raiz-do-repo]" >&2
-    echo "  tag no formato vX.Y.Z, por exemplo v0.93.0" >&2
+    echo "Usage: bash packaging/check-release-version.sh <tag> [repo-root]" >&2
+    echo "  tag in the vX.Y.Z format, for example v0.93.0" >&2
     exit 2
 }
 
@@ -28,7 +28,7 @@ tag="${1:-}"
 [[ $# -le 2 ]] || usage
 
 if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
-    echo "erro: tag invalida: '$tag' (esperado vX.Y.Z, ex.: v0.93.0)" >&2
+    echo "error: invalid tag: '$tag' (expected vX.Y.Z, e.g. v0.93.0)" >&2
     exit 2
 fi
 version="${tag#v}"
@@ -38,12 +38,12 @@ root="${2:-$(dirname "$script_dir")}"
 cargo_toml="$root/Cargo.toml"
 changelog="$root/CHANGELOG.md"
 
-[[ -f "$cargo_toml" ]] || { echo "erro: nao achei $cargo_toml" >&2; exit 2; }
-[[ -f "$changelog" ]] || { echo "erro: nao achei $changelog" >&2; exit 2; }
+[[ -f "$cargo_toml" ]] || { echo "error: $cargo_toml not found" >&2; exit 2; }
+[[ -f "$changelog" ]] || { echo "error: $changelog not found" >&2; exit 2; }
 
-# A versao que vale e a de [workspace.package]; os pacotes usam
-# version.workspace = true e as dependencias tem versao propria, entao
-# so a linha version = "..." dentro dessa secao conta.
+# The version that counts is the one in [workspace.package]; the packages use
+# version.workspace = true and dependencies have their own versions, so only
+# the version = "..." line inside that section matters.
 cargo_version="$(
     awk '
         /^\[workspace\.package\][[:space:]]*$/ { in_section = 1; next }
@@ -59,18 +59,18 @@ cargo_version="$(
 )"
 
 if [[ -z "$cargo_version" ]]; then
-    echo "erro: nao achei version em [workspace.package] de $cargo_toml" >&2
+    echo "error: no version in [workspace.package] of $cargo_toml" >&2
     exit 2
 fi
 
 if [[ "$cargo_version" != "$version" ]]; then
-    die "tag $tag diverge do Cargo.toml: [workspace.package] version = \"$cargo_version\" (esperado \"$version\"); ajuste a versao ou recrie a tag"
+    die "tag $tag does not match Cargo.toml: [workspace.package] version = \"$cargo_version\" (expected \"$version\"); fix the version or recreate the tag"
 fi
 
-# Secao no formato do Keep a Changelog: "## [X.Y.Z] - AAAA-MM-DD" (a data
-# e opcional aqui). Comparacao literal do prefixo, sem regex, para os
-# pontos da versao nao casarem com qualquer caractere. A secao precisa
-# ter algum conteudo antes do proximo titulo "## ".
+# Section in the Keep a Changelog format: "## [X.Y.Z] - YYYY-MM-DD" (the date
+# is optional here). The prefix is compared literally, without a regex, so the
+# dots of the version do not match any character. The section needs some
+# content before the next "## " heading.
 section_state="$(
     awk -v heading="## [$version]" '
         index($0, heading) == 1 {
@@ -90,11 +90,11 @@ section_state="$(
 case "$section_state" in
     ok) ;;
     empty)
-        die "a secao '## [$version]' do CHANGELOG.md esta vazia; descreva as mudancas da release ou remova a tag"
+        die "the '## [$version]' section of CHANGELOG.md is empty; describe the release changes or remove the tag"
         ;;
     *)
-        die "CHANGELOG.md sem secao '## [$version]'; adicione a secao da release (movendo o [Unreleased]) ou recrie a tag"
+        die "CHANGELOG.md has no '## [$version]' section; add the release section (moving [Unreleased]) or recreate the tag"
         ;;
 esac
 
-echo "ok: tag $tag = Cargo.toml $cargo_version, com secao '## [$version]' no CHANGELOG.md"
+echo "ok: tag $tag = Cargo.toml $cargo_version, with a '## [$version]' section in CHANGELOG.md"

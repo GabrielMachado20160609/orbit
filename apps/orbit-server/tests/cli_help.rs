@@ -1,7 +1,6 @@
-//! CLI: `orbit-server --help`, `orbit-server help [comando]` e
-//! `orbit-server <comando> --help` imprimem ajuda no stdout e saem com
-//! codigo 0 sem executar o comando (sem socket, sem subir servidor);
-//! comando desconhecido e erro de uso (codigo 2, no stderr).
+//! CLI: `orbit-server --help`, `orbit-server help [command]` and `orbit-server <command> --help`
+//! print help to stdout and exit with code 0 without running the command (no socket, no server
+//! start); an unknown command is a usage error (code 2, on stderr).
 
 use std::process::{Command, Output};
 
@@ -9,7 +8,7 @@ fn run_cli(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_orbit-server"))
         .args(args)
         .output()
-        .expect("executar orbit-server")
+        .expect("run orbit-server")
 }
 
 fn stdout(output: &Output) -> String {
@@ -43,7 +42,7 @@ fn general_help_exits_zero_and_lists_every_command() {
             );
         }
         assert!(
-            text.contains("orbit-server help [comando]"),
+            text.contains("orbit-server help [command]"),
             "{args:?}: {text}"
         );
     }
@@ -51,8 +50,8 @@ fn general_help_exits_zero_and_lists_every_command() {
 
 #[test]
 fn every_command_help_exits_zero_without_executing() {
-    // Sem servidor rodando: se `status`/`pair`/`log --help` tentassem o
-    // socket (ou `run --help` subisse o servidor), nao sairia com 0.
+    // No server running: if `status`/`pair`/`log --help` tried the socket (or `run --help` started
+    // the server), it would not exit with 0.
     for cmd in COMMANDS {
         for args in [vec![*cmd, "--help"], vec![*cmd, "-h"], vec!["help", *cmd]] {
             let output = run_cli(&args);
@@ -62,7 +61,7 @@ fn every_command_help_exits_zero_without_executing() {
                 text.contains(&format!("orbit-server {cmd}")),
                 "{args:?}: {text}"
             );
-            assert!(text.contains("USO:"), "{args:?}: {text}");
+            assert!(text.contains("USAGE:"), "{args:?}: {text}");
         }
     }
 }
@@ -94,18 +93,15 @@ fn unknown_command_is_usage_error() {
         let output = run_cli(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         let err = stderr(&output);
-        assert!(
-            err.contains("Comando desconhecido: restart"),
-            "{args:?}: {err}"
-        );
+        assert!(err.contains("Unknown command: restart"), "{args:?}: {err}");
         assert!(err.contains("orbit-server --help"), "{args:?}: {err}");
     }
 }
 
 #[test]
 fn status_unknown_argument_is_usage_error() {
-    // Consistente com check-config/log: argumento desconhecido sai 2.
+    // Consistent with check-config/log: an unknown argument exits 2.
     let output = run_cli(&["status", "--jsn"]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("Uso: orbit-server status"));
+    assert!(stderr(&output).contains("Usage: orbit-server status"));
 }

@@ -1,8 +1,8 @@
-//! Logica pura do protocolo remoto do Orbit (sem Iced e sem tokio).
+//! Pure logic of the Orbit remote protocol (without Iced and without tokio).
 //!
-//! Compartilhada entre o app desktop (`apps/orbit`) e o servidor headless (`apps/orbit-server`):
-//! janelas de credito de saida de terminal, isolamento de convidados somente leitura,
-//! validacoes de payload e despacho de [`RemoteMessage`] atras do trait [`HostBackend`].
+//! Shared between the desktop app (`apps/orbit`) and the headless server (`apps/orbit-server`):
+//! terminal output credit windows, isolation of read-only guests, payload validation and dispatch
+//! of [`RemoteMessage`] behind the [`HostBackend`] trait.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -26,38 +26,38 @@ use crate::approvals;
 use crate::sizes::SizeClaims;
 use crate::uploads::{Chunk, Uploads};
 
-/// Tamanho maximo de entrada de teclado enviada por um aparelho remoto (64 KiB).
+/// Maximum size of keyboard input sent by a remote device (64 KiB).
 pub const MAX_REMOTE_INPUT_BYTES: usize = 64 * 1024;
-/// Tamanho maximo do prompt de um agente iniciado remotamente.
+/// Maximum size of the prompt of an agent started remotely.
 pub const MAX_REMOTE_PROMPT_BYTES: usize = 8192;
-/// Maximo de bytes brutos por trecho `TerminalOutput`.
+/// Maximum raw bytes per `TerminalOutput` chunk.
 pub const MAX_TERMINAL_CHUNK: usize = 8 * 1024;
-/// Maximo de trechos enfileirados por assinatura antes de descartar os mais antigos.
+/// Maximum chunks queued per subscription before the oldest ones are dropped.
 pub const MAX_TERMINAL_QUEUE: usize = 256;
-/// Quantidade padrao de rodadas do Orquestrador retornadas em `ListOrchestratorRuns`.
+/// Default number of Orchestrator runs returned in `ListOrchestratorRuns`.
 pub const DEFAULT_ORCHESTRATOR_RUNS: usize = 20;
-/// Teto de rodadas do Orquestrador retornadas em `ListOrchestratorRuns`.
+/// Cap of Orchestrator runs returned in `ListOrchestratorRuns`.
 pub const MAX_ORCHESTRATOR_RUNS: usize = 50;
 
-/// Pedidos da fila lembrados para nao entrarem duas vezes.
+/// Queue requests remembered so they are not added twice.
 const MAX_REMEMBERED_REQUESTS: usize = 256;
 
 /// Shortest time between two flow updates sent to the same device.
 pub const FLOW_PUSH_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
-/// O que fazer com um pedido de convidado (aparelho que entrou por link).
+/// What to do with a request from a guest (a device that joined by link).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestDecision {
-    /// Responder como para qualquer aparelho (`Hello`, `Ping`, a aba compartilhada).
+    /// Answer as for any device (`Hello`, `Ping`, the shared tab).
     Allow,
-    /// Responder com a lista filtrada so com a aba compartilhada.
+    /// Answer with the list filtered down to the shared tab.
     FilteredWorkspaces,
-    /// Recusar: o convidado so le uma aba.
+    /// Refuse: the guest only reads one tab.
     Deny,
 }
 
-/// Convidados leem a aba compartilhada e nada mais: nao digitam, nao abrem agentes, nao
-/// aprovam, nao veem outras abas, arquivos, Git, notas nem o Orquestrador.
+/// Guests read the shared tab and nothing else: they do not type, open agents, approve, or see
+/// other tabs, files, Git, notes or the Orchestrator.
 pub fn guest_decision(message: &RemoteMessage, shared_session: &str) -> GuestDecision {
     match message {
         RemoteMessage::Hello { .. } | RemoteMessage::Ping { .. } => GuestDecision::Allow,
@@ -71,7 +71,7 @@ pub fn guest_decision(message: &RemoteMessage, shared_session: &str) -> GuestDec
     }
 }
 
-/// Limite efetivo de execucoes para `ListOrchestratorRuns { limit }`.
+/// Effective run limit for `ListOrchestratorRuns { limit }`.
 pub fn orchestrator_runs_limit(limit: Option<u32>) -> usize {
     limit
         .map(|n| usize::try_from(n).unwrap_or(MAX_ORCHESTRATOR_RUNS))
@@ -79,7 +79,7 @@ pub fn orchestrator_runs_limit(limit: Option<u32>) -> usize {
         .min(MAX_ORCHESTRATOR_RUNS)
 }
 
-/// Resposta `OrchestratorRuns` ordenada da mais recente para a mais antiga, limitada a `limit`.
+/// `OrchestratorRuns` response ordered from newest to oldest, limited to `limit`.
 pub fn orchestrator_runs_message(records: &[OrchestratorRunRecord], limit: usize) -> RemoteMessage {
     let mut sorted: Vec<&OrchestratorRunRecord> = records.iter().collect();
     sorted.sort_by(|a, b| {
@@ -97,7 +97,7 @@ pub fn orchestrator_runs_message(records: &[OrchestratorRunRecord], limit: usize
     }
 }
 
-/// Retrato dos workspaces e sessoes para `ListWorkspaces`.
+/// Snapshot of the workspaces and sessions for `ListWorkspaces`.
 pub fn workspace_summaries<S: Into<AgentReport>>(
     workspaces: &[Workspace],
     status_of: impl Fn(SessionId) -> Option<S>,
@@ -127,7 +127,7 @@ pub fn workspace_summaries<S: Into<AgentReport>>(
         .collect()
 }
 
-/// Lista que um convidado ve: so a aba compartilhada, sem o caminho da pasta.
+/// List a guest sees: only the shared tab, without the folder path.
 pub fn guest_workspace_summaries<S: Into<AgentReport>>(
     workspaces: &[Workspace],
     session_id: &str,
@@ -136,7 +136,7 @@ pub fn guest_workspace_summaries<S: Into<AgentReport>>(
     filter_guest_workspaces(workspace_summaries(workspaces, status_of), session_id)
 }
 
-/// Filtra qualquer lista de `RemoteWorkspaceSummary` para expor apenas `session_id` sem paths.
+/// Filters any list of `RemoteWorkspaceSummary` to expose only `session_id`, without paths.
 pub fn filter_guest_workspaces(
     workspaces: Vec<RemoteWorkspaceSummary>,
     session_id: &str,
@@ -155,12 +155,12 @@ pub fn filter_guest_workspaces(
         .collect()
 }
 
-/// Aviso de tamanho em caracteres (`CSI 8 ; rows ; cols t`) lido pelo emulador remoto.
+/// Size notice in characters (`CSI 8 ; rows ; cols t`) read by the remote emulator.
 pub fn size_report((cols, rows): (u16, u16)) -> String {
     format!("\x1b[8;{rows};{cols}t")
 }
 
-/// Quebra `data` em trechos base64 na janela de credito, devolvendo os prontos para envio.
+/// Splits `data` into base64 chunks within the credit window, returning those ready to send.
 pub fn push_bytes(window: &mut CreditWindow, data: &[u8]) -> Vec<SequencedChunk> {
     data.chunks(MAX_TERMINAL_CHUNK)
         .filter_map(|bytes| {
@@ -170,7 +170,7 @@ pub fn push_bytes(window: &mut CreditWindow, data: &[u8]) -> Vec<SequencedChunk>
         .collect()
 }
 
-/// Constroi uma mensagem `TerminalOutput` a partir dos campos sequenciados.
+/// Builds a `TerminalOutput` message from the sequenced fields.
 pub fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool) -> RemoteMessage {
     RemoteMessage::TerminalOutput {
         session_id: session_id.to_string(),
@@ -189,24 +189,25 @@ struct FlowWatcher {
     pending: Option<Arc<FlowView>>,
 }
 
-/// Estado puro do protocolo remoto: janelas de credito, tamanhos reportados, conexoes e
-/// ultimos status de agentes transmitidos. Sem dependencia de UI ou runtime async.
+/// Pure state of the remote protocol: credit windows, reported sizes, connections and last agent
+/// statuses sent. No dependency on UI or async runtime.
 #[derive(Debug, Default)]
 pub struct RemoteProtocolState {
     output_windows: HashMap<(String, String), CreditWindow>,
     output_sizes: HashMap<(String, String), (u16, u16)>,
-    /// Aparelhos que ajustaram uma sessao a tela deles. O host aplica `take_changed`.
+    /// Devices that fitted a session to their screen. The host applies `take_changed`.
     pub sizes: SizeClaims,
     reported_agent_status: HashMap<String, AgentReport>,
     connected: BTreeSet<String>,
-    /// Aparelhos cujo app mostra os pedidos dos agentes por inteiro (`capabilities::APPROVALS`).
+    /// Devices whose app shows the agent requests in full (`capabilities::APPROVALS`).
     shows_approvals: BTreeSet<String>,
-    /// Arquivos vindos dos aparelhos. `clear_all` nao mexe aqui: o envio retoma na conexao nova.
+    /// Files coming from the devices. `clear_all` does not touch this: the upload resumes on the
+    /// new connection.
     uploads: Uploads,
-    /// Aparelhos que acompanham a fila, com o que cada um ja recebeu.
+    /// Devices watching the queue, with what each one already received.
     queue_seen: HashMap<String, Option<RemoteMessage>>,
-    /// Pedidos ja postos na fila (aparelho, `request_id`). Fica entre conexoes: e depois de uma
-    /// queda que o mesmo pedido chega de novo.
+    /// Requests already queued (device, `request_id`). Kept across connections: it is after a drop
+    /// that the same request arrives again.
     queued: VecDeque<(String, String)>,
     /// Devices that watch the flow.
     flow_watchers: HashMap<String, FlowWatcher>,
@@ -260,17 +261,17 @@ impl RemoteProtocolState {
         &self.connected
     }
 
-    /// Aparelhos conectados que podem receber pedidos de agentes.
+    /// Connected devices that can receive agent requests.
     pub fn approval_devices(&self) -> impl Iterator<Item = &String> {
         self.connected.intersection(&self.shows_approvals)
     }
 
-    /// Algum aparelho acompanha a fila de pedidos.
+    /// Some device is watching the request queue.
     pub fn queue_is_watched(&self) -> bool {
         !self.queue_seen.is_empty()
     }
 
-    /// A fila para quem a acompanha e ainda nao tem este estado.
+    /// The queue for whoever watches it and does not have this state yet.
     pub fn queue_notifications(&mut self, state: &RemoteMessage) -> Vec<(String, RemoteMessage)> {
         let mut out = Vec::new();
         for (device_id, seen) in &mut self.queue_seen {
@@ -353,7 +354,7 @@ impl RemoteProtocolState {
         out
     }
 
-    /// `true` se este pedido do aparelho ja entrou na fila antes.
+    /// `true` if this request from the device was already queued before.
     fn already_queued(&self, device_id: &str, request_id: &str) -> bool {
         self.queued
             .iter()
@@ -367,7 +368,7 @@ impl RemoteProtocolState {
         }
     }
 
-    /// Pedidos ja postos na fila, para um host que precisa lembrar deles depois de reiniciar.
+    /// Requests already queued, for a host that needs to remember them after restarting.
     pub fn received(&self) -> impl Iterator<Item = &(String, String)> {
         self.queued.iter()
     }
@@ -380,7 +381,7 @@ impl RemoteProtocolState {
         self.connected.len()
     }
 
-    /// Inicia transmissao de uma sessao para `device_id`, enviando primeiro o retrato `snapshot`.
+    /// Starts streaming a session to `device_id`, sending the `snapshot` first.
     pub fn subscribe_terminal(
         &mut self,
         device_id: &str,
@@ -401,7 +402,7 @@ impl RemoteProtocolState {
         ready
     }
 
-    /// Libera creditos apos `Ack` e devolve trechos enfileirados prontos para envio.
+    /// Releases credits after an `Ack` and returns the queued chunks ready to send.
     pub fn acknowledge_terminal(
         &mut self,
         device_id: &str,
@@ -423,8 +424,8 @@ impl RemoteProtocolState {
             .unwrap_or_default()
     }
 
-    /// Enfileira saida do PTY para todos os aparelhos assinando `session_id`, precedida pelo
-    /// aviso de tamanho (`CSI 8 ; rows ; cols t`) quando o grid mudou.
+    /// Queues PTY output for every device subscribed to `session_id`, preceded by the size notice
+    /// (`CSI 8 ; rows ; cols t`) when the grid changed.
     pub fn publish_terminal_output(
         &mut self,
         session_id: &str,
@@ -451,8 +452,8 @@ impl RemoteProtocolState {
         ready
     }
 
-    /// Notifica outros assinantes de `session_id` sobre mudanca de tamanho (CSI 8 ; rows ; cols t).
-    /// `origin_device` ja sabe, porque foi ele que pediu; vazio avisa todos.
+    /// Notifies the other subscribers of `session_id` about a size change (CSI 8 ; rows ; cols t).
+    /// `origin_device` already knows, because it asked for it; empty notifies all.
     pub fn notify_resize(
         &mut self,
         origin_device: &str,
@@ -479,7 +480,7 @@ impl RemoteProtocolState {
         ready
     }
 
-    /// Remove assinaturas de uma sessao encerrada.
+    /// Removes the subscriptions of a closed session.
     pub fn remove_session(&mut self, session_id: &str) {
         self.output_windows.retain(|(_, sid), _| sid != session_id);
         self.output_sizes.retain(|(_, sid), _| sid != session_id);
@@ -487,7 +488,8 @@ impl RemoteProtocolState {
         self.sizes.forget(session_id);
     }
 
-    /// Gera mensagens `AgentStatus` apenas quando o status ou o nome muda, filtrando aparelhos por `may_see`.
+    /// Produces `AgentStatus` messages only when the status or the name changes, filtering devices
+    /// by `may_see`.
     pub fn status_notifications(
         &mut self,
         session_id: &str,
@@ -519,13 +521,13 @@ impl RemoteProtocolState {
     }
 }
 
-/// O que os aparelhos sabem de um agente; mudou, eles recebem um `AgentStatus`.
+/// What the devices know about an agent; when it changes, they receive an `AgentStatus`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentReport {
     pub status: RemoteAgentStatus,
-    /// Nome da aba, quando ele acompanha a conversa.
+    /// Tab name, when it follows the conversation.
     pub title: Option<String>,
-    /// Terminou o pedido, em vez de parar à espera de uma resposta.
+    /// It finished the request, instead of stopping to wait for an answer.
     pub finished: bool,
 }
 
@@ -555,11 +557,11 @@ impl From<RemoteAgentStatus> for AgentReport {
     }
 }
 
-/// O que o aparelho escolheu ao abrir um agente, ja conferido pelo despachante.
+/// What the device chose when opening an agent, already checked by the dispatcher.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartOptions {
     pub skip_permissions: bool,
-    /// Um dos [`HostBackend::agent_models`]; `None` deixa o padrao.
+    /// One of [`HostBackend::agent_models`]; `None` keeps the default.
     pub model: Option<String>,
 }
 
@@ -570,42 +572,42 @@ fn session_metrics(sessions: Vec<SessionMetrics>) -> RemoteMessage {
     }
 }
 
-/// Contrato que o app desktop e o `orbit-server` implementam para o despachante remoto.
+/// Contract the desktop app and `orbit-server` implement for the remote dispatcher.
 pub trait HostBackend {
-    /// Nome anunciado no `Hello` de resposta (ex.: `"Orbit Desktop"` ou `server_name`).
+    /// Name announced in the reply `Hello` (e.g. `"Orbit Desktop"` or `server_name`).
     fn device_name(&self) -> String;
-    /// Capacidades opcionais anunciadas no `Hello` (v2). Desktop deixa vazio; `orbit-server`
-    /// anuncia `server`, `resize`, `open_shell`, `close_session`, `create_workspace`, etc.
+    /// Optional capabilities announced in `Hello` (v2). Desktop leaves it empty; `orbit-server`
+    /// announces `server`, `resize`, `open_shell`, `close_session`, `create_workspace`, etc.
     fn capabilities(&self) -> Vec<String> {
         Vec::new()
     }
-    /// Lista atual de workspaces e sessoes.
+    /// Current list of workspaces and sessions.
     fn workspaces(&self) -> Vec<RemoteWorkspaceSummary>;
-    /// `true` se a sessao existir e tiver um PTY vivo.
+    /// `true` if the session exists and has a live PTY.
     fn session_running(&self, id: SessionId) -> bool;
-    /// Retrato atual da tela (`screen_snapshot`) e tamanho `(cols, rows)`.
+    /// Current screen snapshot (`screen_snapshot`) and size `(cols, rows)`.
     fn snapshot(&self, id: SessionId) -> (String, (u16, u16));
-    /// Escreve entrada de teclado vinda do cliente remoto no PTY da sessao.
+    /// Writes keyboard input coming from the remote client to the session PTY.
     fn write(&mut self, id: SessionId, bytes: &[u8]);
-    /// Guarda (ou esquece, com `None`) para onde mandar os avisos de um aparelho. `false` quando
-    /// o host nao manda avisos ou a inscricao nao serve.
+    /// Stores (or forgets, with `None`) where to send the notices of a device. `false` when the
+    /// host sends no notices or the subscription is unusable.
     fn set_push(&mut self, _device_id: &str, _target: Option<RemotePushTarget>) -> bool {
         false
     }
-    /// Pasta onde caem os arquivos enviados pelos aparelhos (`uploads`). `None` recusa.
+    /// Folder where the files sent by the devices land (`uploads`). `None` refuses.
     fn uploads_dir(&self) -> Option<PathBuf> {
         None
     }
-    /// Cola na sessao o texto e os caminhos dos arquivos recebidos, sem Enter.
+    /// Pastes into the session the text and the paths of the received files, without Enter.
     fn paste_files(&mut self, _id: SessionId, _text: &str, _files: &[PathBuf]) {}
-    /// Inicia um agente no workspace com o prompt inicial (pode ser vazio).
+    /// Starts an agent in the workspace with the initial prompt (may be empty).
     fn start_agent(
         &mut self,
         workspace: WorkspaceId,
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String>;
-    /// Inicia um agente com o que o aparelho escolheu (quando o host suporta).
+    /// Starts an agent with what the device chose (when the host supports it).
     fn start_agent_with_options(
         &mut self,
         workspace: WorkspaceId,
@@ -615,8 +617,8 @@ pub trait HostBackend {
     ) -> Result<SessionId, String> {
         self.start_agent(workspace, kind, prompt)
     }
-    /// Cria uma worktree e inicia o agente nela. O git demora, entao o host responde depois ao
-    /// aparelho, com [`agent_started`] ou um erro. `false` num host sem worktrees.
+    /// Creates a worktree and starts the agent in it. Git takes a while, so the host replies to the
+    /// device later, with [`agent_started`] or an error. `false` on a host without worktrees.
     fn start_isolated_agent(
         &mut self,
         _device_id: &str,
@@ -627,21 +629,21 @@ pub trait HostBackend {
     ) -> bool {
         false
     }
-    /// Modelos que um aparelho pode escolher para `kind`. Fora deles o pedido e recusado.
+    /// Models a device may choose for `kind`. Outside them the request is refused.
     fn agent_models(&self, _kind: AgentKind) -> Vec<String> {
         Vec::new()
     }
-    /// O projeto esta no git, entao um agente pode ter uma worktree. `None` num host sem elas.
+    /// The project is in Git, so an agent can have a worktree. `None` on a host without them.
     fn can_isolate(&self, _workspace: WorkspaceId) -> Option<bool> {
         None
     }
-    /// Modelo que `kind` usa quando ninguem escolhe, se o host sabe.
+    /// Model `kind` uses when nobody chooses, if the host knows it.
     fn default_model(&self, _kind: AgentKind) -> Option<String> {
         None
     }
-    /// Inicia um novo shell no workspace.
+    /// Starts a new shell in the workspace.
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String>;
-    /// Abre shell com dimensoes iniciais opcionais (`OpenShell`, v2).
+    /// Opens a shell with optional initial dimensions (`OpenShell`, v2).
     fn open_shell(
         &mut self,
         workspace: WorkspaceId,
@@ -650,38 +652,38 @@ pub trait HostBackend {
     ) -> Result<SessionId, String> {
         self.start_terminal(workspace)
     }
-    /// Redimensiona o PTY e emulador da sessao (`Resize`, v2).
+    /// Resizes the PTY and emulator of the session (`Resize`, v2).
     fn resize(&mut self, _id: SessionId, _cols: u16, _rows: u16) -> Result<(), String> {
         Err("Resize is not supported by this host.".to_string())
     }
-    /// Encerra uma sessao no servidor (`CloseSession`, v2).
+    /// Closes a session on the server (`CloseSession`, v2).
     fn close_session(&mut self, _id: SessionId) -> Result<(), String> {
         Err("Closing sessions is not supported by this host.".to_string())
     }
-    /// Registra novo workspace em `allowed_roots` (`CreateWorkspace`, v2).
+    /// Registers a new workspace under `allowed_roots` (`CreateWorkspace`, v2).
     fn create_workspace(&mut self, _name: &str, _path: &str) -> Result<(), String> {
         Err("Creating workspaces is not supported by this host.".to_string())
     }
-    /// Agentes instalados e disponiveis neste host (na ordem de preferencia).
+    /// Agents installed and available on this host (in order of preference).
     fn available_agents(&self) -> Vec<AgentKind>;
-    /// Rodadas recentes do Orquestrador, ja ordenadas e limitadas a `limit`.
+    /// Recent Orchestrator runs, already ordered and limited to `limit`.
     fn orchestrator_runs(&self, _limit: usize) -> RemoteMessage {
         RemoteMessage::OrchestratorRuns { runs: Vec::new() }
     }
-    /// Pedidos dos agentes que esperam resposta, prontos para mandar a um aparelho.
+    /// Agent requests awaiting an answer, ready to send to a device.
     fn pending_approvals(&self) -> Vec<RemoteMessage> {
         Vec::new()
     }
-    /// Entrega a decisao de um aparelho ao agente. `false` quando o pedido ja nao existe ou a
-    /// resposta nao serve para ele.
+    /// Delivers a device's decision to the agent. `false` when the request no longer exists or the
+    /// answer does not fit it.
     fn decide_approval(&mut self, _id: &str, _decision: &Decision) -> bool {
         false
     }
-    /// A fila de pedidos (`QueueState`). `None` num host sem fila.
+    /// The request queue (`QueueState`). `None` on a host without a queue.
     fn queue_state(&self) -> Option<RemoteMessage> {
         None
     }
-    /// Poe um pedido no fim da fila. O erro e um de `queue_errors`.
+    /// Puts a request at the end of the queue. The error is one of `queue_errors`.
     fn queue_add(
         &mut self,
         _workspace: WorkspaceId,
@@ -690,7 +692,7 @@ pub trait HostBackend {
     ) -> Result<(), &'static str> {
         Err(queue_errors::UNSUPPORTED)
     }
-    /// Tira da fila um pedido que ainda espera.
+    /// Removes from the queue a request that is still waiting.
     fn queue_remove(&mut self, _id: u64) {}
     fn queue_pause(&mut self, _paused: bool) {}
     /// Everything that is going on ([`capabilities::FLOW`]). `None` on a host without it.
@@ -701,25 +703,25 @@ pub trait HostBackend {
     fn session_metrics(&self) -> Vec<SessionMetrics> {
         Vec::new()
     }
-    /// Registros recentes de acesso (`AccessLog`, v2).
+    /// Recent access records (`AccessLog`, v2).
     fn access_log(&self, _limit: usize) -> Vec<String> {
         Vec::new()
     }
 }
 
-/// Resultado de [`dispatch_or_passthrough`]: mensagens prontas para enviar ou a mensagem
-/// original para extensoes especificas do host (arquivos, Git, notas, uso, etc.).
+/// Result of [`dispatch_or_passthrough`]: messages ready to send, or the original message for
+/// host-specific extensions (files, Git, notes, usage, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchOutcome {
-    /// Mensagem tratada pelo nucleo do protocolo; envie cada `(device_id, msg)`.
+    /// Message handled by the protocol core; send each `(device_id, msg)`.
     Handled(Vec<(String, RemoteMessage)>),
-    /// Mensagem de extensao nao tratada pelo nucleo (somente para donos; convidados ja sao
-    /// barrados antes com `READ_ONLY`).
+    /// Extension message not handled by the core (owners only; guests are already blocked before
+    /// with `READ_ONLY`).
     Unhandled(RemoteMessage),
 }
 
-/// As respostas a um `ResumeConversation` que abriu a aba `session` (ou achou a que ja estava
-/// aberta): a lista atual e onde a conversa esta.
+/// The replies to a `ResumeConversation` that opened the `session` tab (or found the one already
+/// open): the current list and where the conversation is.
 pub fn resumed(workspaces: Vec<RemoteWorkspaceSummary>, session: SessionId) -> Vec<RemoteMessage> {
     vec![
         RemoteMessage::Workspaces { workspaces },
@@ -729,7 +731,7 @@ pub fn resumed(workspaces: Vec<RemoteWorkspaceSummary>, session: SessionId) -> V
     ]
 }
 
-/// As respostas a um `StartAgent` que abriu a aba `session`.
+/// The replies to a `StartAgent` that opened the `session` tab.
 pub fn agent_started(
     workspaces: Vec<RemoteWorkspaceSummary>,
     session: SessionId,
@@ -737,7 +739,7 @@ pub fn agent_started(
     let status = RemoteMessage::AgentStatus {
         session_id: session.to_string(),
         status: RemoteAgentStatus::Running,
-        detail: Some("Sessão do agente iniciada".to_string()),
+        detail: Some(orbit_core::i18n::tr("Sessão do agente iniciada").to_string()),
         title: None,
         finished: false,
     };
@@ -746,7 +748,7 @@ pub fn agent_started(
         .collect()
 }
 
-/// A resposta a `ListAgentOptions`: os agentes instalados e o que cada um aceita.
+/// The reply to `ListAgentOptions`: the installed agents and what each one accepts.
 fn agent_options<B: HostBackend>(backend: &B, workspace_id: String) -> RemoteMessage {
     let agents = backend.available_agents().into_iter();
     RemoteMessage::AgentOptions {
@@ -765,7 +767,7 @@ fn agent_options<B: HostBackend>(backend: &B, workspace_id: String) -> RemoteMes
     }
 }
 
-/// Resolve o `AgentKind` pedido pelo cliente (`provider`) contra os agentes disponiveis.
+/// Resolves the `AgentKind` requested by the client (`provider`) against the available agents.
 pub fn resolve_agent_kind(
     available: &[AgentKind],
     provider: Option<&str>,
@@ -791,11 +793,11 @@ pub fn resolve_agent_kind(
     }
 }
 
-/// Despacha uma [`RemoteMessage`] aplicando isolamento de convidados (`guest_session`),
-/// validacoes de payload e controle de janela de credito.
+/// Dispatches a [`RemoteMessage`], applying guest isolation (`guest_session`), payload validation
+/// and credit window control.
 ///
-/// Devolve [`DispatchOutcome::Handled`] para mensagens do protocolo base (e para qualquer
-/// mensagem bloqueada a convidados) ou [`DispatchOutcome::Unhandled`] para extensoes.
+/// Returns [`DispatchOutcome::Handled`] for base protocol messages (and for any message blocked for
+/// guests) or [`DispatchOutcome::Unhandled`] for extensions.
 pub fn dispatch_or_passthrough<B: HostBackend>(
     backend: &mut B,
     proto: &mut RemoteProtocolState,
@@ -855,7 +857,7 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             DispatchOutcome::Handled(vec![(device_id.to_string(), RemoteMessage::Pong { nonce })])
         }
         RemoteMessage::ListWorkspaces => {
-            // Um aparelho que acabou de conectar tambem ve os pedidos que ja esperavam.
+            // A device that just connected also sees the requests that were already waiting.
             let list = RemoteMessage::Workspaces {
                 workspaces: backend.workspaces(),
             };
@@ -966,7 +968,7 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     )]);
                 }
             };
-            // O nome vai para a linha de comando do agente: so passa o que o host oferece.
+            // The name goes into the agent command line: only what the host offers gets through.
             if model
                 .as_ref()
                 .is_some_and(|m| !backend.agent_models(kind).contains(m))
@@ -1071,7 +1073,9 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     }
                     None => (
                         error_codes::UPLOAD_NOT_FOUND,
-                        "O arquivo não está mais no computador. Envie de novo.",
+                        orbit_core::i18n::tr(
+                            "O arquivo não está mais no computador. Envie de novo.",
+                        ),
                     ),
                 },
             };
@@ -1324,7 +1328,7 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
         } => {
             let decision = approvals::decision(approve, reason, answers);
             if backend.decide_approval(&id, &decision) {
-                // `ApprovalResolved` sai para todos quando o agente recebe a resposta.
+                // `ApprovalResolved` goes to everyone when the agent receives the answer.
                 return DispatchOutcome::Handled(Vec::new());
             }
             DispatchOutcome::Handled(vec![(
@@ -1440,8 +1444,8 @@ fn queue_add<B: HostBackend>(
     backend.queue_add(workspace, text, target)
 }
 
-/// Forma simplificada de [`dispatch_or_passthrough`]: devolve as mensagens geradas e ignora
-/// mensagens nao tratadas.
+/// Simplified form of [`dispatch_or_passthrough`]: returns the generated messages and ignores
+/// unhandled ones.
 pub fn dispatch<B: HostBackend>(
     backend: &mut B,
     proto: &mut RemoteProtocolState,
@@ -1467,14 +1471,14 @@ mod tests {
         written: Vec<(SessionId, Vec<u8>)>,
         started_agents: Vec<(WorkspaceId, AgentKind, String)>,
         started_shells: Vec<WorkspaceId>,
-        /// Modelo pedido e se foi numa worktree, na ordem.
+        /// Requested model and whether it was in a worktree, in order.
         started_with: Vec<(Option<String>, bool)>,
         worktrees: bool,
         agents: Vec<AgentKind>,
-        /// Pedido em aberto e o que responderam a ele.
+        /// Open request and what it was answered.
         ask: Option<&'static str>,
         decided: Vec<Decision>,
-        /// Fila de pedidos; `None` num host sem fila.
+        /// Request queue; `None` on a host without a queue.
         queue: Option<Vec<String>>,
         paused: bool,
         flow: Option<FlowView>,
@@ -1709,18 +1713,18 @@ mod tests {
         let out = dispatch(&mut backend, &mut proto, "a", None, add("r1", &ws, "dois"));
         assert_eq!(out[0], ("a".to_string(), added(None)));
         assert_eq!(texts(&out), ["a:um,dois:false"]);
-        // Toque duplo, ou o mesmo pedido depois de uma queda: confirma sem por de novo.
+        // Double tap, or the same request after a drop: confirm without adding it again.
         let again = dispatch(&mut backend, &mut proto, "a", None, add("r1", &ws, "dois"));
         assert_eq!(again, [("a".to_string(), added(None))]);
         proto.device_disconnected("a");
         assert!(!proto.queue_is_watched());
         dispatch(&mut backend, &mut proto, "a", None, add("r1", &ws, "dois"));
         assert_eq!(backend.queue.as_ref().unwrap().len(), 2);
-        // Outro aparelho com o mesmo id e outro pedido.
+        // Another device with the same id is another request.
         dispatch(&mut backend, &mut proto, "b", None, add("r1", &ws, "tres"));
         assert_eq!(backend.queue.as_ref().unwrap().len(), 3);
 
-        // Um pedido recusado pode ser mandado de novo.
+        // A refused request can be sent again.
         for (workspace, text, error) in [
             ("nada", "x", queue_errors::WORKSPACE),
             (ws.as_str(), "  ", queue_errors::EMPTY),
@@ -2037,7 +2041,7 @@ mod tests {
             answers: Vec::new(),
         };
 
-        // Convidado: nem ve o pedido nem responde.
+        // Guest: neither sees the request nor answers it.
         let list = RemoteMessage::ListWorkspaces;
         let guest = dispatch(&mut backend, &mut proto, "g", Some(&session), list.clone());
         assert!(matches!(
@@ -2057,7 +2061,7 @@ mod tests {
         ));
         assert!(backend.decided.is_empty());
 
-        // App do celular antigo: mostraria so a primeira linha do comando.
+        // Old phone app: it would show only the first line of the command.
         let hello = |capabilities: Vec<String>| RemoteMessage::Hello {
             version: PROTOCOL_VERSION,
             device_name: "Orbit Web".to_string(),
@@ -2091,7 +2095,7 @@ mod tests {
             backend.decided,
             vec![Decision::Deny(Some("use pnpm".to_string()))]
         );
-        // Responder de novo, ou a um pedido que ja saiu, diz que ele nao existe mais.
+        // Answering again, or a request that is already gone, says it no longer exists.
         let late = dispatch(&mut backend, &mut proto, "d", None, answer("ask-1"));
         assert!(matches!(
             late.as_slice(),
@@ -2309,7 +2313,7 @@ mod tests {
             other => panic!("expected an error, got {other:?}"),
         };
 
-        // Um convidado nao manda arquivos nem digita com eles.
+        // A guest does not send files or type with them.
         let shared = session.to_string();
         for message in [chunk.clone(), with_files(session)] {
             let out = dispatch(&mut backend, &mut proto, "guest", Some(&shared), message);
@@ -2332,7 +2336,7 @@ mod tests {
                 }
             )]
         ));
-        // A conexao cair nao perde o que ja chegou.
+        // A dropped connection does not lose what already arrived.
         proto.clear_all();
         let out = dispatch(
             &mut backend,

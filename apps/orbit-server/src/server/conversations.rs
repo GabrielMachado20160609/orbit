@@ -1,5 +1,5 @@
-//! Conversas antigas dos agentes deste servidor, pedidas por um celular: a lista, a busca e a
-//! retomada. Os arquivos sao lidos fora do laco principal, que so abre a sessao do que foi achado.
+//! Old conversations of this server's agents, requested by a phone: the list, the search and the
+//! resume. Files are read outside the main loop, which only opens the session of what was found.
 
 use orbit_core::agent_conversations::{self, Conversation, Sources};
 use orbit_core::remote::conversation_errors as errors;
@@ -8,17 +8,17 @@ use orbit_core::AgentStatus;
 
 use super::*;
 
-/// Letras do nome da conversa que viram o nome da aba.
+/// Letters of the conversation name that become the tab name.
 const TITLE_CHARS: usize = 60;
 
 #[derive(Debug, Default)]
 pub(super) struct PhoneConversations {
     searches: Searches,
-    /// Achadas (ou nao) nos arquivos, a espera do laco principal.
+    /// Found (or not) in the files, waiting for the main loop.
     found: Arc<Mutex<Vec<Resume>>>,
 }
 
-/// Uma conversa que um celular pediu para retomar.
+/// A conversation a phone asked to resume.
 #[derive(Debug, Clone)]
 struct Resume {
     device_id: String,
@@ -29,7 +29,7 @@ struct Resume {
 }
 
 impl ServerSession {
-    /// Conversa da CLI nesta sessao, se o servidor sabe.
+    /// CLI conversation in this session, if the server knows it.
     fn cli_conversation(&self) -> Option<(AgentKind, String)> {
         let kind = self.agent_kind?;
         let own = agent_resume::takes_tab_id(kind).then(|| self.id.to_string());
@@ -38,7 +38,7 @@ impl ServerSession {
 }
 
 impl RuntimeCore {
-    /// O agente da sessao esta rodando. Depois que ele sai, a sessao continua na lista.
+    /// The session agent is running. After it exits, the session stays in the list.
     fn agent_alive(&self, sid: SessionId) -> bool {
         self.host.contains(sid)
             && self
@@ -47,8 +47,8 @@ impl RuntimeCore {
                 .is_some_and(|t| t.status() != AgentStatus::Exited)
     }
 
-    /// Um celular so ve as conversas dos projetos e do que `allowed_roots` libera: e onde ele ja
-    /// pode abrir um agente.
+    /// A phone only sees the conversations of the projects and of what `allowed_roots` allows: that
+    /// is where it can already open an agent.
     fn conversation_access(&self, workspace_id: &str) -> Option<Access> {
         let cwd = self.workspace_cwd(workspace_id)?;
         let folders: Vec<PathBuf> = self.workspaces.iter().map(|w| w.path.clone()).collect();
@@ -106,7 +106,7 @@ impl RuntimeCore {
         });
     }
 
-    /// Guarda a conversa que o agente diz estar nesta sessao.
+    /// Stores the conversation the agent says is in this session.
     pub(super) fn note_conversation(&mut self, sid: SessionId, id: String) {
         let found = (id != sid.to_string()).then_some(id);
         let session = self
@@ -125,7 +125,7 @@ impl RuntimeCore {
         }
     }
 
-    /// A conversa da sessao, para a visao Conversa do celular.
+    /// The session conversation, for the phone's Conversation view.
     pub(super) fn read_chat(
         &self,
         handle: DesktopHandle,
@@ -160,7 +160,7 @@ impl RuntimeCore {
         });
     }
 
-    /// Procura a conversa nos arquivos; [`Self::drain_resumes`] abre a sessao.
+    /// Looks up the conversation in the files; [`Self::drain_resumes`] opens the session.
     pub(super) fn find_conversation(
         &self,
         device_id: String,
@@ -194,7 +194,7 @@ impl RuntimeCore {
         };
         let mut outbound = Vec::new();
         for resume in found {
-            // Revogado ou desconectado enquanto os arquivos eram lidos.
+            // Revoked or disconnected while the files were being read.
             if !self.proto.is_connected(&resume.device_id) {
                 continue;
             }
@@ -211,7 +211,8 @@ impl RuntimeCore {
         outbound
     }
 
-    /// Sessao com a conversa: a que ja a tem, ou uma nova no projeto da pasta dela.
+    /// Session with the conversation: the one that already has it, or a new one in the project of
+    /// its folder.
     fn resume(&mut self, resume: &Resume) -> Result<SessionId, &'static str> {
         let requested = resume
             .workspace_id
@@ -237,7 +238,7 @@ impl RuntimeCore {
         if !self.available(kind) {
             return Err(errors::AGENT);
         }
-        // O agente daquela sessao saiu: a nova toma o lugar dela.
+        // The agent of that session exited: the new one takes its place.
         if let Some(sid) = open {
             self.forget_session(sid);
             self.proto.remove_session(&sid.to_string());
@@ -249,8 +250,8 @@ impl RuntimeCore {
             .filter(|w| agent_conversations::is_within(&cwd, &w.path))
             .max_by_key(|w| w.path.as_os_str().len())
             .map_or(requested, |w| w.id);
-        // No Claude Code a sessao usa o id da conversa, se ele esta livre: e por ele que ela volta
-        // depois de o servidor reiniciar.
+        // In Claude Code the session uses the conversation id, if it is free: that is how it comes
+        // back after the server restarts.
         let own = (kind == AgentKind::Claude)
             .then(|| conversation.id.parse::<SessionId>().ok())
             .flatten()
@@ -260,7 +261,7 @@ impl RuntimeCore {
             None => (SessionId::new_v4(), Some(conversation.id.clone())),
         };
         for ws in &mut self.workspaces {
-            // Uma que nao abriu no inicio e ficou guardada voltaria em dobro no proximo.
+            // One that did not open at start and was kept would come back twice on the next one.
             ws.unrestored.retain(|s| s.id != session_id);
         }
         self.session_counter += 1;
@@ -280,7 +281,7 @@ impl RuntimeCore {
             None,
         )
         .map_err(|err| {
-            warn!(%err, "conversa nao retomada");
+            warn!(%err, "conversation not resumed");
             errors::START
         })?;
         self.access_log.record(
@@ -307,7 +308,8 @@ impl ServerWorkspace {
     }
 }
 
-/// Nome da aba: aqui ele nao acompanha a conversa, e varias "claude" iguais nao dizem nada.
+/// Tab name: here it does not follow the conversation, and several identical "claude" tabs say
+/// nothing.
 fn title_of(conversation: &Conversation) -> String {
     let mut chars = conversation.title.chars();
     let title: String = chars.by_ref().take(TITLE_CHARS).collect();
@@ -340,7 +342,7 @@ mod tests {
 
     fn asked(core: &mut RuntimeCore, conversation: Option<Conversation>) -> Vec<RemoteMessage> {
         core.conversations.found.lock().unwrap().push(Resume {
-            device_id: "celular".to_string(),
+            device_id: "phone".to_string(),
             workspace_id: core.workspaces[0].id.to_string(),
             id: "x".to_string(),
             skip_permissions: false,
@@ -353,7 +355,7 @@ mod tests {
         let [RemoteMessage::Workspaces { workspaces }, RemoteMessage::SessionStarted { session_id }] =
             replies
         else {
-            panic!("nao abriu: {replies:?}");
+            panic!("did not open: {replies:?}");
         };
         let mut sessions = workspaces.iter().flat_map(|w| &w.sessions);
         assert!(sessions.any(|s| s.id == *session_id));
@@ -362,7 +364,7 @@ mod tests {
 
     fn code(replies: &[RemoteMessage]) -> &str {
         let [RemoteMessage::ConversationRefused { code, .. }] = replies else {
-            panic!("esperava recusa: {replies:?}");
+            panic!("expected a refusal: {replies:?}");
         };
         code
     }
@@ -375,13 +377,14 @@ mod tests {
         let (script, _) = fake_agent(&base);
         let mut core = boot(&base, &project);
         core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
-        core.proto.device_connected("celular".to_string());
+        core.proto.device_connected("phone".to_string());
         let sid = started(&asked(&mut core, Some(talk(AgentKind::Claude, &project))));
         let known = |core: &RuntimeCore| {
             let mut sessions = core.workspaces.iter().flat_map(|w| &w.sessions);
             sessions.find(|s| s.id == sid).unwrap().cli_conversation()
         };
-        // `/clear` abriu outra conversa na mesma sessao, e `/resume` voltou para a dela.
+        // `/clear` opened another conversation in the same session, and `/resume` went back to its
+        // own.
         for id in ["99999999-2222-4333-8444-555555555555", &sid.to_string()] {
             core.dirty = false;
             core.apply_hook_event(HookEvent::Conversation {
@@ -406,12 +409,12 @@ mod tests {
             .to_vec();
         let claude = talk(AgentKind::Claude, &project.join("api"));
 
-        // Quem pediu ja saiu: nada abre.
+        // Whoever asked is already gone: nothing opens.
         assert!(asked(&mut core, Some(claude.clone())).is_empty());
         assert_eq!(core.total_sessions(), 0);
-        core.proto.device_connected("celular".to_string());
+        core.proto.device_connected("phone".to_string());
 
-        // O Claude fica com o id da conversa; um segundo pedido acha a mesma sessao.
+        // Claude keeps the conversation id; a second request finds the same session.
         let sid = started(&asked(&mut core, Some(claude.clone())));
         assert_eq!(sid.to_string(), ID);
         assert_eq!(started(&asked(&mut core, Some(claude.clone()))), sid);
@@ -421,7 +424,7 @@ mod tests {
         assert_eq!(session.title.chars().count(), TITLE_CHARS + 1);
         assert!(session.title.ends_with('…'));
 
-        // O Codex escolhe os ids dele, entao a sessao guarda qual retomou.
+        // Codex picks its own ids, so the session remembers which one it resumed.
         let other = started(&asked(&mut core, Some(talk(AgentKind::Codex, &project))));
         assert_ne!(other, sid);
         core.persist_all();
@@ -433,12 +436,12 @@ mod tests {
             .collect();
         assert_eq!(stored, [None, Some(ID)]);
 
-        // O agente saiu: pedir de novo abre outra vez, no lugar daquela.
+        // The agent exited: asking again opens it once more, in place of that one.
         core.trackers.get_mut(&sid).unwrap().on_exit();
         assert_eq!(started(&asked(&mut core, Some(claude))), sid);
         assert_eq!(core.total_sessions(), 2);
-        drain_until(&mut core, "agente de volta", |core| {
-            core.agent_alive(sid) && core.emulators[&sid].screen_snapshot(5).contains("pronto>")
+        drain_until(&mut core, "agent back", |core| {
+            core.agent_alive(sid) && core.emulators[&sid].screen_snapshot(5).contains("ready>")
         });
         core.host.close_all();
         let _ = std::fs::remove_dir_all(&base);
@@ -450,7 +453,7 @@ mod tests {
         let project = base.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let mut core = boot(&base, &project);
-        core.proto.device_connected("celular".to_string());
+        core.proto.device_connected("phone".to_string());
         let claude = talk(AgentKind::Claude, &project);
         assert_eq!(code(&asked(&mut core, None)), errors::GONE);
         let moved = talk(AgentKind::Claude, &base.join("apagada"));
@@ -462,10 +465,10 @@ mod tests {
         let ws = core.workspaces[0].id;
         ServerBackend { core: &mut core }
             .open_shell(ws, None, None)
-            .expect("abre o shell");
+            .expect("open the shell");
         assert_eq!(code(&asked(&mut core, Some(claude))), errors::LIMIT);
 
-        // So as pastas dos projetos e de `allowed_roots`.
+        // Only the project folders and those in `allowed_roots`.
         let access = core.conversation_access(&ws.to_string()).unwrap();
         assert_eq!(access.roots, Some(vec![project.clone(), base.clone()]));
         core.host.close_all();

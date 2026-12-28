@@ -1,7 +1,7 @@
-//! Controles de seguranca obrigatorios do `orbit-server`:
-//! - recusa iniciar como root (UID 0);
-//! - exige permissao 0600 no arquivo de identidade e demais arquivos sensiveis;
-//! - log de acessos em `access.log` (sem nunca registrar conteudo do terminal).
+//! Mandatory security controls of `orbit-server`:
+//! - refuses to start as root (UID 0);
+//! - requires 0600 permission on the identity file and other sensitive files;
+//! - access log in `access.log` (never recording terminal content).
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 
-/// Descobre o UID efetivo atual no Linux/Unix sem depender de FFI externo.
+/// Finds the current effective UID on Linux/Unix without depending on external FFI.
 pub fn current_uid() -> Option<u32> {
     #[cfg(target_os = "linux")]
     {
@@ -21,7 +21,7 @@ pub fn current_uid() -> Option<u32> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        // Fallback portavel em outros Unix: le `/proc/self/status` ou pasta temporaria.
+        // Portable fallback on other Unix systems: reads `/proc/self/status` or a temporary folder.
         if let Ok(status) = fs::read_to_string("/proc/self/status") {
             for line in status.lines() {
                 if let Some(rest) = line.strip_prefix("Uid:") {
@@ -43,28 +43,28 @@ pub fn current_uid() -> Option<u32> {
     None
 }
 
-/// Recusa iniciar o servidor como root (`UID == 0`).
+/// Refuses to start the server as root (`UID == 0`).
 pub fn ensure_not_root() -> Result<(), String> {
     if current_uid() == Some(0) {
         return Err(
-            "Recusado: orbit-server nao pode rodar como root (UID 0). Use um usuario dedicado (ex.: `orbit`) fora do grupo docker."
+            "Refused: orbit-server cannot run as root (UID 0). Use a dedicated user (e.g. `orbit`) outside the docker group."
                 .to_string(),
         );
     }
     Ok(())
 }
 
-/// Verifica se um arquivo sensivel existente tem permissao 0600 (sem acesso para grupo/outros).
+/// Checks that an existing sensitive file has 0600 permission (no access for group/others).
 pub fn verify_secret_file_mode(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let meta = fs::metadata(path)
-            .map_err(|e| format!("Falha ao inspecionar {}: {e}", path.display()))?;
+        let meta =
+            fs::metadata(path).map_err(|e| format!("Failed to inspect {}: {e}", path.display()))?;
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 != 0 {
             return Err(format!(
-                "Permissao insegura ({mode:04o}) em {}. Exigido 0600 (`chmod 600 {}`).",
+                "Insecure permission ({mode:04o}) on {}. 0600 is required (`chmod 600 {}`).",
                 path.display(),
                 path.display()
             ));
@@ -75,7 +75,7 @@ pub fn verify_secret_file_mode(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Grava um arquivo sensivel de forma atomica com permissao 0600 no Unix.
+/// Writes a sensitive file atomically with 0600 permission on Unix.
 pub fn write_secret_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         crate::config::ensure_private_dir(parent)?;
@@ -102,8 +102,8 @@ pub fn write_secret_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Registro append-only de eventos de acesso em `$STATE_DIRECTORY/access.log`.
-/// Nunca grava bytes ou texto de saida/entrada de terminal.
+/// Append-only record of access events in `$STATE_DIRECTORY/access.log`. Never records bytes or
+/// text of terminal output/input.
 #[derive(Debug, Clone)]
 pub struct AccessLog {
     path: PathBuf,
@@ -120,7 +120,7 @@ impl AccessLog {
         &self.path
     }
 
-    /// Registra um evento (ex.: `pair`, `revoke`, `connect`, `open_shell`, `start_agent`).
+    /// Records an event (e.g. `pair`, `revoke`, `connect`, `open_shell`, `start_agent`).
     pub fn record(&self, event: &str, detail: &str) {
         let clean_detail: String = detail
             .chars()
@@ -150,7 +150,7 @@ impl AccessLog {
         }
     }
 
-    /// Le as ultimas `limit` linhas do log de acesso (mais recentes por ultimo).
+    /// Reads the last `limit` lines of the access log (most recent last).
     pub fn tail(&self, limit: usize) -> Vec<String> {
         let Ok(raw) = fs::read_to_string(&self.path) else {
             return Vec::new();
@@ -165,18 +165,17 @@ impl AccessLog {
     }
 }
 
-/// Leitura incremental do `access.log` para o `log --follow`: guarda o
-/// deslocamento ja lido e so devolve linhas novas a cada `poll`, sem reler
-/// o arquivo inteiro. Rotacao (arquivo substituido, outro inode) e
-/// truncamento (arquivo menor que o deslocamento, ex.: copytruncate)
-/// recomecam do inicio do arquivo novo; arquivo ausente (janela entre
-/// renomear e recriar) espera a recriacao. Linha ainda sem `\n` final fica
-/// guardada ate completar, para nao sair partida nem duplicada.
+/// Incremental read of `access.log` for `log --follow`: keeps the offset already read and only
+/// returns new lines on each `poll`, without rereading the whole file. Rotation (file replaced,
+/// another inode) and truncation (file smaller than the offset, e.g. copytruncate) start over from
+/// the beginning of the new file; a missing file (the window between rename and recreate) waits for
+/// the recreation. A line without its final `\n` yet is held until complete, so it is neither split
+/// nor duplicated.
 #[derive(Debug)]
 pub struct AccessLogTail {
     path: PathBuf,
     offset: u64,
-    /// `(dev, inode)` do arquivo aberto na ultima leitura (Unix).
+    /// `(dev, inode)` of the file opened on the last read (Unix).
     file_id: Option<(u64, u64)>,
     partial: Vec<u8>,
 }
@@ -194,8 +193,8 @@ fn file_id(meta: &fs::Metadata) -> Option<(u64, u64)> {
     }
 }
 
-/// Linhas completas de `bytes` (sem linhas vazias, como em `AccessLog::tail`)
-/// e o resto ainda sem `\n`, que fica para a proxima leitura.
+/// Complete lines of `bytes` (without empty lines, as in `AccessLog::tail`) and the rest still
+/// without `\n`, which waits for the next read.
 fn split_complete_lines(bytes: &[u8]) -> (Vec<String>, Vec<u8>) {
     let Some(last_newline) = bytes.iter().rposition(|b| *b == b'\n') else {
         return (Vec::new(), bytes.to_vec());
@@ -210,9 +209,8 @@ fn split_complete_lines(bytes: &[u8]) -> (Vec<String>, Vec<u8>) {
 }
 
 impl AccessLogTail {
-    /// Abre o acompanhamento: devolve as ultimas `initial_lines` linhas
-    /// completas e posiciona a leitura no fim do arquivo. Arquivo ausente
-    /// devolve vazio e o `poll` passa a entregar quando ele for criado.
+    /// Starts following: returns the last `initial_lines` complete lines and positions the read at
+    /// the end of the file. A missing file returns empty and `poll` delivers once it is created.
     pub fn open(path: &Path, initial_lines: usize) -> (Vec<String>, Self) {
         let mut tail = Self {
             path: path.to_path_buf(),
@@ -235,12 +233,11 @@ impl AccessLogTail {
         (lines[start..].to_vec(), tail)
     }
 
-    /// Linhas novas desde a ultima leitura (vazio se nada mudou, se o
-    /// arquivo sumiu ou se a leitura falhou; a proxima chamada tenta de
-    /// novo a partir do mesmo ponto).
+    /// New lines since the last read (empty if nothing changed, the file is gone or the read
+    /// failed; the next call tries again from the same point).
     pub fn poll(&mut self) -> Vec<String> {
         let Ok(mut file) = fs::File::open(&self.path) else {
-            // Rotacao em andamento ou log apagado: recomeca quando voltar.
+            // Rotation in progress or log deleted: start over when it comes back.
             self.offset = 0;
             self.file_id = None;
             self.partial.clear();
@@ -345,7 +342,7 @@ mod tests {
         assert_eq!(tail.poll(), ["quatro"]);
         assert!(tail.poll().is_empty());
 
-        // Linha ainda sem \n nao sai partida; completa na proxima leitura.
+        // A line still without \n does not go out split; it is completed on the next read.
         append(&path, "cin");
         assert!(tail.poll().is_empty());
         append(&path, "co\nseis\n");
@@ -375,7 +372,7 @@ mod tests {
         fs::write(&path, "linha bem longa um\nlinha bem longa dois\n").unwrap();
         let (_, mut tail) = AccessLogTail::open(&path, 50);
 
-        // copytruncate: mesmo arquivo, conteudo menor que o deslocamento.
+        // copytruncate: same file, content smaller than the offset.
         fs::write(&path, "depois\n").unwrap();
         assert_eq!(tail.poll(), ["depois"]);
         append(&path, "seguinte\n");
@@ -391,13 +388,13 @@ mod tests {
         fs::write(&path, "antes da rotacao\n").unwrap();
         let (_, mut tail) = AccessLogTail::open(&path, 50);
 
-        // Rotacao: renomeia e recria; so as linhas do arquivo novo saem,
-        // mesmo ele sendo maior que o deslocamento antigo.
+        // Rotation: rename and recreate; only the lines of the new file go out, even if it is
+        // larger than the old offset.
         fs::rename(&path, dir.join("access.log.1")).unwrap();
         fs::write(&path, "arquivo novo um\narquivo novo dois\n").unwrap();
         assert_eq!(tail.poll(), ["arquivo novo um", "arquivo novo dois"]);
 
-        // Janela sem arquivo: poll vazio, e a recriacao e lida do inicio.
+        // Window without a file: empty poll, and the recreated file is read from the beginning.
         fs::remove_file(&path).unwrap();
         assert!(tail.poll().is_empty());
         fs::write(&path, "recriado\n").unwrap();

@@ -331,13 +331,14 @@ fn a_view_survives_the_wire_and_newer_or_older_peers() {
     );
     let newer = r#"{"attention":[{"id":"1","kind":"hologram"}],
         "runs":[{"id":"r","status":"paused","nodes":[{"id":"n","state":"dreaming","verdict":"maybe"}]}],
-        "agents":[{"session_id":"s","metrics":{"context_alert":"purple","mood":1}}],
+        "agents":[{"session_id":"s","status":"hibernating","metrics":{"context_alert":"purple","mood":1}}],
         "queue":[{"id":1,"state":"flying"}],"weather":"sunny"}"#;
     let view: FlowView = serde_json::from_str(newer).unwrap();
     assert_eq!(view.attention[0].kind, FlowAttentionKind::Unknown);
     assert_eq!(view.runs[0].status, FlowRunStatus::Unknown);
     assert_eq!(view.runs[0].nodes[0].state, FlowNodeState::Unknown);
     assert_eq!(view.runs[0].nodes[0].verdict, None);
+    assert_eq!(view.agents[0].status, RemoteAgentStatus::Idle);
     let metrics = view.agents[0].metrics.as_ref().unwrap();
     assert_eq!(metrics.context_alert, Some(ContextAlertLevel::Unknown));
     assert_eq!(view.queue[0].state, FlowQueueState::Unknown);

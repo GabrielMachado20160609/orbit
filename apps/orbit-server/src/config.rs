@@ -1,4 +1,4 @@
-//! Configuracao do `orbit-server` (`config.toml`) e resolucao de diretorios de estado/runtime.
+//! `orbit-server` configuration (`config.toml`) and resolution of the state/runtime directories.
 
 use std::fs;
 use std::io;
@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
-/// Variavel de ambiente que aponta para o arquivo `config.toml` do servidor.
+/// Environment variable that points to the server `config.toml` file.
 pub const CONFIG_ENV: &str = "ORBIT_SERVER_CONFIG";
-/// Variavel de ambiente para o diretorio de estado (ou `$STATE_DIRECTORY` do systemd).
+/// Environment variable for the state directory (or systemd's `$STATE_DIRECTORY`).
 pub const STATE_DIR_ENV: &str = "ORBIT_SERVER_STATE_DIR";
 
-/// Um projeto declarado em `[[workspace]]` no `config.toml`.
+/// A project declared in `[[workspace]]` in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceConfig {
     pub name: String,
@@ -21,26 +21,26 @@ pub struct WorkspaceConfig {
     pub linked_vaults: Vec<PathBuf>,
 }
 
-/// Configuracao principal carregada de `$ORBIT_SERVER_CONFIG` ou `~/.config/orbit-server/config.toml`.
+/// Main configuration loaded from `$ORBIT_SERVER_CONFIG` or `~/.config/orbit-server/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
-    /// Endereco do `orbit-relay` (ex.: `https://orbit-relay.exemplo.com`).
+    /// `orbit-relay` address (e.g. `https://orbit-relay.example.com`).
     pub relay_url: String,
-    /// Nome anunciado no `Hello` para celular e app desktop.
+    /// Name announced in `Hello` to the phone and the desktop app.
     pub server_name: String,
-    /// Pastas raiz permitidas para criar novos workspaces remotamente (`CreateWorkspace`).
+    /// Root folders where new workspaces may be created remotely (`CreateWorkspace`).
     pub allowed_roots: Vec<PathBuf>,
-    /// Limite opcional de sessoes simultaneas (`None` ou `Some(0)` = sem limite artificial).
+    /// Optional limit of concurrent sessions (`None` or `Some(0)` = no artificial limit).
     pub max_sessions: Option<usize>,
-    /// Shell padrao para novos terminais (`None` usa `$SHELL` / `/bin/bash` / `/bin/sh`).
+    /// Default shell for new terminals (`None` uses `$SHELL` / `/bin/bash` / `/bin/sh`).
     pub default_shell: Option<String>,
-    /// Cofres Obsidian globais expostos na aba Notas.
+    /// Global Obsidian vaults exposed in the Notes tab.
     pub vaults: Vec<PathBuf>,
-    /// A fila de pedidos segue sozinha depois que o servidor reinicia. Desligado, ela volta
-    /// pausada. O que a pessoa pausou, ou parou no meio, espera por ela de qualquer jeito.
+    /// The request queue carries on by itself after the server restarts. Turned off, it comes back
+    /// paused. What the person paused, or what stopped halfway, waits for them either way.
     pub resume_queue_after_restart: bool,
-    /// Projetos abertos inicialmente pelo servidor.
+    /// Projects the server opens at start.
     #[serde(default, rename = "workspace")]
     pub workspaces: Vec<WorkspaceConfig>,
 }
@@ -61,15 +61,15 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
-    /// Carrega a configuracao de `path` (erro se o arquivo nao existir ou estiver invalido).
+    /// Loads the configuration from `path` (error if the file does not exist or is invalid).
     pub fn load(path: &Path) -> Result<Self, String> {
         let raw = fs::read_to_string(path)
-            .map_err(|e| format!("Falha ao ler configuracao {}: {e}", path.display()))?;
-        Self::parse(&raw).map_err(|e| format!("Erro no TOML {}: {e}", path.display()))
+            .map_err(|e| format!("Failed to read configuration {}: {e}", path.display()))?;
+        Self::parse(&raw).map_err(|e| format!("TOML error in {}: {e}", path.display()))
     }
 
-    /// Parser unico do `config.toml` (usado por `load` e por `check_config`),
-    /// ja com as normalizacoes que o servidor aplica ao subir.
+    /// The single `config.toml` parser (used by `load` and `check_config`), already with the
+    /// normalizations the server applies at start.
     fn parse(raw: &str) -> Result<Self, toml::de::Error> {
         let mut cfg: Self = toml::from_str(raw)?;
         cfg.relay_url = cfg.relay_url.trim().trim_end_matches('/').to_string();
@@ -79,10 +79,10 @@ impl ServerConfig {
         Ok(cfg)
     }
 
-    /// Valida campos obrigatorios antes de subir o servidor.
+    /// Validates required fields before starting the server.
     pub fn validate(&self) -> Result<(), String> {
         if self.relay_url.is_empty() {
-            return Err("Defina `relay_url` no config.toml do orbit-server.".to_string());
+            return Err("Set `relay_url` in the orbit-server config.toml.".to_string());
         }
         let ok_scheme = self.relay_url.starts_with("https://")
             || self.relay_url.starts_with("wss://")
@@ -92,19 +92,19 @@ impl ServerConfig {
             || self.relay_url.starts_with("ws://localhost");
         if !ok_scheme {
             return Err(
-                "relay_url deve usar https:// ou wss:// (http:// apenas em localhost).".to_string(),
+                "relay_url must use https:// or wss:// (http:// only on localhost).".to_string(),
             );
         }
         Ok(())
     }
 
-    /// Limite efetivo de sessoes (`None` quando ilimitado).
+    /// Effective session limit (`None` when unlimited).
     pub fn effective_max_sessions(&self) -> Option<usize> {
         self.max_sessions.filter(|&n| n > 0)
     }
 }
 
-/// Chaves de topo aceitas no `config.toml` (espelha os campos de `ServerConfig`).
+/// Top-level keys accepted in `config.toml` (mirrors the fields of `ServerConfig`).
 const KNOWN_CONFIG_KEYS: &[&str] = &[
     "relay_url",
     "server_name",
@@ -116,13 +116,12 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
     "workspace",
 ];
 
-/// Chaves aceitas em cada `[[workspace]]` (espelha `WorkspaceConfig`).
+/// Keys accepted in each `[[workspace]]` (mirrors `WorkspaceConfig`).
 const KNOWN_WORKSPACE_KEYS: &[&str] = &["name", "path", "linked_vaults"];
 
-/// Resumo de um `check-config` aprovado, para o CLI imprimir. Nao carrega
-/// segredo: `relay_url` vai como configurada e quem imprime sanitiza (ver
-/// `control::sanitize_relay_url`), porque um token pode ter sido embutido
-/// nela por engano.
+/// Summary of a successful `check-config`, for the CLI to print. It carries no secret: `relay_url`
+/// goes as configured and whoever prints it sanitizes it (see `control::sanitize_relay_url`),
+/// because a token may have been embedded in it by mistake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigCheckReport {
     pub config_path: PathBuf,
@@ -131,19 +130,19 @@ pub struct ConfigCheckReport {
     pub allowed_roots: Vec<PathBuf>,
     pub workspaces: usize,
     pub vaults: usize,
-    /// Problemas que nao impedem o servidor de subir (exit code continua 0).
+    /// Problems that do not stop the server from starting (the exit code stays 0).
     pub warnings: Vec<String>,
 }
 
-/// Argumentos aceitos depois de `orbit-server check-config`.
+/// Arguments accepted after `orbit-server check-config`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckConfigArgs {
     pub config_path: Option<PathBuf>,
 }
 
-/// Le os argumentos depois de `check-config`: so `--config PATH`. Argumento
-/// desconhecido ou `--config` sem valor e erro de uso, para um typo nao
-/// validar silenciosamente outro arquivo (o padrao).
+/// Reads the arguments after `check-config`: only `--config PATH`. An unknown argument or
+/// `--config` without a value is a usage error, so that a typo does not silently validate another
+/// file (the default one).
 pub fn parse_check_config_args(args: &[String]) -> Result<CheckConfigArgs, String> {
     let mut parsed = CheckConfigArgs { config_path: None };
     let mut iter = args.iter();
@@ -153,13 +152,15 @@ pub fn parse_check_config_args(args: &[String]) -> Result<CheckConfigArgs, Strin
                 let value = iter
                     .next()
                     .filter(|v| !v.starts_with("--"))
-                    .ok_or_else(|| "Uso: orbit-server check-config [--config PATH]".to_string())?;
+                    .ok_or_else(|| {
+                        "Usage: orbit-server check-config [--config PATH]".to_string()
+                    })?;
                 parsed.config_path = Some(PathBuf::from(value));
             }
             other => {
                 return Err(format!(
-                    "Argumento desconhecido para check-config: {other}. \
-                     Uso: orbit-server check-config [--config PATH]"
+                    "Unknown argument for check-config: {other}. \
+                     Usage: orbit-server check-config [--config PATH]"
                 ));
             }
         }
@@ -167,33 +168,30 @@ pub fn parse_check_config_args(args: &[String]) -> Result<CheckConfigArgs, Strin
     Ok(parsed)
 }
 
-/// Valida o `config.toml` de `path` sem iniciar o servidor: nao abre socket,
-/// nao conecta no relay e nao cria diretorio nem arquivo nenhum.
+/// Validates the `config.toml` at `path` without starting the server: opens no socket, does not
+/// connect to the relay and creates no directory or file.
 ///
-/// Reaproveita o parser de `ServerConfig::load` e o `validate()` que o `run`
-/// usa, e soma o que so faz sentido conferir antes de subir: chaves
-/// desconhecidas (um typo como `allowed_root` seria ignorado em silencio
-/// pelo serde), cada `allowed_roots` existindo como diretorio de caminho
-/// absoluto, e os caminhos de `[[workspace]]`/`vaults`. Todos os problemas
-/// sao coletados de uma vez; nenhum valor do arquivo e ecoado nas mensagens
-/// (so nomes de chave e caminhos), para um segredo embutido na `relay_url`
-/// nao vazar nem no erro de sintaxe do TOML, cujo `Display` traz o trecho
-/// da linha.
+/// Reuses the `ServerConfig::load` parser and the `validate()` that `run` uses, and adds what only
+/// makes sense to check before starting: unknown keys (a typo such as `allowed_root` would be
+/// silently ignored by serde), each `allowed_roots` existing as a directory with an absolute path,
+/// and the paths of `[[workspace]]`/`vaults`. All problems are collected at once; no value from the
+/// file is echoed in the messages (only key names and paths), so that a secret embedded in
+/// `relay_url` does not leak, not even in a TOML syntax error, whose `Display` includes the line.
 pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(vec![format!(
-                "Arquivo de configuracao nao encontrado: {}. Crie o config.toml \
-                 (exemplo em docs/SERVER.md) ou aponte outro com --config PATH / \
+                "Configuration file not found: {}. Create config.toml \
+                 (example in docs/SERVER.md) or point to another one with --config PATH / \
                  $ORBIT_SERVER_CONFIG.",
                 path.display()
             )]);
         }
         Err(e) => {
             return Err(vec![format!(
-                "Falha ao ler configuracao {}: {e}. Confira as permissoes do \
-                 arquivo para o usuario que roda o orbit-server.",
+                "Failed to read configuration {}: {e}. Check the file \
+                 permissions for the user that runs orbit-server.",
                 path.display()
             )]);
         }
@@ -202,15 +200,14 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
     let mut problems: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
-    // Chaves desconhecidas: o parser tipado as ignora, entao conferir na
-    // tabela crua. Se o TOML nem parseia como valor, o erro do parser
-    // tipado abaixo ja cobre.
+    // Unknown keys: the typed parser ignores them, so check the raw table. If the TOML does not
+    // even parse as a value, the typed parser error below already covers it.
     if let Ok(toml::Value::Table(table)) = raw.parse::<toml::Value>() {
         for key in table.keys() {
             if !KNOWN_CONFIG_KEYS.contains(&key.as_str()) {
                 problems.push(format!(
-                    "Chave desconhecida `{key}` no config.toml (seria ignorada pelo \
-                     servidor). Chaves aceitas: {}.",
+                    "Unknown key `{key}` in config.toml (the server would ignore \
+                     it). Accepted keys: {}.",
                     KNOWN_CONFIG_KEYS.join(", ")
                 ));
             }
@@ -221,8 +218,8 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
                     for key in workspace.keys() {
                         if !KNOWN_WORKSPACE_KEYS.contains(&key.as_str()) {
                             problems.push(format!(
-                                "Chave desconhecida `{key}` no [[workspace]] numero {} \
-                                 (seria ignorada pelo servidor). Chaves aceitas: {}.",
+                                "Unknown key `{key}` in [[workspace]] number {} \
+                                 (the server would ignore it). Accepted keys: {}.",
                                 index + 1,
                                 KNOWN_WORKSPACE_KEYS.join(", ")
                             ));
@@ -236,15 +233,15 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
     let cfg = match ServerConfig::parse(&raw) {
         Ok(cfg) => cfg,
         Err(e) => {
-            // So a mensagem e a posicao: o Display completo do erro inclui o
-            // trecho da linha, que pode conter um segredo embutido.
+            // Only the message and the position: the full `Display` of the error includes the line,
+            // which may contain an embedded secret.
             let position = e
                 .span()
                 .and_then(|span| line_col(&raw, span.start))
-                .map(|(line, col)| format!(" (linha {line}, coluna {col})"))
+                .map(|(line, col)| format!(" (line {line}, column {col})"))
                 .unwrap_or_default();
             problems.push(format!(
-                "Erro no TOML {}{position}: {}",
+                "TOML error in {}{position}: {}",
                 path.display(),
                 e.message()
             ));
@@ -258,9 +255,9 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
 
     if cfg.allowed_roots.is_empty() {
         warnings.push(
-            "`allowed_roots` esta vazio ou ausente: criar workspace novo pelo \
-             celular/navegador fica desativado (os [[workspace]] declarados \
-             continuam valendo)."
+            "`allowed_roots` is empty or missing: creating a new workspace from the \
+             phone/browser is disabled (the declared [[workspace]] entries \
+             still apply)."
                 .to_string(),
         );
     }
@@ -270,7 +267,7 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
         let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         if seen_roots.contains(&canonical) {
             warnings.push(format!(
-                "`allowed_roots` repete {}: a duplicata nao faz mal, mas pode sair.",
+                "`allowed_roots` repeats {}: the duplicate is harmless, but can be removed.",
                 root.display()
             ));
         } else {
@@ -282,13 +279,13 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
     for workspace in &cfg.workspaces {
         if workspace.name.trim().is_empty() {
             problems.push(format!(
-                "[[workspace]] com `name` vazio (path {}): de um nome ao projeto.",
+                "[[workspace]] with an empty `name` (path {}): give the project a name.",
                 workspace.path.display()
             ));
         } else if seen_names.contains(&workspace.name.as_str()) {
             warnings.push(format!(
-                "Dois [[workspace]] com o nome `{}`: o celular pode mostrar os \
-                 dois iguais; renomeie um deles.",
+                "Two [[workspace]] entries named `{}`: the phone may show the \
+                 two alike; rename one of them.",
                 workspace.name
             ));
         } else {
@@ -316,8 +313,8 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
         let shell_path = Path::new(shell);
         if shell_path.is_absolute() && !shell_path.exists() {
             warnings.push(format!(
-                "`default_shell` aponta para {shell}, que nao existe nesta \
-                 maquina: terminais novos vao falhar ao abrir."
+                "`default_shell` points to {shell}, which does not exist on this \
+                 machine: new terminals will fail to open."
             ));
         }
     }
@@ -328,9 +325,9 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
         if let Ok(metadata) = fs::metadata(path) {
             if metadata.permissions().mode() & 0o007 != 0 {
                 warnings.push(format!(
-                    "{} esta acessivel por outros usuarios da maquina. Se ele \
-                     guardar algo sensivel, aperte com `chmod 0640` e o grupo do \
-                     usuario do servidor.",
+                    "{} is accessible to other users of this machine. If it \
+                     holds anything sensitive, tighten it with `chmod 0640` and the group of \
+                     the server user.",
                     path.display()
                 ));
             }
@@ -352,56 +349,56 @@ pub fn check_config(path: &Path) -> Result<ConfigCheckReport, Vec<String>> {
     }
 }
 
-/// Um `allowed_roots` precisa ser diretorio existente de caminho absoluto:
-/// e contra ele (canonicalizado) que `CreateWorkspace` confina os caminhos.
+/// An `allowed_roots` entry must be an existing directory with an absolute path: `CreateWorkspace`
+/// confines paths against it (canonicalized).
 fn check_allowed_root(root: &Path, problems: &mut Vec<String>, warnings: &mut Vec<String>) {
     if root.as_os_str().is_empty() {
         problems.push(
-            "`allowed_roots` tem um caminho vazio: remova a entrada ou aponte \
-             para a pasta dos projetos."
+            "`allowed_roots` has an empty path: remove the entry or point it \
+             to the projects folder."
                 .to_string(),
         );
         return;
     }
     if !root.is_absolute() {
         problems.push(format!(
-            "`allowed_roots` com caminho relativo {}: use o caminho absoluto \
-             (ex.: /home/orbit/projects), senao ele depende da pasta de onde o \
-             servidor foi iniciado.",
+            "`allowed_roots` with relative path {}: use the absolute path \
+             (e.g. /home/orbit/projects), otherwise it depends on the folder the \
+             server was started from.",
             root.display()
         ));
         return;
     }
     if root == Path::new("/") {
         warnings.push(
-            "`allowed_roots` inclui `/`: isso libera criar workspace em \
-             qualquer pasta da maquina. Aponte so para a pasta dos projetos."
+            "`allowed_roots` includes `/`: this allows creating a workspace in \
+             any folder of the machine. Point it only to the projects folder."
                 .to_string(),
         );
     }
     match fs::metadata(root) {
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => problems.push(format!(
-            "`allowed_roots` {} existe mas nao e um diretorio: aponte para a \
-             pasta que contem os projetos.",
+            "`allowed_roots` {} exists but is not a directory: point it to the \
+             folder that contains the projects.",
             root.display()
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => problems.push(format!(
-            "`allowed_roots` {} nao existe: crie a pasta (com dono sendo o \
-             usuario do servidor) ou corrija o caminho no config.toml.",
+            "`allowed_roots` {} does not exist: create the folder (owned by the \
+             server user) or fix the path in config.toml.",
             root.display()
         )),
         Err(e) => problems.push(format!(
-            "Nao deu para conferir `allowed_roots` {}: {e}. Confira as \
-             permissoes para o usuario que roda o orbit-server.",
+            "Could not check `allowed_roots` {}: {e}. Check the \
+             permissions for the user that runs orbit-server.",
             root.display()
         )),
     }
 }
 
-/// Caminho declarado em `[[workspace]]`/`vaults`: relativo e erro (depende do
-/// diretorio de trabalho do servico); ausente e aviso, porque o servidor
-/// sobe assim mesmo e so registra o workspace que nao existe.
+/// Path declared in `[[workspace]]`/`vaults`: relative is an error (it depends on the service
+/// working directory); missing is a warning, because the server starts anyway and only records the
+/// workspace that does not exist.
 fn check_declared_dir(
     label: &str,
     dir: &Path,
@@ -410,20 +407,20 @@ fn check_declared_dir(
 ) {
     if !dir.is_absolute() {
         problems.push(format!(
-            "{label} com caminho relativo {}: use o caminho absoluto.",
+            "{label} with relative path {}: use the absolute path.",
             dir.display()
         ));
     } else if !dir.is_dir() {
         warnings.push(format!(
-            "{label} {} nao existe ou nao e um diretorio: o servidor sobe, \
-             mas esse projeto/cofre fica indisponivel ate a pasta existir.",
+            "{label} {} does not exist or is not a directory: the server starts, \
+             but this project/vault stays unavailable until the folder exists.",
             dir.display()
         ));
     }
 }
 
-/// Linha e coluna (1-based) do byte `offset` em `raw`, para apontar o erro
-/// de sintaxe sem ecoar o trecho da linha.
+/// Line and column (1-based) of byte `offset` in `raw`, to point at the syntax error without
+/// echoing the line.
 fn line_col(raw: &str, offset: usize) -> Option<(usize, usize)> {
     let prefix = raw.get(..offset.min(raw.len()))?;
     let line = prefix.matches('\n').count() + 1;
@@ -447,8 +444,7 @@ fn default_server_name() -> String {
         .unwrap_or_else(|| "Orbit Server".to_string())
 }
 
-/// Caminho padrao do arquivo de configuracao: `$ORBIT_SERVER_CONFIG` ou
-/// `~/.config/orbit-server/config.toml`.
+/// Default configuration file path: `$ORBIT_SERVER_CONFIG` or `~/.config/orbit-server/config.toml`.
 pub fn default_config_path() -> PathBuf {
     if let Some(env) = std::env::var_os(CONFIG_ENV).filter(|v| !v.is_empty()) {
         return PathBuf::from(env);
@@ -463,12 +459,12 @@ pub fn default_config_path() -> PathBuf {
     PathBuf::from("orbit-server.toml")
 }
 
-/// Diretorio de estado: `$ORBIT_SERVER_STATE_DIR`, `$STATE_DIRECTORY` (systemd) ou
+/// State directory: `$ORBIT_SERVER_STATE_DIR`, `$STATE_DIRECTORY` (systemd) or
 /// `~/.local/state/orbit-server`.
 pub fn default_state_dir() -> PathBuf {
     for var in [STATE_DIR_ENV, "STATE_DIRECTORY"] {
         if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-            // O systemd pode listar varios caminhos separados por `:`; usamos o primeiro.
+            // systemd may list several paths separated by `:`; we use the first one.
             let text = val.to_string_lossy();
             if let Some(first) = text.split(':').find(|s| !s.is_empty()) {
                 return PathBuf::from(first);
@@ -485,8 +481,8 @@ pub fn default_state_dir() -> PathBuf {
     PathBuf::from(".orbit-server-state")
 }
 
-/// Caminho do socket Unix local de controle: `$RUNTIME_DIRECTORY/orbit-server.sock`,
-/// `$XDG_RUNTIME_DIR/orbit-server.sock` ou `/tmp/orbit-server-<uid>.sock`.
+/// Path of the local Unix control socket: `$RUNTIME_DIRECTORY/orbit-server.sock`,
+/// `$XDG_RUNTIME_DIR/orbit-server.sock` or `/tmp/orbit-server-<uid>.sock`.
 pub fn default_socket_path() -> PathBuf {
     if let Some(val) = std::env::var_os("ORBIT_SERVER_SOCKET").filter(|v| !v.is_empty()) {
         return PathBuf::from(val);
@@ -503,7 +499,7 @@ pub fn default_socket_path() -> PathBuf {
     std::env::temp_dir().join(format!("orbit-server-{suffix}.sock"))
 }
 
-/// Garante que o diretorio exista com permissao 0700 no Unix.
+/// Ensures the directory exists with 0700 permission on Unix.
 pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -591,7 +587,7 @@ path = "/srv/projects/orbit"
             &file,
             format!(
                 "relay_url = \"https://relay.example.com/\"\n\
-                 server_name = \"Teste\"\n\
+                 server_name = \"Test\"\n\
                  allowed_roots = [{:?}]\n\n\
                  [[workspace]]\nname = \"orbit\"\npath = {:?}\n",
                 projects.to_string_lossy(),
@@ -602,7 +598,7 @@ path = "/srv/projects/orbit"
 
         let report = check_config(&file).unwrap();
         assert_eq!(report.config_path, file);
-        assert_eq!(report.server_name, "Teste");
+        assert_eq!(report.server_name, "Test");
         assert_eq!(report.relay_url, "https://relay.example.com");
         assert_eq!(report.allowed_roots, [projects]);
         assert_eq!(report.workspaces, 1);
@@ -614,19 +610,19 @@ path = "/srv/projects/orbit"
 
     #[test]
     fn check_config_rejects_invalid_toml_without_echoing_secret() {
-        // Mesmo com credencial embutida na relay_url, o erro de sintaxe nao
-        // pode ecoar o trecho da linha (o Display do toml traz o snippet).
+        // Even with a credential embedded in relay_url, the syntax error cannot echo the line (the
+        // toml `Display` carries the snippet).
         let (dir, file) = temp_config(
             "invalid",
-            "relay_url = \"https://usuario:segredo-teste@relay.example.com\"\n\
+            "relay_url = \"https://secret-user:test-secret@relay.example.com\"\n\
              allowed_roots = [\n",
         );
         let problems = check_config(&file).unwrap_err();
         let joined = problems.join("\n");
-        assert!(joined.contains("Erro no TOML"), "{joined}");
-        assert!(joined.contains("linha"), "{joined}");
-        assert!(!joined.contains("segredo-teste"), "{joined}");
-        assert!(!joined.contains("usuario"), "{joined}");
+        assert!(joined.contains("TOML error"), "{joined}");
+        assert!(joined.contains("line"), "{joined}");
+        assert!(!joined.contains("test-secret"), "{joined}");
+        assert!(!joined.contains("secret-user"), "{joined}");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -634,13 +630,13 @@ path = "/srv/projects/orbit"
     #[test]
     fn check_config_rejects_missing_allowed_root_and_collects_problems() {
         let (dir, file) = temp_config("missing-root", "");
-        let missing = dir.join("nao-existe");
+        let missing = dir.join("does-not-exist");
         fs::write(
             &file,
             format!(
                 "relay_url = \"http://relay.example.com\"\n\
                  allowed_root = [{:?}]\n\
-                 allowed_roots = [{:?}, \"relativo/projects\"]\n",
+                 allowed_roots = [{:?}, \"relative/projects\"]\n",
                 missing.to_string_lossy(),
                 missing.to_string_lossy()
             ),
@@ -649,14 +645,14 @@ path = "/srv/projects/orbit"
 
         let problems = check_config(&file).unwrap_err();
         let joined = problems.join("\n");
-        // Todos de uma vez: relay sem https, chave com typo, root ausente e
-        // root relativo, cada um dizendo o que corrigir.
+        // All at once: relay without https, misspelled key, missing root and relative root, each
+        // one saying what to fix.
         assert!(problems.len() >= 4, "{joined}");
         assert!(joined.contains("https://"), "{joined}");
         assert!(joined.contains("`allowed_root`"), "{joined}");
         assert!(joined.contains(&missing.display().to_string()), "{joined}");
-        assert!(joined.contains("nao existe"), "{joined}");
-        assert!(joined.contains("relativo"), "{joined}");
+        assert!(joined.contains("does not exist"), "{joined}");
+        assert!(joined.contains("relative"), "{joined}");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -664,8 +660,8 @@ path = "/srv/projects/orbit"
     #[test]
     fn check_config_rejects_missing_file_and_root_that_is_file() {
         let (dir, file) = temp_config("root-file", "");
-        let problems = check_config(&dir.join("sem-config.toml")).unwrap_err();
-        assert!(problems[0].contains("nao encontrado"), "{problems:?}");
+        let problems = check_config(&dir.join("no-config.toml")).unwrap_err();
+        assert!(problems[0].contains("not found"), "{problems:?}");
         assert!(problems[0].contains("--config"), "{problems:?}");
 
         fs::write(
@@ -678,7 +674,7 @@ path = "/srv/projects/orbit"
         .unwrap();
         let problems = check_config(&file).unwrap_err();
         assert!(
-            problems.iter().any(|p| p.contains("nao e um diretorio")),
+            problems.iter().any(|p| p.contains("is not a directory")),
             "{problems:?}"
         );
 
@@ -687,8 +683,8 @@ path = "/srv/projects/orbit"
 
     #[test]
     fn check_config_warns_when_allowed_roots_absent() {
-        // Sem allowed_roots o servidor sobe (so nao cria workspace remoto):
-        // e aviso, nao erro.
+        // Without allowed_roots the server starts (it just does not create remote workspaces): it
+        // is a warning, not an error.
         let (dir, file) = temp_config("no-roots", "relay_url = \"https://relay.example.com\"\n");
         let report = check_config(&file).unwrap();
         assert!(report.allowed_roots.is_empty());

@@ -1,5 +1,5 @@
-//! Pedidos dos agentes à espera de resposta. O app desktop e o `orbit-server` guardam a mesma
-//! lista e mandam as mesmas mensagens aos aparelhos.
+//! Agent requests awaiting an answer. The desktop app and `orbit-server` keep the same list and
+//! send the same messages to the devices.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use orbit_core::{SessionId, WaitReason};
 
 use crate::notices::NoticeKind;
 
-/// Id de um pedido, sorteado pelo ouvinte dos hooks.
+/// Id of a request, drawn by the hooks listener.
 pub type AskId = SessionId;
 
 #[derive(Debug, Clone)]
@@ -23,7 +23,7 @@ pub struct PendingAsk {
     pub since: DateTime<Utc>,
 }
 
-/// Registro discreto de um pedido respondido automaticamente pela política de autonomia.
+/// Discreet record of a request answered automatically by the autonomy policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoApprovedEntry {
     pub session: SessionId,
@@ -33,22 +33,22 @@ pub struct AutoApprovedEntry {
     pub at: DateTime<Utc>,
 }
 
-/// Máximo de entradas mantidas no log de auto-aprovações em memória.
+/// Maximum number of entries kept in the in-memory auto-approval log.
 pub const MAX_AUTO_LOG: usize = 30;
 
-/// Pedidos em aberto, do mais antigo para o mais novo.
-/// Quanto a lista fica parada antes de aceitar um clique: um pedido novo, ou o seguinte quando
-/// um sai, pode tomar o lugar do botão no meio de um clique duplo.
+/// Open requests, from oldest to newest. How long the list stays still before accepting a click: a
+/// new request, or the next one when one leaves, may take the button's place in the middle of a
+/// double click.
 const SETTLE: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Default)]
 pub struct Approvals {
     list: Vec<PendingAsk>,
-    /// Última vez que os pedidos mudaram de lugar na tela: um entrou, saiu ou abriu.
+    /// Last time the requests changed place on screen: one arrived, left or opened.
     changed: Option<Instant>,
-    /// Ultima resposta de cada agente, para o aviso de que ele terminou.
+    /// Last answer of each agent, for the notice that it finished.
     last_words: HashMap<SessionId, String>,
-    /// Histórico recente de pedidos auto-aprovados (do mais novo para o mais antigo).
+    /// Recent history of auto-approved requests (newest to oldest).
     auto_log: Vec<AutoApprovedEntry>,
 }
 
@@ -70,7 +70,8 @@ impl Approvals {
         Some(self.list.remove(at))
     }
 
-    /// Os pedidos estão na tela há tempo bastante para a pessoa ter visto em qual clicou.
+    /// The requests have been on screen long enough for the person to have seen which one they
+    /// clicked.
     pub fn settled(&self, now: Instant) -> bool {
         self.changed
             .is_none_or(|at| now.saturating_duration_since(at) >= SETTLE)
@@ -80,12 +81,12 @@ impl Approvals {
         self.list.iter().find(|p| p.id == id)
     }
 
-    /// O pedido mais antigo da sessão (um agente com subagentes pode ter vários).
+    /// The oldest request of the session (an agent with subagents may have several).
     pub fn first_of(&self, session: SessionId) -> Option<&PendingAsk> {
         self.list.iter().find(|p| p.session == session)
     }
 
-    /// O agente terminou de responder.
+    /// The agent finished answering.
     pub fn finished(&mut self, session: SessionId, message: Option<String>) {
         match message {
             Some(message) => self.last_words.insert(session, message),
@@ -93,7 +94,7 @@ impl Approvals {
         };
     }
 
-    /// Trecho que explica um aviso: o que o agente pede ou a resposta dele.
+    /// Snippet that explains a notice: what the agent asks for or its answer.
     pub fn detail_of(&self, session: SessionId, kind: NoticeKind) -> Option<&str> {
         match kind {
             NoticeKind::Finished => self.last_words.get(&session).map(String::as_str),
@@ -106,7 +107,7 @@ impl Approvals {
         self.list.iter()
     }
 
-    /// Registra uma auto-aprovação no histórico recente (limitado a [`MAX_AUTO_LOG`]).
+    /// Records an auto-approval in the recent history (limited to [`MAX_AUTO_LOG`]).
     pub fn record_auto_approved(&mut self, entry: AutoApprovedEntry) {
         self.auto_log.insert(0, entry);
         if self.auto_log.len() > MAX_AUTO_LOG {
@@ -114,23 +115,23 @@ impl Approvals {
         }
     }
 
-    /// Entradas recentes de auto-aprovação, da mais nova para a mais antiga.
+    /// Recent auto-approval entries, from newest to oldest.
     pub fn auto_log(&self) -> &[AutoApprovedEntry] {
         &self.auto_log
     }
 
-    /// Limpa o histórico de auto-aprovações.
+    /// Clears the auto-approval history.
     pub fn clear_auto_log(&mut self) {
         self.auto_log.clear();
     }
 
-    /// Remove entradas de auto-aprovação ligadas a uma sessão que foi fechada.
+    /// Removes the auto-approval entries tied to a session that was closed.
     pub fn remove_session_auto_log(&mut self, session: SessionId) {
         self.auto_log.retain(|entry| entry.session != session);
     }
 }
 
-/// Motivo da espera que o estado do agente mostra.
+/// Reason for waiting shown by the agent state.
 pub fn wait_reason(ask: &Ask) -> WaitReason {
     match ask.kind {
         AskKind::Tool => WaitReason::Permission,
@@ -139,7 +140,7 @@ pub fn wait_reason(ask: &Ask) -> WaitReason {
     }
 }
 
-/// Mensagem que mostra o pedido num aparelho. `tab` é o nome da aba.
+/// Message that shows the request on a device. `tab` is the tab name.
 pub fn request_message(pending: &PendingAsk, tab: &str) -> RemoteMessage {
     let ask = &pending.ask;
     let wants = agent_hooks::wants(ask);
@@ -159,7 +160,7 @@ pub fn request_message(pending: &PendingAsk, tab: &str) -> RemoteMessage {
     }
 }
 
-/// Decisão que veio de um aparelho.
+/// Decision that came from a device.
 pub fn decision(approve: bool, reason: Option<String>, answers: Vec<String>) -> Decision {
     match (approve, answers.is_empty()) {
         (false, _) => Decision::Deny(reason),
@@ -204,7 +205,7 @@ mod tests {
         assert_eq!(approvals.first_of(session).map(|p| p.id), Some(second.id));
         assert_eq!(approvals.iter().count(), 2);
 
-        // O aviso leva o pedido mais antigo, ou a resposta de quem terminou.
+        // The notice carries the oldest request, or the answer of whoever finished.
         assert_eq!(
             approvals.detail_of(session, NoticeKind::Permission),
             Some("/a")
@@ -223,9 +224,9 @@ mod tests {
         let p = pending(SessionId::new_v4(), "Bash", r#"{"command":"npm test"}"#);
         let RemoteMessage::ApprovalRequest { summary, ask, .. } = request_message(&p, "loja")
         else {
-            panic!("mensagem");
+            panic!("expected an approval request");
         };
-        assert_eq!(summary, "loja quer rodar um comando: npm test");
+        assert_eq!(summary, "loja wants to run a command: npm test");
         let ask = ask.unwrap();
         assert_eq!(
             (ask.tab.as_str(), ask.subject.as_str()),

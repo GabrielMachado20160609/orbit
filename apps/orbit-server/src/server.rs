@@ -1,9 +1,11 @@
-//! Motor headless do `orbit-server`:
-//! - `SessionHost` (PTYs) + `TerminalEmulator` + `AgentStateMachine` por sessao;
-//! - conexao de saida ao `orbit-relay` via `DesktopHandle` com reconexao exponencial (1s..30s);
-//! - protocolo v2 via `orbit_host::remote::dispatch_or_passthrough` + extensoes Fase 4 (arquivos, Git, notas);
-//! - fila de pedidos para os agentes (`server/queue.rs`);
-//! - persistencia de `sessions.json` e `scrollback/` a cada 30s, ao mudar e em SIGTERM.
+//! Headless engine of `orbit-server`:
+//! - `SessionHost` (PTYs) + `TerminalEmulator` + `AgentStateMachine` per session;
+//! - outbound connection to `orbit-relay` through `DesktopHandle` with exponential reconnection
+//!   (1s..30s);
+//! - protocol v2 through `orbit_host::remote::dispatch_or_passthrough` + Phase 4 extensions (files,
+//!   Git, notes);
+//! - request queue for the agents (`server/queue.rs`);
+//! - persistence of `sessions.json` and `scrollback/` every 30s, on change and on SIGTERM.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -64,8 +66,8 @@ const SNAPSHOT_HISTORY: usize = 200;
 const MAX_BACKOFF_SECS: u64 = 30;
 const DRAIN_INTERVAL_MS: u64 = 25;
 const PERSIST_INTERVAL_SECS: u64 = 30;
-/// Um agente recem aberto recebe o pedido quando ja desenhou a tela e ficou quieto; depois do
-/// limite recebe de qualquer jeito, para o pedido nao se perder.
+/// A newly opened agent receives the request once it has drawn the screen and gone quiet; after the
+/// limit it receives it anyway, so the request is not lost.
 const PROMPT_MIN_WAIT: Duration = Duration::from_secs(2);
 const PROMPT_MAX_WAIT: Duration = Duration::from_secs(10);
 
@@ -75,9 +77,10 @@ struct ServerSession {
     title: String,
     kind: SessionKind,
     agent_kind: Option<AgentKind>,
-    /// Conversa da CLI retomada nesta sessao, quando nao e a de id igual ao dela.
+    /// CLI conversation resumed in this session, when it is not the one with the same id as the
+    /// session.
     conversation: Option<String>,
-    /// Modelo escolhido no celular; `None` deixa o da CLI.
+    /// Model chosen on the phone; `None` keeps the CLI default.
     model: Option<String>,
     skip_permissions: bool,
     cwd: PathBuf,
@@ -92,8 +95,8 @@ struct ServerWorkspace {
     path: PathBuf,
     linked_vaults: Vec<PathBuf>,
     sessions: Vec<ServerSession>,
-    /// Sessoes que nao abriram neste boot (agente fora do PATH, por exemplo). Continuam em
-    /// `sessions.json` para o proximo.
+    /// Sessions that did not open on this boot (agent not on PATH, for example). They stay in
+    /// `sessions.json` for the next one.
     unrestored: Vec<PersistedSession>,
 }
 
@@ -107,10 +110,10 @@ struct RuntimeCore {
     emulators: HashMap<SessionId, TerminalEmulator>,
     trackers: HashMap<SessionId, orbit_core::AgentStateMachine>,
     workspaces: Vec<ServerWorkspace>,
-    /// Workspaces cuja pasta nao estava la no boot (disco ainda nao montado, por exemplo).
+    /// Workspaces whose folder was not there at boot (disk not mounted yet, for example).
     unavailable: Vec<PersistedWorkspace>,
     proto: RemoteProtocolState,
-    /// Separa o Enter do texto: os agentes tratam os dois juntos como texto colado.
+    /// Sends Enter apart from the text: agents treat both together as pasted text.
     pacer: RemoteInputPacer<SessionId>,
     enter_due: HashMap<SessionId, Instant>,
     pending_prompts: HashMap<SessionId, (String, Instant)>,
@@ -119,13 +122,13 @@ struct RuntimeCore {
     session_counter: usize,
     dirty: bool,
     started_at: Instant,
-    /// Pedidos do Claude Code: quem escuta, o que chegou e o que ainda espera resposta.
+    /// Claude Code requests: who listens, what arrived and what still awaits an answer.
     hooks: Option<HookServer>,
     hook_events: Arc<Mutex<Vec<HookEvent>>>,
     approvals: Approvals,
-    /// Para onde mandar os avisos de cada celular (id do aparelho).
+    /// Where to send the notices of each phone (device id).
     push_targets: BTreeMap<String, RemotePushTarget>,
-    /// Inscricoes que o servico de push recusou, com o endereco recusado.
+    /// Subscriptions the push service refused, with the refused address.
     gone_targets: Arc<Mutex<Vec<(String, String)>>>,
     notice_limiter: NoticeLimiter,
     queue: queue::ServerQueue,
@@ -181,7 +184,7 @@ impl RuntimeCore {
         let persisted = load_sessions(&self.state_dir);
         for pws in persisted.workspaces {
             if !pws.path.is_dir() {
-                warn!(path = %pws.path.display(), "pasta do workspace indisponivel; mantido para o proximo inicio");
+                warn!(path = %pws.path.display(), "workspace folder unavailable; kept for the next start");
                 self.unavailable.push(pws);
                 continue;
             }
@@ -234,7 +237,7 @@ impl RuntimeCore {
                 match opened {
                     Ok(()) => self.session_counter += 1,
                     Err(err) => {
-                        warn!(session = %ps.id, %err, "sessao nao restaurada; mantida para o proximo inicio");
+                        warn!(session = %ps.id, %err, "session not restored; kept for the next start");
                         if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == pws.id) {
                             ws.unrestored.push(ps);
                         }
@@ -243,11 +246,11 @@ impl RuntimeCore {
             }
         }
 
-        // Garante que todos os [[workspace]] declarados em config.toml existam.
+        // Ensures that every [[workspace]] declared in config.toml exists.
         let configured = self.config.workspaces.clone();
         for wcfg in configured {
             if !wcfg.path.is_dir() {
-                warn!(path = %wcfg.path.display(), "workspace configurado nao existe");
+                warn!(path = %wcfg.path.display(), "configured workspace does not exist");
                 continue;
             }
             let canon = std::fs::canonicalize(&wcfg.path).unwrap_or_else(|_| wcfg.path.clone());
@@ -275,7 +278,7 @@ impl RuntimeCore {
     fn check_session_limit(&self) -> Result<(), String> {
         if let Some(max) = self.config.effective_max_sessions() {
             if self.total_sessions() >= max {
-                return Err(format!("Limite de {max} sessoes simultaneas atingido."));
+                return Err(format!("Limit of {max} concurrent sessions reached."));
             }
         }
         Ok(())
@@ -299,7 +302,7 @@ impl RuntimeCore {
         .with_shell_integration(false);
         self.host
             .spawn_shell(session_id, spec)
-            .map_err(|e| format!("Falha ao abrir shell: {e}"))?;
+            .map_err(|e| format!("Failed to open the shell: {e}"))?;
         let mut emu = TerminalEmulator::new(size.0, size.1, DEFAULT_SCROLLBACK);
         if let Some(ansi) = initial_scrollback {
             emu.feed(ansi.as_bytes());
@@ -344,7 +347,7 @@ impl RuntimeCore {
             .and_then(|a| a.resolved_path.clone())
             .ok_or_else(|| {
                 format!(
-                    "Agente {} nao instalado neste servidor.",
+                    "Agent {} is not installed on this server.",
                     kind.display_name()
                 )
             })?;
@@ -376,7 +379,7 @@ impl RuntimeCore {
             session_id,
             kind,
             mode,
-            // Codex e Antigravity: só a que alguém retomou, o servidor não os acompanha.
+            // Codex and Antigravity: only the one someone resumed, the server does not track them.
             conversation: conversation.as_deref(),
             binary_path,
             cwd: cwd.clone(),
@@ -389,18 +392,18 @@ impl RuntimeCore {
             current_path: current_path.as_deref(),
             size,
         });
-        // Para Codex, respeita tambem a escolha de pular permissoes quando solicitado.
+        // For Codex, also honors the choice to skip permissions when requested.
         if skip_permissions && kind == AgentKind::Codex {
             spec.args.push("--full-auto".to_string());
         }
         self.host
             .spawn_agent(session_id, spec)
-            .map_err(|e| format!("Falha ao abrir agente {}: {e}", kind.display_name()))?;
+            .map_err(|e| format!("Failed to open agent {}: {e}", kind.display_name()))?;
         let mut emu = TerminalEmulator::new(size.0, size.1, DEFAULT_SCROLLBACK);
         if let Some(ansi) = initial_scrollback {
             emu.feed(ansi.as_bytes());
-            // Sobe o que e de antes para o historico: uma pergunta que ficou na tela pareceria
-            // aberta, e a fila esperaria uma resposta que ninguem tem como dar.
+            // Moves what came before into the history: a question left on screen would look open,
+            // and the queue would wait for an answer nobody can give.
             emu.feed("\r\n".repeat(usize::from(size.1)).as_bytes());
             emu.feed(b"\x1b[0m\x1b[H");
         }
@@ -487,7 +490,7 @@ impl RuntimeCore {
                 .collect(),
         };
         if let Err(err) = save_sessions(&self.state_dir, &persisted) {
-            warn!(%err, "falha ao persistir sessions.json");
+            warn!(%err, "failed to persist sessions.json");
         }
         let scrollbacks: Vec<(SessionId, String)> = self
             .emulators
@@ -535,11 +538,11 @@ impl RuntimeCore {
             .collect()
     }
 
-    /// Escreve agora o que o pacer liberou e agenda o Enter que ficou para depois.
+    /// Writes now what the pacer released and schedules the Enter left for later.
     fn run_input_plan(&mut self, sid: SessionId, plan: Plan) {
         if !plan.write.is_empty() {
             let _ = self.host.write(sid, &plan.write);
-            // Conta o que ficou digitado sem Enter: a fila nao pode misturar um pedido a ele.
+            // Counts what was typed without Enter: the queue cannot mix a request into it.
             if let Some(tracker) = self.trackers.get_mut(&sid) {
                 tracker.on_pty_write(&plan.write, Utc::now());
             }
@@ -554,7 +557,7 @@ impl RuntimeCore {
         }
     }
 
-    /// Entrada de texto numa sessao. Num agente, o Enter final vai sozinho, logo depois.
+    /// Text input into a session. On an agent, the final Enter goes alone, right after.
     fn write_input(&mut self, sid: SessionId, data: &str) {
         let Some(tracker) = self.trackers.get_mut(&sid) else {
             let _ = self.host.write(sid, data.as_bytes());
@@ -562,7 +565,7 @@ impl RuntimeCore {
         };
         tracker.on_user_input();
         let plan = self.pacer.input(sid, data, Instant::now());
-        // Com um Enter ainda na espera o pacer guarda o texto e nao pede outro prazo.
+        // With an Enter still pending, the pacer keeps the text and asks for no other deadline.
         if plan != Plan::default() {
             self.run_input_plan(sid, plan);
         }
@@ -594,13 +597,13 @@ impl RuntimeCore {
             .collect();
         for sid in ready {
             if let Some((prompt, _)) = self.pending_prompts.remove(&sid) {
-                // Colado de uma vez: as quebras de linha do pedido nao enviam antes da hora.
+                // Pasted at once: the line breaks of the request do not send it too early.
                 self.write_input(sid, &format!("\x1b[200~{prompt}\x1b[201~\r"));
             }
         }
     }
 
-    /// Esquece uma sessao encerrada, com o PTY e a tela.
+    /// Forgets a closed session, with its PTY and screen.
     fn forget_session(&mut self, sid: SessionId) {
         self.host.close(sid);
         self.emulators.remove(&sid);
@@ -616,8 +619,8 @@ impl RuntimeCore {
         self.dirty = true;
     }
 
-    /// Um aparelho saiu: a sessao volta ao tamanho do que ainda a mostra. Sem nenhum, fica como
-    /// esta, porque aqui nao ha tela propria.
+    /// A device left: the session goes back to the size of whoever still shows it. With none, it
+    /// stays as it is, because there is no local screen here.
     fn apply_released_sizes(&mut self, outbound: &mut Vec<(String, RemoteMessage)>) {
         for (session_id, size) in self.proto.sizes.take_changed() {
             let id = session_id.parse().ok().filter(|id| self.host.contains(*id));
@@ -626,7 +629,7 @@ impl RuntimeCore {
             };
             match (ServerBackend { core: self }).resize(id, cols, rows) {
                 Ok(()) => outbound.extend(self.proto.notify_resize("", &session_id, (cols, rows))),
-                Err(err) => warn!(%err, "falha ao devolver o tamanho da sessao"),
+                Err(err) => warn!(%err, "failed to restore the session size"),
             }
         }
     }
@@ -677,8 +680,8 @@ impl RuntimeCore {
                 }
             }
         }
-        // O shell saiu (`exit`): sem isto a sessao ficava na lista como ativa, contava no
-        // limite e voltava aberta no proximo inicio.
+        // The shell exited (`exit`): without this the session stayed listed as active, counted
+        // against the limit and reopened on the next start.
         if !ended_shells.is_empty() {
             for sid in ended_shells {
                 self.forget_session(sid);
@@ -696,7 +699,7 @@ impl RuntimeCore {
                 )
             }));
         }
-        // Tick dos trackers de agentes para detectar WaitingInput e enviar push/AgentStatus.
+        // Tick of the agent trackers to detect WaitingInput and send push/AgentStatus.
         let sids: Vec<SessionId> = self.trackers.keys().copied().collect();
         for sid in sids {
             self.settle_terminal_ask(sid, now);
@@ -803,7 +806,7 @@ impl HostBackend for ServerBackend<'_> {
         match target {
             Some(target) => {
                 if let Err(err) = orbit_remote_client::webpush::validate(&target) {
-                    warn!(%err, "inscricao de push recusada");
+                    warn!(%err, "push subscription refused");
                     return false;
                 }
                 self.core.push_targets.insert(device_id.to_string(), target);
@@ -821,7 +824,8 @@ impl HostBackend for ServerBackend<'_> {
     }
 
     fn paste_files(&mut self, id: SessionId, text: &str, files: &[PathBuf]) {
-        // O nome so tem letras, numeros, `.`, `-` e `_`; a pasta vem da configuracao.
+        // The name has only letters, numbers, `.`, `-` and `_`; the folder comes from the
+        // configuration.
         let paths: Vec<String> = files
             .iter()
             .map(|file| format!("'{}'", file.display().to_string().replace('\'', "'\\''")))
@@ -855,7 +859,7 @@ impl HostBackend for ServerBackend<'_> {
         self.start_agent_with_options(workspace, kind, prompt, &StartOptions::default())
     }
 
-    /// Os que alguem ja usou em outra sessao entram na lista, como no computador.
+    /// Those someone already used in another session join the list, as on the computer.
     fn agent_models(&self, kind: AgentKind) -> Vec<String> {
         let sessions = self.core.workspaces.iter().flat_map(|w| &w.sessions);
         let used = sessions
@@ -894,7 +898,7 @@ impl HostBackend for ServerBackend<'_> {
             (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
             None,
         )?;
-        // Sem caracteres de controle: um ESC terminaria a colagem no meio.
+        // No control characters: an ESC would end the paste in the middle.
         let prompt: String = prompt
             .trim()
             .chars()
@@ -956,7 +960,7 @@ impl HostBackend for ServerBackend<'_> {
 
     fn resize(&mut self, id: SessionId, cols: u16, rows: u16) -> Result<(), String> {
         if let Some(res) = self.core.host.resize(id, cols, rows) {
-            res.map_err(|e| format!("Falha ao redimensionar PTY: {e}"))?;
+            res.map_err(|e| format!("Failed to resize the PTY: {e}"))?;
         }
         if let Some(emu) = self.core.emulators.get_mut(&id) {
             emu.resize(cols, rows);
@@ -984,7 +988,7 @@ impl HostBackend for ServerBackend<'_> {
     fn create_workspace(&mut self, name: &str, path: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() || name.len() > 80 {
-            return Err("Nome de workspace invalido.".to_string());
+            return Err("Invalid workspace name.".to_string());
         }
         let canon = validate_allowed_path(path, &self.core.config.allowed_roots)?;
         if self
@@ -993,7 +997,7 @@ impl HostBackend for ServerBackend<'_> {
             .iter()
             .any(|w| std::fs::canonicalize(&w.path).unwrap_or_else(|_| w.path.clone()) == canon)
         {
-            return Err("Este workspace ja existe no servidor.".to_string());
+            return Err("This workspace already exists on the server.".to_string());
         }
         let id = WorkspaceId::new_v4();
         self.core.workspaces.push(ServerWorkspace {
@@ -1063,10 +1067,10 @@ impl HostBackend for ServerBackend<'_> {
     }
 }
 
-/// Pedidos do Claude Code (permissoes, perguntas e planos) respondidos pelos aparelhos.
+/// Claude Code requests (permissions, questions and plans) answered by the devices.
 impl RuntimeCore {
-    /// Argumentos e ambiente que fazem uma sessao do Claude avisar o servidor. Vazios quando a
-    /// versao instalada nao serve.
+    /// Arguments and environment that make a Claude session notify the server. Empty when the
+    /// installed version does not support it.
     fn hook_launch(
         &mut self,
         session_id: SessionId,
@@ -1087,7 +1091,8 @@ impl RuntimeCore {
         }
     }
 
-    /// O mesmo para o Copilot, que so avisa o estado: os pedidos dele se respondem no terminal.
+    /// The same for Copilot, which only reports its state: its requests are answered in the
+    /// terminal.
     fn copilot_hook_launch(
         &mut self,
         session_id: SessionId,
@@ -1103,13 +1108,13 @@ impl RuntimeCore {
         match copilot_hooks::launch_args(&state_dir, server.port(), session_id) {
             Ok(args) => (args, copilot_hooks::launch_env(server.token())),
             Err(err) => {
-                warn!(%err, "sem os avisos do Copilot");
+                warn!(%err, "without the Copilot notices");
                 Default::default()
             }
         }
     }
 
-    /// O mesmo para o OpenCode, por um plugin.
+    /// The same for OpenCode, through a plugin.
     fn opencode_hook_launch(
         &mut self,
         session_id: SessionId,
@@ -1127,7 +1132,7 @@ impl RuntimeCore {
         match opencode_hooks::launch(&state_dir, line, port, token, session_id, user.as_deref()) {
             Ok(launch) => launch,
             Err(err) => {
-                warn!(%err, "sem os avisos do OpenCode");
+                warn!(%err, "without the OpenCode notices");
                 Default::default()
             }
         }
@@ -1142,14 +1147,14 @@ impl RuntimeCore {
                 }
             })) {
                 Ok(server) => self.hooks = Some(server),
-                Err(err) => warn!(%err, "sem ouvinte para os avisos dos agentes"),
+                Err(err) => warn!(%err, "no listener for agent notices"),
             }
         }
         self.hooks.as_ref()
     }
 
-    /// Um dialogo que so o terminal responde: ninguem avisa que foi respondido, entao vale a
-    /// tecla seguida de uma tela que nao pergunta mais nada.
+    /// A dialog only the terminal answers: nobody reports that it was answered, so the key counts,
+    /// followed by a screen that asks nothing else.
     fn settle_terminal_ask(&mut self, session: SessionId, now: DateTime<Utc>) {
         let answered = self
             .trackers
@@ -1179,14 +1184,14 @@ impl RuntimeCore {
             .collect()
     }
 
-    /// O agente comecou outro turno ou fez outro pedido: a proxima parada e novidade, mesmo que
-    /// venha antes da proxima olhada nos estados.
+    /// The agent started another turn or made another request: the next stop is news, even if it
+    /// comes before the next look at the states.
     fn expect_notice(&mut self, session: SessionId) {
         self.pushed_status
             .insert(session.to_string(), RemoteAgentStatus::Running);
     }
 
-    /// O que dizer ao celular quando o agente passa a precisar da pessoa.
+    /// What to tell the phone when the agent starts needing the person.
     fn notice(&self, session: SessionId, status: RemoteAgentStatus) -> Option<Notice> {
         let kind = NoticeKind::of(status, self.trackers.get(&session)?.wait_reason())?;
         let ws = self
@@ -1204,7 +1209,7 @@ impl RuntimeCore {
         ))
     }
 
-    /// Manda o aviso cifrado direto a quem entregou a inscricao de push.
+    /// Sends the encrypted notice straight to whoever delivered the push subscription.
     fn send_notice(&mut self, session: SessionId, status: RemoteAgentStatus) {
         use orbit_remote_client::webpush::{self, PushSent};
 
@@ -1224,7 +1229,7 @@ impl RuntimeCore {
             ) {
                 Ok(request) => request,
                 Err(err) => {
-                    warn!(%err, "aviso nao enviado ao celular");
+                    warn!(%err, "notice not sent to the phone");
                     continue;
                 }
             };
@@ -1238,13 +1243,13 @@ impl RuntimeCore {
                             gone.push((device, endpoint));
                         }
                     }
-                    PushSent::Failed(err) => warn!(%err, "aviso nao enviado ao celular"),
+                    PushSent::Failed(err) => warn!(%err, "notice not sent to the phone"),
                 }
             });
         }
     }
 
-    /// Aparelhos com o app antigo, que so o relay consegue acordar.
+    /// Devices with the old app, which only the relay can wake up.
     fn phones_on_relay_push(&self) -> Vec<String> {
         self.devices
             .iter()
@@ -1256,11 +1261,11 @@ impl RuntimeCore {
 
     fn store_push_targets(&self) {
         if let Err(err) = save_push_targets(&self.state_dir, &self.push_targets) {
-            warn!(%err, "falha ao salvar push.json");
+            warn!(%err, "failed to save push.json");
         }
     }
 
-    /// Esquece as inscricoes que o servico de push disse que nao existem mais.
+    /// Forgets the subscriptions the push service said no longer exist.
     fn drop_gone_targets(&mut self) {
         let gone = match self.gone_targets.lock() {
             Ok(mut gone) => std::mem::take(&mut *gone),
@@ -1268,7 +1273,7 @@ impl RuntimeCore {
         };
         let before = self.push_targets.len();
         for (device, endpoint) in gone {
-            // O celular pode ter mandado uma inscricao nova enquanto isso.
+            // The phone may have sent a new subscription meanwhile.
             if self
                 .push_targets
                 .get(&device)
@@ -1381,17 +1386,17 @@ impl RuntimeCore {
     }
 }
 
-/// Opcoes de execucao do servidor (usado pelo `main.rs` e por testes de integracao).
+/// Server run options (used by `main.rs` and by integration tests).
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     pub config: ServerConfig,
     pub state_dir: PathBuf,
     pub socket_path: PathBuf,
-    /// Testes podem rodar em containers/ambientes especiais; o CLI sempre exige `false`.
+    /// Tests may run in containers/special environments; the CLI always requires `false`.
     pub skip_root_check: bool,
 }
 
-/// Roda o loop principal do `orbit-server` ate `shutdown` sinalizar encerramento.
+/// Runs the main `orbit-server` loop until `shutdown` signals the end.
 pub async fn run_server(
     opts: RunOptions,
     mut shutdown: oneshot::Receiver<()>,
@@ -1407,8 +1412,8 @@ pub async fn run_server(
     #[cfg(unix)]
     let (ctrl_tx, mut ctrl_rx) =
         mpsc::unbounded_channel::<(ControlRequest, oneshot::Sender<ControlResponse>)>();
-    // Encerra os `log --follow` abertos no desligamento (as tarefas de
-    // conexao sao destacadas; abortar o ouvinte nao as alcanca).
+    // Ends the open `log --follow` streams on shutdown (connection tasks are detached; aborting the
+    // listener does not reach them).
     #[cfg(unix)]
     let (ctrl_stop_tx, ctrl_stop_rx) = tokio::sync::watch::channel(false);
     #[cfg(unix)]
@@ -1430,9 +1435,9 @@ pub async fn run_server(
                 if br.read_line(&mut line).await.is_err() || line.trim().is_empty() {
                     return;
                 }
-                // `log --follow` nao passa pelo laco principal: a tarefa da
-                // conexao segue o access.log e transmite as linhas novas,
-                // sem bloquear os demais comandos de controle.
+                // `log --follow` does not go through the main loop: the connection task follows
+                // access.log and streams the new lines, without blocking the other control
+                // commands.
                 if let Ok(ControlRequest::Log {
                     lines,
                     follow: true,
@@ -1454,16 +1459,16 @@ pub async fn run_server(
                         let (reply_tx, reply_rx) = oneshot::channel();
                         if tx.send((req, reply_tx)).is_ok() {
                             reply_rx.await.unwrap_or_else(|_| ControlResponse::Error {
-                                message: "Servidor encerrado.".to_string(),
+                                message: "Server stopped.".to_string(),
                             })
                         } else {
                             ControlResponse::Error {
-                                message: "Servidor encerrado.".to_string(),
+                                message: "Server stopped.".to_string(),
                             }
                         }
                     }
                     Err(e) => ControlResponse::Error {
-                        message: format!("Requisicao invalida: {e}"),
+                        message: format!("Invalid request: {e}"),
                     },
                 };
                 if let Ok(mut out) = serde_json::to_string(&resp) {
@@ -1480,7 +1485,7 @@ pub async fn run_server(
         relay_url = %core.config.relay_url,
         desktop_id = %core.identity.id(),
         socket = %opts.socket_path.display(),
-        "orbit-server iniciado"
+        "orbit-server started"
     );
     core.access_log.record(
         "start",
@@ -1494,7 +1499,8 @@ pub async fn run_server(
 
     let mut relay_handle: Option<DesktopHandle> = None;
     let mut relay_events: Option<mpsc::UnboundedReceiver<DesktopEvent>> = None;
-    // Conectar roda a parte: com a rede fora, os terminais e o encerramento nao esperam por ela.
+    // Connecting runs on the side: with the network down, terminals and shutdown do not wait for
+    // it.
     let mut connecting: Option<JoinHandle<Connection>> = None;
     let mut reconnect_attempt: u32 = 0;
     let mut next_connect_at = Instant::now();
@@ -1519,7 +1525,7 @@ pub async fn run_server(
 
         tokio::select! {
             _ = &mut shutdown => {
-                info!("sinal de encerramento recebido; salvando sessoes e scrollbacks");
+                info!("shutdown signal received; saving sessions and scrollbacks");
                 break;
             }
             _ = drain_tick.tick() => {
@@ -1547,8 +1553,9 @@ pub async fn run_server(
                 connecting = None;
                 match result {
                     Ok((handle, rx, offered)) => {
-                        info!(relay = %core.config.relay_url, "conectado ao orbit-relay");
-                        // Um aparelho revogado enquanto a conexao abria nao pode entrar por ela.
+                        info!(relay = %core.config.relay_url, "connected to orbit-relay");
+                        // A device revoked while the connection was opening cannot get in through
+                        // it.
                         for id in offered {
                             if !core.devices.iter().any(|d| d.device_id == id) {
                                 let _ = handle.revoke_device(&id).await;
@@ -1560,7 +1567,7 @@ pub async fn run_server(
                     }
                     Err(err) => {
                         let wait = (1u64 << reconnect_attempt.min(5)).min(MAX_BACKOFF_SECS);
-                        warn!(%err, wait_secs = wait, "falha ao conectar no relay; tentando novamente");
+                        warn!(%err, wait_secs = wait, "failed to connect to the relay; retrying");
                         reconnect_attempt = reconnect_attempt.saturating_add(1);
                         next_connect_at = Instant::now() + Duration::from_secs(wait);
                     }
@@ -1576,7 +1583,7 @@ pub async fn run_server(
         }
     }
 
-    // Desligamento gracioso: salva sessoes e telas ANTES de fechar os PTYs.
+    // Graceful shutdown: saves sessions and screens BEFORE closing the PTYs.
     core.persist_all();
     core.store_queue();
     core.host.close_all();
@@ -1592,9 +1599,8 @@ pub async fn run_server(
         let _ = ctrl_stop_tx.send(true);
         control_task.abort();
         let _ = control_task.await;
-        // Espera os `log --follow` entregarem o ultimo lote (com a linha
-        // `stop`) antes de o processo sair; o limite evita que um cliente
-        // travado segure o desligamento.
+        // Waits for the `log --follow` streams to deliver the last batch (with the `stop` line)
+        // before the process exits; the limit keeps a stuck client from holding the shutdown.
         let _ = tokio::time::timeout(Duration::from_secs(1), ctrl_stop_tx.closed()).await;
         let _ = std::fs::remove_file(&opts.socket_path);
     }
@@ -1608,7 +1614,7 @@ async fn recv_ctrl(
     rx.recv().await
 }
 
-/// Conexao pronta com o relay e os aparelhos autorizados com que ela foi aberta.
+/// Connection ready with the relay and the authorized devices it was opened with.
 type Connection = Result<
     (
         DesktopHandle,
@@ -1643,7 +1649,7 @@ async fn handle_control_request(
         ControlRequest::Pair => {
             let Some(handle) = relay_handle else {
                 return ControlResponse::Error {
-                    message: "Servidor ainda nao esta conectado ao relay.".to_string(),
+                    message: "The server is not connected to the relay yet.".to_string(),
                 };
             };
             match handle.request_pairing().await {
@@ -1657,7 +1663,7 @@ async fn handle_control_request(
                     }
                 }
                 Err(e) => ControlResponse::Error {
-                    message: format!("Falha ao gerar pareamento: {e}"),
+                    message: format!("Failed to create the pairing: {e}"),
                 },
             }
         }
@@ -1670,7 +1676,7 @@ async fn handle_control_request(
             core.devices.retain(|d| d.device_id != device_id);
             if core.devices.len() == before {
                 return ControlResponse::Error {
-                    message: format!("Dispositivo nao encontrado: {device_id}"),
+                    message: format!("Device not found: {device_id}"),
                 };
             }
             core.proto.device_disconnected(&device_id);
@@ -1683,10 +1689,10 @@ async fn handle_control_request(
             }
             core.access_log
                 .record("revoke", &format!("device={device_id}"));
-            let mut message = format!("Dispositivo {device_id} revogado.");
+            let mut message = format!("Device {device_id} revoked.");
             if core.queue_hold_for_review() {
                 message.push_str(
-                    " A fila de pedidos foi pausada: confira o que espera nela antes de retomar.",
+                    " The request queue was paused: check what is waiting in it before resuming.",
                 );
             }
             ControlResponse::Ok { message }
@@ -1703,8 +1709,8 @@ async fn handle_control_request(
             queue_waiting: core.queue.list.waiting_count(),
             queue_pause: core.queue.list.pause().map(|p| p.code().to_string()),
         },
-        // `follow: true` e atendido na tarefa da conexao (serve_log_follow);
-        // aqui so chega a resposta unica.
+        // `follow: true` is served in the connection task (serve_log_follow); only the single
+        // response gets here.
         ControlRequest::Log { lines, follow: _ } => ControlResponse::Log {
             lines: core
                 .access_log
@@ -1729,7 +1735,7 @@ async fn handle_relay_event(
             );
             core.devices.push(device);
             if let Err(err) = save_devices(&core.state_dir, &core.devices) {
-                warn!(%err, "falha ao salvar devices.json");
+                warn!(%err, "failed to save devices.json");
             }
         }
         DesktopEvent::DeviceConnected { device_id } => {
@@ -1766,10 +1772,10 @@ async fn handle_relay_event(
             }
         }
         DesktopEvent::Error(err) => {
-            warn!(%err, "erro do cliente relay");
+            warn!(%err, "relay client error");
         }
         DesktopEvent::Disconnected => {
-            warn!("conexao com relay encerrada; agendando reconexao");
+            warn!("relay connection closed; scheduling reconnection");
             *relay_handle = None;
             *relay_events = None;
             core.proto.clear_all();
@@ -1778,7 +1784,7 @@ async fn handle_relay_event(
     }
 }
 
-/// Extensoes Fase 4 (Arquivos, Git, Notas) executadas em `spawn_blocking` sem bloquear PTYs.
+/// Phase 4 extensions (Files, Git, Notes) run in `spawn_blocking` without blocking the PTYs.
 fn dispatch_extension_async(
     core: &RuntimeCore,
     handle: DesktopHandle,
@@ -2106,7 +2112,7 @@ where
     });
 }
 
-/// O que um aparelho pediu da tela "Skills e agentes" do projeto em `cwd`.
+/// What a device asked from the "Skills and agents" screen of the project at `cwd`.
 fn library_replies(
     message: RemoteMessage,
     cwd: &Path,
@@ -2129,7 +2135,7 @@ fn library_replies(
     replies
 }
 
-/// Espera SIGTERM ou SIGINT (Ctrl+C) para encerramento limpo.
+/// Waits for SIGTERM or SIGINT (Ctrl+C) for a clean shutdown.
 pub async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
@@ -2153,7 +2159,7 @@ pub async fn wait_for_shutdown_signal() {
     }
 }
 
-/// Caminho padrao de socket quando passado por `--socket` ou detectado do ambiente.
+/// Default socket path when passed by `--socket` or detected from the environment.
 pub fn resolve_socket_arg(explicit: Option<&Path>) -> PathBuf {
     explicit
         .map(Path::to_path_buf)
@@ -2174,7 +2180,7 @@ mod tests {
     pub(super) fn boot(base: &Path, project: &Path) -> RuntimeCore {
         let config = ServerConfig {
             relay_url: "http://127.0.0.1:9".to_string(),
-            server_name: "Teste".to_string(),
+            server_name: "Test".to_string(),
             allowed_roots: vec![base.to_path_buf()],
             max_sessions: None,
             default_shell: Some("/bin/sh".to_string()),
@@ -2198,22 +2204,21 @@ mod tests {
     ) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done(core) {
-            assert!(Instant::now() < deadline, "tempo esgotado: {what}");
+            assert!(Instant::now() < deadline, "timed out: {what}");
             core.drain_ptys();
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    /// Um agente de mentira: terminal em modo cru, como os de verdade, com uma linha no
-    /// registro para cada leitura. Responde a `--version`, que o servidor pergunta antes de
-    /// abrir o Claude, sem ler nada.
+    /// A fake agent: terminal in raw mode, like the real ones, with one log line per read. Answers
+    /// `--version`, which the server asks before opening Claude, without reading anything.
     pub(super) fn fake_agent(base: &Path) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let (script, log) = (base.join("agent.sh"), base.join("agent.log"));
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nsleep 0.5\nstty raw -echo\nprintf 'pronto> '\nwhile :; do\n  \
+                "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nsleep 0.5\nstty raw -echo\nprintf 'ready> '\nwhile :; do\n  \
                  dd bs=4096 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \\n' >> '{log}'\n  \
                  echo >> '{log}'\ndone\n",
                 log = log.display()
@@ -2252,14 +2257,14 @@ mod tests {
         let ws = core.workspaces[0].id;
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::Copilot, "")
-            .expect("abre o agente");
+            .expect("open the agent");
         let launched = || std::fs::read_to_string(&log).unwrap_or_default();
-        drain_until(&mut core, "abrir", |core| {
+        drain_until(&mut core, "open", |core| {
             launched().ends_with('\n') && screen_asks_choice(&core.agent_screen(sid))
         });
         let plugin = base.join("state/copilot-hooks").join(sid.to_string());
         assert!(launched().starts_with("1 "));
-        assert!(!launched().starts_with("1 0 "), "sem o codigo do ouvinte");
+        assert!(!launched().starts_with("1 0 "), "missing the listener code");
         assert!(launched().contains(&format!("--plugin-dir {}", plugin.display())));
         assert!(plugin.join("hooks.json").is_file());
 
@@ -2306,11 +2311,11 @@ mod tests {
         let ws = core.workspaces[0].id;
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::OpenCode, "")
-            .expect("abre o agente");
+            .expect("open the agent");
         let launched = || std::fs::read_to_string(&log).unwrap_or_default();
-        drain_until(&mut core, "abrir", |_| launched().ends_with('\n'));
+        drain_until(&mut core, "open", |_| launched().ends_with('\n'));
         assert!(launched().contains(&format!("/hook/{sid} ")));
-        assert!(!launched().contains(" 0 {"), "sem o codigo do ouvinte");
+        assert!(!launched().contains(" 0 {"), "missing the listener code");
         assert!(launched().contains("/opencode-plugin\""));
         assert!(launched().trim_end().ends_with("} --standalone"));
 
@@ -2347,7 +2352,7 @@ mod tests {
             (80, 24),
             None,
         )
-        .expect("reabre");
+        .expect("reopen");
         drain_until(&mut core, "reabrir", |_| launched().lines().count() == 2);
         assert!(launched()
             .trim_end()
@@ -2366,11 +2371,11 @@ mod tests {
         let ws = core.workspaces[0].id;
         let reads = || std::fs::read_to_string(&log).unwrap_or_default();
 
-        // O pedido inicial so vai depois que o agente desenhou a tela, e e enviado.
+        // The initial request only goes after the agent has drawn the screen, and it is sent.
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::Claude, "linha 1\nlinha 2")
-            .expect("abre o agente");
-        drain_until(&mut core, "pedido inicial", |_| {
+            .expect("open the agent");
+        drain_until(&mut core, "first request", |_| {
             reads().lines().any(|l| l == "0d")
         });
         assert_eq!(
@@ -2378,7 +2383,7 @@ mod tests {
             [hex("\x1b[200~linha 1\nlinha 2\x1b[201~").as_str(), "0d"]
         );
 
-        // Texto e Enter que chegam juntos do celular tambem saem separados.
+        // Text and Enter that arrive together from the phone also go out separately.
         let mut backend = ServerBackend { core: &mut core };
         backend.write(sid, b"oi");
         backend.write(sid, b"\r");
@@ -2397,15 +2402,18 @@ mod tests {
         let project = base.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let mut core = boot(&base, &project);
-        core.proto.device_connected("celular".to_string());
+        core.proto.device_connected("phone".to_string());
         let ws = core.workspaces[0].id;
         let mut backend = ServerBackend { core: &mut core };
-        let sid = backend.open_shell(ws, None, None).expect("abre o shell");
+        let sid = backend.open_shell(ws, None, None).expect("open the shell");
         backend.write(sid, b"exit\n");
 
         let deadline = Instant::now() + Duration::from_secs(20);
         let list = loop {
-            assert!(Instant::now() < deadline, "o shell nao saiu da lista");
+            assert!(
+                Instant::now() < deadline,
+                "the shell did not leave the list"
+            );
             let (outbound, _) = core.drain_ptys();
             let list = outbound.into_iter().find_map(|(device, m)| match m {
                 RemoteMessage::Workspaces { workspaces } => Some((device, workspaces)),
@@ -2416,7 +2424,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!(list.0, "celular");
+        assert_eq!(list.0, "phone");
         assert!(list.1[0].sessions.is_empty());
         assert_eq!(core.total_sessions(), 0);
         assert!(!core.host.contains(sid));
@@ -2431,7 +2439,7 @@ mod tests {
         let state_dir = base.join("state");
         let session = |kind, agent_kind| PersistedSession {
             id: SessionId::new_v4(),
-            title: "Sessao".to_string(),
+            title: "Session".to_string(),
             kind,
             agent_kind,
             conversation: None,
@@ -2461,7 +2469,7 @@ mod tests {
             &[away.sessions[0].id],
         );
 
-        // Boot com o disco desmontado: a gravacao periodica nao pode apagar o que havia.
+        // Boot with the disk unmounted: the periodic save cannot erase what was there.
         let mut core = boot(&base, &project);
         core.workspaces[0].unrestored.push(agent.clone());
         core.persist_all();
@@ -2473,7 +2481,7 @@ mod tests {
             .any(|w| w.sessions == [agent.clone()]));
         assert!(load_scrollback(&state_dir, away.sessions[0].id).is_some());
 
-        // De volta: a sessao reabre.
+        // Back again: the session reopens.
         std::fs::create_dir_all(&disk).unwrap();
         let core = boot(&base, &project);
         let back = core.workspaces.iter().find(|w| w.id == away.id).unwrap();

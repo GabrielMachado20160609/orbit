@@ -1,6 +1,6 @@
-//! Fila de pedidos do servidor: manda o proximo quando um agente fica livre, com ninguem por
-//! perto. As regras sao as do app (`orbit_host::queue`); aqui ficam os agentes deste processo e
-//! o arquivo `agent_queue.json`, que tambem lembra os pedidos ja recebidos dos celulares.
+//! The server request queue: sends the next one when an agent becomes free, with nobody around. The
+//! rules are the app's (`orbit_host::queue`); here are the agents of this process and the
+//! `agent_queue.json` file, which also remembers the requests already received from phones.
 
 use std::collections::HashSet;
 
@@ -17,18 +17,18 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::state::{load_queue, save_queue};
 
-/// Intervalo entre duas olhadas na fila.
+/// Interval between two looks at the queue.
 const QUEUE_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Espera depois de uma gravacao que falhou, como com o disco cheio. Nada sai para um agente
-/// enquanto isso: sem o arquivo, uma queda faria o pedido sair duas vezes.
+/// Wait after a failed save, as with a full disk. Nothing goes out to an agent meanwhile: without
+/// the file, a crash would send the request twice.
 const SAVE_RETRY: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Default)]
 pub(super) struct ServerQueue {
     pub list: AgentQueue,
     stops: UsageStops,
-    /// Agentes que ja desenharam algo desde que abriram. Antes disso o texto se perderia.
+    /// Agents that have drawn something since they opened. Before that the text would be lost.
     drawn: HashSet<SessionId>,
     next_look: Option<Instant>,
     /// Mudou desde a ultima gravacao.
@@ -40,8 +40,8 @@ pub(super) struct ServerQueue {
 pub(crate) struct StoredQueue {
     #[serde(default)]
     queue: SavedQueue,
-    /// Pedidos dos celulares que ja entraram (aparelho, `request_id`): um deles pode chegar de
-    /// novo depois de o servidor reiniciar.
+    /// Phone requests already accepted (device, `request_id`): one of them may arrive again after
+    /// the server restarts.
     #[serde(default)]
     received: Vec<(String, String)>,
 }
@@ -61,14 +61,15 @@ impl RuntimeCore {
         let waiting = self.queue.list.waiting_count();
         if waiting > 0 {
             let how = self.queue.list.pause().map_or("running", Pause::code);
-            info!(waiting, state = how, "fila de pedidos restaurada");
+            info!(waiting, state = how, "request queue restored");
             self.access_log
                 .record("queue_restored", &format!("waiting={waiting} state={how}"));
         }
     }
 
-    /// Grava a fila, se mudou. Vem antes de um texto sair para o agente e antes de o celular
-    /// saber que o pedido entrou: uma queda entre os dois nao repete nem perde pedido.
+    /// Saves the queue, if it changed. It comes before a text goes to the agent and before the
+    /// phone learns the request was accepted: a crash between the two neither repeats nor loses a
+    /// request.
     pub(super) fn store_queue(&mut self) {
         if !std::mem::take(&mut self.queue.unsaved) {
             return;
@@ -78,13 +79,13 @@ impl RuntimeCore {
             received: self.proto.received().cloned().collect(),
         };
         if let Err(err) = save_queue(&self.state_dir, &stored) {
-            warn!(%err, "falha ao salvar a fila de pedidos");
+            warn!(%err, "failed to save the request queue");
             self.queue.unsaved = true;
             self.queue.next_look = Some(Instant::now() + SAVE_RETRY);
         }
     }
 
-    /// Fecha o que terminou, manda o proximo a quem esta livre e conta a quem acompanha.
+    /// Closes what finished, sends the next one to whoever is free and tells those watching.
     pub(super) fn tick_queue(&mut self, now: Instant) -> Vec<(String, RemoteMessage)> {
         if self.queue.next_look.is_some_and(|at| now < at) {
             return Vec::new();
@@ -162,7 +163,7 @@ impl RuntimeCore {
         }
     }
 
-    /// Cola um pedido no agente e aperta Enter.
+    /// Pastes a request into the agent and presses Enter.
     fn submit(&mut self, session: SessionId, text: &str) {
         let mode = self
             .emulators
@@ -181,7 +182,7 @@ impl RuntimeCore {
             .unwrap_or_default()
     }
 
-    /// Um pedido de senha ou confirmacao na linha do cursor, fora da tela cheia.
+    /// A password or confirmation prompt on the cursor line, outside the full screen.
     fn asks_credential(&self, session: SessionId) -> bool {
         self.emulators
             .get(&session)
@@ -193,7 +194,7 @@ impl RuntimeCore {
             .is_some_and(|line| detect_credential_prompt(&line).is_some())
     }
 
-    /// O que se sabe do agente, para as regras da fila. `None` se ele saiu.
+    /// What is known about the agent, for the queue rules. `None` if it exited.
     fn with_agent<T>(&self, session: SessionId, ask: impl FnOnce(Agent) -> T) -> Option<T> {
         let tracker = self
             .trackers
@@ -213,7 +214,7 @@ impl RuntimeCore {
         }))
     }
 
-    /// Confere na tela um texto que a contagem de teclas ainda da como digitado.
+    /// Checks on screen a text the key count still reports as typed.
     fn check_draft(&mut self, session: SessionId) {
         let doubt = self
             .trackers
@@ -234,7 +235,7 @@ impl RuntimeCore {
         self.queue.stops.resumed(session);
     }
 
-    /// O agente avisou que terminou.
+    /// The agent reported that it finished.
     pub(super) fn queue_finished(&mut self, session: SessionId) {
         if self.queue.list.running_on(session).is_some() {
             self.queue.list.finish(session, Utc::now());
@@ -243,8 +244,8 @@ impl RuntimeCore {
         self.queue.stops.worked(session);
     }
 
-    /// O agente parou por um erro. No limite de uso ele volta sozinho, entao o pedido continua
-    /// com ele; nos outros casos a fila pausa em seguida, como numa interrupcao.
+    /// The agent stopped on an error. On a usage limit it comes back by itself, so the request
+    /// stays with it; otherwise the queue pauses next, as on an interruption.
     pub(super) fn queue_failed(&mut self, session: SessionId, message: Option<&str>) {
         let Some((message, scope)) =
             message.and_then(|m| usage_stop::limit_scope(m).map(|scope| (m, scope)))
@@ -267,11 +268,11 @@ impl RuntimeCore {
     pub(super) fn queue_state(&self) -> RemoteMessage {
         let mut agents = Vec::new();
         for ws in &self.workspaces {
-            // As abas do mesmo agente tem o mesmo titulo.
+            // Tabs of the same agent have the same title.
             let mut titles: Vec<String> = ws.sessions.iter().map(|s| s.title.clone()).collect();
             number_repeated(&mut titles);
             for (session, title) in ws.sessions.iter().zip(titles) {
-                // Quem esta com um pedido trabalha nele, mesmo que a tela pare um instante.
+                // Whoever holds a request is working on it, even if the screen stops for a moment.
                 let running = self.queue.list.running_on(session.id).is_some();
                 let Some(hold) = self.with_agent(session.id, |agent| match agent.usage {
                     Some(held) if running => Some(Hold::UsageLimit(held.reset)),
@@ -342,7 +343,7 @@ impl RuntimeCore {
         }
     }
 
-    /// Um aparelho perdeu o acesso: o que ele deixou na fila nao sai sem a pessoa conferir.
+    /// A device lost access: what it left in the queue does not go out without the person checking.
     pub(super) fn queue_hold_for_review(&mut self) -> bool {
         let runs = self.queue.list.pause().is_none() && self.queue.list.waiting_count() > 0;
         if runs {
@@ -352,7 +353,7 @@ impl RuntimeCore {
         runs
     }
 
-    /// O texto dos pedidos nunca vai para o registro.
+    /// The text of the requests never goes to the log.
     fn queue_changed(&mut self, event: &str, detail: &str) {
         self.queue.unsaved = true;
         self.queue.next_look = None;
@@ -368,12 +369,12 @@ mod tests {
     fn dispatch(core: &mut RuntimeCore, message: RemoteMessage) -> Vec<RemoteMessage> {
         let mut proto = std::mem::take(&mut core.proto);
         let mut backend = ServerBackend { core };
-        let out = dispatch_or_passthrough(&mut backend, &mut proto, "celular", None, message);
+        let out = dispatch_or_passthrough(&mut backend, &mut proto, "phone", None, message);
         core.proto = proto;
         core.store_queue();
         match out {
             DispatchOutcome::Handled(messages) => messages.into_iter().map(|(_, m)| m).collect(),
-            DispatchOutcome::Unhandled(message) => panic!("sem resposta: {message:?}"),
+            DispatchOutcome::Unhandled(message) => panic!("no reply: {message:?}"),
         }
     }
 
@@ -426,13 +427,13 @@ mod tests {
         assert_eq!(waiting(&core), ["um", "dois", "tres"]);
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::Claude, "")
-            .expect("abre o agente");
-        drain_until(&mut core, "primeiro pedido", |_| {
+            .expect("open the agent");
+        drain_until(&mut core, "first request", |_| {
             reads().lines().any(|line| line == "0d")
         });
         assert_eq!((sent("um"), sent("dois")), (1, 0));
 
-        // Terminou: sai o seguinte, e a pessoa ve que ele trabalha.
+        // Finished: the next one goes out, and the person sees it working.
         let prompt = |core: &mut RuntimeCore| {
             core.apply_hook_event(HookEvent::Prompt {
                 session: sid,
@@ -444,7 +445,7 @@ mod tests {
             session: sid,
             message: None,
         });
-        drain_until(&mut core, "segundo pedido", |_| sent("dois") == 1);
+        drain_until(&mut core, "second request", |_| sent("dois") == 1);
         prompt(&mut core);
         assert_eq!(waiting(&core), ["tres"]);
         let RemoteMessage::QueueState { agents, .. } = core.queue_state() else {
@@ -452,18 +453,18 @@ mod tests {
         };
         assert_eq!(agents[0].hold.as_deref(), Some("working"));
 
-        // O servidor cai com um pedido no meio: ele nao sai de novo e a fila espera a pessoa,
-        // mesmo com a opcao de seguir ligada.
+        // The server goes down halfway through a request: it does not go out again and the queue
+        // waits for the person, even with the option to carry on turned on.
         core.host.close_all();
         let mut config = core.config.clone();
         config.resume_queue_after_restart = true;
         core.persist_all();
         let state_dir = core.state_dir.clone();
         drop(core);
-        let mut core = RuntimeCore::boot(config, state_dir).expect("volta");
+        let mut core = RuntimeCore::boot(config, state_dir).expect("back");
         assert_eq!(waiting(&core), ["tres"]);
         assert_eq!(core.queue.list.pause(), Some(Pause::Interrupted));
-        // O que rodava continua na lista ate a pessoa apagar.
+        // What was running stays in the list until the person deletes it.
         let stopped = |core: &RuntimeCore| {
             let tasks = core.queue.list.tasks().iter();
             tasks
@@ -472,12 +473,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let [(id, text)] = &stopped(&core)[..] else {
-            panic!("um pedido parado")
+            panic!("a stopped request")
         };
         assert_eq!(text, "dois");
         dispatch(&mut core, RemoteMessage::QueueRemove { id: *id });
         assert!(stopped(&core).is_empty());
-        // O celular nao soube que o terceiro entrou e manda outra vez.
+        // The phone did not learn that the third one was accepted and sends it again.
         add(&mut core, "r3", "tres");
         assert_eq!(waiting(&core), ["tres"]);
         core.host.close_all();
@@ -495,11 +496,11 @@ mod tests {
         let ws = core.workspaces[0].id;
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::Claude, "")
-            .expect("abre o agente");
-        drain_until(&mut core, "agente livre", |core| {
+            .expect("open the agent");
+        drain_until(&mut core, "free agent", |core| {
             core.with_agent(sid, |agent| agent.hold(Utc::now())) == Some(None)
         });
-        // Uma pasta no lugar do arquivo: gravar falha, como com o disco cheio.
+        // A folder in place of the file: saving fails, as with a full disk.
         let file = core.state_dir.join(crate::state::QUEUE_FILE);
         let _ = std::fs::remove_file(&file);
         std::fs::create_dir(&file).unwrap();
@@ -533,16 +534,16 @@ mod tests {
         let ws = core.workspaces[0].id;
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::Claude, "")
-            .expect("abre o agente");
+            .expect("open the agent");
         let hold = |core: &RuntimeCore| core.with_agent(sid, |agent| agent.hold(Utc::now()));
-        drain_until(&mut core, "agente livre", |core| hold(core) == Some(None));
+        drain_until(&mut core, "free agent", |core| hold(core) == Some(None));
         let question = "Posso rodar?\r\n❯ 1. Yes\r\n  2. No\r\n".as_bytes();
         core.emulators.get_mut(&sid).unwrap().feed(question);
         assert_eq!(hold(&core), Some(Some(Hold::Asking)));
 
         core.persist_all();
         let state_dir = core.state_dir.clone();
-        let ansi = load_scrollback(&state_dir, sid).expect("tela guardada");
+        let ansi = load_scrollback(&state_dir, sid).expect("saved screen");
         assert!(ansi.contains("1. Yes"));
         ServerBackend { core: &mut core }
             .close_session(sid)
@@ -559,9 +560,9 @@ mod tests {
             (80, 24),
             Some(&ansi),
         )
-        .expect("volta");
-        drain_until(&mut core, "livre de novo", |core| hold(core) == Some(None));
-        // A pergunta antiga continua no historico, para quem quiser ler.
+        .expect("back");
+        drain_until(&mut core, "free again", |core| hold(core) == Some(None));
+        // The old question stays in the history, for whoever wants to read it.
         let old = core.emulators[&sid].screen_snapshot(100);
         assert!(old.contains("1. Yes"));
         core.host.close_all();
@@ -579,11 +580,11 @@ mod tests {
         let ws = core.workspaces[0].id;
         let sid = ServerBackend { core: &mut core }
             .start_agent(ws, AgentKind::Claude, "")
-            .expect("abre o agente");
+            .expect("open the agent");
         let hold = |core: &RuntimeCore| core.with_agent(sid, |agent| agent.hold(Utc::now()));
         // Ainda abrindo: o texto se perderia.
         assert_eq!(hold(&core), Some(Some(Hold::Working)));
-        drain_until(&mut core, "agente livre", |core| hold(core) == Some(None));
+        drain_until(&mut core, "free agent", |core| hold(core) == Some(None));
 
         ServerBackend { core: &mut core }.write(sid, b"meu texto");
         assert_eq!(hold(&core), Some(Some(Hold::Draft)));
@@ -602,11 +603,11 @@ mod tests {
             session: sid,
             message: None,
         });
-        drain_until(&mut core, "volta do limite", |core| {
+        drain_until(&mut core, "back from the limit", |core| {
             waiting(core).is_empty()
         });
 
-        // Fechar a aba no meio de um pedido pausa o que falta.
+        // Closing the tab halfway through a request pauses what is left.
         add(&mut core, "r2", "dois");
         ServerBackend { core: &mut core }
             .close_session(sid)

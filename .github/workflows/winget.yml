@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag da release a enviar ao winget, por exemplo v0.71.0"
+        description: "Release tag to submit to winget, for example v0.71.0"
         required: true
         type: string
   workflow_call:
@@ -69,9 +69,9 @@ jobs:
             $issues = $out -split "`n" | Where-Object { $_ -match 'Manifest (Warning|Error)' }
             $other = $issues | Where-Object { $_ -notmatch 'schema header URL does not match the expected pattern' }
             if ($out -notmatch 'succeeded with warnings' -or $other) {
-              throw "winget validate falhou ($code)"
+              throw "winget validate failed ($code)"
             }
-            Write-Host "::notice::Unico aviso: cabecalho do esquema 1.28.0, que este winget ainda nao conhece."
+            Write-Host "::notice::Only warning: the 1.28.0 schema header, which this winget does not know yet."
           }
           exit 0
 
@@ -80,13 +80,13 @@ jobs:
         run: |
           winget settings --enable LocalManifestFiles
           winget install --manifest "$env:MANIFEST_DIR" --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget install falhou ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "winget install failed ($LASTEXITCODE)" }
           $link = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\orbit.exe"
           if (-not (Test-Path $link)) {
             $link = Join-Path $env:ProgramFiles "WinGet\Links\orbit.exe"
           }
-          if (-not (Test-Path $link)) { throw "o comando 'orbit' nao foi criado pelo winget" }
-          Write-Host "Atalho do comando: $link"
+          if (-not (Test-Path $link)) { throw "winget did not create the 'orbit' command" }
+          Write-Host "Command shortcut: $link"
           # list and uninstall query the sources; msstore asks to accept terms, so it is removed
           # from the runner instead of being accepted.
           winget source remove msstore --disable-interactivity
@@ -94,8 +94,8 @@ jobs:
           # Installed from a local manifest, the package shows up as
           # ARP\User\X64\cpracideli.Orbit__DefaultSource and does not match the package --id.
           winget uninstall --id "ARP\User\X64\${env:PACKAGE_ID}__DefaultSource" --exact --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget uninstall falhou ($LASTEXITCODE)" }
-          if (Test-Path $link) { throw "o comando 'orbit' continuou depois da desinstalacao" }
+          if ($LASTEXITCODE -ne 0) { throw "winget uninstall failed ($LASTEXITCODE)" }
+          if (Test-Path $link) { throw "the 'orbit' command remained after uninstalling" }
           exit 0
 
       - name: Upload generated manifest
@@ -119,13 +119,13 @@ jobs:
         run: |
           run=true
           if [ -z "$WINGET_TOKEN" ]; then
-            echo "::notice::Segredo WINGET_TOKEN nao configurado; envio ao winget pulado."
+            echo "::notice::The WINGET_TOKEN secret is not set; winget submission skipped."
             run=false
           elif [[ "$TAG" == *-* ]]; then
-            echo "::notice::$TAG e pre-release; envio ao winget pulado."
+            echo "::notice::$TAG is a pre-release; winget submission skipped."
             run=false
           elif ! gh api "repos/microsoft/winget-pkgs/contents/$PACKAGE_PATH" --silent 2>/dev/null; then
-            echo "::notice::$PACKAGE_ID ainda nao esta no winget-pkgs; a primeira versao entra pelo PR manual."
+            echo "::notice::$PACKAGE_ID is not in winget-pkgs yet; the first version goes in through a manual PR."
             run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"

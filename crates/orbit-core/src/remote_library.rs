@@ -145,11 +145,11 @@ pub fn answer(message: RemoteMessage, access: &Access) -> Vec<RemoteMessage> {
     }
 }
 
-/// A resposta quando o computador não sabe qual é a pasta do usuário.
+/// The reply when the computer does not know which folder is the user's home.
 pub fn no_home() -> RemoteMessage {
     RemoteMessage::Error {
         code: error_codes::INTERNAL_ERROR.to_string(),
-        message: "Não encontrei a pasta do usuário.".to_string(),
+        message: crate::i18n::tr("Não encontrei a pasta do usuário.").to_string(),
     }
 }
 

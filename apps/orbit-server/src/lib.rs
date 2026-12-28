@@ -1,4 +1,4 @@
-//! Biblioteca do `orbit-server` (reutilizada pelo binario e pelos testes de integracao).
+//! `orbit-server` library (reused by the binary and by the integration tests).
 
 pub mod config;
 pub mod control;

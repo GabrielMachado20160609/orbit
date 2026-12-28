@@ -1,9 +1,9 @@
-//! Tradução das mensagens que o núcleo mostra na interface (erros do Git, do Azure
-//! DevOps, de temas, agentes, notas e snippets).
+//! Translation of the messages the core shows in the interface (errors from Git, Azure DevOps,
+//! themes, agents, notes and snippets).
 //!
-//! Mesmo esquema do app: o texto em português escrito no código é a chave, e o
-//! catálogo `en_core` tem a versão em inglês. O app chama [`set_language`] junto com a
-//! troca de idioma da interface, então a mensagem já sai no idioma em uso.
+//! Same scheme as the app: the Portuguese text written in the code is the key, and the `en_core`
+//! catalog has the English version. The app calls [`set_language`] together with the interface
+//! language change, so the message already comes out in the language in use.
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -14,18 +14,32 @@ use crate::ui_language::Language;
 
 mod en_core;
 
-static CURRENT: AtomicU8 = AtomicU8::new(0);
-
-/// Troca o idioma das mensagens do núcleo.
-pub fn set_language(language: Language) {
-    let code = match language {
-        Language::Portuguese => 0,
-        Language::English => 1,
-    };
-    CURRENT.store(code, Ordering::Relaxed);
+/// Language before [`set_language`] runs: English, so that hosts without a language setting
+/// (Orbit Server) speak English. Unit tests start in Portuguese instead, so that they read
+/// the source keys as written.
+const fn initial_language(test_build: bool) -> Language {
+    if test_build {
+        Language::Portuguese
+    } else {
+        Language::English
+    }
 }
 
-/// Idioma em uso pelas mensagens do núcleo.
+static CURRENT: AtomicU8 = AtomicU8::new(language_code(initial_language(cfg!(test))));
+
+const fn language_code(language: Language) -> u8 {
+    match language {
+        Language::Portuguese => 0,
+        Language::English => 1,
+    }
+}
+
+/// Changes the language of the core messages.
+pub fn set_language(language: Language) {
+    CURRENT.store(language_code(language), Ordering::Relaxed);
+}
+
+/// Language used by the core messages.
 pub fn language() -> Language {
     match CURRENT.load(Ordering::Relaxed) {
         1 => Language::English,
@@ -38,7 +52,7 @@ fn english_table() -> &'static HashMap<&'static str, &'static str> {
     TABLE.get_or_init(|| en_core::ENTRIES.iter().copied().collect())
 }
 
-/// Texto em `language`, ou o próprio texto em português quando não há tradução.
+/// Text in `language`, or the Portuguese text itself when there is no translation.
 pub fn translate(language: Language, pt: &str) -> &str {
     match language {
         Language::Portuguese => pt,
@@ -46,17 +60,17 @@ pub fn translate(language: Language, pt: &str) -> &str {
     }
 }
 
-/// Texto no idioma em uso.
+/// Text in the language in use.
 pub fn tr(pt: &str) -> &str {
     translate(language(), pt)
 }
 
-/// Texto com campos `{nome}` no idioma em uso, já preenchido.
+/// Text with `{name}` fields in the language in use, already filled in.
 pub fn trf(pt: &str, args: &[(&str, &dyn Display)]) -> String {
     fill(tr(pt), args)
 }
 
-/// Troca cada `{nome}` pelo valor correspondente; campos sem valor ficam como estão.
+/// Replaces each `{name}` with the matching value; fields without a value stay as they are.
 pub fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -108,31 +122,39 @@ mod tests {
     fn catalog_has_no_duplicates_and_keeps_every_placeholder() {
         let mut seen = BTreeSet::new();
         for (pt, en) in en_core::ENTRIES {
-            assert!(seen.insert(*pt), "texto repetido no catálogo: {pt:?}");
-            assert!(!en.trim().is_empty(), "tradução vazia para {pt:?}");
-            assert_ne!(pt, en, "tradução igual ao original: {pt:?}");
-            assert_eq!(placeholders(pt), placeholders(en), "campos em {pt:?}");
+            assert!(seen.insert(*pt), "duplicate text in the catalog: {pt:?}");
+            assert!(!en.trim().is_empty(), "empty translation for {pt:?}");
+            assert_ne!(pt, en, "translation equal to the source: {pt:?}");
+            assert_eq!(placeholders(pt), placeholders(en), "fields in {pt:?}");
         }
     }
 
     #[test]
+    fn release_builds_start_in_english() {
+        assert_eq!(initial_language(false), Language::English);
+    }
+
+    #[test]
     fn translate_falls_back_to_portuguese_and_fills_fields() {
-        // Não troca o idioma global aqui: outros testes rodam em paralelo.
+        // Does not change the global language here: other tests run in parallel.
         let pt = "Esta pasta não está em um repositório git";
         assert_eq!(translate(Language::Portuguese, pt), pt);
         assert_eq!(
             translate(Language::English, pt),
             "This folder is not in a git repository"
         );
-        assert_eq!(translate(Language::English, "sem tradução"), "sem tradução");
+        assert_eq!(
+            translate(Language::English, "no translation"),
+            "no translation"
+        );
         assert_eq!(
             fill("Nome de branch inválido: {name}", &[("name", &"x")]),
             "Nome de branch inválido: x"
         );
-        assert_eq!(fill("sem {campo}", &[]), "sem {campo}");
+        assert_eq!(fill("no {field}", &[]), "no {field}");
     }
 
-    /// Decodifica o literal de string Rust que começa em `src` (logo após `"`).
+    /// Decodes the Rust string literal that starts at `src` (right after `"`).
     fn decode_literal(src: &str) -> Option<String> {
         let mut out = String::new();
         let mut chars = src.chars().peekable();
@@ -160,7 +182,7 @@ mod tests {
         None
     }
 
-    /// Textos passados como literal para `tr(...)` ou `trf(...)` em um arquivo.
+    /// Literals passed to `tr(...)` or `trf(...)` in a file.
     fn translated_literals(source: &str) -> Vec<String> {
         let mut found = Vec::new();
         for marker in ["tr(", "trf("] {
@@ -218,10 +240,10 @@ mod tests {
                 }
             }
         }
-        assert!(found > 0, "nenhum texto marcado encontrado");
+        assert!(found > 0, "no marked text found");
         assert!(
             missing.is_empty(),
-            "textos sem tradução em inglês:\n{}",
+            "texts without an English translation:\n{}",
             missing.into_iter().collect::<Vec<_>>().join("\n")
         );
     }

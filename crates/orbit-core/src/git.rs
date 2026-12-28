@@ -120,12 +120,14 @@ pub struct BranchInfo {
 }
 
 impl BranchInfo {
-    /// Texto curto para o cabecalho: nome do ramo ou o commit abreviado quando destacado.
+    /// Short text for the header: the branch name, or the abbreviated commit when detached.
     pub fn display_name(&self) -> String {
         match (&self.head, &self.oid) {
             (Some(name), _) => name.clone(),
-            (None, Some(oid)) => format!("HEAD destacado em {}", short_oid(oid)),
-            (None, None) => "HEAD destacado".to_string(),
+            (None, Some(oid)) => {
+                crate::i18n::trf("HEAD destacado em {commit}", &[("commit", &short_oid(oid))])
+            }
+            (None, None) => crate::i18n::tr("HEAD destacado").to_string(),
         }
     }
 }
@@ -674,7 +676,7 @@ pub fn untracked_diff(
     let probe = &bytes[..bytes.len().min(8 * 1024)];
     if probe.contains(&0) {
         diff.binary = true;
-        diff.lines.push(meta("Arquivo binário"));
+        diff.lines.push(meta(crate::i18n::tr("Arquivo binário")));
         return diff;
     }
     let text = String::from_utf8_lossy(bytes);
