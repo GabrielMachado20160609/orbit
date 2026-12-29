@@ -43,7 +43,7 @@ Persisted files include:
 - `request-undo/` — copies of repository files taken before each request to an agent, so the request can be undone; kept for 7 days.
 - `uploads/` — photos and files sent from a paired phone or browser; kept for 7 days.
 - `themes/`, `links.toml`, `snippets.toml`, and orchestrator run history files.
-- `activity.json` — a local daily record of commits made through Orbit, agent turns, lines changed by editor saves, commits and agent requests, and agent token counts with estimated cost, per project. It stores project folder names (plus the parent folder name when two projects share one) and truncated SHA-256 hashes of paths; no plain file paths, file contents, commit messages, prompts, branches or e-mail addresses. The hashes are pseudonyms, not anonymization, because a path can be guessed. It leaves the computer only when one of your paired devices asks for the daily totals (end-to-end encrypted, never to guests). It keeps up to 800 days, and is created with `0600` permissions on Unix.
+- `activity.json` — a local daily record of commits made through Orbit, agent turns, lines changed by editor saves, commits and agent requests, and agent token counts with estimated cost, per project. It stores project folder names (plus the parent folder name when two projects share one) and truncated SHA-256 hashes of paths; no plain file paths, file contents, commit messages, prompts, branches or e-mail addresses. The hashes are pseudonyms, not anonymization, because a path can be guessed. It leaves the computer only when one of your paired devices asks for the daily totals (end-to-end encrypted, never to guests). It keeps up to 800 days, and is created with `0600` permissions on Unix. You can export it as CSV or JSON from the Activity tab (daily totals and project folder names only: no hashes or internal counters); the exported file is an ordinary file that you control.
 
 When using the optional Orbit Remote mobile web app (PWA), the mobile device's X25519 identity and paired desktop entries are stored locally in the browser's **IndexedDB**.
 
@@ -92,7 +92,7 @@ You remain in full control of all optional features:
 - **Disable remote self-updates only:** set the environment variable `ORBIT_NO_REMOTE_UPDATE=1` on Orbit Desktop or `orbit-server`.
 - **Disable terminal scrollback persistence:** turn off **Restore scrollback** in **Settings > Terminal** (`restore_scrollback = false` in `config.toml`).
 - **Pull request checks:** turn off **Notify PR checks** in Settings, under Notifications (`notify_pr_checks = false` in `config.toml`).
-- **Activity record:** set `enabled = false` under `[activity]` in `config.toml` to stop recording, and delete `activity.json` to erase what was recorded.
+- **Activity record:** set `enabled = false` under `[activity]` in `config.toml` to stop recording, and use **Clear activity** in the Activity tab (or delete `activity.json`) to erase what was recorded. Exported files are not affected.
 - **Request copies for undo:** turn off, or delete everything saved, in **Settings > Agents > Undo requests** (`request_undo = false` in `config.toml`).
 - **Orbit Remote:** disabled by default; requires explicitly configuring a relay URL and approving a single-use QR pairing code containing an out-of-band pairing secret. You can disconnect or revoke devices at any time.
 - **Web Push notifications:** strictly opt-in via browser permission prompt and revocable at any time in browser/OS notification settings or **Settings > Remote**.

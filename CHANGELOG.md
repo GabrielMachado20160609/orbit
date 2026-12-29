@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Desktop Activity export and clear**: the Activity tab can export the recorded history as CSV (one row per day and workspace) or JSON, and **Clear activity** erases it after a confirmation.
+
 ## [0.113.0] - 2026-12-29
 
 ### Added

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 
 use chrono::{Datelike, Days, Months, NaiveDate};
 use iced::widget::{
@@ -81,6 +82,36 @@ pub enum Msg {
     SelectRange(DailyRange),
     HoverDaily(Option<usize>),
     HoverMonth(Option<usize>),
+    Export(ExportFormat),
+    /// The export finished: `None` when the save dialog was cancelled.
+    Exported(Option<Result<PathBuf, String>>),
+    AskClear,
+    CancelClear,
+    ConfirmClear,
+}
+
+/// File format of an activity export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Csv,
+    Json,
+}
+
+impl ExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Json => "json",
+        }
+    }
+
+    /// The whole record (every workspace) in this format.
+    pub fn render(self, store: &ActivityStore) -> Result<String, String> {
+        match self {
+            Self::Csv => Ok(store.export_csv()),
+            Self::Json => store.export_json().map_err(|err| err.to_string()),
+        }
+    }
 }
 
 /// Side effect requested by [`ActivityPanel::update`].
@@ -90,6 +121,9 @@ pub enum Outcome {
     Closed,
     /// Load a fresh snapshot from the activity recorder off the UI thread.
     Load(u64),
+    Export(ExportFormat),
+    /// Erase the recorded activity, then load the emptied store.
+    Clear(u64),
 }
 
 /// State for the Activity tab and shared overlay tab switcher.
@@ -113,6 +147,9 @@ pub struct ActivityPanel {
     hovered_month: Option<usize>,
     /// Incremented whenever heatmap data changes so the canvas cache invalidates cleanly.
     heatmap_version: u64,
+    confirm_clear: bool,
+    /// Result of the last export, shown next to the buttons.
+    notice: Option<String>,
 }
 
 impl Default for ActivityPanel {
@@ -134,6 +171,8 @@ impl Default for ActivityPanel {
             hovered_daily: None,
             hovered_month: None,
             heatmap_version: 0,
+            confirm_clear: false,
+            notice: None,
         }
     }
 }
@@ -147,6 +186,8 @@ impl ActivityPanel {
     /// Switches to the Activity tab and returns the load generation to fetch off the UI thread.
     pub fn open_activity(&mut self) -> u64 {
         self.tab = UsageTab::Activity;
+        self.confirm_clear = false;
+        self.notice = None;
         self.begin_load()
     }
 
@@ -159,10 +200,48 @@ impl ActivityPanel {
 
     pub fn update(&mut self, msg: Msg) -> Outcome {
         match msg {
-            Msg::Close => Outcome::Closed,
+            Msg::Close => {
+                self.confirm_clear = false;
+                self.notice = None;
+                Outcome::Closed
+            }
+            Msg::Export(format) => {
+                self.notice = None;
+                Outcome::Export(format)
+            }
+            Msg::Exported(result) => {
+                self.notice = result.map(|result| match result {
+                    Ok(path) => format!("{} {}", from_english("Exported to"), path.display()),
+                    Err(err) => format!("{} {err}", from_english("Could not export activity:")),
+                });
+                Outcome::None
+            }
+            Msg::AskClear => {
+                self.confirm_clear = true;
+                self.notice = None;
+                Outcome::None
+            }
+            Msg::CancelClear => {
+                self.confirm_clear = false;
+                Outcome::None
+            }
+            Msg::ConfirmClear => {
+                if !std::mem::take(&mut self.confirm_clear) {
+                    return Outcome::None;
+                }
+                // Drop what is on screen so the cleared data never lingers during the reload.
+                self.store = None;
+                self.insights = None;
+                self.day_details.clear();
+                self.project = None;
+                self.selected_day = None;
+                self.hovered_day = None;
+                Outcome::Clear(self.begin_load())
+            }
             Msg::SelectTab(tab) => {
                 let entering = tab == UsageTab::Activity && self.tab != UsageTab::Activity;
                 self.tab = tab;
+                self.confirm_clear = false;
                 // Always refresh when entering Activity so Today and recent counts never go stale
                 // while keeping the previous snapshot visible until the new load finishes.
                 if tab == UsageTab::Activity
@@ -270,6 +349,13 @@ impl ActivityPanel {
         }
         self.insights = Some(insights);
         self.heatmap_version = self.heatmap_version.wrapping_add(1);
+    }
+
+    /// Whether the record holds anything, in any workspace.
+    fn has_records(&self) -> bool {
+        self.store
+            .as_ref()
+            .is_some_and(|store| !store.open.is_empty() || !store.frozen.is_empty())
     }
 
     /// Sorted list of selectable projects, starting with "All Workspaces".
@@ -699,6 +785,9 @@ fn view_activity_body<'a>(
             None,
             tokens,
         ));
+        if panel.has_records() {
+            col = col.push(view_data_actions(panel, tokens));
+        }
         return col.into();
     }
 
@@ -747,6 +836,8 @@ fn view_activity_body<'a>(
     }
     footer_parts.push(from_english("Recorded by Orbit on this machine").to_string());
 
+    col = col.push(view_data_actions(panel, tokens));
+
     col = col.push(
         text(footer_parts.join(" · "))
             .size(11)
@@ -754,6 +845,81 @@ fn view_activity_body<'a>(
             .color(tokens.text_muted),
     );
 
+    col.into()
+}
+
+/// Export and clear buttons, replaced by a confirmation while clearing is pending.
+fn view_data_actions<'a>(panel: &ActivityPanel, tokens: ThemeTokens) -> Element<'a, Msg> {
+    let label = |label: &'static str| {
+        text(from_english(label))
+            .size(12)
+            .font(tokens.font_medium())
+    };
+    let secondary = |text: &'static str, msg: Msg| {
+        button(label(text))
+            .padding([5, 12])
+            .style(theme::secondary_button)
+            .on_press(msg)
+    };
+
+    if panel.confirm_clear {
+        return container(
+            column![
+                text(from_english("Clear all recorded activity?"))
+                    .size(12)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+                text(from_english(
+                    "Deletes the history of every workspace on this machine. This cannot be undone.",
+                ))
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_secondary),
+                row![
+                    secondary("Cancel", Msg::CancelClear),
+                    button(label("Clear activity").color(tokens.danger))
+                        .padding([5, 12])
+                        .style(theme::danger_ghost_button)
+                        .on_press(Msg::ConfirmClear),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(move |_: &iced::Theme| container::Style {
+            border: Border {
+                color: tokens.danger,
+                width: 1.0,
+                radius: theme::radius::CONTROL.into(),
+            },
+            ..container::Style::default()
+        })
+        .into();
+    }
+
+    let buttons = row![
+        secondary("Export CSV", Msg::Export(ExportFormat::Csv)),
+        secondary("Export JSON", Msg::Export(ExportFormat::Json)),
+        button(label("Clear activity"))
+            .padding([5, 12])
+            .style(theme::danger_ghost_button)
+            .on_press(Msg::AskClear),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .wrap();
+    let mut col = column![buttons].spacing(6);
+    if let Some(notice) = &panel.notice {
+        col = col.push(
+            text(notice.clone())
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_secondary)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        );
+    }
     col.into()
 }
 
@@ -1471,6 +1637,45 @@ fn format_long_date(date: NaiveDate) -> String {
 mod tests {
     use super::*;
     use orbit_core::activity_metrics::{SourceEntry, WriteMode};
+
+    #[test]
+    fn clearing_needs_confirmation_and_drops_the_shown_data() {
+        let mut panel = ActivityPanel::default();
+        let generation = panel.open_activity();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        panel.update(Msg::Loaded {
+            store: Some(sample_store(today)),
+            today,
+            generation,
+        });
+        assert_eq!(panel.update(Msg::ConfirmClear), Outcome::None);
+        panel.update(Msg::AskClear);
+        panel.update(Msg::CancelClear);
+        assert_eq!(panel.update(Msg::ConfirmClear), Outcome::None);
+        assert!(panel.has_records());
+        panel.update(Msg::AskClear);
+        assert!(matches!(panel.update(Msg::ConfirmClear), Outcome::Clear(_)));
+        assert!(!panel.has_records());
+        assert!(panel.insights.is_none());
+    }
+
+    #[test]
+    fn export_renders_both_formats_and_reports_the_result() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let store = sample_store(today);
+        let csv = ExportFormat::Csv.render(&store).unwrap();
+        assert!(csv.starts_with("date,project,"));
+        assert!(csv.contains(",orbit,"));
+        let json = ExportFormat::Json.render(&store).unwrap();
+        assert!(json.contains("tracked_since") && json.contains("days"));
+        assert!(!json.contains("proj1"));
+
+        let mut panel = ActivityPanel::default();
+        panel.update(Msg::Exported(Some(Err("disk full".into()))));
+        assert!(panel.notice.as_deref().unwrap().ends_with("disk full"));
+        panel.update(Msg::Exported(None));
+        assert_eq!(panel.notice, None);
+    }
 
     fn sample_store(today: NaiveDate) -> ActivityStore {
         let mut store = ActivityStore::new();

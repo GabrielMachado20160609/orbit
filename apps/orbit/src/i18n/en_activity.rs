@@ -97,4 +97,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Adicionadas acima, removidas abaixo", "Added above, removed below"),
     ("Mês atual até hoje", "Current month to date"),
     ("até hoje", "to date"),
+    ("Exportar atividade", "Export activity"),
+    ("Exportar JSON", "Export JSON"),
+    ("Limpar atividade", "Clear activity"),
+    ("Limpar toda a atividade registrada?", "Clear all recorded activity?"),
+    ("Apaga o histórico de todos os workspaces neste computador. Não dá para desfazer.", "Deletes the history of every workspace on this machine. This cannot be undone."),
+    ("Exportado para", "Exported to"),
+    ("Não foi possível exportar a atividade:", "Could not export activity:"),
 ];

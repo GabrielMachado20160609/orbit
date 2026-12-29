@@ -9489,7 +9489,38 @@ impl OrbitApp {
                 Task::none()
             }
             activity_panel::Outcome::Load(generation) => self.load_activity_snapshot(generation),
+            activity_panel::Outcome::Clear(generation) => {
+                // Sent before the snapshot, so the recorder answers with the emptied store.
+                self.activity.clear();
+                self.load_activity_snapshot(generation)
+            }
+            activity_panel::Outcome::Export(format) => self.export_activity(format),
         }
+    }
+
+    fn export_activity(&self, format: activity_panel::ExportFormat) -> Task<Message> {
+        let handle = self.activity.handle();
+        let name = format!(
+            "orbit-activity-{}.{}",
+            chrono::Local::now().format("%Y-%m-%d"),
+            format.extension()
+        );
+        Task::perform(
+            async move {
+                let path = pick_activity_save_file(name, format).await?;
+                let result = git_panel::run_blocking(move || {
+                    let store = handle
+                        .snapshot()
+                        .ok_or_else(|| "activity recorder unavailable".to_string())?;
+                    std::fs::write(&path, format.render(&store)?).map_err(|err| err.to_string())?;
+                    Ok(path)
+                })
+                .await
+                .unwrap_or_else(|| Err("export interrupted".to_string()));
+                Some(result)
+            },
+            |result| Message::Activity(activity_panel::Msg::Exported(result)),
+        )
     }
 
     fn handle_costs(&mut self, msg: costs_panel::Msg) -> Task<Message> {
@@ -26054,6 +26085,24 @@ async fn pick_csv_save_file(name: String) -> Option<PathBuf> {
         .set_title(tr("Exportar custos"))
         .set_file_name(&name)
         .add_filter("CSV", &["csv"])
+        .save_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+async fn pick_activity_save_file(
+    name: String,
+    format: activity_panel::ExportFormat,
+) -> Option<PathBuf> {
+    // Same override as the other exports, for environments without a file portal.
+    if let Some(dir) = std::env::var_os("ORBIT_SAVE_OUTPUT_DIR").map(PathBuf::from) {
+        return Some(dir.join(&name));
+    }
+    let extension = format.extension();
+    rfd::AsyncFileDialog::new()
+        .set_title(from_english("Export activity"))
+        .set_file_name(&name)
+        .add_filter(extension.to_ascii_uppercase(), &[extension])
         .save_file()
         .await
         .map(|handle| handle.path().to_path_buf())
