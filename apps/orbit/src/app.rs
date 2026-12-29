@@ -1738,6 +1738,7 @@ impl WorkspaceLinks {
             tasks: Vec::new(),
             project: orbit_core::project_config::ProjectFile {
                 root,
+                error: Some("project folder could not be read".to_string()),
                 ..Default::default()
             },
             project_mtime: None,

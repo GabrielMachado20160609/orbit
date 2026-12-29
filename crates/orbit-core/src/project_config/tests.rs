@@ -213,3 +213,59 @@ fn expanded_repo_link_rules_recheck_host_and_chars() {
         "{bad:?}"
     );
 }
+
+#[test]
+fn invalid_or_rejected_vault_links_restrict_vault_fallback() {
+    // Missing file and valid web-links-only file do not restrict vaults.
+    assert!(!load(&Repo::new(None).0).restricts_vaults());
+    let links_only = Repo::new(Some(
+        "schema_version = 1\n\n[[links]]\nname = \"Docs\"\nurl = \"https://example.com\"\n",
+    ));
+    assert!(!load(&links_only.0).restricts_vaults());
+
+    // Broken TOML, missing/newer schema_version, and oversized files fail closed.
+    for broken in [
+        "schema_version = 2\n",
+        "schema_version = 1\n[[vault_links]\n",
+        "name = 1\n",
+    ] {
+        let repo = Repo::new(Some(broken));
+        let file = load(&repo.0);
+        assert!(file.error.is_some(), "{broken}");
+        assert!(file.restricts_vaults(), "{broken}");
+    }
+    let huge = Repo::new(Some(&format!(
+        "schema_version = 1\n#{}",
+        "a".repeat(MAX_FILE_BYTES as usize)
+    )));
+    assert!(load(&huge.0).restricts_vaults());
+
+    // A file whose vault_links are all rejected (or wrong TOML type) still fails closed.
+    for rejected in [
+        "schema_version = 1\n\n[[vault_links]]\nvault = \"Work\"\nscope = \"file\"\npath = \"../../etc/passwd\"\n",
+        "schema_version = 1\n\nvault_links = \"not-a-table\"\n",
+    ] {
+        let repo = Repo::new(Some(rejected));
+        let file = load(&repo.0);
+        assert_eq!(file.error, None, "{rejected}");
+        assert!(file.config.vault_links.is_empty(), "{rejected}");
+        assert!(file.restricts_vaults(), "{rejected}");
+    }
+
+    // Removing the last valid vault link via UI edit clears the section.
+    let single = Repo::new(Some(
+        "schema_version = 1\n\n[[vault_links]]\nvault = \"Work\"\nscope = \"vault\"\n",
+    ));
+    let link = load(&single.0).config.vault_links[0].clone();
+    assert!(load(&single.0).restricts_vaults());
+    edit(&single.0, &ProjectEdit::RemoveVaultLink(link)).unwrap();
+    assert!(!load(&single.0).restricts_vaults());
+
+    #[cfg(unix)]
+    {
+        let target = Repo::new(Some(FILE));
+        let repo = Repo::new(None);
+        std::os::unix::fs::symlink(target.0.join(PROJECT_DIR), repo.0.join(PROJECT_DIR)).unwrap();
+        assert!(load(&repo.0).restricts_vaults());
+    }
+}

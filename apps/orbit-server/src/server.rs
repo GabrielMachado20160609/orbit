@@ -465,7 +465,7 @@ impl RuntimeCore {
             approvals: &approvals,
             ..VaultLinkSet::default()
         });
-        if resolution.declares_links() {
+        if resolution.declares_links() || project.restricts_vaults() {
             resolution.access
         } else {
             VaultAccess::whole_vaults(self.config.vaults.clone())
@@ -2690,5 +2690,87 @@ mod tests {
         assert_eq!(notes[0].path, "Scoped/In.md");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn invalid_or_rejected_project_file_disables_all_vaults_fallback() {
+        for content in [
+            "schema_version = 1\n[[vault_links]\n",
+            "schema_version = 2\n",
+            "schema_version = 1\n\n[[vault_links]]\nvault = \"Work\"\nscope = \"file\"\npath = \"../../Private.md\"\n",
+        ] {
+            let base = temp_dir("repo-vaults-invalid");
+            let project = base.join("repo");
+            let vault = base.join("Work");
+            std::fs::create_dir_all(project.join(".git")).unwrap();
+            std::fs::create_dir_all(project.join(".orbit")).unwrap();
+            std::fs::create_dir_all(&vault).unwrap();
+            std::fs::write(vault.join("Private.md"), "# Private").unwrap();
+            std::fs::write(project.join(".orbit/project.toml"), content).unwrap();
+
+            for trust in [false, true] {
+                let config = ServerConfig {
+                    relay_url: "http://127.0.0.1:9".to_string(),
+                    server_name: "Test".to_string(),
+                    allowed_roots: vec![base.clone()],
+                    max_sessions: None,
+                    default_shell: Some("/bin/sh".to_string()),
+                    vaults: vec![vault.clone()],
+                    resume_queue_after_restart: false,
+                    workspaces: vec![WorkspaceConfig {
+                        name: "demo".to_string(),
+                        path: project.clone(),
+                        linked_vaults: Vec::new(),
+                        trust_repo_vault_links: trust,
+                    }],
+                };
+                let core = RuntimeCore::boot(
+                    config,
+                    base.join(if trust { "state-t" } else { "state-f" }),
+                )
+                .expect("boot");
+                let ws_id = core.workspaces[0].id;
+                assert!(core.resolve_vaults(ws_id).is_empty(), "{content} trust={trust}");
+                assert!(core.note_scope(ws_id).roots.is_empty(), "{content} trust={trust}");
+            }
+
+            let _ = std::fs::remove_dir_all(&base);
+        }
+
+        #[cfg(unix)]
+        {
+            let base = temp_dir("repo-vaults-symlink");
+            let project = base.join("repo");
+            let vault = base.join("Work");
+            std::fs::create_dir_all(project.join(".git")).unwrap();
+            std::fs::create_dir_all(project.join(".orbit")).unwrap();
+            std::fs::create_dir_all(&vault).unwrap();
+            std::fs::write(vault.join("Private.md"), "# Private").unwrap();
+            let outside = base.join("outside.toml");
+            std::fs::write(&outside, "schema_version = 1\n").unwrap();
+            std::os::unix::fs::symlink(&outside, project.join(".orbit/project.toml")).unwrap();
+
+            let config = ServerConfig {
+                relay_url: "http://127.0.0.1:9".to_string(),
+                server_name: "Test".to_string(),
+                allowed_roots: vec![base.clone()],
+                max_sessions: None,
+                default_shell: Some("/bin/sh".to_string()),
+                vaults: vec![vault.clone()],
+                resume_queue_after_restart: false,
+                workspaces: vec![WorkspaceConfig {
+                    name: "demo".to_string(),
+                    path: project.clone(),
+                    linked_vaults: Vec::new(),
+                    trust_repo_vault_links: true,
+                }],
+            };
+            let core = RuntimeCore::boot(config, base.join("state")).expect("boot");
+            let ws_id = core.workspaces[0].id;
+            assert!(core.resolve_vaults(ws_id).is_empty());
+            assert!(core.note_scope(ws_id).roots.is_empty());
+
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 }

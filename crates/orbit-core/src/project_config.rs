@@ -41,6 +41,9 @@ pub struct ProjectFile {
     pub in_git: bool,
     pub exists: bool,
     pub config: RepoConfig,
+    /// True when the file contains a `vault_links` key (even if every entry was skipped or had
+    /// the wrong TOML type).
+    pub vault_links_declared: bool,
     /// Entries that were skipped.
     pub warnings: Vec<String>,
     /// Why the file as a whole cannot be used. It is then never written.
@@ -51,6 +54,16 @@ impl ProjectFile {
     /// Whether edits made in the interface go to the repository file.
     pub fn accepts_edits(&self) -> bool {
         self.error.is_none() && (self.in_git || self.exists)
+    }
+
+    /// Whether this project file disables the "fall back to every configured vault" behavior.
+    ///
+    /// Fails closed whenever the file could not be loaded (invalid TOML, symlink, newer
+    /// `schema_version`, oversized/unreadable file) or declares a `vault_links` section (even if
+    /// all entries were rejected). A valid file with no `vault_links` section does not restrict
+    /// vaults.
+    pub fn restricts_vaults(&self) -> bool {
+        self.error.is_some() || self.vault_links_declared || !self.config.vault_links.is_empty()
     }
 }
 
@@ -309,7 +322,10 @@ pub fn load(folder: &Path) -> ProjectFile {
         Ok(Some(text)) => {
             out.exists = true;
             match parse_document(&text) {
-                Ok(doc) => out.config = parse_config(&doc, &mut out.warnings),
+                Ok(doc) => {
+                    out.vault_links_declared = doc.contains_key("vault_links");
+                    out.config = parse_config(&doc, &mut out.warnings);
+                }
                 Err(e) => out.error = Some(e),
             }
         }
@@ -410,9 +426,11 @@ fn apply_edit(doc: &mut DocumentMut, edit: &ProjectEdit) -> Result<(), String> {
             list.push(entry);
         }
         ProjectEdit::RemoveVaultLink(link) => {
-            remove_where(table_list(doc, "vault_links")?, |t| {
-                vault_link_of(t).ok().as_ref() == Some(link)
-            });
+            let list = table_list(doc, "vault_links")?;
+            remove_where(list, |t| vault_link_of(t).ok().as_ref() == Some(link));
+            if list.is_empty() {
+                doc.remove("vault_links");
+            }
         }
     }
     Ok(())

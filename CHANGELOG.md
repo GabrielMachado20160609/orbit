@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A `.orbit/project.toml` that cannot be loaded (invalid TOML, symlink, newer `schema_version`, size or read error), or whose `[[vault_links]]` are all rejected, no longer makes remote notes and `orbit-server` fall back to every configured vault (#356).
+
 ## [0.111.0] - 2026-12-29
 
 ### Added

@@ -59,7 +59,7 @@ You can link Obsidian reference content at three levels from the Notes sidebar (
 - **Folder:** exposes only that subfolder and its descendants.
 - **File:** exposes only that single Markdown note.
 
-Wider links cover narrower ones (covered links stay saved and display an **Included** badge without duplicating exposure). Whenever a project declares any vault link (even while pending approval), remote notes and `orbit-server` never fall back to exposing all configured vaults; remote note listing, reading, and saving enforce folder and file scope.
+Wider links cover narrower ones (covered links stay saved and display an **Included** badge without duplicating exposure). Whenever a project declares any vault link (even while pending approval or when all `[[vault_links]]` entries were rejected) or its `.orbit/project.toml` fails to load (invalid TOML, symlink, newer `schema_version`, or size/read error), remote notes and `orbit-server` never fall back to exposing all configured vaults; remote note listing, reading, and saving enforce folder and file scope.
 
 ## Multi-provider AI exposure
 

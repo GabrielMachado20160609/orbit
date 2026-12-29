@@ -157,7 +157,7 @@ pub(super) struct VaultSnapshot {
 
 impl VaultSnapshot {
     /// Reads the project file when needed. Never call it on the UI thread.
-    fn resolve(&self) -> Resolution {
+    fn resolve_with_file(&self) -> (Resolution, bool) {
         let loaded;
         let file = match &self.project {
             Some(file) => file,
@@ -166,14 +166,21 @@ impl VaultSnapshot {
                 &loaded
             }
         };
-        self.workspace
-            .resolve_vaults(&self.vaults, &file.config.vault_links, Some(&file.root))
+        let resolution =
+            self.workspace
+                .resolve_vaults(&self.vaults, &file.config.vault_links, Some(&file.root));
+        (resolution, file.restricts_vaults())
+    }
+
+    /// Reads the project file when needed. Never call it on the UI thread.
+    fn resolve(&self) -> Resolution {
+        self.resolve_with_file().0
     }
 
     /// Notes a paired device or the API may reach. Never call it on the UI thread.
     pub(super) fn note_scope(&self) -> NoteScope {
-        let resolution = self.resolve();
-        if resolution.declares_links() {
+        let (resolution, restricts) = self.resolve_with_file();
+        if resolution.declares_links() || restricts {
             NoteScope::linked(resolution.access, &self.vaults)
         } else {
             NoteScope::all(self.vaults.clone())
@@ -741,5 +748,45 @@ mod tests {
     fn lists_the_note(snapshot: &VaultSnapshot) -> bool {
         let message = orbit_core::remote::list_vault_notes(&snapshot.note_scope(), String::new());
         serde_json::to_string(&message).unwrap().contains("Plan.md")
+    }
+
+    #[test]
+    fn invalid_or_rejected_project_file_never_falls_back_to_all_vaults() {
+        for content in [
+            "schema_version = 1\n[[vault_links]\n",
+            "schema_version = 2\n",
+            "schema_version = 1\n\n[[vault_links]]\nvault = \"Work\"\nscope = \"file\"\npath = \"../../secret.md\"\n",
+        ] {
+            let mut f = fixture();
+            let ws = f.app.workspaces.last_mut().unwrap();
+            let vault = ws.linked_vaults[0].clone();
+            ws.unlink_vault(&vault);
+            std::fs::write(f.cwd().join(".orbit/project.toml"), content).unwrap();
+            let snapshot = f
+                .app
+                .remote_workspace_vaults(&f.project.to_string())
+                .unwrap();
+            assert!(snapshot.note_scope().roots.is_empty(), "{content}");
+            assert!(!lists_the_note(&snapshot), "{content}");
+        }
+
+        #[cfg(unix)]
+        {
+            let mut f = fixture();
+            let ws = f.app.workspaces.last_mut().unwrap();
+            let vault = ws.linked_vaults[0].clone();
+            ws.unlink_vault(&vault);
+            let outside = f.dir.join("outside.toml");
+            std::fs::write(&outside, PROJECT).unwrap();
+            let target = f.cwd().join(".orbit/project.toml");
+            std::fs::remove_file(&target).unwrap();
+            std::os::unix::fs::symlink(&outside, &target).unwrap();
+            let snapshot = f
+                .app
+                .remote_workspace_vaults(&f.project.to_string())
+                .unwrap();
+            assert!(snapshot.note_scope().roots.is_empty());
+            assert!(!lists_the_note(&snapshot));
+        }
     }
 }
