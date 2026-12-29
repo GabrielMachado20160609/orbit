@@ -8,6 +8,7 @@ use crate::startup::{PendingSessionRestore, TICK};
 impl OrbitApp {
     /// Disk and process work the window does not need to wait for.
     pub(super) fn startup_background_tasks(&self) -> Task<Message> {
+        self.apply_provider_pictures();
         let config_dir = self.storage.config_dir().to_path_buf();
         // Status line JSON files of tabs gone for more than a month.
         std::thread::spawn(move || {
@@ -20,6 +21,7 @@ impl OrbitApp {
                 Message::StartupAgentsDetected(found.unwrap_or_else(detect_agents))
             }),
             self.load_project_images_task(),
+            self.load_look_pictures(),
         ];
 
         let history_dir = self.orchestrator.history_dir.clone();

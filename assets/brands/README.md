@@ -30,6 +30,9 @@ Checked on December 26, 2026.
   `crates/orbit-relay/web/ui.js`; the `antigravity-arch.svg` in this folder is the official
   `favicon.svg`, kept as the vector source of the same mark.
 - No tinting with the color of the agent state, cropping or combining with another drawing. The
-  state (waiting, finished) shows as a dot beside it, never in the brand color.
+  state (waiting, finished) shows as a dot beside it, or as a ring around it on the Orbit map, never
+  in the brand color.
+- A picture the user picks for an agent (Settings > Appearance) replaces the mark as a whole; the
+  files here are never changed or mixed with it.
 - When replacing a file, update all three places: this folder, `Brand` (`apps/orbit/src/icons.rs`)
   and `AGENT_MARKS` (`crates/orbit-relay/web/ui.js`), and record the source in the table.

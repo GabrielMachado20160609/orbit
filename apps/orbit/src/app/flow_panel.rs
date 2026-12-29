@@ -28,12 +28,13 @@ use crate::orchestrator_ui::{
 };
 use crate::theme::{self, ThemeTokens};
 
+use super::side_panels::SidePanel;
 use super::*;
 
-const INSPECTOR_WIDTH: f32 = 316.0;
+pub(super) const INSPECTOR_WIDTH: f32 = 316.0;
 const INSPECTOR_NARROW_WIDTH: f32 = 272.0;
-/// Width of the history drawer ([`OrbitApp::view_orchestrator_sidebar`]).
-const HISTORY_WIDTH: f32 = 248.0;
+/// Room the cockpit keeps when the inspector is widened.
+const COCKPIT_MIN_WIDTH: f32 = 540.0;
 /// Below this window height the timeline and summary scroll together under the graph.
 const SHORT_WINDOW_HEIGHT: f32 = 760.0;
 const CACHE_COOLING_SECS: u64 = 60;
@@ -49,6 +50,11 @@ fn inspector_width(pane_width: f32) -> Option<f32> {
     } else {
         None
     }
+}
+
+/// Largest inspector that still leaves the cockpit usable.
+pub(super) fn inspector_room(pane_width: f32) -> f32 {
+    pane_width - 1.0 - COCKPIT_MIN_WIDTH
 }
 
 /// What the cockpit has room for at a given width.
@@ -302,32 +308,10 @@ impl OrbitApp {
         flow_rail_badge(&self.flow_badge_view(), &self.active_tokens)
     }
 
-    /// Width left for the Flow screen after the rail, the drawers and the side panels.
-    fn flow_pane_width(&self) -> f32 {
-        let focus = self.focus_mode.is_on();
-        let mut width = self.window_size.width - theme::dim::PANEL_MARGIN_RIGHT;
-        if focus {
-            // The rail is replaced by the same margin the canvas has on the right.
-            width -= theme::dim::PANEL_MARGIN_RIGHT;
-        } else {
-            width -= theme::dim::RAIL_WIDTH;
-            if self.inspector_visible {
-                width -= 321.0;
-            }
-            if self.sidebar_visible {
-                width -= match self.active_activity {
-                    ActivityItem::Orchestrator => HISTORY_WIDTH,
-                    _ => self.panel_widths().sidebar,
-                } + 1.0;
-            }
-            if self.config.vertical_tabs {
-                width -= super::vertical_tabs::VERTICAL_TABS_WIDTH + 1.0;
-            }
-        }
-        if self.agent_flow_shown() {
-            width -= AGENT_FLOW_WIDTH + 1.0;
-        }
-        width.max(0.0)
+    /// Width of the inspector beside the cockpit, as the person left it.
+    pub(super) fn flow_inspector_width(&self, pane: f32) -> Option<f32> {
+        let chosen = SidePanel::FlowInspector.chosen(self.side_widths);
+        inspector_width(pane).map(|fits| chosen.map_or(fits, |w| w.min(inspector_room(pane))))
     }
 
     /// Main Desktop Flow view: cockpit on the left and the Economy/Step inspector on the right.
@@ -336,9 +320,9 @@ impl OrbitApp {
         let flow = self.flow_view();
         let now_utc = Utc::now();
         let now_inst = Instant::now();
-        let pane = self.flow_pane_width();
+        let pane = self.side_layout().main;
 
-        match inspector_width(pane) {
+        match self.flow_inspector_width(pane) {
             Some(side) => row![
                 self.view_flow_cockpit(&flow, pane - side - 1.0, false, now_inst),
                 vertical_rule(1).style(theme::hairline_rule),

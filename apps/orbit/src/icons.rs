@@ -90,6 +90,8 @@ pub enum Icon {
     Cloud,
     /// Two connected workflow nodes (Flow view).
     Flow,
+    Eye,
+    EyeOff,
 }
 
 /// Marca oficial de um agente. As regras de cada uma estão em `assets/brands/README.md`: elas não
@@ -312,16 +314,27 @@ pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     }
 }
 
-/// Draw the official brand mark of an agent directly into an Iced canvas [`Frame`].
+/// Draw the mark of an agent, or the picture chosen for it in Settings > Appearance, directly into
+/// an Iced canvas [`Frame`].
 pub fn draw_agent_brand(
     frame: &mut Frame,
     kind: orbit_core::AgentKind,
     area: Rectangle,
     light: bool,
 ) {
+    if crate::look_art::draw_replacement(frame, kind, area, light) {
+        return;
+    }
     if let Some(brand) = Brand::of(agent_icon(kind)) {
         brand.draw(frame, area, light);
     }
+}
+
+fn agent_of(icon: Icon) -> Option<orbit_core::AgentKind> {
+    orbit_core::AgentKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| agent_icon(*kind) == icon)
 }
 
 #[cfg(test)]
@@ -397,6 +410,8 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Package,
     Icon::Cloud,
     Icon::Flow,
+    Icon::Eye,
+    Icon::EyeOff,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -631,9 +646,9 @@ impl<Message> canvas::Program<Message> for IconCanvas {
         let side = bounds.width.min(bounds.height);
         let ox = (bounds.width - side) * 0.5;
         let oy = (bounds.height - side) * 0.5;
-        if let Some(brand) = Brand::of(self.kind) {
+        if let Some(agent) = agent_of(self.kind) {
             let area = Rectangle::new(Point::new(ox, oy), Size::new(side, side));
-            brand.draw(&mut frame, area, tokens_from_theme(theme).is_light);
+            draw_agent_brand(&mut frame, agent, area, tokens_from_theme(theme).is_light);
             return vec![frame.into_geometry()];
         }
         let scale = side / 16.0;
@@ -745,6 +760,19 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                     b.line_to(p(10.0, 12.4));
                 });
                 frame.stroke(&ch, stroke);
+            }
+            Icon::Eye | Icon::EyeOff => {
+                let lids = Path::new(|b| {
+                    b.move_to(p(1.6, 8.0));
+                    b.quadratic_curve_to(p(8.0, 0.8), p(14.4, 8.0));
+                    b.quadratic_curve_to(p(8.0, 15.2), p(1.6, 8.0));
+                    b.close();
+                });
+                frame.stroke(&lids, stroke);
+                frame.stroke(&Path::circle(p(8.0, 8.0), 2.0 * scale), stroke);
+                if self.kind == Icon::EyeOff {
+                    frame.stroke(&Path::line(p(3.2, 13.4), p(12.8, 2.6)), stroke);
+                }
             }
             Icon::ChevronRight => {
                 let ch = Path::new(|b| {
@@ -1682,7 +1710,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 71);
+        assert_eq!(ALL_ICONS.len(), 73);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

@@ -360,7 +360,7 @@
     .session-copy strong { display: block; overflow: hidden; font-size: 15px; font-weight: 600; letter-spacing: -.015em; text-overflow: ellipsis; white-space: nowrap; }
     .session-copy small { display: block; margin-top: 2px; overflow: hidden; color: var(--fg-2); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
     .session-copy small.warn-txt { color: var(--warn-fg); }
-    .session-row:not(.project-row):not(.run-row) .session-copy strong { font: 500 14px var(--font-mono); letter-spacing: -.01em; }
+    .session-row:not(.project-row):not(.run-row):not(.hidden-toggle) .session-copy strong { font: 500 14px var(--font-mono); letter-spacing: -.01em; }
     .session-row time { flex: none; color: var(--fg-3); font-size: 12px; font-variant-numeric: tabular-nums; }
     .empty-note { margin: 0; padding: 16px; color: var(--fg-3); font-size: 13.5px; }
 
@@ -371,6 +371,10 @@
     .seg-option.active { background: var(--raised); color: var(--fg); font-weight: 600; }
 
     .project-row .saved-chevron { margin-left: 0; }
+    .hidden-group { margin-top: 12px; }
+    .hidden-toggle .session-copy strong { color: var(--fg-2); }
+    .hidden-chevron { flex: none; color: var(--fg-3); transform: rotate(-90deg); transition: transform 120ms; }
+    .hidden-chevron.open { transform: none; }
 
     /* Subscreen inline header (Project) */
     .project-page { padding-top: calc(var(--safe-top) + 10px); }
@@ -781,6 +785,7 @@
     .ds-group-head { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 4px; font-size: 11px; font-weight: 600; color: var(--fg-3); }
     .ds-ws-block { display: flex; flex-direction: column; gap: 2px; }
     .ds-ws-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; color: var(--fg-2); font-size: 13px; font-weight: 600; }
+    .ds-hidden { width: 100%; color: var(--fg-3); }
     .ds-ws-row.active { background: var(--sel); color: var(--fg); }
     .ds-ws-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ds-ws-act { width: 24px; height: 24px; border-radius: 6px; color: var(--fg-3); display: grid; place-items: center; flex: none; }

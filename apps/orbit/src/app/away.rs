@@ -719,7 +719,7 @@ impl OrbitApp {
                 tr("gastos").to_string(),
             ));
         }
-        let across = match self.panel_widths().main_pane < FOUR_ACROSS {
+        let across = match self.side_layout().main < FOUR_ACROSS {
             true => 2,
             false => stats.len(),
         };

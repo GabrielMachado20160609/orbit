@@ -610,6 +610,7 @@ mod tests {
                 status: RemoteAgentStatus::Idle,
                 finished: false,
             }],
+            hidden: false,
         }];
         tabs.sync_sessions("srv", &workspaces);
         assert_eq!(tabs.get(id).unwrap().title, "vim");

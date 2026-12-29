@@ -579,6 +579,8 @@ impl RuntimeCore {
                         finished: self.trackers.get(&s.id).is_some_and(|t| t.is_finished()),
                     })
                     .collect(),
+                // Hiding is a choice of each computer; the server has no list of its own.
+                hidden: false,
             })
             .collect()
     }

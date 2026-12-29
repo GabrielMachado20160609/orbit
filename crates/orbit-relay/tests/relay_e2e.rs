@@ -195,6 +195,7 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
                 status: RemoteAgentStatus::Running,
                 finished: false,
             }],
+            hidden: false,
         }],
     };
     desktop

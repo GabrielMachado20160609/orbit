@@ -21,6 +21,8 @@ pub enum Command {
     ToggleAgentInbox,
     /// Órbita: o mapa dos agentes de todos os projetos.
     OpenAgentMap,
+    /// Planetas, texturas e imagens da Órbita.
+    CustomizeAgentMap,
     /// O último resumo de enquanto você estava fora.
     OpenAwaySummary,
     /// Vai para o próximo agente que precisa de você ou que terminou.
@@ -93,6 +95,13 @@ pub enum Command {
     ToggleFocusMode,
     NewWorkspace,
     ProjectIcon,
+    /// Tira da lista o projeto que está na tela.
+    HideProject,
+    /// Abre um projeto oculto, que volta para a lista.
+    OpenHiddenProject {
+        id: orbit_core::WorkspaceId,
+        name: String,
+    },
     OpenSettings,
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
@@ -429,6 +438,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: Some("Ctrl+Shift+Y"),
         keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control activity atividade",
+    },
+    StaticCommand {
+        command: Command::CustomizeAgentMap,
+        title: "Personalizar a Órbita",
+        category: "Agents",
+        shortcut: None,
+        keywords: "orbita mapa planeta textura cor bolinha imagem provider agente logo aparencia customize orbit map planet",
     },
     StaticCommand {
         command: Command::OpenAwaySummary,
@@ -801,6 +817,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Workspace",
         shortcut: None,
         keywords: "icone ícone imagem icon image projeto project workspace logo",
+    },
+    StaticCommand {
+        command: Command::HideProject,
+        title: "Ocultar projeto atual",
+        category: "Workspace",
+        shortcut: None,
+        keywords: "ocultar esconder arquivar projeto workspace hide archive project",
     },
     StaticCommand {
         command: Command::OpenSettings,
@@ -1277,6 +1300,26 @@ fn launch_config_descriptor(
     }
 }
 
+/// `Projeto oculto: <nome>`, que abre o projeto e o devolve à lista.
+fn hidden_project_descriptor(id: orbit_core::WorkspaceId, name: &str) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::OpenHiddenProject {
+            id,
+            name: name.to_string(),
+        },
+        title: Cow::Owned(crate::i18n::trf(
+            "Projeto oculto: {name}",
+            &[("name", &name)],
+        )),
+        category: Cow::Borrowed("Workspace"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "projeto oculto ocultos mostrar abrir workspace hidden project show open {name}"
+        )),
+        task_source: None,
+    }
+}
+
 /// `Ambiente: <nome>` para trocar de perfil; o ativo aparece marcado.
 fn env_profile_descriptor(name: Option<&str>, active: bool) -> CommandDescriptor {
     let label = name.unwrap_or_else(|| crate::i18n::tr("padrão"));
@@ -1625,6 +1668,7 @@ pub struct CommandPalette {
     launch_config_commands: Vec<CommandDescriptor>,
     /// `Ambiente: <nome>` por perfil de variáveis, mais o padrão.
     env_profile_commands: Vec<CommandDescriptor>,
+    hidden_projects: Vec<(orbit_core::WorkspaceId, String)>,
     workspace_root: Option<PathBuf>,
     ssh_targets: Vec<orbit_core::ssh::SshTarget>,
     commands: Vec<CommandDescriptor>,
@@ -1659,6 +1703,7 @@ impl CommandPalette {
             snippet_commands: Vec::new(),
             launch_config_commands: Vec::new(),
             env_profile_commands: Vec::new(),
+            hidden_projects: Vec::new(),
             workspace_root: None,
             ssh_targets: Vec::new(),
             commands: static_commands(),
@@ -1780,6 +1825,11 @@ impl CommandPalette {
             .extend(self.launch_config_commands.iter().cloned());
         self.commands
             .extend(self.env_profile_commands.iter().cloned());
+        self.commands.extend(
+            self.hidden_projects
+                .iter()
+                .map(|(id, name)| hidden_project_descriptor(*id, name)),
+        );
         let panels = self.panels;
         self.commands
             .retain(|c| command_panel_visible(&c.command, panels));
@@ -1867,6 +1917,14 @@ impl CommandPalette {
         };
         if commands != self.env_profile_commands {
             self.env_profile_commands = commands;
+            self.rebuild_commands();
+        }
+    }
+
+    /// Lista os projetos ocultos como `Projeto oculto: <nome>`.
+    pub fn set_hidden_projects(&mut self, projects: &[(orbit_core::WorkspaceId, String)]) {
+        if self.hidden_projects != projects {
+            self.hidden_projects = projects.to_vec();
             self.rebuild_commands();
         }
     }

@@ -67,6 +67,7 @@ import {
   gitStatusTone,
   groupByProject,
   hasCapability,
+  hiddenLast,
   highlightCodeLine,
   inputChunks,
   isNewerVersion,
@@ -87,7 +88,9 @@ import {
   runStatusInfo,
   safetyLine,
   sessionProject,
+  sessionBusy,
   sessionViewMode,
+  splitHidden,
   statusInfo,
   statusOf,
   subtaskStateInfo,
@@ -281,6 +284,7 @@ const state = {
   safetyOpen: null,
   renamePending: null,
   sessionView: loadSessionView(),
+  hiddenOpen: false,
   projectId: null,
   returnScreen: "home",
   agentWorkspace: null,
@@ -1553,7 +1557,7 @@ function handleRemoteMessage(message) {
       if (!readOnly()) state.selfUpdate?.onStatus(message);
       break;
     case "workspaces": {
-      state.workspaces = message.workspaces ?? [];
+      state.workspaces = hiddenLast(message.workspaces ?? []);
       greetHost();
       if (openPending()) break;
       if (!state.projectId && state.workspaces.length) {
@@ -2710,6 +2714,13 @@ function renderProjectRow(project) {
   </button>`;
 }
 
+function renderHiddenToggle(count) {
+  return `<button class="session-row hidden-toggle" data-action="hidden-toggle" aria-expanded="${state.hiddenOpen}">
+    <span class="session-copy"><strong>${t("Ocultos ({0})", count)}</strong><small>${t("Ocultados no computador")}</small></span>
+    <span class="hidden-chevron${state.hiddenOpen ? " open" : ""}">${icon("chev-down", "icon-sm")}</span>
+  </button>`;
+}
+
 function renderViewToggle() {
   const option = (mode, label) => `<button class="seg-option${state.sessionView === mode ? " active" : ""}" data-view="${mode}" aria-pressed="${state.sessionView === mode}">${label}</button>`;
   return `<div class="seg" role="group" aria-label="${t("Mostrar terminais")}">${option("projects", t("Por projeto"))}${option("all", t("Todos"))}</div>`;
@@ -2728,17 +2739,20 @@ function renderSessionsSection(rows) {
     return `<section class="section"><p class="label">${t("Projetos")}</p><div class="list-group"><p class="empty-note">${t("Nenhum projeto aberto no computador.")}</p></div></section>`;
   }
   if (state.sessionView === "all") {
-    const body = rows.length
-      ? rows.map((row) => renderSessionRow(row)).join("")
+    const listed = rows.filter((row) => !row.hidden || sessionBusy(row));
+    const body = listed.length
+      ? listed.map((row) => renderSessionRow(row)).join("")
       : `<p class="empty-note">${t("Nenhum terminal aberto. Abra um projeto para iniciar um.")}</p>`;
     return `<section class="section" id="sessions-section">
       <div class="section-head"><p class="label">${t("Terminais")}</p>${renderViewToggle()}</div>
       <div class="list-group">${body}</div>
     </section>`;
   }
+  const { shown, hidden, listed } = splitHidden(projects, state.hiddenOpen);
   return `<section class="section" id="sessions-section">
     <div class="section-head"><p class="label">${t("Projetos")}</p>${renderViewToggle()}</div>
-    <div class="list-group">${projects.map(renderProjectRow).join("")}</div>
+    <div class="list-group">${shown.map(renderProjectRow).join("")}</div>
+    ${hidden.length ? `<div class="list-group hidden-group">${renderHiddenToggle(hidden.length)}${listed.map(renderProjectRow).join("")}</div>` : ""}
   </section>`;
 }
 
@@ -3948,8 +3962,11 @@ function emptyMessage(input) {
 
 function renderNewAgent() {
   const selected = state.agentWorkspace ?? state.projectId;
-  const workspaceOptions = state.workspaces.map((workspace) =>
+  const optionsFor = (list) => list.map((workspace) =>
     `<option value="${escapeHtml(workspace.id)}" ${String(workspace.id) === selected ? "selected" : ""}>${escapeHtml(workspace.name)}</option>`).join("");
+  const hidden = state.workspaces.filter((workspace) => workspace.hidden);
+  const workspaceOptions = optionsFor(state.workspaces.filter((workspace) => !workspace.hidden))
+    + (hidden.length ? `<optgroup label="${t("Ocultos")}">${optionsFor(hidden)}</optgroup>` : "");
   const provider = state.agentChoices.agent(state.agentProvider);
   const providerOptions = state.agentChoices.names().map(([id, label]) =>
     `<option value="${escapeHtml(id)}" ${id === provider ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
@@ -3983,31 +4000,37 @@ function renderWideShell() {
   const activeWs = state.workspaces.find((w) => String(w.id) === String(state.projectId)) ?? state.workspaces[0] ?? null;
   if (activeWs && !state.projectId) state.projectId = String(activeWs.id);
   const wsSessions = activeWs?.sessions ?? [];
-  const sidebarWorkspaces = state.workspaces.length
-    ? state.workspaces.map((ws) => {
-      const wsId = String(ws.id);
-      const isCurWs = activeWs && String(activeWs.id) === wsId;
-      const sessions = (ws.sessions ?? []).map((s) => {
-        const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
-        const cur = s.id === state.activeSession;
-        return `<div class="ds-sess-row${cur ? " active" : ""}">
-          <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}" aria-label="${escapeHtml(`${s.title} · ${st.label}`)}">
-            ${agentMark(s.title) || renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
-            <span class="ds-sess-label">${escapeHtml(s.title)}</span>
-          </button>
-          ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
-        </div>`;
-      }).join("");
-      return `<div class="ds-ws-block">
-        <div class="ds-ws-row${isCurWs ? " active" : ""}">
-          <button class="ds-ws-name" data-wide-ws="${escapeHtml(wsId)}">${escapeHtml(ws.name)}</button>
-          <button class="ds-ws-act" data-start-terminal="${escapeHtml(wsId)}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal em {0}", escapeHtml(ws.name))}">${icon("plus", "icon-xs")}</button>
-          <button class="ds-ws-act" data-start-agent="${escapeHtml(wsId)}" title="${t("Novo agente")}" aria-label="${t("Novo agente em {0}", escapeHtml(ws.name))}">${icon("bot", "icon-xs")}</button>
-          ${hasConversations() ? `<button class="ds-ws-act" data-past="${escapeHtml(wsId)}" title="${t("Conversas antigas")}" aria-label="${t("Conversas antigas de {0}", escapeHtml(ws.name))}">${icon("history", "icon-xs")}</button>` : ""}
-        </div>
-        ${sessions}
+  const groups = splitHidden(groupByProject(state.workspaces, state.statuses, state.activity), state.hiddenOpen);
+  const hiddenListed = new Set(groups.listed.map((project) => project.id));
+  if (activeWs?.hidden) hiddenListed.add(String(activeWs.id));
+  const wideWorkspace = (ws) => {
+    const wsId = String(ws.id);
+    const isCurWs = activeWs && String(activeWs.id) === wsId;
+    const sessions = (ws.sessions ?? []).map((s) => {
+      const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
+      const cur = s.id === state.activeSession;
+      return `<div class="ds-sess-row${cur ? " active" : ""}">
+        <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}" aria-label="${escapeHtml(`${s.title} · ${st.label}`)}">
+          ${agentMark(s.title) || renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
+          <span class="ds-sess-label">${escapeHtml(s.title)}</span>
+        </button>
+        ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
       </div>`;
-    }).join("")
+    }).join("");
+    return `<div class="ds-ws-block">
+      <div class="ds-ws-row${isCurWs ? " active" : ""}">
+        <button class="ds-ws-name" data-wide-ws="${escapeHtml(wsId)}">${escapeHtml(ws.name)}</button>
+        <button class="ds-ws-act" data-start-terminal="${escapeHtml(wsId)}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal em {0}", escapeHtml(ws.name))}">${icon("plus", "icon-xs")}</button>
+        <button class="ds-ws-act" data-start-agent="${escapeHtml(wsId)}" title="${t("Novo agente")}" aria-label="${t("Novo agente em {0}", escapeHtml(ws.name))}">${icon("bot", "icon-xs")}</button>
+        ${hasConversations() ? `<button class="ds-ws-act" data-past="${escapeHtml(wsId)}" title="${t("Conversas antigas")}" aria-label="${t("Conversas antigas de {0}", escapeHtml(ws.name))}">${icon("history", "icon-xs")}</button>` : ""}
+      </div>
+      ${sessions}
+    </div>`;
+  };
+  const sidebarWorkspaces = state.workspaces.length
+    ? state.workspaces.filter((ws) => !ws.hidden).map(wideWorkspace).join("")
+      + (groups.hidden.length ? `<button class="ds-ws-row ds-hidden" data-action="hidden-toggle" aria-expanded="${state.hiddenOpen}"><span class="ds-ws-name">${t("Ocultos ({0})", groups.hidden.length)}</span><span class="hidden-chevron${state.hiddenOpen ? " open" : ""}">${icon("chev-down", "icon-xs")}</span></button>` : "")
+      + state.workspaces.filter((ws) => hiddenListed.has(String(ws.id))).map(wideWorkspace).join("")
     : `<p class="empty-note">${t("Nenhum projeto aberto.")}</p>`;
 
   const tabs = wsSessions.map((s) => {
@@ -4215,12 +4238,13 @@ function renderSheet() {
   }
   if (state.sheet === "quick-new") {
     const projects = groupByProject(state.workspaces, state.statuses, state.activity);
-    const target = projects.find((p) => p.id === state.projectId) ?? projects[0];
+    const target = projects.find((p) => p.id === state.projectId) ?? projects.find((p) => !p.hidden) ?? projects[0];
+    const others = projects.filter((p) => !p.hidden);
     return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Abrir novo")}">
       <div class="sheet-grabber"></div>
       <div class="sheet-head"><h3>${t("Novo em {0}", escapeHtml(target?.name ?? t("projeto")))}</h3></div>
       ${target ? renderStartActions(target.id) : `<p class="empty-note">${t("Nenhum projeto aberto.")}</p>`}
-      ${projects.length > 1 ? `<p class="label" style="margin:0 4px 8px">${t("Ou escolha outro projeto")}</p><div class="list-group">${projects.map((p) => `<button class="sheet-row" data-project="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(projectSummary(p))}</small></button>`).join("")}</div>` : ""}
+      ${others.some((p) => p.id !== target?.id) ? `<p class="label" style="margin:0 4px 8px">${t("Ou escolha outro projeto")}</p><div class="list-group">${others.map((p) => `<button class="sheet-row" data-project="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(projectSummary(p))}</small></button>`).join("")}</div>` : ""}
     </div></div>`;
   }
   if (state.sheet === "tabs") {
@@ -5481,6 +5505,12 @@ function bindEvents() {
       state.agentWorkspace = button.dataset.startAgent;
       setScreen("new-agent");
       window.scrollTo(0, 0);
+    });
+  });
+  app.querySelectorAll('[data-action="hidden-toggle"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      state.hiddenOpen = !state.hiddenOpen;
+      render();
     });
   });
   app.querySelectorAll("[data-view]").forEach((button) => {

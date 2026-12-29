@@ -143,6 +143,7 @@ pub fn workspace_summaries<S: Into<AgentReport>>(
                     }
                 })
                 .collect(),
+            hidden: ws.hidden,
         })
         .collect()
 }
@@ -170,6 +171,7 @@ pub fn filter_guest_workspaces(
             }
             ws.path = String::new();
             ws.id = String::new();
+            ws.hidden = false;
             Some(ws)
         })
         .collect()
@@ -1813,6 +1815,7 @@ mod tests {
                     status: RemoteAgentStatus::Idle,
                     finished: false,
                 }],
+                hidden: false,
             }]
         }
 
@@ -2853,6 +2856,7 @@ mod tests {
                     name: "orbit".into(),
                     path: "/srv/orbit".into(),
                     sessions: vec![],
+                    hidden: false,
                 }]
             }
             fn session_running(&self, id: SessionId) -> bool {

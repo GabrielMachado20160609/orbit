@@ -36,8 +36,6 @@ use crate::i18n::{language, tr, trf, Language};
 use crate::icons::{self, Icon};
 use crate::theme::{self, with_alpha, ThemeTokens};
 
-/// Largura da barra lateral do Git.
-pub const SIDEBAR_WIDTH: f32 = 264.0;
 /// Linhas de diff desenhadas por arquivo.
 const MAX_DIFF_ROWS: usize = 3_000;
 const FILES_WIDTH: f32 = 340.0;
@@ -652,7 +650,7 @@ fn build_tree<'a>(branches: impl Iterator<Item = (&'a str, &'a BranchRef)>) -> T
     root
 }
 
-pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font, width: f32) -> Element<'_, Msg> {
     let repo_name = view
         .root
         .as_ref()
@@ -795,7 +793,7 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font) -> Element<'_, M
         )
         .spacing(10),
     )
-    .width(Length::Fixed(SIDEBAR_WIDTH))
+    .width(Length::Fixed(width))
     .height(Length::Fill)
     .padding(Padding {
         top: 12.0,

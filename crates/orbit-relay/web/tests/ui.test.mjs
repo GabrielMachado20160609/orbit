@@ -33,6 +33,8 @@ import {
   gitLaneColor,
   gitStatusTone,
   groupByProject,
+  hiddenLast,
+  splitHidden,
   highlightCodeLine,
   inputChunks,
   layoutGraph,
@@ -163,6 +165,27 @@ test("groupByProject puts the ones that need you first and empty projects last",
   assert.equal(projects[1].at, 9);
   assert.equal(projects[0].at, null);
   assert.equal("index" in projects[0], false);
+});
+
+test("hidden projects go last and only the busy ones show while the group is closed", () => {
+  const workspaces = hiddenLast([
+    { id: "h1", name: "parado", path: "/w/parado", hidden: true, sessions: [{ id: "1", title: "sh", kind: "shell", status: "idle" }] },
+    { id: "w1", name: "api", path: "/w/api", sessions: [] },
+    { id: "h2", name: "rodando", path: "/w/rodando", hidden: true, sessions: [{ id: "2", title: "claude", kind: "agent", status: "running" }] },
+  ]);
+  assert.deepEqual(workspaces.map((workspace) => workspace.id), ["w1", "h1", "h2"]);
+  assert.deepEqual(hiddenLast(undefined), []);
+  const ids = (projects) => projects.map((project) => project.id);
+  const closed = splitHidden(groupByProject(workspaces));
+  assert.deepEqual(ids(closed.shown), ["w1"]);
+  assert.deepEqual(ids(closed.hidden), ["h1", "h2"]);
+  assert.deepEqual(ids(closed.listed), ["h2"]);
+  assert.deepEqual(ids(splitHidden(groupByProject(workspaces), true).listed), ["h1", "h2"]);
+  // One that waits for you, or that just finished, shows too.
+  const asking = groupByProject(workspaces, new Map([["1", "awaiting_approval"]]));
+  assert.deepEqual(ids(splitHidden(asking).listed), ["h1", "h2"]);
+  // A computer that does not know the feature sends no "hidden".
+  assert.equal(groupByProject([{ id: "w", sessions: [] }])[0].hidden, false);
 });
 
 test("projectSummary counts terminals and what needs you", () => {
