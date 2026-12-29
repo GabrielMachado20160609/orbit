@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Mermaid diagrams in the Markdown preview**: `mermaid` code blocks in a Markdown file are drawn as diagrams, in the light and dark themes, for flowchart, sequence, class, state, ER, Gantt, pie, mindmap, git graph, journey and timeline. Other diagram types show the code with a note that they are not supported yet.
 
+## [0.115.0] - 2026-12-29
+
 ### Changed
 
 - Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
