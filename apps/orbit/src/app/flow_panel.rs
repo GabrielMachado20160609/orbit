@@ -306,7 +306,10 @@ impl OrbitApp {
     fn flow_pane_width(&self) -> f32 {
         let focus = self.focus_mode.is_on();
         let mut width = self.window_size.width - theme::dim::PANEL_MARGIN_RIGHT;
-        if !focus {
+        if focus {
+            // The rail is replaced by the same margin the canvas has on the right.
+            width -= theme::dim::PANEL_MARGIN_RIGHT;
+        } else {
             width -= theme::dim::RAIL_WIDTH;
             if self.inspector_visible {
                 width -= 321.0;

@@ -6,14 +6,15 @@ Orbit supports fully customizable UI and terminal themes stored as `.toml` files
 - **Windows**: `%APPDATA%\Orbit\themes\`
 - **Custom override**: `$ORBIT_CONFIG_DIR/themes/`
 
-On first launch, if `themes/` does not exist or contains no `.toml` files, Orbit automatically writes all 6 built-in themes into `themes/` so you can inspect, tweak, or duplicate any of them.
+On first launch, if `themes/` does not exist or contains no `.toml` files, Orbit automatically writes all 7 built-in themes into `themes/` so you can inspect, tweak, or duplicate any of them.
 
 ## Built-in Themes
 
 | File | Name | Tone | Inspiration |
 | --- | --- | --- | --- |
-| `orbit-dark.toml` | Orbit Dark | Dark | Deep graphite + Orbit violet/indigo accent (default) |
-| `orbit-light.toml` | Orbit Light | Light | Cool paper neutrals + deep indigo accent |
+| `orbit-dark.toml` | Orbit Obsidian | Dark | Near-black neutrals + periwinkle accent (default) |
+| `orbit-aurora.toml` | Orbit Aurora | Dark | Indigo night surfaces + violet accent |
+| `orbit-light.toml` | Orbit Paper | Light | Warm paper surfaces + deep indigo accent |
 | `nordic-frost.toml` | Nordic Frost | Dark | Arctic slate & glacier cyan palette |
 | `midnight-plum.toml` | Midnight Plum | Dark | Nocturnal plum & pastel violet palette |
 | `solar-dusk.toml` | Solar Dusk | Dark | Deep petrol-blue & warm parchment palette |
@@ -25,7 +26,8 @@ On first launch, if `themes/` does not exist or contains no `.toml` files, Orbit
 - **Compare without saving**: hold `Alt` while hovering a theme card to apply it temporarily, even while the theme editor has unsaved changes (the draft is kept). Hold the **Comparar** button to see the previously active theme (works for imported themes picked under *Outros temas*). Releasing restores the active theme; nothing is written to `config.toml`.
 - **Command Palette (`Ctrl+K`)**: search for `Tema: <name>` (navigating with arrow keys or hovering also previews live; press `Enter` or click to apply).
 - **Hot-Reload**: saving, adding, or removing any `.toml` file inside `themes/` is detected automatically (~1s polling on mtime/size) and applied live without restarting Orbit.
-- **Backward Compatibility**: legacy `theme = "dark"` and `theme = "light"` entries in `config.toml` automatically map to `orbit-dark` and `orbit-light`.
+- **Backward Compatibility**: legacy `theme = "dark"` and `theme = "light"` entries in `config.toml` automatically map to `orbit-dark` and `orbit-light`. The IDs did not change when Orbit Dark and Orbit Light were renamed Orbit Obsidian and Orbit Paper: untouched seeded files are upgraded in place and edited files are kept.
+- **Orbit Aurora** is offered from memory when `themes/orbit-aurora.toml` is absent; a file with that name overrides it.
 
 ## TOML Schema Reference
 

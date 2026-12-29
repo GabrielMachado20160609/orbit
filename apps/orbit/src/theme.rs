@@ -213,7 +213,10 @@ pub mod dim {
     pub const PALETTE_WIDTH: f32 = 640.0;
     pub const PALETTE_TOP: f32 = 96.0;
     pub const PALETTE_FIELD: f32 = 56.0;
+    /// Chrome gap beside the canvas (right side, and left side in focus mode).
     pub const PANEL_MARGIN_RIGHT: f32 = 8.0;
+    /// Chrome gap above and below the canvas.
+    pub const PANEL_MARGIN_Y: f32 = 4.0;
     pub const TAB_HEIGHT: f32 = 28.0;
     pub const WINDOW_BUTTON_WIDTH: f32 = 46.0;
     pub const WINDOW_ICON: f32 = 14.0;
@@ -267,32 +270,36 @@ impl ThemeTokens {
         let overlay = overlay_tokens(resolved.is_light);
         let panel = hex_to_color(resolved.bg_root);
         let muted = hex_to_color(resolved.text_muted);
-        let is_minimal_builtin = resolved.is_builtin
-            && (resolved.id == orbit_core::DEFAULT_THEME_ID
-                || resolved.id == orbit_core::LIGHT_THEME_ID);
-        let (fg4, syntax_string, syntax_number) = if is_minimal_builtin && resolved.is_light {
-            (
-                rgb(0xBF, 0xC1, 0xC5),
-                rgb(0x2F, 0x7D, 0x4F),
-                rgb(0x9A, 0x6A, 0x0C),
-            )
-        } else if is_minimal_builtin {
-            (
-                rgb(0x45, 0x47, 0x4D),
-                rgb(0x9C, 0xCB, 0x9A),
-                rgb(0xE0, 0xB3, 0x5B),
-            )
-        } else {
-            (
-                fg4_for(muted, panel),
-                mix(
-                    hex_to_color(resolved.success),
-                    hex_to_color(resolved.text_primary),
-                    0.35,
-                ),
-                hex_to_color(resolved.warning),
-            )
-        };
+        let (fg4, syntax_string, syntax_number) =
+            if resolved.is_builtin && resolved.id == orbit_core::LIGHT_THEME_ID {
+                (
+                    rgb(0xBF, 0xBA, 0xB0),
+                    rgb(0x2B, 0x75, 0x50),
+                    rgb(0x8D, 0x5F, 0x0A),
+                )
+            } else if resolved.is_builtin && resolved.id == orbit_core::DEFAULT_THEME_ID {
+                (
+                    rgb(0x4B, 0x4D, 0x57),
+                    rgb(0xA3, 0xCF, 0xA0),
+                    rgb(0xE0, 0xB3, 0x5B),
+                )
+            } else if resolved.is_builtin && resolved.id == orbit_core::AURORA_THEME_ID {
+                (
+                    rgb(0x51, 0x53, 0x72),
+                    rgb(0x9F, 0xD6, 0xB4),
+                    rgb(0xE8, 0xBD, 0x72),
+                )
+            } else {
+                (
+                    fg4_for(muted, panel),
+                    mix(
+                        hex_to_color(resolved.success),
+                        hex_to_color(resolved.text_primary),
+                        0.35,
+                    ),
+                    hex_to_color(resolved.warning),
+                )
+            };
         Self {
             bg_root: hex_to_color(resolved.bg_root),
             bg_chrome: hex_to_color(resolved.bg_chrome),
@@ -421,81 +428,81 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
-/// Fallback Orbit Dark tokens (used when an unregistered Iced `Theme` is passed).
+/// Fallback Orbit Obsidian tokens (used when an unregistered Iced `Theme` is passed).
 pub const DARK: ThemeTokens = ThemeTokens {
-    bg_root: rgb(17, 18, 20),
-    bg_chrome: rgb(10, 11, 12),
-    bg_sidebar: rgb(17, 18, 20),
-    bg_surface: rgb(24, 25, 28),
-    bg_surface_alt: rgb(22, 23, 26),
-    bg_surface_pressed: rgb(26, 27, 30),
-    bg_input: rgb(26, 27, 30),
-    divider: rgb(31, 32, 34),
-    border_subtle: rgb(31, 32, 34),
-    border_strong: rgb(41, 42, 44),
-    border_active: rgb(123, 147, 255),
-    text_primary: rgb(237, 237, 239),
-    text_secondary: rgb(174, 176, 181),
-    text_muted: rgb(128, 131, 137),
-    accent: rgb(123, 147, 255),
-    accent_hover: rgb(149, 168, 255),
-    accent_pressed: rgb(102, 128, 240),
-    accent_soft: rgb(157, 175, 255),
-    on_accent: rgb(10, 11, 12),
+    bg_root: rgb(17, 18, 22),
+    bg_chrome: rgb(9, 9, 12),
+    bg_sidebar: rgb(14, 15, 19),
+    bg_surface: rgb(24, 26, 32),
+    bg_surface_alt: rgb(27, 29, 36),
+    bg_surface_pressed: rgb(32, 34, 42),
+    bg_input: rgb(22, 24, 30),
+    divider: rgb(31, 33, 39),
+    border_subtle: rgb(31, 33, 39),
+    border_strong: rgb(42, 44, 52),
+    border_active: rgb(139, 157, 255),
+    text_primary: rgb(237, 237, 240),
+    text_secondary: rgb(176, 178, 186),
+    text_muted: rgb(133, 136, 148),
+    accent: rgb(139, 157, 255),
+    accent_hover: rgb(163, 177, 255),
+    accent_pressed: rgb(116, 136, 242),
+    accent_soft: rgb(169, 182, 255),
+    on_accent: rgb(10, 11, 14),
     success: rgb(76, 195, 138),
     danger: rgb(242, 97, 109),
     warning: rgb(224, 179, 91),
     warning_hover: rgb(234, 196, 122),
     warning_pressed: rgb(201, 154, 69),
-    on_warning: rgb(10, 11, 12),
-    backdrop: Color::from_rgba(0.0, 0.0, 0.0, 0.42),
-    shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+    on_warning: rgb(10, 11, 14),
+    backdrop: Color::from_rgba(0.0 / 255.0, 0.0 / 255.0, 0.0 / 255.0, 107.0 / 255.0),
+    shadow: Color::from_rgba(0.0 / 255.0, 0.0 / 255.0, 0.0 / 255.0, 140.0 / 255.0),
     is_light: false,
     radius_base: DEFAULT_THEME_RADIUS,
     ui_font_family: Family::Name(UI_FONT_FAMILY),
     terminal_palette: TerminalPalette::dark(),
     transparent_terminal_bg: false,
     panel_surface_alpha: 1.0,
-    raised: rgb(24, 25, 28),
+    raised: rgb(24, 26, 32),
     hover: overlay_tokens(false).hover,
     sel: overlay_tokens(false).sel,
     line: overlay_tokens(false).line,
     line2: overlay_tokens(false).line2,
-    fg4: rgb(69, 71, 77),
-    accent_tint: Color::from_rgba(123.0 / 255.0, 147.0 / 255.0, 1.0, 0.14),
-    syntax_string: rgb(156, 203, 154),
+    fg4: rgb(75, 77, 87),
+    accent_tint: Color::from_rgba(139.0 / 255.0, 157.0 / 255.0, 1.0, 0.14),
+    syntax_string: rgb(163, 207, 160),
     syntax_number: rgb(224, 179, 91),
 };
 
-/// Fallback Orbit Light tokens (used when an unregistered light Iced `Theme` is passed).
+/// Fallback Orbit Paper tokens (used when an unregistered light Iced `Theme` is passed).
 pub const LIGHT: ThemeTokens = ThemeTokens {
-    bg_root: rgb(255, 255, 255),
-    bg_chrome: rgb(239, 239, 237),
-    bg_sidebar: rgb(255, 255, 255),
+    bg_root: rgb(255, 253, 249),
+    bg_chrome: rgb(239, 236, 229),
+    bg_sidebar: rgb(248, 246, 241),
     bg_surface: rgb(255, 255, 255),
-    bg_surface_alt: rgb(246, 246, 246),
-    bg_surface_pressed: rgb(241, 241, 241),
-    bg_input: rgb(255, 255, 255),
-    divider: rgb(237, 237, 237),
-    border_subtle: rgb(237, 237, 237),
-    border_strong: rgb(227, 227, 227),
-    border_active: rgb(69, 96, 230),
-    text_primary: rgb(23, 24, 26),
-    text_secondary: rgb(71, 73, 78),
-    text_muted: rgb(106, 109, 115),
-    accent: rgb(69, 96, 230),
-    accent_hover: rgb(58, 83, 209),
-    accent_pressed: rgb(47, 69, 184),
-    accent_soft: rgb(107, 130, 238),
+    bg_surface_alt: rgb(242, 239, 232),
+    bg_surface_pressed: rgb(234, 230, 221),
+    bg_input: rgb(246, 244, 238),
+    divider: rgb(235, 231, 223),
+    border_subtle: rgb(235, 231, 223),
+    border_strong: rgb(221, 216, 205),
+    border_active: rgb(61, 85, 204),
+    text_primary: rgb(28, 26, 23),
+    text_secondary: rgb(73, 69, 62),
+    text_muted: rgb(103, 98, 90),
+    accent: rgb(61, 85, 204),
+    accent_hover: rgb(51, 73, 184),
+    accent_pressed: rgb(42, 61, 158),
+    accent_soft: rgb(99, 119, 219),
     on_accent: rgb(255, 255, 255),
-    success: rgb(30, 154, 98),
-    danger: rgb(214, 58, 75),
-    warning: rgb(175, 122, 18),
-    warning_hover: rgb(149, 103, 15),
-    warning_pressed: rgb(124, 86, 12),
-    on_warning: rgb(23, 24, 26),
-    backdrop: Color::from_rgba(0.0, 0.0, 0.0, 0.18),
-    shadow: Color::from_rgba(20.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 0.16),
+    success: rgb(24, 122, 79),
+    danger: rgb(191, 47, 64),
+    warning: rgb(140, 96, 8),
+    warning_hover: rgb(119, 81, 6),
+    warning_pressed: rgb(99, 67, 5),
+    on_warning: rgb(255, 255, 255),
+    backdrop: Color::from_rgba(70.0 / 255.0, 64.0 / 255.0, 50.0 / 255.0, 66.0 / 255.0),
+    shadow: Color::from_rgba(60.0 / 255.0, 50.0 / 255.0, 25.0 / 255.0, 41.0 / 255.0),
     is_light: true,
     radius_base: DEFAULT_THEME_RADIUS,
     ui_font_family: Family::Name(UI_FONT_FAMILY),
@@ -507,10 +514,10 @@ pub const LIGHT: ThemeTokens = ThemeTokens {
     sel: overlay_tokens(true).sel,
     line: overlay_tokens(true).line,
     line2: overlay_tokens(true).line2,
-    fg4: rgb(191, 193, 197),
-    accent_tint: Color::from_rgba(69.0 / 255.0, 96.0 / 255.0, 230.0 / 255.0, 0.10),
-    syntax_string: rgb(47, 125, 79),
-    syntax_number: rgb(154, 103, 0),
+    fg4: rgb(191, 186, 176),
+    accent_tint: Color::from_rgba(61.0 / 255.0, 85.0 / 255.0, 204.0 / 255.0, 0.10),
+    syntax_string: rgb(43, 117, 80),
+    syntax_number: rgb(141, 95, 10),
 };
 
 fn theme_registry() -> &'static RwLock<HashMap<String, ThemeTokens>> {
@@ -800,47 +807,51 @@ pub fn chrome_container(theme: &Theme) -> container::Style {
     }
 }
 
-/// The single rounded content panel (`bg`, radius 10, no border). Light themes add a 1px
-/// `rgba(0,0,0,.05)` ring and a `0 1px 2px rgba(0,0,0,.04)` shadow.
+/// The floating content canvas. Its hairline comes from [`panel_ring`], drawn above the panel
+/// content by `PanelFrame`, so children with their own background cannot cover it.
 pub fn content_panel(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
-    let (border, shadow) = panel_ring_and_shadow(&t);
     container::Style {
         background: Some(Background::Color(with_alpha(
             t.bg_root,
             t.bg_root.a * t.panel_surface_alpha,
         ))),
-        border,
-        shadow,
+        border: Border {
+            radius: panel_radius(&t).into(),
+            ..Border::default()
+        },
+        shadow: panel_shadow(&t),
         text_color: Some(t.text_primary),
     }
 }
 
-/// Ring + shadow of the content panel for the given tokens.
-pub fn panel_ring_and_shadow(t: &ThemeTokens) -> (Border, Shadow) {
+/// Canvas corner radius. Capped at 12px because native web views are square: a larger custom
+/// radius would let their corners stick out of the canvas.
+pub fn panel_radius(t: &ThemeTokens) -> f32 {
+    t.radius_lg().min(12.0)
+}
+
+/// 1px hairline around the canvas.
+pub fn panel_ring(t: &ThemeTokens) -> Color {
+    t.line2
+}
+
+/// Only light themes cast a shadow: on dark chrome it is invisible and costs a software blur.
+fn panel_shadow(t: &ThemeTokens) -> Shadow {
     if t.is_light {
-        (
-            Border {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.05),
-                width: 1.0,
-                radius: radius::PANEL.into(),
-            },
-            Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.04),
-                offset: Vector::new(0.0, 1.0),
-                blur_radius: 2.0,
-            },
-        )
+        Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.04),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 2.0,
+        }
     } else {
-        (
-            Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: radius::PANEL.into(),
-            },
-            Shadow::default(),
-        )
+        Shadow::default()
     }
+}
+
+/// Tab pill radius: fully rounded at the default theme radius, square when it is 0.
+pub fn tab_radius(t: &ThemeTokens) -> f32 {
+    (t.radius_base * 14.0 / 6.0).clamp(0.0, 14.0)
 }
 
 /// Floating layer elevation (section 2.7): palette and tooltips only.
@@ -865,29 +876,40 @@ pub fn floating_ring(t: &ThemeTokens) -> Color {
     }
 }
 
-/// Title-bar tab: inactive transparent / `fg-3` (hover `hover` / `fg-2`), active `sel` / `fg`.
+/// Borderless tab pill: inactive transparent / `fg-3` (hover `hover` / `fg-2`), active filled
+/// with the raised surface (dark) or the canvas color (light).
 pub fn topbar_tab(active: bool, hovered: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let t = tokens_from_theme(theme);
-        // A aba ativa usa o fundo do painel de conteúdo com um anel fino, como se fosse a
-        // ponta do painel na barra; a linha de acento embaixo vem de `topbar_tab_marker`.
-        let (bg, fg, ring) = if active {
-            (t.bg_root, t.text_primary, t.line)
+        let (bg, fg) = if active {
+            let fill = if t.is_light { t.bg_root } else { t.bg_surface };
+            (fill, t.text_primary)
         } else if hovered {
-            (t.hover, t.text_secondary, Color::TRANSPARENT)
+            (t.hover, t.text_secondary)
         } else {
-            (Color::TRANSPARENT, t.text_muted, Color::TRANSPARENT)
+            (Color::TRANSPARENT, t.text_muted)
         };
         container::Style {
             background: Some(Background::Color(bg)),
             text_color: Some(fg),
             border: Border {
-                color: ring,
-                width: if active { 1.0 } else { 0.0 },
-                radius: radius::TAB.into(),
+                radius: tab_radius(&t).into(),
+                ..Border::default()
             },
             ..Default::default()
         }
+    }
+}
+
+/// Pill of the vertical tab list. It sits on the canvas instead of the chrome, where the light
+/// canvas color would not stand out, so the active tab uses the selection overlay.
+pub fn vertical_tab(active: bool, hovered: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let mut style = topbar_tab(active, hovered)(theme);
+        if active {
+            style.background = Some(Background::Color(tokens_from_theme(theme).sel));
+        }
+        style
     }
 }
 
@@ -911,7 +933,7 @@ pub fn rail_marker(active: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// Linha de acento de 2px na base da aba ativa.
+/// Accent line that marks where a dragged tab will land.
 pub fn topbar_tab_marker(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
@@ -2559,13 +2581,28 @@ mod tests {
     }
 
     #[test]
-    fn fallback_tokens_match_the_builtin_theme_text_colors() {
+    fn shell_radii_follow_the_theme_and_stay_capped() {
+        for (base, panel, tab) in [
+            (0.0, 0.0, 0.0),
+            (3.0, 6.0, 7.0),
+            (6.0, 12.0, 14.0),
+            (16.0, 12.0, 14.0),
+        ] {
+            let t = ThemeTokens {
+                radius_base: base,
+                ..DARK
+            };
+            assert_eq!(panel_radius(&t), panel, "panel at {base}");
+            assert_eq!(tab_radius(&t), tab, "tab at {base}");
+        }
+    }
+
+    #[test]
+    fn fallback_tokens_match_the_builtin_themes() {
         let catalog = ThemeCatalog::builtins_only();
         for (id, fallback) in [("orbit-dark", DARK), ("orbit-light", LIGHT)] {
             let resolved = ThemeTokens::from_resolved(catalog.find(id).unwrap());
-            assert_eq!(resolved.text_primary, fallback.text_primary, "{id}");
-            assert_eq!(resolved.text_secondary, fallback.text_secondary, "{id}");
-            assert_eq!(resolved.text_muted, fallback.text_muted, "{id}");
+            assert_eq!(resolved, fallback, "{id}");
         }
     }
 
@@ -2614,8 +2651,8 @@ mod tests {
         let updated = raw
             .replace("font = \"Inter\"", "font = \"DejaVu Sans\"")
             .replace("radius = 6.0", "radius = 11.0")
-            .replace("bg = \"#111214\"", "bg = \"#11151f\"")
-            .replace("base = \"#7b93ff\"", "base = \"#22c55e\"")
+            .replace("bg = \"#111216\"", "bg = \"#11151f\"")
+            .replace("base = \"#8b9dff\"", "base = \"#22c55e\"")
             .replace("red = \"#f2616d\"", "red = \"#ef4444\"");
         std::fs::write(&path, updated).expect("write modified toml");
 

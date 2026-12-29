@@ -6481,7 +6481,11 @@ impl OrbitApp {
         } else {
             0.0
         };
-        let rail_width = if focus { 0.0 } else { ACTIVITY_BAR_WIDTH };
+        let rail_width = if focus {
+            theme::dim::PANEL_MARGIN_RIGHT
+        } else {
+            ACTIVITY_BAR_WIDTH
+        };
         let content_width = (self.window_size.width
             - rail_width
             - theme::dim::PANEL_MARGIN_RIGHT
@@ -6537,10 +6541,8 @@ impl OrbitApp {
         };
         let panel_frame = PanelFrame {
             chrome: chrome_fill,
-            ring: tokens
-                .is_light
-                .then(|| Color::from_rgba(0.0, 0.0, 0.0, 0.05)),
-            radius: theme::radius::PANEL,
+            ring: Some(theme::panel_ring(&tokens)),
+            radius: theme::panel_radius(&tokens),
         };
         let panel = stack![
             container(panel_row)
@@ -6553,9 +6555,16 @@ impl OrbitApp {
         .height(Length::Fill);
 
         let mut body_row = row![].height(Length::Fill).width(Length::Fill);
-        if !focus {
-            body_row = body_row.push(self.view_activity_bar());
-        }
+        body_row = body_row.push(if focus {
+            Space::new(
+                Length::Fixed(theme::dim::PANEL_MARGIN_RIGHT),
+                Length::Shrink,
+            )
+            .into()
+        } else {
+            self.view_activity_bar()
+        });
+        let panel = container(panel).padding([theme::dim::PANEL_MARGIN_Y, 0.0]);
         let body_row = body_row.push(panel).push(Space::new(
             Length::Fixed(theme::dim::PANEL_MARGIN_RIGHT),
             Length::Shrink,
@@ -11409,7 +11418,7 @@ impl OrbitApp {
                     }
                 }
             };
-            label = label.push(status_dot(color, 5.0));
+            label = label.push(status_dot(color, 6.0));
         }
         // Todo tipo de aba tem seu ícone, para a fileira ler como abas e não como texto solto.
         let kind_icon = if let Some(agent) = self.tab_active_agent(tab) {
@@ -11551,7 +11560,7 @@ impl OrbitApp {
         }
     }
 
-    /// Text-only tab: inactive transparent `fg-3`, active `sel`/`fg`, optional 5px state dot,
+    /// Borderless pill tab with an optional 6px state dot,
     /// close button only on hover or when active.
     fn view_topbar_tab<'a>(
         &'a self,
@@ -11589,6 +11598,8 @@ impl OrbitApp {
                         Length::Fixed(2.0)
                     ),
                 ];
+                // Inset so the square ends stay inside the rounded pill.
+                let line = container(line).padding([0.0, theme::tab_radius(&tokens)]);
                 stack![
                     tab_body,
                     column![Space::new(Length::Fill, Length::Fill), line]
@@ -11596,21 +11607,6 @@ impl OrbitApp {
                 ]
                 .into()
             }
-            None if is_active => stack![
-                tab_body,
-                column![
-                    Space::new(Length::Fill, Length::Fill),
-                    row![
-                        Space::new(Length::Fixed(10.0), Length::Fixed(2.0)),
-                        container(Space::new(Length::Fill, Length::Fixed(2.0)))
-                            .width(Length::Fill)
-                            .style(theme::topbar_tab_marker),
-                        Space::new(Length::Fixed(10.0), Length::Fixed(2.0)),
-                    ],
-                ]
-                .height(Length::Fixed(theme::dim::TAB_HEIGHT)),
-            ]
-            .into(),
             None => tab_body.into(),
         };
         let tab_body: Element<'a, Message> = match self.tab_drop_side(tab.id) {
@@ -12777,7 +12773,7 @@ impl OrbitApp {
                 head("CPU", 58.0),
                 head(tr("Memória"), 78.0),
                 head(tr("Tempo"), 64.0),
-                container(horizontal_space()).width(Length::Fixed(112.0)),
+                container(horizontal_space()).width(Length::Fixed(108.0)),
             ]
             .spacing(8)
             .padding([0, 8]),
@@ -12847,7 +12843,7 @@ impl OrbitApp {
                                     .align_x(alignment::Horizontal::Right),
                             )
                             .padding([3, 8])
-                            .width(Length::Fixed(112.0))
+                            .width(Length::Fixed(108.0))
                             .style(theme::icon_ghost_button)
                             .on_press(Message::ProcessesEnd(group.session, r.pid)),
                         ]
@@ -14396,8 +14392,8 @@ impl OrbitApp {
         let export_open = self.theme_editor.io_panel() == ThemeIoPanel::Export;
 
         let themes = self.theme_catalog.themes();
-        let thumb_ids: Vec<&str> = vec!["orbit-dark", "orbit-light"];
-        let mut thumbs = row![].spacing(12);
+        let thumb_ids: Vec<&str> = vec!["orbit-dark", "orbit-aurora", "orbit-light"];
+        let mut thumbs = row![].spacing(10);
         for id in &thumb_ids {
             if let Some(entry) = themes.iter().find(|t| t.id == *id) {
                 thumbs = thumbs.push(self.view_theme_thumb(entry, tokens));
@@ -16094,7 +16090,7 @@ impl OrbitApp {
         ];
         let frame = container(preview)
             .padding(3)
-            .width(Length::Fixed(112.0))
+            .width(Length::Fixed(108.0))
             .height(Length::Fixed(72.0))
             .clip(true)
             .style(theme::settings_theme_thumb(
@@ -16105,8 +16101,9 @@ impl OrbitApp {
             ));
 
         let label = match entry.id.as_str() {
-            "orbit-dark" => tr("Escuro").to_string(),
-            "orbit-light" => tr("Claro").to_string(),
+            "orbit-dark" | "orbit-aurora" | "orbit-light" => {
+                entry.name.trim_start_matches("Orbit ").to_string()
+            }
             _ => truncate_single_line(&entry.name, 14),
         };
         let thumb_btn = button(
@@ -16174,7 +16171,7 @@ impl OrbitApp {
         };
         let frame = container(row![half("orbit-dark", true), half("orbit-light", false)])
             .padding(3)
-            .width(Length::Fixed(112.0))
+            .width(Length::Fixed(108.0))
             .height(Length::Fixed(72.0))
             .clip(true)
             .style(theme::settings_theme_thumb(

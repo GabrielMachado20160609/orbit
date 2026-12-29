@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Desktop Activity export and clear**: the Activity tab can export the recorded history as CSV (one row per day and workspace) or JSON, and **Clear activity** erases it after a confirmation.
+- **Orbit Aurora theme**: a new built-in dark theme with indigo surfaces and a violet accent, available in Settings next to Obsidian and Paper. Existing theme folders are not rewritten to add it.
+
+### Changed
+- **Desktop shell refresh**: the workspace is now a floating canvas with a thin outline and a small gap above and below it, and tabs are borderless pills without the accent line.
+- **Orbit Dark is now Orbit Obsidian and Orbit Light is now Orbit Paper**, with new palettes whose text, accent and status colors meet WCAG AA. Saved selections keep working; theme files you edited are kept as they are, and untouched ones are upgraded.
 
 ## [0.113.0] - 2026-12-29
 

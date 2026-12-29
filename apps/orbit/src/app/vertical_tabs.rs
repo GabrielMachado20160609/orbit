@@ -90,7 +90,7 @@ impl OrbitApp {
                 left: 8.0,
             })
             .center_y(Length::Fixed(theme::dim::TAB_HEIGHT))
-            .style(theme::topbar_tab(is_active, hovered));
+            .style(theme::vertical_tab(is_active, hovered));
 
         let body: Element<'a, Message> = match self.tab_drop_side(tab.id) {
             Some(side) => {

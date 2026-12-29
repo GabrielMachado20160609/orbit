@@ -168,8 +168,8 @@ pub use theme::{
     ResolvedTheme, ThemeAccentConfig, ThemeAnsiConfig, ThemeAppearance, ThemeCatalog,
     ThemeColorsConfig, ThemeFile, ThemeLoadError, ThemeSelection, ThemeSemanticConfig,
     ThemeTerminalConfig, ThemeTextConfig, ThemeUiConfig, ThemeWatcher, ACCENT_PRESETS,
-    BUILTIN_THEME_IDS, DEFAULT_THEME_ID, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY,
-    LIGHT_THEME_ID, MAX_THEME_RADIUS, MIN_THEME_RADIUS, SYSTEM_THEME_ID,
+    AURORA_THEME_ID, BUILTIN_THEME_IDS, DEFAULT_THEME_ID, DEFAULT_THEME_RADIUS,
+    DEFAULT_UI_FONT_FAMILY, LIGHT_THEME_ID, MAX_THEME_RADIUS, MIN_THEME_RADIUS, SYSTEM_THEME_ID,
 };
 pub use theme_editor::{
     collect_disk_theme_ids, delete_user_theme, duplicate_theme, load_theme_file, rename_user_theme,
