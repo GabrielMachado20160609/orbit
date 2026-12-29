@@ -94,7 +94,7 @@ pub fn split_runnable(source: &str) -> Vec<RawSegment> {
 }
 
 /// `(fence, info string)` for a line that opens a fenced block (```` ``` ```` or `~~~`).
-fn opening_fence(line: &str) -> Option<(String, String)> {
+pub(crate) fn opening_fence(line: &str) -> Option<(String, String)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
         return None;
@@ -112,7 +112,7 @@ fn opening_fence(line: &str) -> Option<(String, String)> {
     Some((trimmed[..count].to_string(), info.trim().to_string()))
 }
 
-fn is_closing_fence(line: &str, fence: &str) -> bool {
+pub(crate) fn is_closing_fence(line: &str, fence: &str) -> bool {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     let indent = trimmed.len() - trimmed.trim_start_matches(' ').len();
     if indent > 3 {
