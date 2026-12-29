@@ -40,6 +40,7 @@ pub enum Command {
     ShowAgentRun,
     /// Tela "Custos e uso" do Claude.
     ShowCosts,
+    ShowActivity,
     /// Painel do fluxo ao vivo ao lado da aba do Claude.
     ToggleAgentFlow,
     /// Liga a voz do agente da aba ativa (ditado do Claude, conversa do Codex e do Antigravity).
@@ -466,6 +467,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "custo custos cost usage uso limite limites assinatura subscription api foundry dolar gasto 5h semana semanal claude",
+    },
+    StaticCommand {
+        command: Command::ShowActivity,
+        title: "Show activity",
+        category: "Agents",
+        shortcut: None,
+        keywords: "activity atividade heatmap insights contributions streak commits turns lines tokens cost usage",
     },
     StaticCommand {
         command: Command::ToggleAgentFlow,
@@ -2761,7 +2769,7 @@ mod tests {
     #[test]
     fn every_palette_text_has_english() {
         // Proper names, and titles written in English from the start.
-        let same = ["Git", "Docker", "Continue clean"];
+        let same = ["Git", "Docker", "Continue clean", "Show activity"];
         for cmd in STATIC_COMMANDS {
             assert!(
                 same.contains(&cmd.title) || crate::i18n::has_english(cmd.title),

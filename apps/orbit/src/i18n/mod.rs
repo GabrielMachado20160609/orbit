@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 pub use orbit_core::Language;
 use orbit_core::UiLanguage;
 
+mod en_activity;
 mod en_agent_conversations;
 mod en_agent_map;
 mod en_agent_race;
@@ -65,6 +66,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_env::ENTRIES,
     en_flow::ENTRIES,
     en_usage::ENTRIES,
+    en_activity::ENTRIES,
     en_diff_comments::ENTRIES,
     en_whats_new::ENTRIES,
     en_library::ENTRIES,
@@ -136,15 +138,20 @@ pub fn translate(language: Language, pt: &str) -> &str {
 /// Text in the language in use for a message whose source is English, as in the crates without
 /// a catalog of their own (`orbit_host::flow_text`). Without a translation it stays in English.
 pub fn from_english(en: &'static str) -> &'static str {
-    static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     match language() {
         Language::English => en,
-        Language::Portuguese => TABLE
-            .get_or_init(portuguese_table)
-            .get(en)
-            .copied()
-            .unwrap_or(en),
+        Language::Portuguese => portuguese(en),
     }
+}
+
+/// Portuguese text for an English source, whatever the language in use.
+pub fn portuguese(en: &'static str) -> &'static str {
+    static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    TABLE
+        .get_or_init(portuguese_table)
+        .get(en)
+        .copied()
+        .unwrap_or(en)
 }
 
 /// Keys that win the reverse lookup where the first catalog holds another sense of the word.

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod about_settings;
+mod activity_charts;
+mod activity_panel;
 mod advisor_settings;
 mod agent_flow;
 mod agent_inbox;
@@ -126,9 +128,20 @@ pub(crate) fn linux_platform_specific() -> window::settings::PlatformSpecific {
 /// o que permite abrir janelas extras (abas destacadas) no mesmo processo.
 /// `transparent` cria a janela com canal alfa (opacidade da janela abaixo de 100%).
 pub(crate) fn main_window_settings(transparent: bool) -> window::Settings {
+    #[cfg(debug_assertions)]
+    let initial_size = std::env::var("ORBIT_DEBUG_WINDOW_SIZE")
+        .ok()
+        .and_then(|raw| {
+            let (w, h) = raw.split_once('x')?;
+            Some(Size::new(w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+        })
+        .unwrap_or_else(|| Size::new(1280.0, 800.0));
+    #[cfg(not(debug_assertions))]
+    let initial_size = Size::new(1280.0, 800.0);
+
     window::Settings {
         transparent,
-        size: Size::new(1280.0, 800.0),
+        size: initial_size,
         min_size: Some(window_chrome::MIN_WINDOW_SIZE),
         icon: load_window_icon(),
         exit_on_close_request: false,

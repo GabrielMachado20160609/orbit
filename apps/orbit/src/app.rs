@@ -99,6 +99,7 @@ use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
 use self::vault_jobs::{PromptAction, WaitingAgent};
+use crate::activity_panel::{self, ActivityPanel};
 use crate::agent_flow;
 use crate::agent_inbox;
 use crate::agent_look::AgentLook;
@@ -988,6 +989,8 @@ pub enum Message {
     Costs(costs_panel::Msg),
     CostsOpen,
     CostsSettings(costs_panel::SettingsMsg),
+    /// Activity Insights tab inside the Usage & Activity overlay.
+    Activity(activity_panel::Msg),
     /// Cartão do aviso de gasto.
     Spend(spend::Msg),
     /// Context card, clean continuation and compaction.
@@ -1559,6 +1562,7 @@ pub struct OrbitApp {
     /// Forma de cobrança de cada aba do Claude, pelas variáveis de ambiente ao abrir.
     session_billing: HashMap<SessionId, Billing>,
     costs: CostsPanel,
+    activity_panel: ActivityPanel,
     /// Grafo da execucao da aba do Claude, aberto pela barra de status ou pela paleta.
     agent_run: Option<AgentRunPanel>,
     /// Fluxo ao vivo da aba do Claude ativa, no painel ao lado do terminal.
@@ -2274,6 +2278,7 @@ impl OrbitApp {
             usage_history,
             session_billing: HashMap::new(),
             costs: CostsPanel::default(),
+            activity_panel: ActivityPanel::default(),
             agent_run: None,
             agent_flow: None,
             away,
@@ -2295,7 +2300,7 @@ impl OrbitApp {
             session_display_modes,
             session_inner_bounds: HashMap::new(),
             last_grid_size: GridSize::new(115, 36),
-            window_size: Size::new(1280.0, 800.0),
+            window_size: crate::main_window_settings(false).size,
             window_focused: true,
             main_window_id: None,
             window_hidden: false,
@@ -2415,6 +2420,11 @@ impl OrbitApp {
         ];
         if !cfg!(test) && std::env::var_os(crate::update_check::DISABLE_ENV).is_none() {
             startup_tasks.push(Self::update_check_task(false));
+        }
+        #[cfg(debug_assertions)]
+        if !cfg!(test) && std::env::var_os("ORBIT_DEBUG_OPEN_ACTIVITY").is_some() {
+            app.whats_new.open = false;
+            startup_tasks.push(app.open_activity());
         }
         app.startup_trace.mark("app built");
         {
@@ -4297,6 +4307,7 @@ impl OrbitApp {
             }
             Message::Costs(msg) => return self.handle_costs(msg),
             Message::CostsOpen => return self.open_costs(),
+            Message::Activity(msg) => return self.handle_activity(msg),
             Message::Spend(msg) => self.handle_spend(msg),
             Message::ContextGuard(msg) => return self.handle_context_guard(msg),
             Message::PrNotices(msg) => return self.handle_pr_notices(msg),
@@ -6845,7 +6856,7 @@ impl OrbitApp {
                     .style(theme::palette_backdrop),
             )
             .on_press(Message::Costs(costs_panel::Msg::Close));
-            let card = costs_panel::view(
+            let costs_body = costs_panel::view_body(
                 &self.costs,
                 &self.usage_history,
                 &self.config.usage,
@@ -6854,6 +6865,16 @@ impl OrbitApp {
                 Utc::now(),
             )
             .map(Message::Costs);
+            let card = activity_panel::view_overlay(
+                &self.activity_panel,
+                costs_body,
+                self.config.activity.enabled,
+                self.config.request_undo,
+                self.window_size,
+                self.active_tokens,
+                self.appearance.font_for_style(false, false),
+                Message::Activity,
+            );
             let overlay =
                 container(mouse_area(card).on_press(Message::Costs(costs_panel::Msg::Noop)))
                     .width(Length::Fill)
@@ -9422,9 +9443,53 @@ impl OrbitApp {
         if self.palette.is_open() {
             self.palette.close();
         }
+        self.activity_panel.open_costs();
         self.costs.open();
         self.sync_terminal_focus();
         Task::none()
+    }
+
+    /// Opens the Usage & Activity overlay on the Activity tab and loads data off the UI thread.
+    fn open_activity(&mut self) -> Task<Message> {
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.costs.open();
+        let generation = self.activity_panel.open_activity();
+        self.sync_terminal_focus();
+        self.load_activity_snapshot(generation)
+    }
+
+    fn load_activity_snapshot(&self, generation: u64) -> Task<Message> {
+        let handle = self.activity.handle();
+        Task::perform(
+            async move {
+                let store = git_panel::run_blocking(move || handle.snapshot())
+                    .await
+                    .flatten();
+                let today = chrono::Local::now().date_naive();
+                (store, today)
+            },
+            move |(store, today)| {
+                Message::Activity(activity_panel::Msg::Loaded {
+                    store,
+                    today,
+                    generation,
+                })
+            },
+        )
+    }
+
+    fn handle_activity(&mut self, msg: activity_panel::Msg) -> Task<Message> {
+        match self.activity_panel.update(msg) {
+            activity_panel::Outcome::None => Task::none(),
+            activity_panel::Outcome::Closed => {
+                self.costs.open = false;
+                self.sync_terminal_focus();
+                Task::none()
+            }
+            activity_panel::Outcome::Load(generation) => self.load_activity_snapshot(generation),
+        }
     }
 
     fn handle_costs(&mut self, msg: costs_panel::Msg) -> Task<Message> {
@@ -16831,6 +16896,7 @@ impl OrbitApp {
             Command::ContinueClean => return self.continue_clean_active(),
             Command::ShowAgentRun => return self.open_agent_run(),
             Command::ShowCosts => return self.open_costs(),
+            Command::ShowActivity => return self.open_activity(),
             Command::ToggleAgentFlow => return self.toggle_agent_flow(),
             Command::AgentVoice => return self.voice_from_palette(),
             Command::AgentDictateAgy => self.agy_dictate(),

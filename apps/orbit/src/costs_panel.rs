@@ -367,8 +367,8 @@ fn total_column<'a>(name: &'a str, totals: CostTotals, tokens: ThemeTokens) -> E
     .into()
 }
 
-/// Tela "Custos e uso".
-pub fn view<'a>(
+/// Body of the Costs tab inside the Usage & Activity overlay.
+pub fn view_body<'a>(
     panel: &'a CostsPanel,
     history: &'a UsageHistory,
     settings: &UsageSettings,
@@ -376,12 +376,8 @@ pub fn view<'a>(
     mono: Font,
     now: DateTime<Utc>,
 ) -> Element<'a, Msg> {
-    let header = row![
-        icons::icon(Icon::AgentClaude, 16.0, tokens.text_primary),
-        text(tr("Custos e uso"))
-            .size(15)
-            .font(tokens.font_semibold())
-            .color(tokens.text_primary),
+    let source_row = row![
+        icons::icon(Icon::AgentClaude, 14.0, tokens.text_primary),
         muted(
             if has_agy(history) {
                 "Claude Code · Antigravity"
@@ -390,17 +386,12 @@ pub fn view<'a>(
             },
             tokens
         ),
-        horizontal_space(),
-        button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
-            .padding([6, 6])
-            .style(theme::icon_ghost_button)
-            .on_press(Msg::Close),
     ]
-    .spacing(10)
+    .spacing(8)
     .align_y(Alignment::Center);
 
     let has_limits = account_has_limits(history, AgentKind::Claude);
-    let mut body = column![header].spacing(14);
+    let mut body = column![source_row].spacing(14);
 
     // Assinatura: janelas de 5 horas e da semana.
     let show_limits = match settings.billing {
@@ -723,12 +714,7 @@ pub fn view<'a>(
     }
     body = body.push(actions);
 
-    container(scrollable(body).height(Length::Shrink))
-        .padding(16)
-        .width(Length::Fixed(760.0))
-        .max_height(680.0)
-        .style(theme::palette_card)
-        .into()
+    body.into()
 }
 
 /// Texto curto da barra de status e as linhas da dica, para a aba do Claude em foco.
