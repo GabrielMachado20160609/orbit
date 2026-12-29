@@ -231,7 +231,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 - Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing (including `Ctrl+V` URL-over-selection link creation), `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), an "Obsidian" button in the note header that opens the note in Obsidian (`obsidian://open`), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
 - **Committable project config** ([`.orbit/project.toml`](docs/PROJECT-CONFIG.md)): a repository can share project links, `[azure_devops]` settings, link rules and proposed vault links. Links to an Obsidian vault, folder or single note are approved on each computer and exposed read-only to AI tools; `orbit-server` needs `trust_repo_vault_links = true` for repository links.
-- **Local activity record**: the desktop app keeps commits, agent turns, lines changed and daily agent tokens in a local `activity.json` (nothing is sent anywhere; turn it off with `[activity] enabled = false`), which the desktop app and the web app show as Activity Insights.
+- **Local activity record**: the desktop app keeps commits, agent turns, lines changed and daily agent tokens in a local `activity.json` (nothing is sent anywhere; turn it off with `[activity] enabled = false`), which the desktop app and the web app show as Activity Insights. The Activity tab can export it as CSV or JSON, and **Clear activity** erases it.
 - **Activity Insights on the desktop** (`Ctrl+K` > "Show activity"): the Usage & Activity overlay has **Activity** and **Costs** tabs with summary cards, a 52-week contribution heatmap, daily (14 or 30 days) and 12-month bar charts, and metric and workspace filters.
 - Runnable notes: in the note reader, fenced shell blocks (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd`, ...) become command cells with **Run** and **Insert at prompt** buttons; `{{variables}}` open the same form as snippets, and `console` blocks keep only the `$ `/`> ` lines.
 - Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
@@ -272,13 +272,14 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 </tr>
 </table>
 
-- Six built-in themes with WCAG AA text contrast, a theme editor, TOML themes with hot reload, and a System mode that follows your OS.
+- Seven built-in themes with WCAG AA text contrast, a theme editor, TOML themes with hot reload, and a System mode that follows your OS.
 - Accent colors, comfortable or compact density, font ligatures, window opacity and a background image.
 - Interface in **English** or **Portuguese**, switched live.
 
 <details>
 <summary><b>Themes and appearance: every detail</b></summary>
 
+- Built-in themes include Orbit Obsidian, Orbit Paper and Orbit Aurora; the workspace sits on a floating canvas with borderless pill tabs.
 - TOML themes with live hover preview, temporary comparison by holding `Alt` or the Compare button, hot reload, WCAG AA (>= 4.5:1) text contrast across built-in themes, a theme editor, import, and a "System" mode that follows the OS light/dark setting. See [docs/THEMES.md](docs/THEMES.md) and [docs/CONTRAST-AA.md](docs/CONTRAST-AA.md).
 - Interface language selector in Settings > Appearance (`Automatic`, `Português`, `English`; `language = "system" | "pt" | "en"` in `config.toml`; desktop starts in English and `Automatic` defaults to English when the system locale cannot be detected, while `pt*` locales use Portuguese), with full English translation of the UI (Settings, main window chrome, welcome screen, Command Palette with bilingual search and context status, panels including explorer/Git/processes/Docker/Azure DevOps/notes/browser, Project Links, agents, Orchestrator, terminal blocks and Block AI, "fix with agent" prompt, paste/close guards, detached and floating windows, snippet runner, editor and Git Blame, previews, quick open, global search, command history, notifications, Orbit Remote notices, and in-app updater), switching live without restart; core error messages (Git, Azure DevOps, `config.toml`, notes, themes, language servers, Orchestrator) follow the interface language. See [docs/I18N.md](docs/I18N.md).
 - Keyboard `Tab` / `Shift+Tab` field navigation across Settings, snippet forms, and Project Links.
