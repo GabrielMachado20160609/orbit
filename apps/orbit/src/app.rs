@@ -36,6 +36,7 @@ mod project_config_ui;
 mod project_icon;
 mod prompt_chips;
 mod queue;
+mod rail;
 mod remote_flow;
 mod request_undo;
 mod self_update;
@@ -819,6 +820,8 @@ pub enum Message {
     SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
     SetPanels(orbit_core::PanelVisibility),
+    /// Right-click on a secondary rail item.
+    ToggleRailPin(orbit_core::RailItem),
     SetUiLanguage(orbit_core::UiLanguage),
     FirstRunClose,
     WhatsNewClose,
@@ -4051,6 +4054,7 @@ impl OrbitApp {
                     self.sync_terminal_focus();
                 }
             }
+            Message::ToggleRailPin(item) => self.toggle_rail_pin(item),
             Message::Remote(msg) => {
                 if matches!(msg, RemoteMsg::OpenSettings) {
                     self.settings_open = true;
@@ -7573,180 +7577,6 @@ impl OrbitApp {
     /// Fonte mono do terminal, usada em hashes e diffs da area de Git.
     fn git_mono_font(&self) -> iced::Font {
         self.appearance.font_for_style(false, false)
-    }
-
-    fn view_activity_bar(&self) -> Element<'_, Message> {
-        let tokens = self.active_tokens;
-
-        let activity_slot = |icon_kind: Icon,
-                             label: &'static str,
-                             active: bool,
-                             msg: Message,
-                             badge: Option<Color>| {
-            let icon_color = if active {
-                tokens.text_primary
-            } else {
-                tokens.text_muted
-            };
-
-            let btn = button(
-                container(icons::icon(icon_kind, 18.0, icon_color))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .width(Length::Fixed(36.0))
-            .height(Length::Fixed(36.0))
-            .padding(0)
-            .style(theme::activity_bar_button(active))
-            .on_press(msg);
-
-            let btn_el: Element<'_, Message> = if let Some(badge) = badge {
-                let ring = container(Space::new(Length::Fixed(6.0), Length::Fixed(6.0)))
-                    .style(theme::status_dot(badge, 6.0))
-                    .padding(0);
-                let ring = container(ring)
-                    .padding(2)
-                    .style(theme::status_dot(tokens.bg_chrome, 10.0));
-                stack![
-                    btn,
-                    container(ring)
-                        .width(Length::Fixed(36.0))
-                        .height(Length::Fixed(36.0))
-                        .align_x(alignment::Horizontal::Right)
-                        .align_y(alignment::Vertical::Bottom)
-                        .padding([2, 2]),
-                ]
-                .into()
-            } else {
-                btn.into()
-            };
-
-            // Barra de acento na borda esquerda marca a secao aberta, alem do fundo.
-            let marker = container(Space::new(Length::Fixed(3.0), Length::Fixed(18.0)))
-                .style(theme::rail_marker(active));
-            let slot_row = stack![
-                container(btn_el)
-                    .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-                    .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH)),
-                container(marker)
-                    .height(Length::Fixed(36.0))
-                    .center_y(Length::Fixed(36.0)),
-            ];
-
-            tooltip(
-                slot_row,
-                container(
-                    text(label)
-                        .size(11)
-                        .font(tokens.font_medium())
-                        .color(tokens.text_primary),
-                )
-                .padding([4, 8])
-                .style(theme::tooltip_box),
-                tooltip::Position::Right,
-            )
-            .gap(6)
-        };
-
-        let settings_active = self.settings_open;
-        let shown = self.shown_activity();
-        let is_active = |item: ActivityItem| !settings_active && shown == item;
-
-        let mut top_group = Column::new()
-            .push(activity_slot(
-                Icon::Flow,
-                "Flow",
-                is_active(ActivityItem::Orchestrator),
-                Message::ActivitySelect(ActivityItem::Orchestrator),
-                self.flow_activity_badge(),
-            ))
-            .push(activity_slot(
-                Icon::Terminal,
-                tr("Sessões e Workspaces"),
-                is_active(ActivityItem::Sessions),
-                Message::ActivitySelect(ActivityItem::Sessions),
-                None,
-            ))
-            .push(activity_slot(
-                Icon::FolderTree,
-                tr("Arquivos do projeto"),
-                is_active(ActivityItem::Files),
-                Message::ActivitySelect(ActivityItem::Files),
-                None,
-            ))
-            .push(activity_slot(
-                Icon::GitBranch,
-                "Git",
-                is_active(ActivityItem::Git),
-                Message::ActivitySelect(ActivityItem::Git),
-                None,
-            ));
-        if self.config.panels.notes {
-            top_group = top_group.push(activity_slot(
-                Icon::FileText,
-                tr("Notas (Vault)"),
-                is_active(ActivityItem::Notes),
-                Message::ActivitySelect(ActivityItem::Notes),
-                None,
-            ));
-        }
-        let top_group = top_group
-            .push(activity_slot(
-                Icon::Orbit,
-                from_english("Orbit map: the agents of every project"),
-                is_active(ActivityItem::AgentMap),
-                Message::ActivitySelect(ActivityItem::AgentMap),
-                self.agent_map_badge(),
-            ))
-            .push(activity_slot(
-                Icon::Globe,
-                tr("Navegador integrado"),
-                is_active(ActivityItem::Browser),
-                Message::ActivitySelect(ActivityItem::Browser),
-                None,
-            ))
-            .spacing(6)
-            .align_x(Alignment::Center);
-
-        let settings_msg = if self.settings_open {
-            Message::CloseSettings
-        } else {
-            Message::OpenSettings
-        };
-        let remote_connected = self.remote.status == crate::remote::ConnectionStatus::Connected;
-        let remote_active = settings_active && self.settings_section == SettingsSection::Remote;
-        let bottom_group = column![
-            activity_slot(
-                Icon::Smartphone,
-                tr("Acesso remoto"),
-                remote_active,
-                Message::Remote(RemoteMsg::OpenSettings),
-                remote_connected.then_some(tokens.success),
-            ),
-            activity_slot(
-                Icon::Settings,
-                tr("Configurações e Temas"),
-                settings_active && !remote_active,
-                settings_msg,
-                None,
-            ),
-        ]
-        .spacing(6)
-        .align_x(Alignment::Center);
-
-        let bar = column![top_group, vertical_space(), bottom_group]
-            .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-            .height(Length::Fill)
-            .padding([4, 0])
-            .align_x(Alignment::Center);
-
-        container(bar)
-            .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-            .height(Length::Fill)
-            .style(theme::activity_bar_container)
-            .into()
     }
 
     /// Canto direito de uma sessão na barra lateral: o botão de fechar sob o mouse,
@@ -16917,6 +16747,10 @@ impl OrbitApp {
                 self.open_tool_tab(ToolTabKind::Browser);
                 task = text_input::focus(text_input::Id::new("orbit-browser-address-input"));
             }
+            Command::OpenRemoteAccess => {
+                task = self.update(Message::Remote(RemoteMsg::OpenSettings));
+            }
+            Command::ToggleRailPin(item) => self.toggle_rail_pin(item),
             Command::ToggleProcesses => {
                 if self.processes.is_open() {
                     self.processes.close();

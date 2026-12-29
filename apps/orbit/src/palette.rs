@@ -110,6 +110,10 @@ pub enum Command {
     ToggleExplorer,
     ToggleNotes,
     ToggleBrowser,
+    /// Settings > Remote access.
+    OpenRemoteAccess,
+    /// Pins or unpins a secondary destination on the primary rail.
+    ToggleRailPin(orbit_core::RailItem),
     ToggleProcesses,
     ToggleGit,
     OpenGitArea,
@@ -424,7 +428,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Órbita: os agentes de todos os projetos",
         category: "Agents",
         shortcut: Some("Ctrl+Shift+Y"),
-        keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control",
+        keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control activity atividade",
     },
     StaticCommand {
         command: Command::OpenAwaySummary,
@@ -911,6 +915,34 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "notes notas vault obsidian markdown wikilink backlinks tags painel",
     },
     StaticCommand {
+        command: Command::OpenRemoteAccess,
+        title: "Acesso remoto",
+        category: "Actions",
+        shortcut: None,
+        keywords: "remote access acesso remoto celular phone pair parear mobile",
+    },
+    StaticCommand {
+        command: Command::ToggleRailPin(orbit_core::RailItem::Notes),
+        title: "Fixar ou desafixar Notas na barra",
+        category: "Layout",
+        shortcut: None,
+        keywords: "rail pin unpin fixar desafixar notes notas",
+    },
+    StaticCommand {
+        command: Command::ToggleRailPin(orbit_core::RailItem::Browser),
+        title: "Fixar ou desafixar o navegador na barra",
+        category: "Layout",
+        shortcut: None,
+        keywords: "rail pin unpin fixar desafixar browser navegador",
+    },
+    StaticCommand {
+        command: Command::ToggleRailPin(orbit_core::RailItem::Remote),
+        title: "Fixar ou desafixar o acesso remoto na barra",
+        category: "Layout",
+        shortcut: None,
+        keywords: "rail pin unpin fixar desafixar remote remoto",
+    },
+    StaticCommand {
         command: Command::ToggleProcesses,
         title: "Processos",
         category: "Sessions",
@@ -1066,7 +1098,8 @@ pub fn command_panel_visible(command: &Command, panels: orbit_core::PanelVisibil
         | Command::OpenProjectNote
         | Command::OpenDailyNote
         | Command::CreateNote
-        | Command::RenameTag => panels.notes,
+        | Command::RenameTag
+        | Command::ToggleRailPin(orbit_core::RailItem::Notes) => panels.notes,
         Command::ToggleDocker => panels.docker,
         Command::AzureBoards => panels.azure_devops,
         _ => true,

@@ -2,7 +2,7 @@
 
 One tab with the agents of every open project. Each project is a planet and its agents go around it, in the color of their state. The list on the right has one card per agent.
 
-Open it with the first icon of the activity bar, `Ctrl+Shift+Y`, the Command Palette (**Orbit map**) or the button in the agent list. There is a single map: opening it from another project moves it there.
+Open it with the **Activity** rail item (fifth icon), `Ctrl+Shift+Y`, the Command Palette (**Orbit map**), or the button in the agent list. There is a single map: opening it from another project moves it there.
 
 ## What the cards do
 
