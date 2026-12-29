@@ -1,67 +1,81 @@
-//! Diagramas `mermaid` da prévia de Markdown. Cada bloco ```` ```mermaid ```` vira SVG pelo
-//! merman, que roda em Rust puro e sem rede. A conta roda numa thread de fundo; a interface só
-//! recebe o SVG pronto.
+//! `mermaid` diagrams in the Markdown preview. merman (pure Rust, no network) turns each
+//! ```` ```mermaid ```` block into SVG, and resvg into pixels. One background worker does all of
+//! it; the interface only receives finished images.
+//!
+//! Notes are untrusted input: diagrams never load files or embedded images, and source size, SVG
+//! size, drawing time and raster memory are all bounded.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-
-use std::sync::{Arc, OnceLock};
+use std::sync::{mpsc as queue, Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use iced::futures::channel::mpsc;
 use iced::widget::image;
 use merman::theme::Color;
-use merman::{MermaidConfig, RenderError, Renderer};
+use merman::{MermaidConfig, OperationControl, RenderError, Renderer};
 use resvg::{tiny_skia, usvg};
 use serde_json::{json, Value};
 
-use crate::file_preview::parse_svg;
+use crate::file_preview::{parse_svg_with, MAX_SVG_BYTES};
 use crate::i18n::{tr, trf};
 use crate::note_cells::{is_closing_fence, opening_fence};
 
-/// Escala mínima para encolher o diagrama até a coluna; abaixo dela ele ganha rolagem.
+/// Smallest scale used to shrink a diagram into the column; below it the diagram scrolls.
 const MIN_FIT_SCALE: f32 = 0.5;
 const FONT: &str = "Arial, sans-serif";
-/// Largura da coluna da prévia de Markdown: 860 px menos o padding de 32 px dos dois lados.
+/// Column width of the Markdown preview: 860 px minus the 32 px padding on both sides.
 pub const COLUMN_WIDTH: f32 = 796.0;
-/// Margem do cartão claro que mostra o diagrama claro numa prévia escura.
+/// Padding of the light card that holds a light diagram in a dark preview.
 pub const CARD_PADDING: f32 = 8.0;
-/// Escala da imagem rasterizada sobre o tamanho lógico. O app não conhece o fator de escala da
-/// janela, então usa 2 (texto nítido em telas de 1x e 2x).
+/// Raster scale over the logical size. The app does not know the window scale factor, so it uses
+/// 2 (sharp text on 1x and 2x screens).
 pub const PICTURE_SCALE: f32 = 2.0;
-/// Limites do raster em pixels físicos: lado maior e área total (memória é o que pesa).
+/// Raster limits in physical pixels: longest side and total area (memory is what costs).
 const MAX_PHYSICAL_SIDE: f32 = 32768.0;
 const MAX_PHYSICAL_AREA: f32 = 24_000_000.0;
-/// Lado maior do diagrama em pixels lógicos (tamanho natural, sem encolher até aqui).
+/// Longest side of a diagram in logical pixels (natural size, not shrunk up to here).
 const MAX_LOGICAL_SIDE: f32 = 16384.0;
-/// Lado máximo de cada pedaço do raster. Acima de 2048 o iced quebra a imagem em fragmentos
-/// do atlas (vendor/iced_wgpu/src/image/atlas.rs:220); pedaços de 2048 evitam esse caminho.
+/// Longest side of each raster tile. Above 2048 iced splits the image into atlas fragments
+/// (vendor/iced_wgpu/src/image/atlas.rs:220); 2048 px tiles avoid that path.
 const TILE_PHYSICAL: u32 = 2048;
-/// Código de erro do merman para um tipo de diagrama que ele não reconhece ou não desenha.
+/// Largest `mermaid` block that is drawn; a longer one stays as code.
+pub const MAX_BLOCK_BYTES: usize = 64 * 1024;
+/// Diagrams drawn in one note; the others stay as code.
+pub const MAX_DIAGRAMS: usize = 100;
+/// Time merman gets for one diagram, all variants included.
+const DRAW_TIMEOUT: Duration = Duration::from_secs(10);
+/// Memory all open previews may hold in diagrams (pixels plus SVG text).
+const MEMORY_BUDGET: usize = 256 * 1024 * 1024;
+/// Up to this much memory diagrams get the requested scale; past it they are drawn at 1x, so
+/// that a long note still shows all of them.
+const SHARP_BUDGET: usize = MEMORY_BUDGET / 2;
+/// merman error code for a diagram type it does not know or does not draw.
 const UNSUPPORTED_CODE: &str = "merman.parse.unsupported_diagram";
-/// Trecho da mensagem do merman quando o desenho pede a feature `parity-svg`, que o Orbit não
-/// liga: a ele cai no estilo próprio do diagrama (tema, `%%{init}`) e não em `native-compact`.
+/// Part of merman's message when a drawing needs the `parity-svg` feature, which Orbit does not
+/// enable: it happens with a diagram's own style (theme, `%%{init}`), outside `native-compact`.
 const PARITY_MARKER: &str = "`parity-svg`";
 
-/// Um pedaço da nota: texto Markdown, ou um bloco `mermaid` com seu código e o texto original.
+/// A piece of the note: Markdown text, or a `mermaid` block with its code and original text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RawPart {
     Markdown(String),
     Diagram { code: String, raw: String },
 }
 
-/// Diagrama pronto para desenhar, como SVG. `dark` é `None` quando só o tema claro desenhou
-/// (por exemplo com um `%%{init}` do autor): a prévia escura mostra o claro num cartão claro.
+/// A drawn diagram, as SVG. `dark` is `None` when only the light theme could be drawn (for
+/// example with the author's own `%%{init}`): a dark preview shows the light one on a light card.
 #[derive(Debug, Clone)]
 pub struct Diagram {
     pub light: String,
     pub dark: Option<String>,
-    /// Tamanho natural em px (largura, altura).
+    /// Natural size in px (width, height).
     pub size: (f32, f32),
-    /// `title:` do front matter, quando o desenho saiu do código sem front matter (ver `simplify`).
+    /// Front matter `title:`, when the code was drawn without its front matter (see `simplify`).
     pub title: Option<String>,
 }
 
-/// Separa a nota nos blocos `mermaid` fechados e não vazios. Sem diagrama, volta o texto
-/// inteiro como uma parte só.
+/// Splits the note at its closed, non-empty `mermaid` blocks. Without diagrams the whole text
+/// comes back as one part.
 pub fn split_diagrams(source: &str) -> Vec<RawPart> {
     let mut out = Vec::new();
     let mut markdown_buf = String::new();
@@ -72,7 +86,7 @@ pub fn split_diagrams(source: &str) -> Vec<RawPart> {
             markdown_buf.push_str(line);
             continue;
         };
-        // Junta o bloco até a cerca de fechamento (ou o fim da nota).
+        // Collect the block up to its closing fence (or the end of the note).
         let mut body = String::new();
         let mut closed = false;
         let mut raw = line.to_string();
@@ -108,32 +122,44 @@ pub fn split_diagrams(source: &str) -> Vec<RawPart> {
     out
 }
 
-/// Desenha o diagrama em SVG. Erro de sintaxe ou pânico do merman vira `Err`; um tema escuro
-/// que não pode ser desenhado deixa só o claro.
+/// Draws the diagram as SVG. A syntax error or a merman panic becomes `Err`; a dark theme that
+/// cannot be drawn, or is too large, leaves only the light one.
+#[cfg(test)]
 pub fn render(code: &str) -> Result<Diagram, String> {
-    let drawn = catch_unwind(AssertUnwindSafe(|| draw_both(code)))
+    render_with(code, &OperationControl::new())
+}
+
+fn render_with(code: &str, control: &OperationControl) -> Result<Diagram, String> {
+    if code.len() > MAX_BLOCK_BYTES {
+        return Err(trf(
+            "O diagrama passa de {limit} KB e não é desenhado na prévia.",
+            &[("limit", &(MAX_BLOCK_BYTES / 1024))],
+        ));
+    }
+    let control = control.child().with_deadline(DRAW_TIMEOUT);
+    let drawn = catch_unwind(AssertUnwindSafe(|| draw_both(code, &control)))
         .map_err(|_| tr("Erro interno ao desenhar o diagrama.").to_string())?
         .map_err(|failure| failure.message())?;
-    let size = parse_svg(&drawn.light)?;
+    let size = parse_svg_with(&drawn.light, &svg_options())?;
     Ok(Diagram {
         light: drawn.light,
-        dark: drawn.dark,
+        dark: drawn.dark.filter(|svg| svg.len() <= MAX_SVG_BYTES),
         size,
         title: drawn.title,
     })
 }
 
-/// Um diagrama a desenhar: sem `diagram` o SVG é feito agora (merman); com ele, só o raster
-/// muda (troca de tema). `light` e `scale` dizem qual imagem é pedida.
+/// A diagram to draw: without `drawn` merman makes the SVG now; with it only the raster changes
+/// (theme switch). `light` and `scale` say which picture is wanted.
 #[derive(Debug, Clone)]
 pub struct Request {
     pub code: String,
-    pub diagram: Option<Diagram>,
+    pub drawn: Option<(Diagram, Arc<Allowance>)>,
     pub light: bool,
     pub scale: f32,
 }
 
-/// Resultado de um pedido: o SVG e a imagem prontos para desenhar.
+/// Result of a request: the SVG and the picture, ready to show.
 #[derive(Debug, Clone)]
 pub struct Done {
     pub code: String,
@@ -142,8 +168,8 @@ pub struct Done {
     pub result: Result<(Diagram, Picture), String>,
 }
 
-/// Imagem já rasterizada, pronta para o widget `image`: tamanho lógico, se rola na horizontal,
-/// se é o cartão claro do tema escuro, a variante desenhada e os pedaços (de até 2048 px).
+/// A rasterized picture, ready for the `image` widget: logical size, whether it scrolls
+/// sideways, whether it is the light card of a dark theme, the variant and the tiles.
 #[derive(Debug, Clone)]
 pub struct Picture {
     pub tiles: Vec<Tile>,
@@ -151,9 +177,11 @@ pub struct Picture {
     pub scrolls: bool,
     pub card: bool,
     pub light: bool,
+    /// Share of the memory budget, given back when the last clone goes away.
+    pub allowance: Arc<Allowance>,
 }
 
-/// Pedaço do raster: a alça e a posição e o tamanho lógicos dentro da imagem.
+/// A raster tile: its handle, and its logical position and size inside the picture.
 #[derive(Debug, Clone)]
 pub struct Tile {
     pub handle: image::Handle,
@@ -161,48 +189,149 @@ pub struct Tile {
     pub size: (f32, f32),
 }
 
-/// Desenha os pedidos um depois do outro numa thread de fundo e entrega cada resultado
-/// assim que fica pronto. Um pânico vira `Err` daquele pedido; se a thread não nasce, todos
-/// os pedidos recebem `Err`.
-pub fn start(requests: Vec<Request>) -> mpsc::UnboundedReceiver<Done> {
-    let (tx, rx) = mpsc::unbounded();
-    let fallback: Vec<(String, bool, f32)> = requests
-        .iter()
-        .map(|request| (request.code.clone(), request.light, request.scale))
-        .collect();
-    let sender = tx.clone();
-    let spawned = std::thread::Builder::new()
-        .name("orbit-mermaid".into())
-        .spawn(move || {
-            for request in &requests {
-                let done = work(request);
-                if sender.unbounded_send(done).is_err() {
-                    break;
-                }
+/// Memory shared by the diagrams of every open preview.
+#[derive(Debug, Default)]
+struct Budget(Mutex<usize>);
+
+impl Budget {
+    fn used(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    /// Reserves room for `diagram`: at `scale` while there is plenty, at 1x after that, `None`
+    /// when the budget is spent. The room fits both variants, so a theme switch reuses it.
+    fn reserve(self: &Arc<Self>, diagram: &Diagram, scale: f32) -> Option<Allowance> {
+        let (w, h, _) = display_size(diagram.size, COLUMN_WIDTH);
+        let text = diagram.light.len() + diagram.dark.as_ref().map_or(0, String::len);
+        let mut used = self.used();
+        for (scale, limit) in [(scale, SHARP_BUDGET), (1.0, MEMORY_BUDGET)] {
+            let (pw, ph) = plan(scale, (w, h)).physical;
+            let bytes = pw as usize * ph as usize * 4 + text;
+            if *used + bytes <= limit {
+                *used += bytes;
+                return Some(Allowance {
+                    budget: self.clone(),
+                    bytes,
+                    scale,
+                });
             }
-        });
-    if spawned.is_err() {
-        let message = tr("O desenho do diagrama foi interrompido.").to_string();
-        for (code, light, scale) in fallback {
-            let _ = tx.unbounded_send(Done {
-                code,
-                light,
-                scale,
-                result: Err(message.clone()),
+        }
+        None
+    }
+}
+
+/// Part of the memory budget held by one diagram, and the scale it was granted.
+#[derive(Debug)]
+pub struct Allowance {
+    budget: Arc<Budget>,
+    bytes: usize,
+    scale: f32,
+}
+
+impl Drop for Allowance {
+    fn drop(&mut self) {
+        let mut used = self.budget.used();
+        *used = used.saturating_sub(self.bytes);
+    }
+}
+
+fn budget() -> &'static Arc<Budget> {
+    static BUDGET: OnceLock<Arc<Budget>> = OnceLock::new();
+    BUDGET.get_or_init(Arc::default)
+}
+
+/// Keeps a batch of drawings wanted. Dropping it (preview closed, theme switched) skips what is
+/// still queued and stops the drawing in progress.
+#[derive(Debug)]
+pub struct WorkHandle(OperationControl);
+
+impl Drop for WorkHandle {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+struct Batch {
+    requests: Vec<Request>,
+    control: OperationControl,
+    results: mpsc::UnboundedSender<Done>,
+}
+
+/// The only drawing thread, shared by every preview. `None` when it could not be started.
+fn worker() -> Option<&'static queue::Sender<Batch>> {
+    static WORKER: OnceLock<Option<queue::Sender<Batch>>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = queue::channel::<Batch>();
+            std::thread::Builder::new()
+                .name("orbit-mermaid".into())
+                .spawn(move || {
+                    for batch in rx {
+                        run(batch);
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// Draws one request after the other until the batch is no longer wanted.
+fn run(batch: Batch) {
+    for request in &batch.requests {
+        if batch.control.is_cancelled() {
+            return;
+        }
+        let done = work(request, &batch.control);
+        if batch.control.is_cancelled() || batch.results.unbounded_send(done).is_err() {
+            return;
+        }
+    }
+}
+
+/// Queues the requests on the background worker; each result arrives as soon as it is ready. A
+/// panic becomes an `Err` for that request; without a worker every request gets an `Err`.
+pub fn start(requests: Vec<Request>) -> (WorkHandle, mpsc::UnboundedReceiver<Done>) {
+    let (results, rx) = mpsc::unbounded();
+    let control = OperationControl::new();
+    let handle = WorkHandle(control.clone());
+    let batch = Batch {
+        requests,
+        control,
+        results,
+    };
+    let rejected = match worker() {
+        Some(worker) => worker.send(batch).err().map(|err| err.0),
+        None => Some(batch),
+    };
+    if let Some(batch) = rejected {
+        for request in batch.requests {
+            let _ = batch.results.unbounded_send(Done {
+                code: request.code,
+                light: request.light,
+                scale: request.scale,
+                result: Err(tr("O desenho do diagrama foi interrompido.").to_string()),
             });
         }
     }
-    rx
+    (handle, rx)
 }
 
-fn work(request: &Request) -> Done {
+fn work(request: &Request, control: &OperationControl) -> Done {
     let result = catch_unwind(AssertUnwindSafe(
         || -> Result<(Diagram, Picture), String> {
-            let diagram = match &request.diagram {
-                Some(diagram) => diagram.clone(),
-                None => render(&request.code)?,
+            let (diagram, allowance) = match &request.drawn {
+                Some((diagram, allowance)) => (diagram.clone(), allowance.clone()),
+                None => {
+                    let diagram = render_with(&request.code, control)?;
+                    let allowance = budget().reserve(&diagram, request.scale).ok_or_else(|| {
+                        tr("Os diagramas abertos já usam toda a memória reservada para a prévia.")
+                            .to_string()
+                    })?;
+                    (diagram, Arc::new(allowance))
+                }
             };
-            let picture = picture(&diagram, request.light, request.scale)?;
+            let picture = picture_with(&diagram, request.light, allowance, control)?;
             Ok((diagram, picture))
         },
     ))
@@ -215,9 +344,26 @@ fn work(request: &Request) -> Done {
     }
 }
 
-/// Imagem do diagrama na variante pedida. Sem versão escura, o tema escuro usa o claro dentro
-/// de um cartão claro, numa coluna um pouco mais estreita.
+/// Picture of the diagram at `scale`, outside the shared budget.
+#[cfg(test)]
 pub fn picture(diagram: &Diagram, light: bool, scale: f32) -> Result<Picture, String> {
+    let allowance = Arc::<Budget>::default().reserve(diagram, scale).unwrap();
+    picture_with(
+        diagram,
+        light,
+        Arc::new(allowance),
+        &OperationControl::new(),
+    )
+}
+
+/// Picture of the diagram in the wanted variant. Without a dark version, the dark theme uses the
+/// light one inside a light card, in a slightly narrower column.
+fn picture_with(
+    diagram: &Diagram,
+    light: bool,
+    allowance: Arc<Allowance>,
+    control: &OperationControl,
+) -> Result<Picture, String> {
     let card = !light && diagram.dark.is_none();
     let svg = match (&diagram.dark, light) {
         (Some(dark), false) => dark,
@@ -229,18 +375,19 @@ pub fn picture(diagram: &Diagram, light: bool, scale: f32) -> Result<Picture, St
         COLUMN_WIDTH
     };
     let (w, h, scrolls) = display_size(diagram.size, column);
-    let plan = plan(scale, (w, h));
-    let tiles = raster(svg, plan)?;
+    let plan = plan(allowance.scale, (w, h));
+    let tiles = raster(svg, plan, control)?;
     Ok(Picture {
         tiles,
         size: plan.logical,
         scrolls,
         card,
         light,
+        allowance,
     })
 }
 
-/// Plano do raster: tamanho lógico final, tamanho físico e o fator físico por lógico.
+/// Raster plan: final logical size, physical size, and physical pixels per logical pixel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
     pub logical: (f32, f32),
@@ -248,14 +395,21 @@ pub struct Plan {
     pub factor: f32,
 }
 
-/// Escolhe o raster: o tamanho lógico natural e a escala `scale`, a não ser que os limites
-/// peçam menos. Primeiro baixa a escala (até 1); só abaixo de 1 encolhe o tamanho lógico,
-/// para a imagem nunca ser esticada acima dos próprios pixels.
+/// Chooses the raster: the natural logical size at `scale`, unless the limits ask for less. The
+/// scale drops first (down to 1); only below 1 does the logical size shrink, so the picture is
+/// never stretched past its own pixels. Sizes that are not finite count as 1 px.
 pub fn plan(scale: f32, logical: (f32, f32)) -> Plan {
-    let (lw, lh) = (logical.0.max(1.0), logical.1.max(1.0));
+    let at_least_one = |value: f32| {
+        if value.is_finite() {
+            value.max(1.0)
+        } else {
+            1.0
+        }
+    };
+    let (lw, lh) = (at_least_one(logical.0), at_least_one(logical.1));
     let longest = lw.max(lh);
     let cap = (MAX_PHYSICAL_SIDE / longest).min((MAX_PHYSICAL_AREA / (lw * lh)).sqrt());
-    let mut k = scale.max(1.0);
+    let mut k = at_least_one(scale);
     let mut logical = (lw, lh);
     if k > cap {
         k = cap.max(1.0);
@@ -264,8 +418,8 @@ pub fn plan(scale: f32, logical: (f32, f32)) -> Plan {
         logical = (lw * cap, lh * cap);
         k = 1.0;
     }
-    // Arredondar pode passar da área por um pixel: desce a escala (ou, a 1x, o lado lógico)
-    // até caber.
+    // Rounding can exceed the area by a pixel: lower the scale (or, at 1x, the logical size)
+    // until it fits.
     let (mut pw, mut ph) = physical_pair(logical, k);
     while (pw as f32) * (ph as f32) > MAX_PHYSICAL_AREA {
         if k > 1.0 {
@@ -289,13 +443,23 @@ fn physical_pair(logical: (f32, f32), k: f32) -> (u32, u32) {
     )
 }
 
-/// Rasteriza o SVG em pedaços de até `TILE_PHYSICAL` px. Cada pedaço é desenhado direto no
-/// seu pixmap (sem uma cópia da imagem inteira) e vira uma alça `image` feita uma vez.
-fn raster(svg: &str, plan: Plan) -> Result<Vec<Tile>, String> {
-    let options = usvg::Options {
+/// SVG options for diagrams. Image links are never followed: the default resolver opens local
+/// (and, on Windows, network) paths, and the text of a note must not read files.
+fn svg_options() -> usvg::Options<'static> {
+    usvg::Options {
         fontdb: fonts(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
         ..usvg::Options::default()
-    };
+    }
+}
+
+/// Rasterizes the SVG in tiles of up to `TILE_PHYSICAL` px. Each tile is drawn straight into its
+/// own pixmap (no copy of the whole picture) and becomes an `image` handle made once.
+fn raster(svg: &str, plan: Plan, control: &OperationControl) -> Result<Vec<Tile>, String> {
+    let options = svg_options();
     let tree = usvg::Tree::from_str(svg, &options).map_err(|err| err.to_string())?;
     let natural = tree.size();
     let (pw, ph) = plan.physical;
@@ -307,13 +471,16 @@ fn raster(svg: &str, plan: Plan) -> Result<Vec<Tile>, String> {
         let th = TILE_PHYSICAL.min(ph - y0);
         let mut x0 = 0;
         while x0 < pw {
+            if control.is_cancelled() {
+                return Err(tr("O desenho do diagrama foi interrompido.").to_string());
+            }
             let tw = TILE_PHYSICAL.min(pw - x0);
             let mut pixmap = tiny_skia::Pixmap::new(tw, th)
                 .ok_or_else(|| tr("Erro interno ao desenhar o diagrama.").to_string())?;
             let transform =
                 tiny_skia::Transform::from_row(sx, 0.0, 0.0, sy, -(x0 as f32), -(y0 as f32));
             resvg::render(&tree, transform, &mut pixmap.as_mut());
-            // O pixmap é pré-multiplicado; a imagem do iced espera RGBA sem pré-multiplicação.
+            // The pixmap is premultiplied; iced images expect straight RGBA.
             let pixels: Vec<u8> = pixmap
                 .pixels()
                 .iter()
@@ -334,10 +501,9 @@ fn raster(svg: &str, plan: Plan) -> Result<Vec<Tile>, String> {
     Ok(tiles)
 }
 
-/// Fontes do sistema, lidas uma vez na thread de desenho. Sem Arial (Linux, por exemplo), o
-/// `sans-serif` do fontdb continua apontando para Arial e o texto some; então escolhe outra
-/// família instalada como sans-serif (`fallback_sans`). Sem nenhuma fonte, o texto não é
-/// desenhado (sem pânico).
+/// System fonts, read once on the drawing thread. Without Arial (on Linux, for example) fontdb's
+/// `sans-serif` still points to Arial and the text disappears, so another installed family
+/// becomes the sans-serif (`fallback_sans`). Without any font the text is not drawn (no panic).
 fn fonts() -> Arc<usvg::fontdb::Database> {
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     FONTS
@@ -367,7 +533,7 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
         .clone()
 }
 
-/// Uma família instalada, com o que `fallback_sans` precisa saber sobre ela.
+/// An installed family, with what `fallback_sans` needs to know about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaceName {
     pub family: String,
@@ -375,7 +541,7 @@ pub struct FaceName {
     pub normal: bool,
 }
 
-/// Famílias sans-serif legíveis, na ordem de preferência (quando instaladas).
+/// Readable sans-serif families, in order of preference (when installed).
 const READABLE_SANS: &[&str] = &[
     "Liberation Sans",
     "Arimo",
@@ -389,9 +555,9 @@ const READABLE_SANS: &[&str] = &[
     "Segoe UI",
 ];
 
-/// Família para o sans-serif quando Arial não está instalada: a primeira preferida que existe;
-/// senão a primeira família normal e não monoespaçada, sem nome de emoji, símbolo, ícone ou
-/// fórmula; senão a primeira de todas. `None` só sem nenhuma família.
+/// Sans-serif family when Arial is not installed: the first preferred one that exists; else the
+/// first normal, non-monospaced family not named after emoji, symbols, icons or math; else the
+/// first of all. `None` only without any family.
 pub fn fallback_sans(faces: &[FaceName]) -> Option<String> {
     for preferred in READABLE_SANS {
         if faces.iter().any(|face| face.family == *preferred) {
@@ -406,12 +572,13 @@ pub fn fallback_sans(faces: &[FaceName]) -> Option<String> {
         .or_else(|| faces.first())
         .map(|face| face.family.clone())
 }
-/// Tamanho em que o diagrama é desenhado numa coluna de `column_width` px: o natural se cabe;
-/// encolhido se a escala fica em 0,5 ou mais; natural com rolagem horizontal se não. Em todo
-/// caso nenhum lado passa de 4096 px. Devolve (largura, altura, rola na horizontal).
+
+/// Size at which the diagram is drawn in a column of `column_width` px: natural when it fits;
+/// shrunk when the scale stays at 0.5 or more; natural with sideways scrolling otherwise. No side
+/// ever exceeds `MAX_LOGICAL_SIDE`. Returns (width, height, scrolls sideways).
 pub fn display_size(size: (f32, f32), column_width: f32) -> (f32, f32, bool) {
     let (w, h) = size;
-    if !(w > 0.0 && h > 0.0) {
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return (0.0, 0.0, false);
     }
     let shrink = column_width / w;
@@ -425,13 +592,15 @@ pub fn display_size(size: (f32, f32), column_width: f32) -> (f32, f32, bool) {
     (w, h, w > column_width + 0.5)
 }
 
-/// Por que um diagrama não foi desenhado.
+/// Why a diagram was not drawn.
 #[derive(Debug)]
 enum Failure {
-    /// Tipo de diagrama que o merman não reconhece ou não desenha (`xychart-beta`...).
+    /// A diagram type merman does not know or does not draw (`xychart-beta`...).
     Unsupported(String),
-    /// Estilo do diagrama (tema, `%%{init}`) que pede a feature `parity-svg`.
+    /// The diagram's own style (theme, `%%{init}`) needs the `parity-svg` feature.
     CustomStyle,
+    /// Stopped by the time limit, or because the preview no longer wants it.
+    Interrupted,
     Other(String),
 }
 
@@ -448,25 +617,26 @@ impl Failure {
             Failure::CustomStyle => {
                 tr("O estilo deste diagrama não é suportado na prévia.").to_string()
             }
+            Failure::Interrupted => tr("O diagrama demorou demais para ser desenhado.").to_string(),
             Failure::Other(text) => text.clone(),
         }
     }
 }
 
-/// Os SVGs do código nas duas cores, com o título do front matter quando foi preciso
-/// simplificar o código.
+/// The code's SVG in both variants, with the front matter title when the code had to be
+/// simplified.
 struct Drawn {
     light: String,
     dark: Option<String>,
     title: Option<String>,
 }
 
-/// Desenha com os temas do Orbit. Se o claro ou o escuro pede `parity-svg` por causa do estilo
-/// do próprio diagrama (front matter `config:`, `%%{init}%%`), refaz os dois a partir do código
-/// simplificado; sem nada a tirar, o claro vale e o escuro vira `None`.
-fn draw_both(code: &str) -> Result<Drawn, Failure> {
-    let light = draw_light(code);
-    let dark = draw_dark(code);
+/// Draws with Orbit's themes. When either variant needs `parity-svg` because of the diagram's own
+/// style (front matter `config:`, `%%{init}%%`), both are redone from the simplified code; with
+/// nothing to remove, the light one stands and the dark one becomes `None`.
+fn draw_both(code: &str, control: &OperationControl) -> Result<Drawn, Failure> {
+    let light = draw_light(code, control);
+    let dark = draw_dark(code, control);
     let custom =
         matches!(light, Err(Failure::CustomStyle)) || matches!(dark, Err(Failure::CustomStyle));
     let (simplified, title) = simplify(code);
@@ -478,15 +648,15 @@ fn draw_both(code: &str) -> Result<Drawn, Failure> {
             title: None,
         });
     }
-    let light = draw_light(&simplified)?;
+    let light = draw_light(&simplified, control)?;
     Ok(Drawn {
         light,
-        dark: draw_dark(&simplified).ok(),
+        dark: draw_dark(&simplified, control).ok(),
         title,
     })
 }
 
-/// O claro vale ou falha; o escuro vira `None` quando não desenha.
+/// The light variant stands or fails; the dark one becomes `None` when it cannot be drawn.
 fn resolve(
     light: Result<String, Failure>,
     dark: Result<String, Failure>,
@@ -495,10 +665,10 @@ fn resolve(
     Ok((light, dark.ok()))
 }
 
-/// Código sem o front matter e sem as diretivas `%%{init}%%`, `%%{initialize}%%` e `%%{wrap}%%`
-/// (de uma linha ou de várias), para que o desenho use os temas do Orbit. Devolve também o
-/// `title:` do front matter. Só o `---` do começo conta como front matter; sem o `---` de
-/// fechamento nada muda.
+/// The code without its front matter and `%%{init}%%`, `%%{initialize}%%` and `%%{wrap}%%`
+/// directives (on one line or several), so that it is drawn with Orbit's themes. Also returns the
+/// front matter `title:`. Only a `---` on the first line opens front matter; without a closing
+/// `---` nothing changes.
 pub fn simplify(source: &str) -> (String, Option<String>) {
     let lines: Vec<&str> = source.split_inclusive('\n').collect();
     let mut title = None;
@@ -552,28 +722,36 @@ fn unquote(value: &str) -> String {
     }
 }
 
-fn draw_light(code: &str) -> Result<String, Failure> {
+fn draw_light(code: &str, control: &OperationControl) -> Result<String, Failure> {
     draw(
         code,
         site_config("default", json!({ "fontFamily": FONT })),
         None,
+        control,
     )
 }
 
-/// Tema escuro próprio do Orbit (`base`). Os tipos que o `base` não desenha em `native-compact`
-/// (class, state, er, mindmap) usam o tema `default` com as mesmas cores, mais as variáveis
-/// que esse tema usa para os nós e as cores de categoria.
-fn draw_dark(code: &str) -> Result<String, Failure> {
-    draw(code, site_config("base", dark_variables()), Some("#18181b")).or_else(|_| {
+/// Orbit's own dark theme (`base`). The types `base` cannot draw in `native-compact` (class,
+/// state, er, mindmap) use the `default` theme with the same colors, plus the variables that
+/// theme uses for nodes and category colors.
+fn draw_dark(code: &str, control: &OperationControl) -> Result<String, Failure> {
+    draw(
+        code,
+        site_config("base", dark_variables()),
+        Some("#18181b"),
+        control,
+    )
+    .or_else(|_| {
         draw(
             code,
             site_config("default", default_dark_variables()),
             Some("#18181b"),
+            control,
         )
     })
 }
 
-/// Variáveis do tema `default` para o escuro: nós, textos de classe, setas e cores de categoria.
+/// `default` theme variables for the dark variant: nodes, class text, arrows, category colors.
 fn default_dark_variables() -> Value {
     const EXTRA: &[(&str, &str)] = &[
         ("mainBkg", "#27272a"),
@@ -605,7 +783,12 @@ fn default_dark_variables() -> Value {
     variables
 }
 
-fn draw(code: &str, config: MermaidConfig, background: Option<&str>) -> Result<String, Failure> {
+fn draw(
+    code: &str,
+    config: MermaidConfig,
+    background: Option<&str>,
+    control: &OperationControl,
+) -> Result<String, Failure> {
     let mut builder = Renderer::builder().with_site_config(config);
     if let Some(color) = background {
         let color = Color::parse(color).map_err(|err| Failure::Other(err.to_string()))?;
@@ -614,13 +797,18 @@ fn draw(code: &str, config: MermaidConfig, background: Option<&str>) -> Result<S
     let renderer = builder
         .build()
         .map_err(|err| Failure::Other(err.to_string()))?;
-    match renderer.render_svg(code) {
+    // A child keeps one variant's terminal error away from the next; it still sees the deadline
+    // and the cancellation.
+    match renderer.render_svg_with(code, renderer.default_svg_request(), control.child()) {
         Ok(output) => Ok(output.svg().to_string()),
         Err(err) => Err(classify(&err)),
     }
 }
 
 fn classify(err: &RenderError) -> Failure {
+    if matches!(err, RenderError::Cancelled(_)) {
+        return Failure::Interrupted;
+    }
     if let RenderError::Parse(diagnostic) = err {
         let details = diagnostic.terminal_diagnostic_details();
         if details.code == UNSUPPORTED_CODE {
@@ -744,8 +932,8 @@ const DARK_COLORS: &[(&str, &str)] = &[
     ("cScaleLabel11", "#f4f4f5"),
 ];
 
-/// Tema escuro: superfícies zinco, texto claro, barras azuladas e cores de categoria em tons
-/// médios com texto claro (contraste de pelo menos 4,5:1).
+/// Dark theme: zinc surfaces, light text, bluish bars, and mid-tone category colors under light
+/// text (contrast of at least 4.5:1).
 fn dark_variables() -> Value {
     let mut variables = serde_json::Map::new();
     variables.insert("darkMode".to_string(), json!(true));
@@ -759,7 +947,7 @@ fn dark_variables() -> Value {
 mod tests {
     use super::*;
 
-    /// Um exemplo pequeno, com acento, de cada tipo suportado pelo merman no Orbit.
+    /// A small example, with accents, of each type Orbit draws.
     const EXAMPLES: &[(&str, &str)] = &[
         ("flowchart", "flowchart TD\n    A[Início] --> B[Ação]"),
         ("sequence", "sequenceDiagram\n    Ana->>Bruno: Olá, tudo bem?\n    Note over Ana: Ideia\n    activate Bruno\n    Bruno-->>Ana: Certo\n    deactivate Bruno"),
@@ -835,7 +1023,7 @@ mod tests {
         );
         let empty = "```mermaid\n\n```\n";
         assert_eq!(split_diagrams(empty), vec![RawPart::Markdown(empty.into())]);
-        // Dentro de uma cerca mais longa é exemplo de código, não diagrama.
+        // Inside a longer fence it is a code sample, not a diagram.
         let nested = "````md\n```mermaid\nflowchart TD\n    A --> B\n```\n````\n";
         assert_eq!(
             split_diagrams(nested),
@@ -863,8 +1051,8 @@ mod tests {
     fn every_type_draws_both_variants_without_foreign_objects() {
         assert_eq!(EXAMPLES.len(), 11);
         for (kind, code) in EXAMPLES {
-            let Drawn { light, dark, .. } =
-                draw_both(code).unwrap_or_else(|err| panic!("{kind}: {err:?}"));
+            let Drawn { light, dark, .. } = draw_both(code, &OperationControl::new())
+                .unwrap_or_else(|err| panic!("{kind}: {err:?}"));
             let dark = dark.unwrap_or_else(|| panic!("{kind}: no dark variant"));
             for svg in [&light, &dark] {
                 assert!(svg.contains("<svg"), "{kind}");
@@ -888,8 +1076,8 @@ mod tests {
 
     #[test]
     fn flowchart_with_front_matter_title_draws_with_the_title_above() {
-        // O merman pede `parity-svg` para o título de fluxograma; sem o front matter o desenho
-        // sai com os temas do Orbit e o título vai para `Diagram.title`.
+        // merman needs `parity-svg` for a flowchart title; without the front matter the drawing
+        // uses Orbit's themes and the title goes to `Diagram.title`.
         let front = "---\ntitle: Vendas\n---\nflowchart TD\n    A[Início] --> B[Fim]";
         let diagram = render(front).unwrap();
         assert_eq!(diagram.title.as_deref(), Some("Vendas"));
@@ -1024,17 +1212,17 @@ mod tests {
 
     #[test]
     fn plan_keeps_natural_size_and_full_scale_within_the_limits() {
-        // Diagrama normal: tamanho natural e 2x.
+        // Ordinary diagram: natural size at 2x.
         let normal = plan(2.0, (196.0, 162.0));
         assert_eq!(normal.logical, (196.0, 162.0));
         assert_eq!(normal.physical, (392, 324));
         assert_eq!(normal.factor, 2.0);
-        // Fluxo muito largo (41 nós): natural e 2x, sem encolher.
+        // Very wide flowchart (41 nodes): natural size at 2x, not shrunk.
         let wide = plan(2.0, (6000.0, 29.0));
         assert_eq!(wide.logical, (6000.0, 29.0));
         assert_eq!(wide.physical, (12000, 58));
         assert_eq!(wide.factor, 2.0);
-        // Muito alto: o lado maior cabe em 32768 sem perder a escala.
+        // Very tall: the longest side fits in 32768 without losing scale.
         let tall = plan(2.0, (100.0, 10000.0));
         assert_eq!(tall.physical, (200, 20000));
         assert_eq!(tall.factor, 2.0);
@@ -1042,7 +1230,7 @@ mod tests {
 
     #[test]
     fn plan_lowers_the_scale_before_the_logical_size_and_never_upscales() {
-        // 41616 x 2364 natural: a largura passa de 16384 lógicos (display_size).
+        // 41616 x 2364 natural: the width exceeds 16384 logical px (display_size).
         let (w, h, _) = display_size((41616.0, 2364.0), COLUMN_WIDTH);
         assert!((w - 16384.0).abs() < 0.5);
         let p = plan(2.0, (w, h));
@@ -1054,7 +1242,7 @@ mod tests {
             "logical size is kept while the scale can drop"
         );
         assert!(p.factor >= 1.0 && p.factor < 2.0);
-        // Área acima do limite mesmo a 1x: encolhe o tamanho lógico, sem esticar.
+        // Area over the limit even at 1x: the logical size shrinks, nothing is stretched.
         let huge = plan(2.0, (16384.0, 16384.0));
         assert!(huge.logical.0 < 16384.0);
         assert_eq!(huge.factor, huge.physical.0 as f32 / huge.logical.0);
@@ -1071,7 +1259,7 @@ mod tests {
             let (w, h, _) = pixels_of(&tile.handle);
             assert!(w <= TILE_PHYSICAL && h <= TILE_PHYSICAL);
         }
-        // Os pedaços de cada linha (mesmo y, na ordem) somam a largura; as linhas somam a altura.
+        // Tiles of a row (same y, in order) add up to the width; the rows add up to the height.
         let mut rows: Vec<(f32, f32, f32)> = Vec::new();
         for tile in &picture.tiles {
             match rows.last_mut() {
@@ -1097,7 +1285,7 @@ mod tests {
         assert!(labelled_pixels.chunks(4).any(|px| px[3] > 0));
         assert_eq!(labelled_pixels.len(), (lw * lh * 4) as usize);
         assert_eq!(empty_pixels.len(), (ew * eh * 4) as usize);
-        // Sem nenhuma fonte instalada (CI sem fontes) o texto não sai; a comparação só vale com fontes.
+        // Without any installed font (bare CI) no text is drawn, so only compare when there are fonts.
         if !fonts().is_empty() {
             assert_ne!(labelled_pixels, empty_pixels);
         }
@@ -1175,11 +1363,116 @@ mod tests {
         assert!((w - 796.0).abs() < 0.01 && (h - 398.0).abs() < 0.01 && !scrolls);
         let (w, h, scrolls) = display_size((2000.0, 300.0), 796.0);
         assert!((w - 2000.0).abs() < 0.01 && (h - 300.0).abs() < 0.01 && scrolls);
-        // Mais largo que 16384 px lógicos: encolhe até esse lado, com rolagem.
+        // Wider than 16384 logical px: shrunk to that side, with scrolling.
         let (w, h, scrolls) = display_size((41616.0, 2364.0), 796.0);
         assert!((w - 16384.0).abs() < 0.01 && (h - 930.4).abs() < 0.5 && scrolls);
-        // Alto e dentro do limite: tamanho natural.
+        // Tall and within the limit: natural size.
         let (w, h, scrolls) = display_size((100.0, 10000.0), 796.0);
         assert!((h - 10000.0).abs() < 0.01 && (w - 100.0).abs() < 0.01 && !scrolls);
+    }
+
+    fn is_blank(tiles: &[Tile]) -> bool {
+        tiles.iter().all(|tile| {
+            let (_, _, pixels) = pixels_of(&tile.handle);
+            pixels.chunks(4).all(|px| px[3] == 0)
+        })
+    }
+
+    #[test]
+    fn image_links_never_load_files_or_embedded_data() {
+        let file = std::env::temp_dir().join(format!("orbit-{}.svg", uuid::Uuid::new_v4()));
+        let red = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>"#;
+        std::fs::write(&file, red).unwrap();
+        let path = file.display().to_string();
+        let data = "data:image/svg+xml;utf8,".to_string()
+            + &red
+                .replace('<', "%3C")
+                .replace('>', "%3E")
+                .replace('"', "'");
+        let small = plan(1.0, (20.0, 20.0));
+        let control = OperationControl::new();
+        for href in [path.as_str(), data.as_str()] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image href="{href}" width="20" height="20"/></svg>"#
+            );
+            // usvg's default options do load it, so a blank picture proves the link was refused.
+            let default = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            assert!(default.root().has_children(), "{href}");
+            let safe = usvg::Tree::from_str(&svg, &svg_options()).unwrap();
+            assert!(!safe.root().has_children(), "{href}");
+            assert!(is_blank(&raster(&svg, small, &control).unwrap()), "{href}");
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn oversized_blocks_are_not_drawn() {
+        let code = format!(
+            "flowchart TD\n    A --> B\n%% {}",
+            "x".repeat(MAX_BLOCK_BYTES)
+        );
+        let err = render(&code).unwrap_err();
+        assert!(err.contains("64 KB"), "{err}");
+    }
+
+    #[test]
+    fn sizes_that_are_not_finite_stay_bounded() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(display_size((bad, 10.0), COLUMN_WIDTH), (0.0, 0.0, false));
+            assert_eq!(display_size((10.0, bad), COLUMN_WIDTH), (0.0, 0.0, false));
+            assert_eq!(plan(bad, (bad, bad)).physical, (1, 1));
+            assert_eq!(plan(2.0, (10.0, bad)).physical, (20, 2));
+        }
+    }
+
+    #[test]
+    fn budget_lowers_the_scale_then_refuses_and_is_given_back() {
+        let budget = Arc::<Budget>::default();
+        let diagram = Diagram {
+            light: String::new(),
+            dark: None,
+            size: (700.0, 1000.0),
+            title: None,
+        };
+        let mut held = Vec::new();
+        while let Some(allowance) = budget.reserve(&diagram, 2.0) {
+            held.push(allowance);
+        }
+        assert!(*budget.used() <= MEMORY_BUDGET);
+        assert_eq!(held.first().unwrap().scale, 2.0);
+        assert_eq!(held.last().unwrap().scale, 1.0);
+        held.clear();
+        assert_eq!(*budget.used(), 0);
+        assert!(budget.reserve(&diagram, 2.0).is_some());
+    }
+
+    #[test]
+    fn dropped_work_is_not_drawn() {
+        let request = Request {
+            code: "flowchart TD\n    A --> B".into(),
+            drawn: None,
+            light: true,
+            scale: 1.0,
+        };
+        let batch = |control: &OperationControl| {
+            let (results, rx) = mpsc::unbounded();
+            let batch = Batch {
+                requests: vec![request.clone(), request.clone()],
+                control: control.clone(),
+                results,
+            };
+            (batch, rx)
+        };
+        let control = OperationControl::new();
+        let (wanted, mut rx) = batch(&control);
+        run(wanted);
+        assert!(matches!(rx.try_recv(), Ok(done) if done.result.is_ok()));
+
+        let (stale, mut rx) = batch(&control);
+        drop(WorkHandle(control.clone()));
+        run(stale);
+        assert!(rx.try_recv().is_err(), "no result was sent");
+        // A drawing in progress stops at merman's next checkpoint.
+        assert!(render_with(&request.code, &control).is_err());
     }
 }

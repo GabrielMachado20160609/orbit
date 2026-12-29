@@ -64,7 +64,7 @@ iced_wgpu = { path = "vendor/iced_wgpu" }
 [profile.release]
 strip = "symbols"
 
-# Crates do merman (diagramas mermaid): otimizados para tamanho.
+# merman crates (mermaid diagrams): optimized for size.
 [profile.release.package.merman]
 opt-level = "s"
 [profile.release.package.merman-core]

@@ -38,9 +38,9 @@ serde.workspace = true
 serde_json.workspace = true
 # Mesma versao que o `resvg` do iced (feature `svg`): valida o XML e le o tamanho na previa.
 usvg = { version = "0.42", default-features = false }
-# Rasteriza o SVG dos diagramas na thread de fundo (mesma versão do resvg do iced).
+# Rasterizes diagram SVG on the background worker (same version as iced's resvg).
 resvg = { version = "0.42", default-features = false, features = ["text", "system-fonts"] }
-# Diagramas mermaid na prévia de Markdown. Puro Rust, sem rede; o ELK fica desligado (EPL-2.0).
+# Mermaid diagrams in the Markdown preview. Pure Rust, no network; ELK stays off (EPL-2.0).
 merman = { version = "=0.14.0", default-features = false, features = ["native-compact", "layout-shoal", "diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-gantt", "diagram-pie", "diagram-mindmap", "diagram-git-graph", "diagram-journey", "diagram-timeline"] }
 trash.workspace = true
 unicode-segmentation = "1"

@@ -104,7 +104,23 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "File is {size} MB; the preview draws SVG up to {limit} MB.",
     ),
     ("Arquivo vazio", "Empty file"),
+    (
+        "A prévia desenha até {limit} diagramas por arquivo.",
+        "The preview draws up to {limit} diagrams per file.",
+    ),
     ("Desenhando o diagrama...", "Drawing the diagram..."),
+    (
+        "O diagrama demorou demais para ser desenhado.",
+        "The diagram took too long to draw.",
+    ),
+    (
+        "O diagrama passa de {limit} KB e não é desenhado na prévia.",
+        "The diagram is over {limit} KB and is not drawn in the preview.",
+    ),
+    (
+        "Os diagramas abertos já usam toda a memória reservada para a prévia.",
+        "Open diagrams already use all the memory set aside for the preview.",
+    ),
     (
         "Desligue a prévia para corrigir o arquivo.",
         "Turn off the preview to fix the file.",

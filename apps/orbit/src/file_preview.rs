@@ -15,7 +15,7 @@ use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding, Pixels}
 
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
-use crate::mermaid::{self, Diagram, Done, Picture, RawPart, Request};
+use crate::mermaid::{self, Diagram, Done, Picture, RawPart, Request, WorkHandle};
 use crate::theme::{self, ThemeTokens};
 
 /// Nós da árvore JSON desenhados no máximo (o resto fica atrás de "mais N").
@@ -80,7 +80,7 @@ enum Parsed {
     Svg(Result<SvgImage, String>),
 }
 
-/// Um pedaço da prévia de Markdown: texto, ou um bloco `mermaid`.
+/// A piece of the Markdown preview: text, or a `mermaid` block.
 enum MdPart {
     Text(Vec<markdown::Item>),
     Diagram(DiagramPart),
@@ -88,14 +88,14 @@ enum MdPart {
 
 struct DiagramPart {
     code: String,
-    /// O bloco como código: é o que aparece enquanto desenha e se o desenho falhar.
+    /// The block as code: shown while drawing and when the drawing fails.
     fallback: Vec<markdown::Item>,
     state: DiagramState,
 }
 
 enum DiagramState {
     Pending,
-    /// O SVG (para trocar de tema) e a imagem da variante atual.
+    /// The SVG (to switch themes) and the picture of the current variant.
     Ready {
         diagram: Diagram,
         picture: Picture,
@@ -114,9 +114,11 @@ pub struct SvgImage {
 pub struct FilePreview {
     pub kind: PreviewKind,
     parsed: Parsed,
-    /// Variante e escala que os diagramas devem ter; resultados de outra são ignorados.
+    /// Variant and scale the diagrams should have; results for any other are ignored.
     light: bool,
     scale: f32,
+    /// Drawings in progress; dropping it (preview closed, new theme) cancels them.
+    work: Option<WorkHandle>,
     expanded: HashSet<String>,
     /// `None` ajusta o SVG à área; `Some(f)` usa `f` vezes o tamanho natural.
     svg_zoom: Option<f32>,
@@ -130,6 +132,7 @@ impl FilePreview {
             parsed: Parsed::Markdown(Vec::new()),
             light: true,
             scale: mermaid::PICTURE_SCALE,
+            work: None,
             expanded: HashSet::new(),
             svg_zoom: None,
             svg_dark_background: false,
@@ -159,9 +162,25 @@ impl FilePreview {
         };
     }
 
-    /// Pedidos para a thread de desenho: os diagramas sem desenho e os que têm imagem de outra
-    /// variante (troca de tema). Guarda a variante pedida; resultados de outra são ignorados.
-    pub fn picture_requests(&mut self, light: bool) -> Vec<Request> {
+    /// Starts drawing what is missing for the `light` or dark variant and cancels what was still
+    /// being drawn. `None` when there is nothing to draw.
+    pub fn start_drawing(
+        &mut self,
+        light: bool,
+    ) -> Option<iced::futures::channel::mpsc::UnboundedReceiver<Done>> {
+        self.work = None;
+        let requests = self.picture_requests(light);
+        if requests.is_empty() {
+            return None;
+        }
+        let (work, results) = mermaid::start(requests);
+        self.work = Some(work);
+        Some(results)
+    }
+
+    /// Requests for the drawing worker: diagrams not drawn yet and those with a picture of the
+    /// other variant (theme switch). Remembers the variant; results for any other are ignored.
+    fn picture_requests(&mut self, light: bool) -> Vec<Request> {
         self.light = light;
         let scale = self.scale;
         let mut requests: Vec<Request> = Vec::new();
@@ -172,7 +191,7 @@ impl FilePreview {
             let request = match &diagram.state {
                 DiagramState::Pending => Request {
                     code: diagram.code.clone(),
-                    diagram: None,
+                    drawn: None,
                     light,
                     scale,
                 },
@@ -181,7 +200,7 @@ impl FilePreview {
                     picture,
                 } if picture.light != light => Request {
                     code: diagram.code.clone(),
-                    diagram: Some(drawn.clone()),
+                    drawn: Some((drawn.clone(), picture.allowance.clone())),
                     light,
                     scale,
                 },
@@ -192,9 +211,9 @@ impl FilePreview {
         requests
     }
 
-    /// Aplica um resultado do desenho. Um resultado de outra variante ou escala, ou de um
-    /// código que não está na prévia, é ignorado. Erro de um diagrama que já tem imagem mantém
-    /// a imagem anterior na tela.
+    /// Applies a drawing result. A result for another variant or scale, or for code that is not in
+    /// the preview, is ignored. An error for a diagram that already has a picture keeps the
+    /// previous picture on screen.
     pub fn apply_done(&mut self, done: Done) {
         if done.light != self.light || done.scale != self.scale {
             return;
@@ -501,17 +520,30 @@ impl FilePreview {
     }
 }
 
-/// Quebra a nota em texto e diagramas. Cada parte de texto vira itens prontos para desenhar.
+/// Splits the note into text and diagrams. Each text part becomes items ready to draw. Diagrams
+/// past `MAX_DIAGRAMS` stay as code.
 fn markdown_parts(source: &str) -> Vec<MdPart> {
+    let mut diagrams = 0;
     mermaid::split_diagrams(source)
         .into_iter()
         .map(|part| match part {
             RawPart::Markdown(text) => MdPart::Text(markdown::parse(&text).collect()),
-            RawPart::Diagram { code, raw } => MdPart::Diagram(DiagramPart {
-                code,
-                fallback: markdown::parse(&raw).collect(),
-                state: DiagramState::Pending,
-            }),
+            RawPart::Diagram { code, raw } => {
+                diagrams += 1;
+                let state = if diagrams > mermaid::MAX_DIAGRAMS {
+                    DiagramState::Failed(trf(
+                        "A prévia desenha até {limit} diagramas por arquivo.",
+                        &[("limit", &mermaid::MAX_DIAGRAMS)],
+                    ))
+                } else {
+                    DiagramState::Pending
+                };
+                MdPart::Diagram(DiagramPart {
+                    code,
+                    fallback: markdown::parse(&raw).collect(),
+                    state,
+                })
+            }
         })
         .collect()
 }
@@ -527,7 +559,7 @@ fn view_markdown<'a>(parts: &'a [MdPart], tokens: ThemeTokens, mono: Font) -> El
     container(column).max_width(860.0).padding([24, 32]).into()
 }
 
-/// Texto Markdown com o mesmo visual em toda a prévia.
+/// Markdown text with the same look across the whole preview.
 fn markdown_view<'a>(items: &'a [markdown::Item], tokens: ThemeTokens) -> Element<'a, Msg> {
     markdown::view(
         items,
@@ -552,7 +584,7 @@ fn markdown_view<'a>(items: &'a [markdown::Item], tokens: ThemeTokens) -> Elemen
     .map(Msg::Link)
 }
 
-/// Diagrama pronto ou, antes e se falhar, o bloco de código com o estado.
+/// The finished diagram or, before that and on failure, the code block with its state.
 fn view_diagram<'a>(part: &'a DiagramPart, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg> {
     let content: Element<'a, Msg> = match &part.state {
         DiagramState::Ready { diagram, picture } => view_drawing(diagram, picture, tokens),
@@ -582,8 +614,8 @@ fn view_diagram<'a>(part: &'a DiagramPart, tokens: ThemeTokens, mono: Font) -> E
     container(content).padding([12, 0]).into()
 }
 
-/// Imagem do diagrama, centrada, com o título do front matter acima quando há um. Num tema
-/// escuro sem versão escura, o claro vai num cartão claro para continuar legível.
+/// The diagram's picture, centered, with the front matter title above it when there is one. In a
+/// dark theme without a dark version, the light one goes on a light card to stay readable.
 fn view_drawing<'a>(
     diagram: &'a Diagram,
     picture: &'a Picture,
@@ -619,9 +651,9 @@ fn view_drawing<'a>(
     }
 }
 
-/// Imagem rasterizada no tamanho lógico que cabe na coluna; rola na horizontal quando é largo
-/// demais. Cada pedaço do raster é um widget `image` com a alça feita uma vez (a mesma em toda
-/// chamada de `view`), dispostos em linhas, sem espaço entre eles.
+/// The raster at the logical size that fits the column; it scrolls sideways when too wide. Each
+/// tile is an `image` widget whose handle is made once (the same on every `view` call), laid out
+/// in rows without gaps.
 fn view_picture(picture: &Picture) -> Element<'_, Msg> {
     let (w, h) = picture.size;
     let mut rows: Vec<(f32, Vec<Element<'_, Msg>>)> = Vec::new();
@@ -998,6 +1030,11 @@ fn csv_row_alt(theme: &iced::Theme) -> container::Style {
 
 /// Valida o SVG e devolve o tamanho natural (largura, altura) em px.
 pub fn parse_svg(source: &str) -> Result<(f32, f32), String> {
+    parse_svg_with(source, &usvg::Options::default())
+}
+
+/// Natural size of the SVG, within `MAX_SVG_BYTES`, parsed with the given options.
+pub fn parse_svg_with(source: &str, options: &usvg::Options) -> Result<(f32, f32), String> {
     if source.len() > MAX_SVG_BYTES {
         let mb = source.len() as f64 / (1024.0 * 1024.0);
         return Err(trf(
@@ -1011,8 +1048,8 @@ pub fn parse_svg(source: &str) -> Result<(f32, f32), String> {
     if source.trim().is_empty() {
         return Err(tr("O arquivo está vazio.").to_string());
     }
-    let tree = usvg::Tree::from_data(source.as_bytes(), &usvg::Options::default())
-        .map_err(|err| svg_error_message(&err))?;
+    let tree =
+        usvg::Tree::from_data(source.as_bytes(), options).map_err(|err| svg_error_message(&err))?;
     let size = tree.size();
     Ok((size.width(), size.height()))
 }
@@ -1202,10 +1239,10 @@ mod tests {
         let mut p = FilePreview::new(PreviewKind::Markdown, source);
         let requests = p.picture_requests(true);
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].diagram.is_none());
+        assert!(requests[0].drawn.is_none());
         assert!(matches!(first_state(&p), Some(DiagramState::Pending)));
 
-        // Resultado de um código que não está na prévia não muda nada.
+        // A result for code that is not in the preview changes nothing.
         p.apply_done(Done {
             code: "outro".into(),
             light: true,
@@ -1216,7 +1253,7 @@ mod tests {
 
         let drawn = mermaid::render(&code).unwrap();
         let picture = mermaid::picture(&drawn, true, scale).unwrap();
-        // Resultado de outra variante é ignorado.
+        // A result for the other variant is ignored.
         p.apply_done(Done {
             code: code.clone(),
             light: false,
@@ -1264,12 +1301,12 @@ mod tests {
             result: Ok((drawn.clone(), light)),
         });
 
-        // Tema escuro: pede a imagem escura com o mesmo SVG, sem refazer o merman.
+        // Dark theme: asks for the dark picture from the same SVG, without running merman again.
         let requests = p.picture_requests(false);
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].diagram.is_some());
+        assert!(requests[0].drawn.is_some());
         let dark = mermaid::picture(&drawn, false, scale).unwrap();
-        // Um resultado claro que chega tarde não substitui a escura.
+        // A light result that arrives late does not replace the dark one.
         p.apply_done(Done {
             code: code.clone(),
             light: true,
@@ -1279,7 +1316,7 @@ mod tests {
                 mermaid::picture(&drawn, true, scale).unwrap(),
             )),
         });
-        // Enquanto a escura não chega, a clara continua na tela.
+        // Until the dark one arrives, the light one stays on screen.
         assert!(matches!(
             first_state(&p),
             Some(DiagramState::Ready { picture, .. }) if picture.light
@@ -1294,6 +1331,20 @@ mod tests {
             first_state(&p),
             Some(DiagramState::Ready { picture, .. }) if !picture.light
         ));
+    }
+
+    #[test]
+    fn diagrams_past_the_limit_stay_as_code() {
+        let source: String = (0..mermaid::MAX_DIAGRAMS + 2)
+            .map(|i| format!("```mermaid\npie\n    \"x{i}\" : 1\n```\n"))
+            .collect();
+        let mut p = FilePreview::new(PreviewKind::Markdown, &source);
+        assert_eq!(p.picture_requests(true).len(), mermaid::MAX_DIAGRAMS);
+        let failed = p
+            .diagrams()
+            .filter(|diagram| matches!(diagram.state, DiagramState::Failed(_)))
+            .count();
+        assert_eq!(failed, 2);
     }
 
     fn first_state(p: &FilePreview) -> Option<&DiagramState> {

@@ -1134,7 +1134,7 @@ pub enum Message {
     /// Liga ou desliga a prévia (Markdown, JSON, CSV) do arquivo ativo.
     EditorTogglePreview,
     EditorPreview(FileId, crate::file_preview::Msg),
-    /// Um diagrama `mermaid` da prévia ficou pronto (ou falhou), desenhado fora da interface.
+    /// A `mermaid` diagram of the preview is ready (or failed), drawn off the interface thread.
     EditorPreviewDiagram(FileId, crate::mermaid::Done),
     /// Visualizador de imagem numa aba de arquivo.
     ImageView(FileId, crate::image_viewer::Msg),
@@ -1481,7 +1481,7 @@ pub struct OrbitApp {
     git_blame: git_blame::GitBlame,
     /// Prévias ligadas por arquivo (o editor de texto volta quando sai daqui).
     previews: HashMap<FileId, crate::file_preview::FilePreview>,
-    /// Variante (claro ou escuro) das imagens das prévias; muda com o tema ativo.
+    /// Variant (light or dark) of the preview pictures; follows the active theme.
     preview_light: bool,
     /// Abas de arquivo que mostram uma imagem em vez do editor de texto.
     image_viewers: HashMap<FileId, crate::image_viewer::ImageViewer>,
@@ -1816,15 +1816,18 @@ impl QueueTaskError {
     }
 }
 
-/// Desenha os diagramas pedidos numa thread só e entrega cada um quando fica pronto. Sem
-/// pedidos, nada.
-fn preview_work(file_id: FileId, requests: Vec<crate::mermaid::Request>) -> Task<Message> {
-    if requests.is_empty() {
-        return Task::none();
+/// Draws the preview's missing diagrams on the background worker; each arrives when it is ready.
+fn preview_work(
+    file_id: FileId,
+    preview: &mut crate::file_preview::FilePreview,
+    light: bool,
+) -> Task<Message> {
+    match preview.start_drawing(light) {
+        Some(results) => Task::run(results, move |done| {
+            Message::EditorPreviewDiagram(file_id, done)
+        }),
+        None => Task::none(),
     }
-    Task::run(crate::mermaid::start(requests), move |done| {
-        Message::EditorPreviewDiagram(file_id, done)
-    })
 }
 
 /// The project requested for an Orchestrator task. `None` when the request does not name one
@@ -2260,7 +2263,7 @@ impl OrbitApp {
             editors,
             git_blame: git_blame::GitBlame::default(),
             previews: HashMap::new(),
-            preview_light: true,
+            preview_light: active_tokens.is_light,
             image_viewers,
             pdf_viewers,
             file_finder: FileFinder::new(),
@@ -22607,13 +22610,13 @@ impl OrbitApp {
             return Task::none();
         };
         let mut preview = crate::file_preview::FilePreview::new(kind, &doc.content.text());
-        let requests = preview.picture_requests(self.active_tokens.is_light);
+        let task = preview_work(file_id, &mut preview, self.active_tokens.is_light);
         self.previews.insert(file_id, preview);
-        preview_work(file_id, requests)
+        task
     }
 
-    /// Troca de tema claro/escuro: cada prévia aberta pede a imagem da nova variante. A imagem
-    /// antiga fica na tela até a nova chegar; resultados de outra variante são ignorados.
+    /// Light/dark theme switch: every open preview asks for the new variant. The old picture stays
+    /// on screen until the new one arrives; results for the other variant are ignored.
     pub(crate) fn preview_theme_task(&mut self) -> Task<Message> {
         let light = self.active_tokens.is_light;
         if self.preview_light == light {
@@ -22622,7 +22625,7 @@ impl OrbitApp {
         self.preview_light = light;
         let mut tasks = Vec::new();
         for (file_id, preview) in self.previews.iter_mut() {
-            tasks.push(preview_work(*file_id, preview.picture_requests(light)));
+            tasks.push(preview_work(*file_id, preview, light));
         }
         Task::batch(tasks)
     }
