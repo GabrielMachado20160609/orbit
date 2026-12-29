@@ -1,15 +1,17 @@
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use chrono::Local;
 
 use crate::i18n::{tr, trf};
-use iced::widget::text_editor;
+use crate::live_note::buffer::Motion;
+use crate::live_note::file::{NoteFile, Outcome};
+use crate::live_note::{find_heading, Action};
 use orbit_core::{
-    apply_tag_rename, atomic_write, clean_tag_name, create_note_in_vault, ensure_daily_note,
-    ensure_project_note, notes_with_tag, preprocess_markdown_for_render,
-    split_wikilink_target_and_heading, Backlink, NoteMeta, VaultIndex, VaultTreeRow,
+    apply_tag_rename, clean_tag_name, create_note_in_vault, ensure_daily_note, ensure_project_note,
+    notes_with_tag, split_wikilink_target_and_heading, Backlink, NoteMeta, VaultIndex,
+    VaultTreeRow,
 };
 
 /// Inline form that renames a tag across the notes in scope.
@@ -39,15 +41,19 @@ pub struct NotesPanel {
     /// Vault filter of the sidebar (index into the configured vaults); `None` = all.
     pub selected_vault: Option<usize>,
     expanded_folders: HashSet<PathBuf>,
-    active_note_path: Option<PathBuf>,
-    active_heading: Option<String>,
-    active_content: String,
-    segments: Vec<crate::note_cells::NoteSegment>,
-    editing: bool,
-    pub editor_content: text_editor::Content,
-    /// Desfazer da última colagem de URL que virou link Markdown.
-    history: crate::text_undo::History,
-    editor_dirty: bool,
+    note: Option<NoteFile>,
+    /// The note editor has the keyboard.
+    writing: bool,
+    /// Notes opened so far, and actions of the person in them (see [`crate::live_note`]).
+    opened: u64,
+    moves: u64,
+    /// A note was saved, so links, tags and titles have to be read again.
+    index_stale: bool,
+    /// Background scan in progress, by the number of the index it started from.
+    scanning: Option<u64>,
+    index_number: u64,
+    /// The app stayed open once because the note could not be saved.
+    exit_warned: bool,
     pub creating_note: bool,
     pub new_note_input: String,
     pub tag_rename: Option<TagRenameForm>,
@@ -73,14 +79,14 @@ impl NotesPanel {
             selected_tag: None,
             selected_vault: None,
             expanded_folders: HashSet::new(),
-            active_note_path: None,
-            active_heading: None,
-            active_content: String::new(),
-            segments: Vec::new(),
-            editing: false,
-            editor_content: text_editor::Content::new(),
-            history: Default::default(),
-            editor_dirty: false,
+            note: None,
+            writing: false,
+            opened: 0,
+            moves: 0,
+            index_stale: false,
+            scanning: None,
+            index_number: 0,
+            exit_warned: false,
             creating_note: false,
             new_note_input: String::new(),
             tag_rename: None,
@@ -102,33 +108,33 @@ impl NotesPanel {
     }
 
     pub fn active_note_path(&self) -> Option<&Path> {
-        self.active_note_path.as_deref()
+        self.note.as_ref().map(NoteFile::path)
     }
 
     pub fn active_note_meta(&self) -> Option<&NoteMeta> {
-        let path = self.active_note_path.as_deref()?;
+        let path = self.active_note_path()?;
         self.index.note_by_path(path)
     }
 
-    pub fn active_heading(&self) -> Option<&str> {
-        self.active_heading.as_deref()
+    pub fn note(&self) -> Option<&NoteFile> {
+        self.note.as_ref()
     }
 
-    /// The note split into Markdown and runnable shell cells.
-    pub fn segments(&self) -> &[crate::note_cells::NoteSegment] {
-        &self.segments
+    /// For the editor: which opening of a note is on screen, and how many actions so far.
+    pub fn place(&self) -> (u64, u64) {
+        (self.opened, self.moves)
     }
 
-    pub fn is_editing(&self) -> bool {
-        self.editing
+    pub fn is_writing(&self) -> bool {
+        self.writing && self.note.is_some()
     }
 
-    pub fn is_editor_dirty(&self) -> bool {
-        self.editor_dirty
+    pub fn set_writing(&mut self, writing: bool) {
+        self.writing = writing;
     }
 
     pub fn active_backlinks(&self) -> &[Backlink] {
-        match self.active_note_path.as_deref() {
+        match self.active_note_path() {
             Some(path) => self.index.backlinks_for(path),
             None => &[],
         }
@@ -233,6 +239,8 @@ impl NotesPanel {
     fn replace_index(&mut self, index: VaultIndex) {
         let known: Vec<PathBuf> = self.index.vaults().to_vec();
         self.index = index;
+        self.index_number += 1;
+        self.index_stale = false;
         // New vaults start expanded; folders the user collapsed stay collapsed.
         for root in self.index.vaults() {
             if !known.iter().any(|k| orbit_core::vault_paths_equal(k, root)) {
@@ -250,54 +258,188 @@ impl NotesPanel {
                 self.selected_tag = None;
             }
         }
-        if let Some(path) = self.active_note_path.clone() {
-            if !path.is_file() {
-                self.clear_active_note();
-            } else if !self.editor_dirty {
-                let heading = self.active_heading.clone();
-                let _ = self.open_note(path, heading);
+        // A note deleted elsewhere closes, unless it has text that only exists here.
+        if self
+            .note
+            .as_ref()
+            .is_some_and(|note| note.is_safe() && !note.path().is_file())
+        {
+            self.note = None;
+        }
+    }
+
+    /// Number for a background scan, when a saved note asks for one. The vaults are read again
+    /// only once the person pauses.
+    pub fn start_scan(&mut self) -> Option<u64> {
+        let quiet = self.note.as_ref().is_none_or(|note| !note.is_dirty());
+        if !self.index_stale || !quiet || self.scanning.is_some() {
+            return None;
+        }
+        self.index_stale = false;
+        self.scanning = Some(self.index_number);
+        self.scanning
+    }
+
+    /// Result of a background scan. One started before another change of the index is dropped.
+    pub fn finish_scan(&mut self, number: u64, index: Option<VaultIndex>) {
+        self.scanning = None;
+        let saved_since = self.index_stale;
+        match index {
+            Some(index) if number == self.index_number => self.replace_index(index),
+            _ => {}
+        }
+        self.index_stale = saved_since;
+    }
+
+    /// Save the open note before leaving it. An error keeps it open, since its text is only here.
+    pub fn leave_note(&mut self) -> Result<(), String> {
+        let Some(note) = self.note.as_mut() else {
+            return Ok(());
+        };
+        let outcome = note.save();
+        let safe = note.is_safe();
+        let error = note.error().map(str::to_string);
+        self.after(outcome);
+        if safe {
+            return Ok(());
+        }
+        Err(error.unwrap_or_else(|| {
+            tr("Escolha com qual versão da nota aberta continuar antes de sair dela").to_string()
+        }))
+    }
+
+    pub fn close_note(&mut self) -> Result<(), String> {
+        self.leave_note()?;
+        self.note = None;
+        self.error = None;
+        Ok(())
+    }
+
+    pub fn open_note(&mut self, path: PathBuf, heading: Option<String>) -> Result<(), String> {
+        let canonical = dunce::canonicalize(&path).unwrap_or(path);
+        if self.active_note_path() != Some(canonical.as_path()) {
+            self.leave_note()?;
+            self.note = Some(NoteFile::open(canonical.clone())?);
+            self.opened += 1;
+            self.writing = false;
+        }
+        self.expand_ancestors_for_note(&canonical);
+        self.error = None;
+        if let Some(heading) = heading {
+            self.go_to_heading(&heading);
+        }
+        Ok(())
+    }
+
+    /// Put the cursor in the heading, which the editor then shows at the top.
+    fn go_to_heading(&mut self, heading: &str) {
+        let Some(note) = self.note.as_mut() else {
+            return;
+        };
+        if let Some(at) = find_heading(note.buffer.text(), heading) {
+            note.buffer.move_to(at, false);
+            self.opened += 1;
+            self.writing = false;
+        }
+    }
+
+    /// Write at the end of the note.
+    fn write_at_end(&mut self) {
+        if let Some(note) = self.note.as_mut() {
+            note.buffer.step(Motion::End, false);
+        }
+        self.writing = true;
+    }
+
+    /// An action of the person in the editor.
+    pub fn act(&mut self, action: &Action) {
+        let Some(note) = self.note.as_mut() else {
+            return;
+        };
+        if action.apply(&mut note.buffer) {
+            self.moves += 1;
+            if note.edited(Instant::now()) {
+                self.notice = None;
+                self.error = None;
             }
         }
     }
 
-    pub fn clear_active_note(&mut self) {
-        self.active_note_path = None;
-        self.active_heading = None;
-        self.active_content.clear();
-        self.segments.clear();
-        self.editing = false;
-        self.editor_content = text_editor::Content::new();
-        self.history.clear();
-        self.editor_dirty = false;
+    /// Save when it is time, and show what changed in the file.
+    pub fn tick(&mut self) {
+        if let Some(note) = self.note.as_mut() {
+            let outcome = note.tick(Instant::now());
+            self.after(outcome);
+        }
     }
 
-    pub fn open_note(&mut self, path: PathBuf, heading: Option<String>) -> Result<(), String> {
-        let content = fs::read_to_string(&path).map_err(|err| {
-            trf(
-                "Não foi possível ler {path}: {err}",
-                &[("path", &path.display()), ("err", &err)],
-            )
-        })?;
-        let canonical = dunce::canonicalize(&path).unwrap_or(path);
-        self.active_note_path = Some(canonical.clone());
-        self.expand_ancestors_for_note(&canonical);
-        self.active_heading = heading.filter(|h| !h.trim().is_empty());
-        self.active_content = content;
-        self.rebuild_markdown_preview();
-        self.editor_content = text_editor::Content::with_text(&self.active_content);
-        self.history.clear();
-        self.editor_dirty = false;
-        self.editing = false;
-        self.error = None;
-        Ok(())
+    pub fn save(&mut self) {
+        if let Some(note) = self.note.as_mut() {
+            let outcome = note.save();
+            self.after(outcome);
+        }
+    }
+
+    pub fn use_disk(&mut self) {
+        if let Some(note) = self.note.as_mut() {
+            note.use_disk();
+            self.index_stale = true;
+            self.error = None;
+        }
+    }
+
+    pub fn keep_mine(&mut self) {
+        if let Some(note) = self.note.as_mut() {
+            let outcome = note.keep_mine();
+            self.error = None;
+            self.after(outcome);
+        }
+    }
+
+    pub fn discard(&mut self) {
+        if let Some(note) = self.note.as_mut() {
+            note.discard();
+            self.error = None;
+        }
+    }
+
+    /// The app is closing. Text that does not fit in the note goes to a copy beside it.
+    pub fn save_before_exit(&mut self) -> Result<(), String> {
+        match self.note.as_mut() {
+            Some(note) => note.save_or_copy().map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    /// Show why the note could not be kept. `true` the first time, when it is worth staying open.
+    pub fn warn_before_exit(&mut self, err: String) -> bool {
+        self.error = Some(err);
+        !std::mem::replace(&mut self.exit_warned, true)
+    }
+
+    fn after(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Same | Outcome::Later | Outcome::Conflict => {}
+            Outcome::Saved | Outcome::Reloaded => {
+                self.index_stale = true;
+                self.exit_warned = false;
+            }
+            Outcome::Merged => {
+                self.index_stale = true;
+                self.notice = Some(
+                    tr("A nota mudou fora do Orbit, e as duas versões foram juntadas").to_string(),
+                );
+            }
+        }
     }
 
     pub fn open_wikilink(&mut self, raw_target: &str) -> Result<PathBuf, String> {
         let (target, heading) = split_wikilink_target_and_heading(raw_target);
         if target.is_empty() {
-            if heading.is_some() && self.active_note_path.is_some() {
-                self.active_heading = heading;
-                return Ok(self.active_note_path.clone().unwrap_or_default());
+            if let (Some(heading), Some(note)) = (heading, &self.note) {
+                let path = note.path().to_path_buf();
+                self.go_to_heading(&heading);
+                return Ok(path);
             }
             return Err(tr("Link de nota vazio").to_string());
         }
@@ -320,67 +462,6 @@ impl NotesPanel {
         Ok(path)
     }
 
-    pub fn set_editing(&mut self, editing: bool) {
-        if self.active_note_path.is_none() {
-            self.editing = false;
-            return;
-        }
-        if editing && !self.editing {
-            self.editor_content = text_editor::Content::with_text(&self.active_content);
-            self.history.clear();
-            self.editor_dirty = false;
-        }
-        self.editing = editing;
-    }
-
-    pub fn apply_editor_action(&mut self, action: text_editor::Action) {
-        let is_edit = action.is_edit();
-        self.history.perform(&mut self.editor_content, action);
-        if is_edit {
-            self.mark_edited();
-        }
-    }
-
-    /// Cola no editor da nota; sobre uma seleção, uma URL vira `[texto](url)`.
-    pub fn paste_text(&mut self, clipboard: &str) {
-        crate::markdown_paste::paste(&mut self.history, &mut self.editor_content, clipboard, true);
-        self.mark_edited();
-    }
-
-    /// Desfaz (ou refaz) a última edição da nota.
-    pub fn undo(&mut self, redo: bool) {
-        let done = if redo {
-            self.history.redo(&mut self.editor_content)
-        } else {
-            self.history.undo(&mut self.editor_content)
-        };
-        if done {
-            self.mark_edited();
-        }
-    }
-
-    fn mark_edited(&mut self) {
-        self.editor_dirty = true;
-        self.notice = None;
-        self.error = None;
-    }
-
-    pub fn save_active_note(&mut self, vaults: &[PathBuf]) -> Result<(), String> {
-        let Some(path) = self.active_note_path.clone() else {
-            return Err(tr("Nenhuma nota aberta").to_string());
-        };
-        let text = self.editor_content.text();
-        atomic_write(&path, text.as_bytes())
-            .map_err(|err| trf("Erro ao salvar nota: {err}", &[("err", &err)]))?;
-        self.active_content = text;
-        self.rebuild_markdown_preview();
-        self.editor_dirty = false;
-        self.index = VaultIndex::scan(vaults);
-        self.error = None;
-        self.notice = Some(tr("Nota salva").to_string());
-        Ok(())
-    }
-
     pub fn open_project_note(
         &mut self,
         workspace_name: &str,
@@ -390,12 +471,13 @@ impl NotesPanel {
         let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return Err(tr("Configure ao menos um vault em Configurações primeiro").to_string());
         };
+        self.leave_note()?;
         let (path, created) = ensure_project_note(primary, workspace_name)
             .map_err(|err| trf("Erro ao abrir nota do projeto: {err}", &[("err", &err)]))?;
-        self.index = VaultIndex::scan(vaults);
+        self.replace_index(VaultIndex::scan(vaults));
         self.open_note(path.clone(), None)?;
         if created {
-            self.set_editing(true);
+            self.write_at_end();
             self.notice = Some(trf(
                 "Nota do projeto criada: Projects/{name}.md",
                 &[("name", &workspace_name)],
@@ -415,12 +497,13 @@ impl NotesPanel {
             return Err(tr("Configure ao menos um vault em Configurações primeiro").to_string());
         };
         let today = Local::now().date_naive();
+        self.leave_note()?;
         let (path, created) = ensure_daily_note(primary, today)
             .map_err(|err| trf("Erro ao abrir nota diária: {err}", &[("err", &err)]))?;
-        self.index = VaultIndex::scan(vaults);
+        self.replace_index(VaultIndex::scan(vaults));
         self.open_note(path.clone(), None)?;
         if created {
-            self.set_editing(true);
+            self.write_at_end();
             self.notice = Some(trf(
                 "Daily note criada: Daily/{date}.md",
                 &[("date", &today.format("%Y-%m-%d"))],
@@ -452,6 +535,7 @@ impl NotesPanel {
         let Some(primary) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return Err(tr("Configure ao menos um vault em Configurações primeiro").to_string());
         };
+        self.leave_note()?;
         let raw_name = self.new_note_input.trim().to_string();
         let path = create_note_in_vault(primary, &raw_name, template)
             .map_err(|err| trf("Erro ao criar nota: {err}", &[("err", &err)]))?;
@@ -461,9 +545,9 @@ impl NotesPanel {
     }
 
     fn open_created_note(&mut self, vaults: &[PathBuf], path: PathBuf) -> Result<PathBuf, String> {
-        self.index = VaultIndex::scan(vaults);
+        self.replace_index(VaultIndex::scan(vaults));
         self.open_note(path.clone(), None)?;
-        self.set_editing(true);
+        self.write_at_end();
         self.notice = Some(tr("Nota criada").to_string());
         Ok(path)
     }
@@ -487,6 +571,7 @@ impl NotesPanel {
         let Some(vault) = target_vault.or_else(|| vaults.first().map(PathBuf::as_path)) else {
             return self.open_wikilink(raw_target);
         };
+        self.leave_note()?;
         let path = create_note_in_vault(vault, &target, template).map_err(|err| {
             trf(
                 "Erro ao criar [[{target}]]: {err}",
@@ -574,22 +659,22 @@ impl NotesPanel {
             return Err(tr("Nada para renomear").to_string());
         };
         let affected = notes_with_tag(&self.index, &from, self.selected_vault);
-        let active = self.active_note_path.clone();
-        let active_affected = active.as_ref().is_some_and(|p| affected.contains(p));
-        if active_affected && self.editor_dirty {
-            return Err(tr("Salve a nota aberta antes de renomear a tag").to_string());
+        let active_affected = self
+            .active_note_path()
+            .is_some_and(|open| affected.iter().any(|p| p == open));
+        if active_affected {
+            self.leave_note()?;
         }
         let outcome = apply_tag_rename(&affected, &from, &to);
         let old_lower = from.to_lowercase();
         if let Some(selected) = self.selected_tag.clone() {
             self.selected_tag = Some(renamed_filter(&selected, &old_lower, &to.to_lowercase()));
         }
-        // The re-scan reloads the open note from disk; keep the editor open if it was.
-        let editing = self.editing;
-        self.rescan(vaults);
-        if editing && self.active_note_path.is_some() && self.active_note_path == active {
-            self.set_editing(true);
+        if active_affected {
+            // Nothing to save: this reads the file with the new tag.
+            self.save();
         }
+        self.rescan(vaults);
         self.tag_rename = None;
         let mut message = trf(
             "#{old} renomeada para #{new} em {count} nota(s)",
@@ -606,11 +691,6 @@ impl NotesPanel {
             ));
         }
         Ok(message)
-    }
-
-    fn rebuild_markdown_preview(&mut self) {
-        let processed = preprocess_markdown_for_render(&self.active_content);
-        self.segments = crate::note_cells::build_segments(&processed);
     }
 }
 
@@ -680,6 +760,8 @@ fn renamed_filter(selected: &str, old_lower: &str, new_lower: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use orbit_core::VaultTreeKind;
 
@@ -853,7 +935,7 @@ mod tests {
             .open_or_create_wikilink("Raiz", &vaults, None, Some("x"))
             .unwrap();
         assert_eq!(fs::read_to_string(&raiz).unwrap(), "# Raiz");
-        assert!(!panel.is_editing());
+        assert!(!panel.is_writing());
         // Nota inexistente nasce do template no vault de destino e abre em edição.
         let path = panel
             .open_or_create_wikilink(
@@ -865,7 +947,7 @@ mod tests {
             .unwrap();
         assert!(path.starts_with(dunce::canonicalize(&b.0).unwrap()));
         assert_eq!(fs::read_to_string(&path).unwrap(), "# Plano\n");
-        assert!(panel.is_editing());
+        assert!(panel.is_writing());
         assert!(panel.index().resolve_wikilink("Plano").is_some());
         // Sem template: nota em branco com o título.
         let blank = panel
@@ -932,7 +1014,7 @@ mod tests {
             })
         );
 
-        // Nota aberta com edição não salva bloqueia a troca.
+        // O que foi escrito na nota aberta é salvo antes da troca, e a nota mostra a tag nova.
         let a = panel
             .index()
             .notes()
@@ -942,11 +1024,7 @@ mod tests {
             .path
             .clone();
         panel.open_note(a.clone(), None).unwrap();
-        panel.set_editing(true);
-        panel.apply_editor_action(text_editor::Action::Edit(text_editor::Edit::Insert('x')));
-        assert!(panel.confirm_tag_rename(&vaults).is_err());
-        panel.set_editing(false);
-        panel.open_note(a.clone(), None).unwrap();
+        panel.act(&Action::Insert("x".into()));
 
         let notice = panel.confirm_tag_rename(&vaults).unwrap();
         assert_eq!(notice, "#orbit renomeada para #projeto em 2 nota(s)");
@@ -954,7 +1032,11 @@ mod tests {
         assert_eq!(panel.selected_tag.as_deref(), Some("projeto/fase2"));
         assert_eq!(
             fs::read_to_string(v.0.join("A.md")).unwrap(),
-            "# A\n\n#Projeto e #Projeto/fase2\n"
+            "x# A\n\n#Projeto e #Projeto/fase2\n"
+        );
+        assert_eq!(
+            panel.note().unwrap().buffer.text(),
+            "x# A\n\n#Projeto e #Projeto/fase2\n"
         );
         let tags: Vec<String> = panel.visible_tags().into_iter().map(|(t, _)| t).collect();
         assert!(tags.contains(&"projeto".to_string()));
@@ -968,6 +1050,74 @@ mod tests {
         );
         panel.cancel_tag_rename();
         assert!(panel.tag_rename_preview().is_none());
+    }
+
+    #[test]
+    fn leaving_a_note_saves_it_and_opening_it_again_keeps_the_cursor() {
+        let (a, _b) = two_vaults();
+        let mut panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        let raiz = a.0.join("Raiz.md");
+        panel.open_note(raiz.clone(), None).unwrap();
+        panel.act(&Action::Step(Motion::End, false));
+        panel.act(&Action::Insert("!".into()));
+        panel.open_note(raiz.clone(), None).unwrap();
+        assert_eq!(panel.note().unwrap().buffer.cursor(), 7);
+        assert_eq!(fs::read_to_string(&raiz).unwrap(), "# Raiz");
+        // A new index does not touch the text either.
+        panel.rescan(std::slice::from_ref(&a.0));
+        assert_eq!(panel.note().unwrap().buffer.text(), "# Raiz!");
+        panel
+            .open_note(a.0.join("Projects/Orbit.md"), None)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&raiz).unwrap(), "# Raiz!");
+    }
+
+    #[test]
+    fn a_conflict_keeps_the_note_open_until_a_choice() {
+        let (a, _b) = two_vaults();
+        let mut panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        let raiz = a.0.join("Raiz.md");
+        panel.open_note(raiz.clone(), None).unwrap();
+        panel.act(&Action::Step(Motion::End, false));
+        panel.act(&Action::Insert("!".into()));
+        a.write("Raiz.md", "# Outra");
+        let other = a.0.join("Projects/Orbit.md");
+        assert!(panel.open_note(other.clone(), None).is_err());
+        assert!(panel.close_note().is_err());
+        assert_eq!(panel.note().unwrap().buffer.text(), "# Raiz!");
+        assert_eq!(fs::read_to_string(&raiz).unwrap(), "# Outra");
+        panel.keep_mine();
+        assert_eq!(fs::read_to_string(&raiz).unwrap(), "# Raiz!");
+        panel.open_note(other, None).unwrap();
+    }
+
+    #[test]
+    fn a_link_to_a_heading_moves_the_cursor_there() {
+        let (a, _b) = two_vaults();
+        a.write("Longa.md", "# Longa\n\ntexto\n\n## Decis\u{f5}es\n\nfim\n");
+        let mut panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        panel.open_wikilink("Longa#decis\u{f5}es").unwrap();
+        assert_eq!(panel.note().unwrap().buffer.cursor(), 16);
+        let (opened, _) = panel.place();
+        panel.open_wikilink("#Longa").unwrap();
+        assert_eq!(panel.note().unwrap().buffer.cursor(), 0);
+        assert!(panel.place().0 > opened);
+    }
+
+    #[test]
+    fn a_scan_older_than_the_index_is_dropped() {
+        let (a, b) = two_vaults();
+        let mut panel = NotesPanel::new(std::slice::from_ref(&a.0), true);
+        assert_eq!(panel.start_scan(), None);
+        panel.open_note(a.0.join("Raiz.md"), None).unwrap();
+        panel.act(&Action::Insert("#nova ".into()));
+        panel.save();
+        let number = panel.start_scan().expect("a scan after the save");
+        assert_eq!(panel.start_scan(), None);
+        panel.rescan(&[a.0.clone(), b.0.clone()]);
+        let old = VaultIndex::scan(std::slice::from_ref(&a.0));
+        panel.finish_scan(number, Some(old));
+        assert_eq!(panel.index().vaults().len(), 2);
     }
 
     #[test]

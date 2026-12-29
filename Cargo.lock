@@ -5299,6 +5299,7 @@ dependencies = [
  "tokio",
  "trash",
  "two-face",
+ "unicode-segmentation",
  "usvg",
  "uuid",
  "windows-sys 0.52.0",

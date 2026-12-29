@@ -124,7 +124,7 @@ impl OrbitApp {
         let focus = self.focus_mode.is_on();
         let mut content = self.window_size.width - theme::dim::PANEL_MARGIN_RIGHT;
         if focus {
-            // The rail is replaced by the same margin the canvas has on the right.
+            // The rail gives way to the same margin the canvas has on the right.
             content -= theme::dim::PANEL_MARGIN_RIGHT;
         } else {
             content -= ACTIVITY_BAR_WIDTH;
