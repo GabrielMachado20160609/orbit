@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Desktop Activity Insights bar charts**: the Activity tab now shows daily bars (14 or 30 days, with the daily average) and monthly bars for the last 12 months, with the current month striped as partial. They follow the selected metric and workspace, show exact values on hover, and draw lines added above and removed below the baseline.
+
 ## [0.112.0] - 2026-12-29
 
 ### Added

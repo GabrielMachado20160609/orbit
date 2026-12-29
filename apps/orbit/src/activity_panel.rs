@@ -1,4 +1,4 @@
-//! Desktop Activity Insights panel (E9 slice 1) and shared Usage & Activity overlay shell.
+//! Desktop Activity Insights panel (E9) and shared Usage & Activity overlay shell.
 //!
 //! Renders the tabbed overlay hosting both **Activity** and **Costs** without growing
 //! `costs_panel.rs`. Data is loaded off the UI thread via `ActivityHandle::snapshot()` and
@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use iced::widget::{
     button, canvas::Canvas, column, container, horizontal_rule, horizontal_space, pick_list, row,
     scrollable, text,
@@ -18,7 +18,8 @@ use orbit_core::activity_metrics::{
 };
 
 use crate::activity_charts::{
-    format_cost_micros, format_grouped, format_short_date, level_color, HeatmapCanvas,
+    format_cost_micros, format_day_label, format_grouped, format_metric_exact, format_short_date,
+    level_color, month_name, Bar, BarsCanvas, HeatmapCanvas,
 };
 use crate::i18n::{self, from_english, Language};
 use crate::icons::{self, Icon};
@@ -77,6 +78,9 @@ pub enum Msg {
     SelectProject(ProjectChoice),
     HoverDay(Option<usize>),
     SelectDay(usize),
+    SelectRange(DailyRange),
+    HoverDaily(Option<usize>),
+    HoverMonth(Option<usize>),
 }
 
 /// Side effect requested by [`ActivityPanel::update`].
@@ -104,6 +108,9 @@ pub struct ActivityPanel {
     day_details: Vec<DayStats>,
     hovered_day: Option<usize>,
     selected_day: Option<usize>,
+    range: DailyRange,
+    hovered_daily: Option<usize>,
+    hovered_month: Option<usize>,
     /// Incremented whenever heatmap data changes so the canvas cache invalidates cleanly.
     heatmap_version: u64,
 }
@@ -123,6 +130,9 @@ impl Default for ActivityPanel {
             day_details: Vec::new(),
             hovered_day: None,
             selected_day: None,
+            range: DailyRange::D30,
+            hovered_daily: None,
+            hovered_month: None,
             heatmap_version: 0,
         }
     }
@@ -216,6 +226,20 @@ impl ActivityPanel {
             }
             Msg::SelectDay(day) => {
                 self.selected_day = Some(day);
+                Outcome::None
+            }
+            Msg::SelectRange(range) => {
+                // The snapshot always holds 30 days; 14d shows its tail, so no recompute.
+                self.range = range;
+                self.hovered_daily = None;
+                Outcome::None
+            }
+            Msg::HoverDaily(bar) => {
+                self.hovered_daily = bar;
+                Outcome::None
+            }
+            Msg::HoverMonth(bar) => {
+                self.hovered_month = bar;
                 Outcome::None
             }
         }
@@ -692,6 +716,20 @@ fn view_activity_body<'a>(
     // 52-week heatmap block.
     col = col.push(view_heatmap_block(panel, insights, narrow, tokens, mono));
 
+    // Daily and monthly bars: side by side when there is room, stacked otherwise.
+    let daily = view_daily_block(panel, insights, tokens, mono);
+    let monthly = view_monthly_block(panel, insights, tokens, mono);
+    col = col.push(if narrow {
+        Element::from(column![daily, monthly].spacing(14))
+    } else {
+        row![
+            container(daily).width(Length::FillPortion(4)),
+            container(monthly).width(Length::FillPortion(3)),
+        ]
+        .spacing(8)
+        .into()
+    });
+
     // Footer status line.
     let mut footer_parts = Vec::new();
     if let Some(since) = insights.tracked_since {
@@ -952,6 +990,241 @@ fn view_heatmap_block<'a>(
         ..container::Style::default()
     })
     .into()
+}
+
+const BAR_CHART_HEIGHT: f32 = 168.0;
+
+fn bar(metric: Metric, stats: &DayStats, partial: bool, label: String, title: String) -> Bar {
+    let (up, down) = match metric {
+        Metric::Lines => (stats.added, stats.removed),
+        _ => (metric.value(stats), 0),
+    };
+    let value = format_metric_exact(metric, metric.value(stats), stats);
+    Bar {
+        up,
+        down,
+        partial,
+        label,
+        tooltip: format!("{title} · {value}"),
+    }
+}
+
+/// The last `range` days of the (30-day) daily series.
+fn daily_bars(insights: &Insights, metric: Metric, range: DailyRange) -> Vec<Bar> {
+    let series = &insights.daily;
+    let skip = series.rows.len().saturating_sub(range.days() as usize);
+    series
+        .start
+        .iter_days()
+        .zip(&series.rows)
+        .skip(skip)
+        .map(|(day, stats)| {
+            bar(
+                metric,
+                stats,
+                false,
+                format_day_label(day),
+                format_short_date(day),
+            )
+        })
+        .collect()
+}
+
+/// Twelve calendar months; the last one is the current, partial month.
+fn monthly_bars(insights: &Insights, metric: Metric) -> Vec<Bar> {
+    let series = &insights.monthly;
+    let last = series.rows.len().saturating_sub(1);
+    series
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, stats)| {
+            let month = series.start.checked_add_months(Months::new(index as u32))?;
+            let mut title = format!("{} {}", month_name(month), month.year());
+            if index == last {
+                title = format!("{title} ({})", from_english("to date"));
+            }
+            Some(bar(
+                metric,
+                stats,
+                index == last,
+                month_name(month).to_string(),
+                title,
+            ))
+        })
+        .collect()
+}
+
+fn axis_formatter(metric: Metric) -> fn(u64) -> String {
+    match metric {
+        Metric::Cost => format_cost_micros,
+        _ => format_compact_u64,
+    }
+}
+
+fn chart_card<'a>(
+    title: &'static str,
+    subtitle: Element<'a, Msg>,
+    control: Option<Element<'a, Msg>>,
+    chart: BarsCanvas<Msg>,
+    tokens: ThemeTokens,
+) -> Element<'a, Msg> {
+    let titles = column![
+        text(from_english(title))
+            .size(13)
+            .font(tokens.font_semibold())
+            .color(tokens.text_primary),
+        subtitle,
+    ]
+    .spacing(2)
+    .width(Length::Fill);
+    let mut header = row![titles].spacing(8).align_y(Alignment::Center);
+    if let Some(control) = control {
+        header = header.push(control);
+    }
+    container(
+        column![
+            // A fixed header height keeps the two plots aligned side by side.
+            container(header).height(Length::Fixed(48.0)),
+            Canvas::new(chart)
+                .width(Length::Fill)
+                .height(Length::Fixed(BAR_CHART_HEIGHT)),
+        ]
+        .spacing(8),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(move |_: &iced::Theme| container::Style {
+        background: Some(tokens.bg_surface.into()),
+        border: Border {
+            color: tokens.border_subtle,
+            width: 1.0,
+            radius: theme::radius::PANEL.into(),
+        },
+        ..container::Style::default()
+    })
+    .into()
+}
+
+fn view_daily_block<'a>(
+    panel: &'a ActivityPanel,
+    insights: &'a Insights,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, Msg> {
+    let metric = panel.metric;
+    let lines = metric == Metric::Lines;
+    let bars = daily_bars(insights, metric, panel.range);
+    let count = bars.len().max(1) as f64;
+    let up: u64 = bars.iter().map(|b| b.up).sum();
+    let down: u64 = bars.iter().map(|b| b.down).sum();
+    let average = up as f64 / count;
+    let value = if lines {
+        format!(
+            "+{} / -{}",
+            format_metric_compact_f64(metric, average),
+            format_metric_compact_f64(metric, down as f64 / count)
+        )
+    } else {
+        format_metric_compact_f64(metric, average)
+    };
+    let subtitle = text(format!("{} {value}", from_english("Average per day:")))
+        .size(11)
+        .font(tokens.font_regular())
+        .color(tokens.text_muted)
+        .into();
+
+    let range_button = |label: &'static str, range: DailyRange| {
+        let active = panel.range == range;
+        button(
+            text(label)
+                .size(11)
+                .font(if active {
+                    tokens.font_semibold()
+                } else {
+                    tokens.font_regular()
+                })
+                .color(if active {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                }),
+        )
+        .padding([3, 8])
+        .style(theme::settings_segment_button(active))
+        .on_press(Msg::SelectRange(range))
+    };
+    let control = row![
+        range_button("14d", DailyRange::D14),
+        range_button("30d", DailyRange::D30),
+    ]
+    .spacing(2)
+    .into();
+
+    chart_card(
+        match metric {
+            Metric::Contributions => "Daily Contributions",
+            Metric::Lines => "Daily Lines Changed",
+            Metric::Tokens => "Daily Tokens",
+            Metric::Cost => "Daily Estimated Cost",
+        },
+        subtitle,
+        Some(control),
+        BarsCanvas {
+            bars,
+            diverging: lines,
+            average: (!lines).then_some(average),
+            axis: axis_formatter(metric),
+            hovered: panel.hovered_daily,
+            // Both the data and the range change what the cached layer shows.
+            version: panel.heatmap_version << 1 | u64::from(panel.range == DailyRange::D14),
+            tokens,
+            mono,
+            on_hover: Msg::HoverDaily,
+        },
+        tokens,
+    )
+}
+
+fn view_monthly_block<'a>(
+    panel: &'a ActivityPanel,
+    insights: &'a Insights,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, Msg> {
+    let metric = panel.metric;
+    let lines = metric == Metric::Lines;
+    let subtitle = text(from_english(if lines {
+        "Added above, removed below"
+    } else {
+        "Current month to date"
+    }))
+    .size(11)
+    .font(tokens.font_regular())
+    .color(tokens.text_muted)
+    .into();
+    chart_card(
+        match metric {
+            Metric::Contributions => "Monthly Contributions",
+            Metric::Lines => "Monthly Lines Changed",
+            Metric::Tokens => "Monthly Tokens",
+            Metric::Cost => "Monthly Estimated Cost",
+        },
+        subtitle,
+        None,
+        BarsCanvas {
+            bars: monthly_bars(insights, metric),
+            diverging: lines,
+            average: None,
+            axis: axis_formatter(metric),
+            hovered: panel.hovered_month,
+            version: panel.heatmap_version,
+            tokens,
+            mono,
+            on_hover: Msg::HoverMonth,
+        },
+        tokens,
+    )
 }
 
 fn view_day_inspector<'a>(
@@ -1235,6 +1508,34 @@ mod tests {
         assert_eq!(kpis.best_value, 7);
         assert_eq!(kpis.best_date, Some(today));
         assert!(kpis.total_30d >= 22);
+    }
+
+    #[test]
+    fn bar_series_follow_range_metric_and_partial_month() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let insights = sample_store(today).insights(&Query {
+            today,
+            project: None,
+            metric: Metric::Lines,
+            daily: DailyRange::D30,
+        });
+
+        let short = daily_bars(&insights, Metric::Contributions, DailyRange::D14);
+        assert_eq!(short.len(), 14);
+        assert_eq!((short[13].up, short[13].down), (7, 0));
+        assert_eq!(
+            daily_bars(&insights, Metric::Contributions, DailyRange::D30).len(),
+            30
+        );
+
+        let lines = daily_bars(&insights, Metric::Lines, DailyRange::D14);
+        assert_eq!((lines[13].up, lines[13].down), (120, 30));
+
+        let months = monthly_bars(&insights, Metric::Tokens);
+        assert_eq!(months.len(), 12);
+        assert_eq!(months.iter().filter(|b| b.partial).count(), 1);
+        assert!(months[11].partial);
+        assert_eq!(months.iter().map(|b| b.up).sum::<u64>(), 200_000);
     }
 
     #[test]

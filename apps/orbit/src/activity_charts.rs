@@ -1,4 +1,5 @@
-//! Cached Iced canvas visualizations for Activity Insights (slice 1: 52-week heatmap).
+//! Cached Iced canvas visualizations for Activity Insights (52-week heatmap, daily and monthly
+//! bars).
 //!
 //! Static cell geometry and axis labels live in a [`canvas::Cache`] that is cleared only when
 //! the data generation, theme, language, or canvas bounds change. Hover/selection highlights
@@ -416,6 +417,391 @@ impl<Message> canvas::Program<Message> for HeatmapCanvas<'_, Message> {
     }
 }
 
+const BAR_GUTTER: f32 = 46.0;
+const BAR_AXIS_HEIGHT: f32 = 18.0;
+const BAR_TOP_PAD: f32 = 8.0;
+const BAR_RIGHT_PAD: f32 = 4.0;
+const MAX_BAR_WIDTH: f32 = 24.0;
+
+/// One column of a bar chart. `down` is only used by diverging (lines) charts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bar {
+    pub up: u64,
+    pub down: u64,
+    /// The period is still running (the current month); drawn striped.
+    pub partial: bool,
+    pub label: String,
+    pub tooltip: String,
+}
+
+/// Smallest "round" axis maximum (1, 2, 2.5, 5 or 10 times a power of ten) covering `max`.
+pub fn nice_ceil(max: u64) -> u64 {
+    if max <= 2 {
+        return 2;
+    }
+    let power = 10f64.powf((max as f64).log10().floor());
+    [1.0, 2.0, 2.5, 5.0, 10.0]
+        .iter()
+        .map(|m| (m * power).round() as u64)
+        // Even tops keep the middle gridline label exact.
+        .find(|top| *top >= max && top.is_multiple_of(2))
+        .unwrap_or_else(|| (power * 20.0).round() as u64)
+}
+
+/// Plot geometry of a bar chart: equal slots across the width, one baseline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarLayout {
+    pub plot: Rectangle,
+    pub slot: f32,
+    pub baseline: f32,
+    /// Pixels available from the baseline to the axis maximum, in either direction.
+    pub span: f32,
+}
+
+impl BarLayout {
+    /// `diverging` puts the baseline in the middle, so both directions share one scale.
+    pub fn compute(size: Size, count: usize, diverging: bool) -> Self {
+        let plot = Rectangle::new(
+            Point::new(BAR_GUTTER, BAR_TOP_PAD),
+            Size::new(
+                (size.width - BAR_GUTTER - BAR_RIGHT_PAD).max(1.0),
+                (size.height - BAR_TOP_PAD - BAR_AXIS_HEIGHT).max(1.0),
+            ),
+        );
+        let span = if diverging {
+            plot.height * 0.5
+        } else {
+            plot.height
+        };
+        Self {
+            plot,
+            slot: plot.width / count.max(1) as f32,
+            baseline: plot.y + span,
+            span,
+        }
+    }
+
+    pub fn bar_width(&self) -> f32 {
+        (self.slot - 3.0).clamp(1.0, MAX_BAR_WIDTH)
+    }
+
+    pub fn center_x(&self, index: usize) -> f32 {
+        self.plot.x + self.slot * (index as f32 + 0.5)
+    }
+
+    /// Bar height in pixels; non-zero values stay visible.
+    pub fn height(&self, value: u64, top: u64) -> f32 {
+        if value == 0 || top == 0 {
+            return 0.0;
+        }
+        ((value as f64 / top as f64) as f32 * self.span).clamp(2.0, self.span)
+    }
+
+    pub fn hit_test(&self, point: Point, count: usize) -> Option<usize> {
+        if !self.plot.contains(point) || self.slot <= 0.0 {
+            return None;
+        }
+        let index = ((point.x - self.plot.x) / self.slot).floor() as usize;
+        (index < count).then_some(index)
+    }
+}
+
+/// Every how many bars an axis label fits without touching its neighbor.
+pub fn label_step(slot: f32, label_width: f32) -> usize {
+    ((label_width / slot.max(1.0)).ceil() as usize).max(1)
+}
+
+#[derive(Debug, Default)]
+pub struct BarState {
+    cache: canvas::Cache,
+    cached_key: Cell<Option<CacheKey>>,
+    hovered: Option<usize>,
+}
+
+pub struct BarsCanvas<Message> {
+    pub bars: Vec<Bar>,
+    /// Lines metric: `up` goes above the baseline and `down` below it.
+    pub diverging: bool,
+    pub average: Option<f64>,
+    /// Formats a value for the value axis.
+    pub axis: fn(u64) -> String,
+    pub hovered: Option<usize>,
+    pub version: u64,
+    pub tokens: ThemeTokens,
+    pub mono: Font,
+    pub on_hover: fn(Option<usize>) -> Message,
+}
+
+impl<Message> BarsCanvas<Message> {
+    fn top(&self) -> u64 {
+        nice_ceil(
+            self.bars
+                .iter()
+                .map(|b| b.up.max(b.down))
+                .max()
+                .unwrap_or(0),
+        )
+    }
+
+    fn draw_static(&self, frame: &mut Frame, layout: BarLayout) {
+        let t = &self.tokens;
+        let top = self.top();
+        let text = |content: String, position: Point, horizontal_alignment| Text {
+            content,
+            position,
+            color: t.text_muted,
+            size: Pixels(10.0),
+            font: self.mono,
+            horizontal_alignment,
+            vertical_alignment: alignment::Vertical::Center,
+            ..Text::default()
+        };
+        let right = layout.plot.x + layout.plot.width;
+
+        let grid: [(f32, String); 3] = if self.diverging {
+            [
+                (layout.plot.y, format!("+{}", (self.axis)(top))),
+                (layout.baseline, (self.axis)(0)),
+                (
+                    layout.plot.y + layout.plot.height,
+                    format!("-{}", (self.axis)(top)),
+                ),
+            ]
+        } else {
+            [
+                (layout.plot.y, (self.axis)(top)),
+                (layout.plot.y + layout.span * 0.5, (self.axis)(top / 2)),
+                (layout.baseline, (self.axis)(0)),
+            ]
+        };
+        for (y, label) in grid {
+            let line = Path::line(Point::new(layout.plot.x, y), Point::new(right, y));
+            frame.stroke(
+                &line,
+                Stroke::default()
+                    .with_width(1.0)
+                    .with_color(t.border_subtle),
+            );
+            frame.fill_text(text(
+                label,
+                Point::new(layout.plot.x - 6.0, y),
+                alignment::Horizontal::Right,
+            ));
+        }
+
+        let width = layout.bar_width();
+        let radius = (width * 0.25).min(3.0);
+        for (index, bar) in self.bars.iter().enumerate() {
+            let x = layout.center_x(index) - width * 0.5;
+            let (up_color, down_color) = if self.diverging {
+                (t.success, t.danger)
+            } else {
+                (t.accent, t.accent)
+            };
+            for (value, color, above) in [(bar.up, up_color, true), (bar.down, down_color, false)] {
+                if !above && !self.diverging {
+                    continue;
+                }
+                let height = layout.height(value, top);
+                if height <= 0.0 {
+                    continue;
+                }
+                let y = if above {
+                    layout.baseline - height
+                } else {
+                    layout.baseline
+                };
+                let r = radius.min(height);
+                let corners = iced::border::Radius {
+                    top_left: if above { r } else { 0.0 },
+                    top_right: if above { r } else { 0.0 },
+                    bottom_right: if above { 0.0 } else { r },
+                    bottom_left: if above { 0.0 } else { r },
+                };
+                let path =
+                    Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), corners);
+                if bar.partial {
+                    frame.fill(&path, with_alpha(color, 0.35));
+                    let mut stripe = y;
+                    while stripe < y + height {
+                        frame.fill_rectangle(
+                            Point::new(x, stripe),
+                            Size::new(width, (y + height - stripe).min(2.0)),
+                            color,
+                        );
+                        stripe += 5.0;
+                    }
+                } else {
+                    frame.fill(&path, color);
+                }
+            }
+        }
+
+        if let Some(average) = self.average.filter(|a| *a > 0.0) {
+            let y = layout.baseline - (average / top as f64).min(1.0) as f32 * layout.span;
+            let line = Path::line(Point::new(layout.plot.x, y), Point::new(right, y));
+            let dashed = Stroke {
+                line_dash: canvas::LineDash {
+                    segments: &[4.0, 4.0],
+                    offset: 0,
+                },
+                ..Stroke::default()
+                    .with_width(1.0)
+                    .with_color(t.text_secondary)
+            };
+            frame.stroke(&line, dashed);
+        }
+
+        // Axis labels, anchored on the newest bar so "today" is always named.
+        let longest = self
+            .bars
+            .iter()
+            .map(|b| b.label.chars().count())
+            .max()
+            .unwrap_or(0);
+        let label_width = longest as f32 * 6.2 + 8.0;
+        // Month names shrink to their initial before any of them is skipped.
+        let initials = longest == 3 && layout.slot < label_width;
+        let step = if initials {
+            1
+        } else {
+            label_step(layout.slot, label_width)
+        };
+        let count = self.bars.len();
+        for (index, bar) in self.bars.iter().enumerate() {
+            if !(count - 1 - index).is_multiple_of(step) {
+                continue;
+            }
+            let content: String = if initials {
+                bar.label.chars().take(1).collect()
+            } else {
+                bar.label.clone()
+            };
+            let half = content.chars().count() as f32 * 3.1;
+            let x = layout
+                .center_x(index)
+                .min(right + BAR_RIGHT_PAD - half)
+                .max(half);
+            frame.fill_text(text(
+                content,
+                Point::new(x, layout.plot.y + layout.plot.height + 11.0),
+                alignment::Horizontal::Center,
+            ));
+        }
+    }
+
+    fn draw_hover(&self, frame: &mut Frame, size: Size, layout: BarLayout, index: usize) {
+        let Some(bar) = self.bars.get(index) else {
+            return;
+        };
+        let t = &self.tokens;
+        frame.fill_rectangle(
+            Point::new(layout.plot.x + layout.slot * index as f32, layout.plot.y),
+            Size::new(layout.slot, layout.plot.height),
+            with_alpha(t.text_primary, 0.07),
+        );
+        let width = (bar.tooltip.chars().count() as f32 * 6.7 + 16.0).min(size.width - 4.0);
+        let x =
+            (layout.center_x(index) - width * 0.5).clamp(2.0, (size.width - width - 2.0).max(2.0));
+        let pill = Path::rounded_rectangle(
+            Point::new(x, layout.plot.y),
+            Size::new(width, 22.0),
+            6.0.into(),
+        );
+        frame.fill(&pill, t.raised);
+        frame.stroke(
+            &pill,
+            Stroke::default()
+                .with_width(1.0)
+                .with_color(with_alpha(t.border_strong, 0.9)),
+        );
+        frame.fill_text(Text {
+            content: bar.tooltip.clone(),
+            position: Point::new(x + width * 0.5, layout.plot.y + 11.0),
+            color: t.text_primary,
+            size: Pixels(11.0),
+            font: self.mono,
+            horizontal_alignment: alignment::Horizontal::Center,
+            vertical_alignment: alignment::Vertical::Center,
+            ..Text::default()
+        });
+    }
+}
+
+impl<Message> canvas::Program<Message> for BarsCanvas<Message> {
+    type State = BarState;
+
+    fn update(
+        &self,
+        state: &mut BarState,
+        event: canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (canvas::event::Status, Option<Message>) {
+        use canvas::event::Status::Ignored;
+
+        let canvas::Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft) =
+            event
+        else {
+            return (Ignored, None);
+        };
+        let layout = BarLayout::compute(bounds.size(), self.bars.len(), self.diverging);
+        let hit = cursor
+            .position_in(bounds)
+            .and_then(|pt| layout.hit_test(pt, self.bars.len()));
+        if hit == state.hovered {
+            return (Ignored, None);
+        }
+        state.hovered = hit;
+        (Ignored, Some((self.on_hover)(hit)))
+    }
+
+    fn draw(
+        &self,
+        state: &BarState,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let size = bounds.size();
+        let layout = BarLayout::compute(size, self.bars.len(), self.diverging);
+        let key = (
+            self.version,
+            self.tokens.bg_root.into_rgba8(),
+            self.tokens.text_muted.into_rgba8(),
+            self.tokens.is_light,
+            i18n::language() == Language::Portuguese,
+        );
+        if state.cached_key.replace(Some(key)) != Some(key) {
+            state.cache.clear();
+        }
+        let chart = state
+            .cache
+            .draw(renderer, size, |frame| self.draw_static(frame, layout));
+        let mut overlay = Frame::new(renderer, size);
+        if let Some(index) = self.hovered {
+            self.draw_hover(&mut overlay, size, layout, index);
+        }
+        vec![chart, overlay.into_geometry()]
+    }
+}
+
+/// Short month name (`"Dec"` / `"Dez"`) in the active interface language.
+pub fn month_name(date: NaiveDate) -> &'static str {
+    MONTHS
+        .get(date.month0() as usize)
+        .map_or("", |name| from_english(name))
+}
+
+/// Axis label of a day (`"Dec 27"` / `"27 Dez"`).
+pub fn format_day_label(date: NaiveDate) -> String {
+    match i18n::language() {
+        Language::English => format!("{} {}", month_name(date), date.day()),
+        Language::Portuguese => format!("{} {}", date.day(), month_name(date)),
+    }
+}
+
 /// Formats a date in the active interface language (`"Dec 27, 2026"` in English, `"27 Dez 2026"`
 /// in Portuguese).
 pub fn format_short_date(date: NaiveDate) -> String {
@@ -650,5 +1036,42 @@ mod tests {
             format_metric_exact_in(pt, Metric::Cost, 1_500_000, &stats),
             "$1,50"
         );
+    }
+
+    #[test]
+    fn nice_ceil_rounds_up_to_readable_axis_values() {
+        assert_eq!(nice_ceil(0), 2);
+        assert_eq!(nice_ceil(7), 10);
+        assert_eq!(nice_ceil(14), 20);
+        assert_eq!(nice_ceil(5), 10);
+        assert_eq!(nice_ceil(23), 50);
+        assert_eq!(nice_ceil(2_100), 2_500);
+        for max in [3, 99, 101, 12_345, 987_654_321] {
+            assert!(nice_ceil(max) >= max);
+        }
+    }
+
+    #[test]
+    fn bar_layout_fits_every_bar_and_shares_the_lines_scale() {
+        let size = Size::new(300.0, 160.0);
+        for count in [12usize, 14, 30] {
+            let layout = BarLayout::compute(size, count, false);
+            assert!(layout.center_x(count - 1) + layout.bar_width() * 0.5 <= size.width);
+            assert_eq!(layout.baseline, layout.plot.y + layout.plot.height);
+            let inside = Point::new(layout.center_x(count - 1), layout.baseline - 1.0);
+            assert_eq!(layout.hit_test(inside, count), Some(count - 1));
+            assert_eq!(layout.hit_test(Point::new(1.0, 1.0), count), None);
+        }
+        let lines = BarLayout::compute(size, 30, true);
+        assert_eq!(lines.baseline, lines.plot.y + lines.plot.height * 0.5);
+        assert_eq!(lines.height(10, 10), lines.span);
+        assert_eq!(lines.height(0, 10), 0.0);
+        assert_eq!(lines.height(1, 1_000_000), 2.0);
+    }
+
+    #[test]
+    fn axis_labels_are_thinned_when_slots_are_narrow() {
+        assert_eq!(label_step(60.0, 45.0), 1);
+        assert_eq!(label_step(10.0, 45.0), 5);
     }
 }
