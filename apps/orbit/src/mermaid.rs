@@ -335,8 +335,9 @@ fn raster(svg: &str, plan: Plan) -> Result<Vec<Tile>, String> {
 }
 
 /// Fontes do sistema, lidas uma vez na thread de desenho. Sem Arial (Linux, por exemplo), o
-/// `sans-serif` do fontdb continua apontando para Arial e o texto some; então usa a primeira
-/// família instalada como sans-serif. Sem nenhuma fonte, o texto não é desenhado (sem pânico).
+/// `sans-serif` do fontdb continua apontando para Arial e o texto some; então escolhe outra
+/// família instalada como sans-serif (`fallback_sans`). Sem nenhuma fonte, o texto não é
+/// desenhado (sem pânico).
 fn fonts() -> Arc<usvg::fontdb::Database> {
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     FONTS
@@ -347,10 +348,17 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
                 .faces()
                 .any(|face| face.families.iter().any(|(name, _)| name == "Arial"));
             if !has_arial {
-                let first = db
+                let faces: Vec<FaceName> = db
                     .faces()
-                    .find_map(|face| face.families.first().map(|(name, _)| name.clone()));
-                if let Some(name) = first {
+                    .flat_map(|face| {
+                        face.families.iter().map(|(name, _)| FaceName {
+                            family: name.clone(),
+                            monospaced: face.monospaced,
+                            normal: face.style == usvg::fontdb::Style::Normal,
+                        })
+                    })
+                    .collect();
+                if let Some(name) = fallback_sans(&faces) {
                     db.set_sans_serif_family(name);
                 }
             }
@@ -359,6 +367,45 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
         .clone()
 }
 
+/// Uma família instalada, com o que `fallback_sans` precisa saber sobre ela.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FaceName {
+    pub family: String,
+    pub monospaced: bool,
+    pub normal: bool,
+}
+
+/// Famílias sans-serif legíveis, na ordem de preferência (quando instaladas).
+const READABLE_SANS: &[&str] = &[
+    "Liberation Sans",
+    "Arimo",
+    "Helvetica",
+    "Helvetica Neue",
+    "DejaVu Sans",
+    "Noto Sans",
+    "Ubuntu",
+    "Cantarell",
+    "Open Sans",
+    "Segoe UI",
+];
+
+/// Família para o sans-serif quando Arial não está instalada: a primeira preferida que existe;
+/// senão a primeira família normal e não monoespaçada, sem nome de emoji, símbolo, ícone ou
+/// fórmula; senão a primeira de todas. `None` só sem nenhuma família.
+pub fn fallback_sans(faces: &[FaceName]) -> Option<String> {
+    for preferred in READABLE_SANS {
+        if faces.iter().any(|face| face.family == *preferred) {
+            return Some((*preferred).to_string());
+        }
+    }
+    const SPECIAL: &[&str] = &["Emoji", "Symbol", "Icon", "Math"];
+    let readable = faces.iter().find(|face| {
+        face.normal && !face.monospaced && !SPECIAL.iter().any(|word| face.family.contains(word))
+    });
+    readable
+        .or_else(|| faces.first())
+        .map(|face| face.family.clone())
+}
 /// Tamanho em que o diagrama é desenhado numa coluna de `column_width` px: o natural se cabe;
 /// encolhido se a escala fica em 0,5 ou mais; natural com rolagem horizontal se não. Em todo
 /// caso nenhum lado passa de 4096 px. Devolve (largura, altura, rola na horizontal).
@@ -1072,6 +1119,53 @@ mod tests {
         let handle = &picture.tiles[0].handle;
         assert_eq!(handle.clone().id(), handle.clone().id());
         assert_eq!(handle.id(), handle.clone().id());
+    }
+
+    fn face(family: &str, monospaced: bool, normal: bool) -> FaceName {
+        FaceName {
+            family: family.to_string(),
+            monospaced,
+            normal,
+        }
+    }
+
+    #[test]
+    fn fallback_prefers_an_installed_readable_family_in_order() {
+        let faces = vec![
+            face("Noto Color Emoji", false, true),
+            face("DejaVu Sans", false, true),
+            face("Liberation Sans", false, true),
+        ];
+        assert_eq!(fallback_sans(&faces).as_deref(), Some("Liberation Sans"));
+        let only_dejavu = vec![
+            face("Noto Color Emoji", false, true),
+            face("DejaVu Sans", false, true),
+        ];
+        assert_eq!(fallback_sans(&only_dejavu).as_deref(), Some("DejaVu Sans"));
+    }
+
+    #[test]
+    fn fallback_skips_emoji_symbol_icon_math_monospace_and_styled_faces() {
+        let faces = vec![
+            face("Noto Color Emoji", false, true),
+            face("Symbols Nerd Font", false, true),
+            face("Font Awesome Icon", false, true),
+            face("Latin Modern Math", false, true),
+            face("DejaVu Sans Mono", true, true),
+            face("Some Italic Face", false, false),
+            face("Readable Serif", false, true),
+        ];
+        assert_eq!(fallback_sans(&faces).as_deref(), Some("Readable Serif"));
+    }
+
+    #[test]
+    fn fallback_takes_the_first_family_when_nothing_else_fits() {
+        let faces = vec![
+            face("Noto Color Emoji", false, true),
+            face("Code", true, true),
+        ];
+        assert_eq!(fallback_sans(&faces).as_deref(), Some("Noto Color Emoji"));
+        assert_eq!(fallback_sans(&[]), None);
     }
 
     #[test]
