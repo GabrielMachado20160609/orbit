@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
 - Desktop v3 primary rail: Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access moved to the command palette; each one appears in the rail while active, and can be pinned with a right-click or the "Pin or unpin" palette commands.
 - Desktop v3 status strip: four calm pills (Project, Agents, AI, System) with popovers that close on Esc or an outside click. Dictation, broadcast and focus mode indicators stay visible while active. With only queued work, the Agents pill shows a hollow ring and the queued count.
 

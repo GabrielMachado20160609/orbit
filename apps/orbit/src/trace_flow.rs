@@ -6,11 +6,12 @@
 //! agrupamento das ferramentas, a disposição dos cartões e os dois canvas (grafo e linha do
 //! tempo); a montagem das colunas ao redor fica no app.
 
+use std::cell::Cell;
+
 use chrono::{DateTime, Local, Utc};
-use iced::border::Radius;
 use iced::widget::canvas::{self, Frame, Geometry, LineDash, Path, Stroke};
 use iced::{
-    alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
+    alignment, mouse, Color, Font, Pixels, Point, Radians, Rectangle, Renderer, Size, Theme, Vector,
 };
 use orbit_core::agent_trace::{StepKind, TraceStep};
 use orbit_core::SubtaskState;
@@ -676,7 +677,89 @@ pub fn node_color(node: &FlowNode, t: &ThemeTokens) -> Color {
 }
 
 fn phase(now: DateTime<Utc>, period_ms: u32) -> f32 {
-    (now.timestamp_subsec_millis() % period_ms) as f32 / period_ms as f32
+    now.timestamp_millis().rem_euclid(i64::from(period_ms)) as f32 / period_ms as f32
+}
+
+/// Color of the accent bar on the left of a card: it tells the state, not the kind.
+fn state_color(state: SubtaskState, t: &ThemeTokens) -> Color {
+    match state {
+        SubtaskState::Running | SubtaskState::Pending => t.accent,
+        SubtaskState::Done => t.success,
+        SubtaskState::Failed => t.danger,
+        SubtaskState::Attention => t.warning,
+        SubtaskState::Skipped => t.line2,
+    }
+}
+
+/// Card border: neutral hairline, typed when selected, danger when the step failed.
+fn card_border(node: &FlowNode, selected: bool, t: &ThemeTokens) -> (Color, f32) {
+    let width = if selected { 1.5 } else { 1.0 };
+    let color = if node.state == SubtaskState::Failed {
+        with_alpha(t.danger, if selected { 1.0 } else { 0.6 })
+    } else if selected {
+        kind_color(node.kind, t)
+    } else {
+        t.line2
+    };
+    (color, width)
+}
+
+/// Point at `u` (0..=1) of the horizontal S curve between two ports.
+fn edge_point(p0: Point, p1: Point, u: f32) -> Point {
+    let cx = (p0.x + p1.x) / 2.0;
+    let v = 1.0 - u;
+    let (a, b, c, d) = (v * v * v, 3.0 * v * v * u, 3.0 * v * u * u, u * u * u);
+    Point::new(
+        a * p0.x + (b + c) * cx + d * p1.x,
+        (a + b) * p0.y + (c + d) * p1.y,
+    )
+}
+
+/// What the cached dot grid depends on, besides the canvas size (the cache tracks that).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GridKey {
+    step: f32,
+    offset: Vector,
+    color: Color,
+}
+
+impl GridKey {
+    fn new(camera: Camera, t: &ThemeTokens) -> Self {
+        let step = GRID_STEP * camera.scale.max(0.5);
+        Self {
+            step,
+            offset: Vector::new(
+                camera.offset.x.rem_euclid(step),
+                camera.offset.y.rem_euclid(step),
+            ),
+            color: Color {
+                a: t.line2.a * 0.5,
+                ..t.line2
+            },
+        }
+    }
+
+    fn paint(self, frame: &mut Frame) {
+        let size = frame.size();
+        let mut y = self.offset.y;
+        while y < size.height {
+            let mut x = self.offset.x;
+            while x < size.width {
+                frame.fill_rectangle(Point::new(x, y), Size::new(1.6, 1.6), self.color);
+                x += self.step;
+            }
+            y += self.step;
+        }
+    }
+}
+
+const GRID_STEP: f32 = 22.0;
+const ORBIT_SEGMENTS: usize = 12;
+
+/// Opacity factor of the k-th segment of an orbital arc: full in the middle, faint at the ends.
+fn orbit_fade(k: usize) -> f32 {
+    let edge = k.min(ORBIT_SEGMENTS - 1 - k) as f32;
+    ((edge + 0.5) / 3.5).min(1.0)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -726,6 +809,9 @@ pub struct GraphState {
     compact: Option<bool>,
     press: Option<(Point, Camera)>,
     dragging: bool,
+    /// Dot grid, redrawn only when the camera, theme or size changes.
+    grid: canvas::Cache,
+    grid_key: Cell<Option<GridKey>>,
 }
 
 /// Grafo de um pedido.
@@ -972,22 +1058,16 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
         let layout = layout(&self.tree, dims);
         let camera = self.camera(state, &layout, size);
 
-        // Grade de pontos que acompanha o arraste.
-        let step = 24.0 * camera.scale.max(0.5);
-        let dot = with_alpha(t.line2, 0.9);
-        let mut y = camera.offset.y.rem_euclid(step);
-        while y < size.height {
-            let mut x = camera.offset.x.rem_euclid(step);
-            while x < size.width {
-                frame.fill_rectangle(Point::new(x, y), Size::new(1.2, 1.2), dot);
-                x += step;
-            }
-            y += step;
+        let key = GridKey::new(camera, &t);
+        if state.grid_key.replace(Some(key)) != Some(key) {
+            state.grid.clear();
         }
+        let grid = state.grid.draw(renderer, size, |frame| key.paint(frame));
 
         frame.with_save(|frame| {
             frame.translate(camera.offset);
             frame.scale(camera.scale);
+            self.draw_orbits(frame, &layout);
             self.draw_edges(frame, &layout);
             for (i, r) in layout.rects.iter().enumerate() {
                 self.draw_node(frame, i, *r, dims);
@@ -995,20 +1075,60 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
         });
 
         self.draw_controls(&mut frame, state, size, cursor.position_in(bounds));
-        vec![frame.into_geometry()]
+        vec![grid, frame.into_geometry()]
     }
 }
 
 impl<Message> GraphCanvas<Message> {
+    /// Faint arcs centered on the request, one through each column, fading at both ends.
+    fn draw_orbits(&self, frame: &mut Frame, layout: &Layout) {
+        let Some(root) = layout.rects.first() else {
+            return;
+        };
+        let center = Point::new(root.center_x(), root.center_y());
+        let ring = self.tokens.line2;
+        let mut columns: Vec<f32> = layout.rects[1..]
+            .iter()
+            .map(|r| r.center_x() - center.x)
+            .collect();
+        columns.sort_by(f32::total_cmp);
+        columns.dedup_by(|a, b| (*a - *b).abs() < 40.0);
+        let reach = layout.size.height.max(320.0) * 0.75;
+        for radius in columns {
+            let sweep = (reach / radius).min(1.0).asin();
+            // Flat segments instead of a gradient stroke: the gradient shader crashes
+            // software OpenGL (llvmpipe) on ARM.
+            let step = 2.0 * sweep / ORBIT_SEGMENTS as f32;
+            for k in 0..ORBIT_SEGMENTS {
+                let from = -sweep + k as f32 * step;
+                let arc = Path::new(|p| {
+                    p.arc(canvas::path::Arc {
+                        center,
+                        radius,
+                        start_angle: Radians(from),
+                        end_angle: Radians(from + step),
+                    });
+                });
+                let alpha = ring.a * orbit_fade(k);
+                frame.stroke(
+                    &arc,
+                    Stroke::default()
+                        .with_width(1.0)
+                        .with_color(Color { a: alpha, ..ring }),
+                );
+            }
+        }
+    }
+
     fn draw_edges(&self, frame: &mut Frame, layout: &Layout) {
         let t = self.tokens;
-        let dash = (phase(self.now, 900) * 9.0) as usize;
+        let neutral = with_alpha(t.text_muted, 0.35);
         for (i, node) in self.tree.nodes.iter().enumerate() {
             let Some(parent) = node.parent else { continue };
             let (a, b) = (layout.rects[parent], layout.rects[i]);
             let p0 = Point::new(a.x + a.width, a.center_y());
             let p1 = Point::new(b.x, b.center_y());
-            let cx = p0.x + ((p1.x - p0.x) * 0.5).max(24.0);
+            let cx = (p0.x + p1.x) / 2.0;
             let path = Path::new(|p| {
                 p.move_to(p0);
                 p.bezier_curve_to(Point::new(cx, p0.y), Point::new(cx, p1.y), p1);
@@ -1018,30 +1138,29 @@ impl<Message> GraphCanvas<Message> {
                 .as_deref()
                 .is_some_and(|s| s == node.id || s == self.tree.nodes[parent].id);
             let live = is_live(node.state);
-            let (color, width) = if hot {
-                (t.accent, 2.2)
-            } else if node.state == SubtaskState::Failed {
-                (with_alpha(t.danger, 0.75), 1.6)
-            } else if live {
-                (t.accent, 1.6)
-            } else if node.kind == NodeKind::Subagent {
-                (with_alpha(kind_color(NodeKind::Subagent, &t), 0.7), 1.6)
-            } else {
-                (with_alpha(t.text_muted, 0.32), 1.6)
+            let (color, width) = match node.state {
+                SubtaskState::Failed => (with_alpha(t.danger, 0.75), 1.5),
+                SubtaskState::Attention => (t.warning, 1.5),
+                _ if live => (t.accent, 1.5),
+                _ if hot => (with_alpha(t.accent, 0.8), 1.5),
+                SubtaskState::Skipped => (t.line2, 1.25),
+                _ => (neutral, 1.5),
             };
             let mut stroke = Stroke::default().with_width(width).with_color(color);
-            if live {
+            if node.state == SubtaskState::Attention {
                 stroke.line_dash = LineDash {
-                    segments: &[5.0, 4.0],
-                    offset: 9 - dash,
-                };
-            } else if node.kind == NodeKind::Subagent {
-                stroke.line_dash = LineDash {
-                    segments: &[5.0, 4.0],
+                    segments: &[3.0, 5.0],
                     offset: 0,
                 };
             }
             frame.stroke(&path, stroke);
+            if live {
+                let at = edge_point(p0, p1, phase(self.now, 2200));
+                frame.fill(&Path::circle(at, 2.6), t.accent);
+            }
+            let port = Path::circle(p1, 3.0);
+            frame.fill(&port, t.raised);
+            frame.stroke(&port, Stroke::default().with_width(1.5).with_color(color));
         }
     }
 
@@ -1063,7 +1182,7 @@ impl<Message> GraphCanvas<Message> {
         if node.kind == NodeKind::Group {
             for k in [2.0, 1.0] {
                 let back = Point::new(r.x + 5.0 * k, r.y + 4.0 * k);
-                card(frame, back, with_alpha(color, 0.35), 1.0);
+                card(frame, back, t.line2, 1.0);
             }
         }
         if is_live(node.state) {
@@ -1076,38 +1195,27 @@ impl<Message> GraphCanvas<Message> {
             frame.stroke(
                 &halo,
                 Stroke::default()
-                    .with_width(3.0)
-                    .with_color(with_alpha(t.accent, 0.12 + 0.18 * pulse)),
+                    .with_width(4.0)
+                    .with_color(with_alpha(t.accent, 0.05 + 0.08 * pulse)),
             );
         }
-        let (ring, width) = if selected {
-            (color, 2.6)
-        } else if node.kind == NodeKind::Run {
-            (with_alpha(color, 0.8), 2.0)
-        } else {
-            (with_alpha(color, 0.55), 1.5)
-        };
+        let (ring, width) = card_border(node, selected, &t);
         card(frame, r.position(), ring, width);
         if node.state == SubtaskState::Failed {
             let shape = Path::rounded_rectangle(r.position(), r.size(), radius.into());
             frame.fill(&shape, with_alpha(t.danger, 0.08));
         }
-        // Barra da cor do tipo, colada à borda esquerda.
+        let inset = (r.height * 0.18).min(11.0);
         let bar = Path::rounded_rectangle(
-            r.position(),
-            Size::new(4.0, r.height),
-            Radius {
-                top_left: radius,
-                top_right: 0.0,
-                bottom_right: 0.0,
-                bottom_left: radius,
-            },
+            Point::new(r.x + 6.0, r.y + inset),
+            Size::new(3.0, r.height - 2.0 * inset),
+            1.5.into(),
         );
-        frame.fill(&bar, color);
+        frame.fill(&bar, state_color(node.state, &t));
 
         let big = node.kind.big();
         let h = r.height;
-        let left = r.x + 14.0;
+        let left = r.x + 17.0;
         let label_y = r.y + if big { h * 0.29 } else { h * 0.32 };
         let text = |frame: &mut Frame,
                     content: String,
@@ -1135,7 +1243,7 @@ impl<Message> GraphCanvas<Message> {
             .duration_ms(self.now)
             .map(|ms| agent_flow::duration_label(ms, self.decimal_comma));
         let dur_chars = duration.as_ref().map_or(0, |d| d.chars().count() + 2);
-        let inner_w = r.width - 26.0;
+        let inner_w = r.width - 29.0;
         let fits =
             |px: f32, chars_off: usize| ((inner_w / px) as usize).saturating_sub(chars_off).max(4);
         text(
@@ -1834,5 +1942,63 @@ mod tests {
         let t = turn();
         assert_eq!(find_step(&t, "s1").map(|s| s.tool.as_str()), Some("Grep"));
         assert!(find_step(&t, "nope").is_none());
+    }
+
+    #[test]
+    fn card_border_is_neutral_typed_when_selected_and_danger_when_failed() {
+        let t = ThemeTokens::from_resolved(
+            orbit_core::ThemeCatalog::builtins_only()
+                .find("orbit-obsidian")
+                .unwrap(),
+        );
+        let mut node = FlowNode::new("a".into(), NodeKind::Subagent, 1, Some(0));
+        assert_eq!(card_border(&node, false, &t), (t.line2, 1.0));
+        assert_eq!(
+            card_border(&node, true, &t),
+            (kind_color(NodeKind::Subagent, &t), 1.5)
+        );
+        node.state = SubtaskState::Failed;
+        assert_eq!(card_border(&node, true, &t), (t.danger, 1.5));
+        assert_eq!(state_color(node.state, &t), t.danger);
+    }
+
+    #[test]
+    fn orbital_arcs_fade_symmetrically_towards_the_ends() {
+        assert!(orbit_fade(0) < orbit_fade(2));
+        assert_eq!(orbit_fade(ORBIT_SEGMENTS / 2), 1.0);
+        for k in 0..ORBIT_SEGMENTS {
+            assert_eq!(orbit_fade(k), orbit_fade(ORBIT_SEGMENTS - 1 - k));
+        }
+    }
+
+    #[test]
+    fn edge_point_starts_and_ends_on_the_ports() {
+        let (a, b) = (Point::new(10.0, 20.0), Point::new(110.0, 80.0));
+        assert_eq!(edge_point(a, b, 0.0), a);
+        assert_eq!(edge_point(a, b, 1.0), b);
+        assert_eq!(edge_point(a, b, 0.5), Point::new(60.0, 50.0));
+    }
+
+    #[test]
+    fn grid_key_changes_with_the_camera_and_theme_only() {
+        let t = ThemeTokens::from_resolved(
+            orbit_core::ThemeCatalog::builtins_only()
+                .find("orbit-obsidian")
+                .unwrap(),
+        );
+        let camera = Camera {
+            scale: 1.0,
+            offset: Vector::new(5.0, 7.0),
+        };
+        let key = GridKey::new(camera, &t);
+        assert_eq!(key, GridKey::new(camera, &t));
+        let moved = Camera {
+            offset: Vector::new(6.0, 7.0),
+            ..camera
+        };
+        assert_ne!(key, GridKey::new(moved, &t));
+        let mut other = t;
+        other.line2 = t.accent;
+        assert_ne!(key, GridKey::new(camera, &other));
     }
 }
