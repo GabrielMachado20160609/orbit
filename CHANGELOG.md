@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.111.0] - 2026-12-29
+
 ### Added
 - **Committable project config (`.orbit/project.toml`)**: repositories can now commit project links (`https://`, `http://`, `obsidian://open`, `obsidian://search`), `[azure_devops]` settings, repository-scoped `[[link_rules]]`, and proposed `[[vault_links]]`. Orbit loads the file automatically in the background on open, activation, and file changes, preserves comments on edits via `toml_edit`, and badges legacy local-only links with a **Move to repository** action.
 - **Layered Obsidian vault links (Vault, Folder, File)**: link an entire vault, a single folder, or a single Markdown note from the Notes sidebar (either only on this computer or in `.orbit/project.toml`), with **Linked**, **Included**, **Pending**, **Not found**, and **Ambiguous** badges plus a per-computer approval and disambiguation banner.

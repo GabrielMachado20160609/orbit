@@ -230,6 +230,8 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 <summary><b>Notes, links, and browser: every detail</b></summary>
 
 - Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, Markdown preview and editing (including `Ctrl+V` URL-over-selection link creation), `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), an "Obsidian" button in the note header that opens the note in Obsidian (`obsidian://open`), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
+- **Committable project config** ([`.orbit/project.toml`](docs/PROJECT-CONFIG.md)): a repository can share project links, `[azure_devops]` settings, link rules and proposed vault links. Links to an Obsidian vault, folder or single note are approved on each computer and exposed read-only to AI tools; `orbit-server` needs `trust_repo_vault_links = true` for repository links.
+- **Local activity record**: the desktop app keeps commits, agent turns, lines changed and daily agent tokens in a local `activity.json` (no screen yet, nothing is sent anywhere; turn it off with `[activity] enabled = false`).
 - Runnable notes: in the note reader, fenced shell blocks (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd`, ...) become command cells with **Run** and **Insert at prompt** buttons; `{{variables}}` open the same form as snippets, and `console` blocks keep only the `$ `/`> ` lines.
 - Smart links for URLs, explicit OSC 8 terminal hyperlinks, Azure DevOps work items (`AB#1234`), GitHub issues and PRs, file paths, and custom regex rules in `links.toml`, plus a per-workspace project links list.
 - Azure DevOps sprint panel (`Ctrl+K` > "Azure DevOps: sprint items"): lists current iteration work items grouped by state with filtering and browser open; PAT is stored in Windows Credential Manager (or read from `AZURE_DEVOPS_EXT_PAT` on other platforms).
@@ -395,6 +397,7 @@ orbit/
 │   ├── images/                 # Screenshots used in this README and the docs
 │   ├── LIBRARY.md              # Skills, agents and instructions screen
 │   ├── OUTPUT-CARDS.md         # Structured test and JSON output cards
+│   ├── PROJECT-CONFIG.md       # Committable .orbit/project.toml and vault links
 │   ├── QUEUE.md                # Request queue for agents, on the desktop and on Orbit Server
 │   ├── README.md               # Documentation index
 │   ├── release-key.asc         # Public GPG key for verifying releases
