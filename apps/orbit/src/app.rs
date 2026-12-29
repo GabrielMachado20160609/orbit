@@ -42,6 +42,7 @@ mod self_update;
 mod send_comments;
 mod spend;
 mod startup_tasks;
+mod status_strip;
 mod suggestions;
 mod tab_reveal;
 mod vault_jobs;
@@ -969,6 +970,11 @@ pub enum Message {
     FlowToggleDetails,
     FlowFocusSession(SessionId),
     CloseAgentPicker,
+    StatusPillToggle(status_strip::StatusPill),
+    StatusPopoverClose,
+    StatusPopoverNoop,
+    /// An action chosen inside a status popover: closes it, then runs the action.
+    StatusPopoverPick(Box<Message>),
     RescanAgents,
     AgentPickerMoveSelection(isize),
     AgentPickerLaunchSelected,
@@ -1655,6 +1661,7 @@ pub struct OrbitApp {
     approvals: approvals::ApprovalState,
     notifier: crate::notify::Notifier,
     agent_picker_open: bool,
+    status_popover: Option<status_strip::StatusPill>,
     agent_inbox_open: bool,
     queue: queue::QueueState,
     worktrees: crate::worktrees_panel::WorktreesPanel,
@@ -2340,6 +2347,7 @@ impl OrbitApp {
             approvals: approvals::ApprovalState::default(),
             notifier: crate::notify::Notifier::default(),
             agent_picker_open: false,
+            status_popover: None,
             agent_inbox_open: false,
             queue: queue::QueueState::default(),
             worktrees: crate::worktrees_panel::WorktreesPanel::default(),
@@ -2637,6 +2645,8 @@ impl OrbitApp {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
             event::listen_with(listen_agent_picker_events)
+        } else if self.status_popover.is_some() {
+            event::listen_with(listen_status_popover_events)
         } else if self.agent_inbox_open {
             event::listen_with(listen_agent_inbox_events)
         } else if self.file_finder.is_open() {
@@ -4168,6 +4178,20 @@ impl OrbitApp {
             }
             Message::ToggleBlocksMode => {
                 self.toggle_blocks_mode();
+            }
+            Message::StatusPillToggle(pill) => {
+                self.status_popover = (self.status_popover != Some(pill)).then_some(pill);
+                self.sync_terminal_focus();
+            }
+            Message::StatusPopoverClose => {
+                self.status_popover = None;
+                self.sync_terminal_focus();
+            }
+            Message::StatusPopoverNoop => {}
+            Message::StatusPopoverPick(message) => {
+                self.status_popover = None;
+                self.sync_terminal_focus();
+                return self.update(*message);
             }
             Message::OpenAgentPicker => {
                 self.open_agent_picker();
@@ -7410,6 +7434,11 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
+        } else if let Some(pill) = self.status_popover {
+            stack![behind(base), self.view_status_popover(pill)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else if self.agent_picker_open {
             let backdrop = mouse_area(
                 container(horizontal_space())
@@ -8907,308 +8936,6 @@ impl OrbitApp {
         mouse_area(self.explorer_with_menu(panel.into()))
             .on_enter(Message::ExplorerHover(true))
             .on_exit(Message::ExplorerHover(false))
-            .into()
-    }
-
-    fn view_status_bar(&self) -> Element<'_, Message> {
-        let tokens = self.active_tokens;
-        let ws = self.active_workspace();
-        let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
-        let git_branch = ws
-            .and_then(|w| self.workspace_git_branches.get(&w.id))
-            .and_then(|b| b.as_deref());
-
-        const STATUS_TEXT: f32 = theme::type_scale::META;
-        let status_text = |label: String| {
-            text(label)
-                .size(STATUS_TEXT)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted)
-                .wrapping(Wrapping::None)
-        };
-
-        // Left: workspace, git branch (the changed-files count is not tracked, so it is omitted).
-        let mut left_group = row![row![
-            match ws {
-                Some(ws) => self.workspace_icon(ws, 13.0, tokens.text_muted),
-                None => icons::icon(Icon::Folder, 13.0, tokens.text_muted),
-            },
-            status_text(truncate_single_line(ws_name, 28)),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center)]
-        .spacing(14)
-        .align_y(Alignment::Center);
-
-        if let Some(branch) = git_branch {
-            left_group = left_group.push(
-                row![
-                    icons::icon(Icon::GitBranch, 13.0, tokens.text_muted),
-                    status_text(truncate_single_line(branch, 28)),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            );
-        }
-
-        // Right: running agents, remote, model/mode, palette hint. No fills or pills.
-        let ai_label = self.status_bar_ai_label();
-        let AgentCounts {
-            running: running_agents,
-            waiting: waiting_agents,
-            finished: finished_agents,
-        } = self.agent_counts();
-
-        let mut right_group = row![].spacing(14).align_y(Alignment::Center);
-        if let Some(notice) = self.update_notice.as_deref() {
-            right_group = right_group.push(status_text(notice.to_string()));
-        }
-        if let Some((version, _)) = self.update_available.as_ref() {
-            let label = match &self.update_phase {
-                UpdatePhase::Idle if crate::update_install::installed_by_winget() => trf(
-                    "Atualização v{version} disponível no winget",
-                    &[("version", version)],
-                ),
-                UpdatePhase::Idle if crate::update_install::linux_needs_package_manager() => trf(
-                    "Atualização v{version} disponível no pacote",
-                    &[("version", version)],
-                ),
-                UpdatePhase::Idle => {
-                    trf("Atualização v{version} disponível", &[("version", version)])
-                }
-                UpdatePhase::Downloading(pct) => {
-                    trf("Baixando atualização {pct}%", &[("pct", pct)])
-                }
-                UpdatePhase::Ready(_) => tr("Reiniciar para atualizar").to_string(),
-            };
-            let on_press = if matches!(self.update_phase, UpdatePhase::Downloading(_)) {
-                None
-            } else {
-                Some(Message::UpdateAction)
-            };
-            right_group = right_group.push(
-                button(
-                    text(label)
-                        .size(STATUS_TEXT)
-                        .font(tokens.font_regular())
-                        .color(tokens.accent)
-                        .wrapping(Wrapping::None),
-                )
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press_maybe(on_press),
-            );
-        }
-        // Agentes rodando, por extenso: um numero solto ao lado de um ponto nao dizia o que
-        // contava. Os que aguardam entrada vem no item seguinte.
-        if running_agents > 0 {
-            let label = if running_agents == 1 {
-                tr("1 rodando").to_string()
-            } else {
-                trf("{count} rodando", &[("count", &running_agents)])
-            };
-            right_group = right_group.push(
-                button(
-                    row![status_dot(tokens.accent, 6.0), status_text(label),]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press(Message::ToggleAgentInbox),
-            );
-        }
-        // Inbox de atencao: so aparece com agente aguardando entrada.
-        if waiting_agents > 0 {
-            let label = if waiting_agents == 1 {
-                tr("1 aguardando").to_string()
-            } else {
-                trf("{count} aguardando", &[("count", &waiting_agents)])
-            };
-            right_group = right_group.push(
-                button(
-                    row![status_dot(tokens.warning, 6.0), status_text(label)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press(Message::ToggleAgentInbox),
-            );
-        }
-        // Quem terminou e você ainda não viu: avisa, sem a urgência de quem está parado.
-        if finished_agents > 0 {
-            let label = if finished_agents == 1 {
-                tr("1 terminou").to_string()
-            } else {
-                trf("{count} terminaram", &[("count", &finished_agents)])
-            };
-            right_group = right_group.push(
-                button(
-                    row![status_dot(tokens.success, 6.0), status_text(label)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press(Message::ToggleAgentInbox),
-            );
-        }
-        if let Some(label) = self.queue_label() {
-            right_group = right_group.push(
-                button(status_text(label))
-                    .padding([2, 4])
-                    .style(theme::status_bar_button)
-                    .on_press(Message::QueueOpen),
-            );
-        }
-        // Modo foco ligado: ponto de acento + rotulo discreto, para lembrar
-        // por que sidebar e abas sumiram (sai pelo mesmo comando da paleta).
-        if self.focus_mode.is_on() {
-            right_group = right_group.push(
-                row![
-                    status_dot(tokens.accent, 6.0),
-                    status_text(tr("Foco").to_string())
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        }
-        if self.keep_awake.is_active() {
-            right_group = right_group.push(
-                row![
-                    icons::icon(Icon::Zap, 12.0, tokens.text_muted),
-                    status_text(tr("Mantendo ativo").to_string()),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            );
-        }
-        // Transmissao de entrada ativa na aba atual: ponto de acento + rotulo,
-        // para nunca digitar em varios paineis sem perceber.
-        if let Some(tab) = self.active_tab() {
-            if self.broadcast_tab == Some(tab.id) && tab.is_terminal() {
-                // So paineis elegiveis: PTY vivo e nao-agente (ver
-                // broadcast_targets), para a contagem nao prometer alvos
-                // que a transmissao nao alcanca.
-                let panes = tab
-                    .session_ids()
-                    .iter()
-                    .filter(|sid| self.host.contains(**sid) && !self.is_agent_session(**sid))
-                    .count();
-                let label = if panes > 1 {
-                    trf("Transmitindo · {panes} painéis", &[("panes", &panes)])
-                } else {
-                    tr("Transmitindo").to_string()
-                };
-                right_group = right_group.push(
-                    row![status_dot(tokens.accent, 6.0), status_text(label)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                );
-            }
-        }
-        if let Some(item) = self.view_voice_item(STATUS_TEXT) {
-            right_group = right_group.push(item);
-        }
-        if let Some(item) = self.view_agent_cost_item(STATUS_TEXT) {
-            right_group = right_group.push(item);
-        }
-        if let Some(item) = self.view_agent_usage_item(STATUS_TEXT) {
-            right_group = right_group.push(item);
-        }
-        let agent_tab = self
-            .active_session_id()
-            .and_then(|sid| self.session_ref(sid))
-            .is_some_and(|s| s.agent_kind.is_some());
-        if agent_tab && self.config.request_undo {
-            right_group = right_group.push(
-                button(
-                    row![
-                        icons::icon(Icon::History, 12.0, tokens.text_muted),
-                        text(tr("Desfazer pedido"))
-                            .size(STATUS_TEXT)
-                            .font(tokens.font_regular())
-                            .color(tokens.text_muted)
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press(Message::UndoPanelOpen),
-            );
-        }
-        if self.active_claude_sid().is_some() {
-            let on = self.config.agent_flow_panel;
-            let color = if on {
-                tokens.text_primary
-            } else {
-                tokens.text_muted
-            };
-            right_group = right_group.push(
-                button(
-                    row![
-                        icons::icon(Icon::GitFork, 12.0, color),
-                        text(tr("Fluxo"))
-                            .size(STATUS_TEXT)
-                            .font(tokens.font_regular())
-                            .color(color)
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding([2, 4])
-                .style(theme::status_bar_button)
-                .on_press(Message::AgentFlowToggle),
-            );
-        }
-        if let Some(item) = self.view_api_status_item(STATUS_TEXT) {
-            right_group = right_group.push(item);
-        }
-        if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
-            right_group = right_group.push(remote_item.map(Message::Remote));
-        }
-        let ai_icon = self
-            .active_tab()
-            .and_then(|tab| self.tab_active_agent(tab))
-            .map_or(Icon::Agent, icons::agent_icon);
-        right_group = right_group.push(
-            button(
-                row![
-                    icons::icon(ai_icon, 12.0, tokens.text_muted),
-                    status_text(ai_label)
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([2, 4])
-            .style(theme::status_bar_button)
-            .on_press(Message::OpenAgentPicker),
-        );
-        // The top bar already shows "Buscar ou executar  Ctrl K"; the status bar
-        // only repeats the hint in focus mode, where that search pill is hidden.
-        if self.focus_mode.is_on() {
-            right_group = right_group.push(
-                button(status_text("Ctrl K".to_string()))
-                    .padding([2, 4])
-                    .style(theme::status_bar_button)
-                    .on_press(Message::PaletteOpen),
-            );
-        }
-
-        let content = row![left_group, horizontal_space(), right_group]
-            .width(Length::Fill)
-            .height(Length::Fixed(STATUS_BAR_HEIGHT))
-            .padding([0, 12])
-            .align_y(Alignment::Center);
-
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fixed(STATUS_BAR_HEIGHT))
-            .style(theme::status_bar_container)
             .into()
     }
 
@@ -17496,6 +17223,7 @@ impl OrbitApp {
             || self.whats_new.open
             || self.peek.is_open()
             || self.agent_picker_open
+            || self.status_popover.is_some()
             || self.settings_open
             || self.processes.is_open()
             || self.costs.open
@@ -26835,6 +26563,26 @@ fn listen_worktrees_events(
             key: Key::Named(Named::Escape),
             ..
         }) => Some(Message::Worktrees(crate::worktrees_panel::Msg::Close)),
+        _ => None,
+    }
+}
+
+fn listen_status_popover_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::StatusPopoverClose),
         _ => None,
     }
 }

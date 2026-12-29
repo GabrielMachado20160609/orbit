@@ -29,6 +29,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{count} terminaram", "{count} finished"),
     ("{count} aguardando", "{count} waiting"),
     ("Mantendo ativo", "Keeping awake"),
+    ("Abrir a lista de agentes", "Open agent list"),
     ("Transmitindo", "Broadcasting"),
     ("Transmitindo · {panes} painéis", "Broadcasting · {panes} panes"),
     ("contexto {percent}%", "context {percent}%"),
