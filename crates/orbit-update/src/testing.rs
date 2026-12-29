@@ -68,7 +68,7 @@ impl Signer {
             .can_sign(true)
             .primary_user_id("Orbit test <test@example.com>".into());
         let params = params.build().unwrap();
-        Self(params.generate(rand::thread_rng()).unwrap())
+        Self(params.generate(&mut rand::rng()).unwrap())
     }
 
     pub fn public_key(&self) -> String {
@@ -80,7 +80,7 @@ impl Signer {
 
     pub fn sign(&self, data: &[u8]) -> String {
         DetachedSignature::sign_binary_data(
-            rand::thread_rng(),
+            &mut rand::rng(),
             &self.0.primary_key,
             &Password::empty(),
             HashAlgorithm::Sha256,

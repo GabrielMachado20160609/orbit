@@ -13,8 +13,8 @@ test-support = ["dep:rand"]
 
 [dependencies]
 orbit-core.workspace = true
-pgp = "0.22"
-rand = { version = "0.8", optional = true }
+pgp = "0.23"
+rand = { version = "0.10", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -26,4 +26,4 @@ uuid.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
-rand = "0.8"
+rand = "0.10"
