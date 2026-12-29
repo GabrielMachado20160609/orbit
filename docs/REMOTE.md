@@ -729,6 +729,14 @@ The host announces the `agent_options` capability; without it, the phone form st
   which does not create worktrees and refuses `isolate`.
 - **Guests** (single tab link) receive `read_only` in both messages.
 
+### Hidden projects
+
+A project hidden on the computer comes in `workspaces` with `hidden: true` (the field is left out
+otherwise). The phone puts those in a closed **Hidden** group after the others, and keeps in sight
+the ones with something running, waiting or just finished. Opening one on the phone does not change
+the computer; a new terminal or agent started in it does bring it back to the computer's list. Orbit
+Server and guests never receive the field.
+
 ### Wide screen (desktop in the browser)
 
 From 900px wide the PWA swaps the phone layout for a desktop layout: a sidebar with projects and

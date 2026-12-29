@@ -76,6 +76,11 @@ export const EN = {
   "Os números não conferem. Esqueça este computador e pareie de novo pelo QR do Orbit.": "The numbers don't match. Forget this computer and pair again with Orbit's QR.",
   "Não foi possível abrir o armazenamento local: {0}": "Could not open the local storage: {0}",
 
+  // Projetos ocultos
+  "Ocultos": "Hidden",
+  "Ocultos ({0})": "Hidden ({0})",
+  "Ocultados no computador": "Hidden on the computer",
+
   // Estados
   "Ocioso": "Idle",
   "Rodando": "Running",

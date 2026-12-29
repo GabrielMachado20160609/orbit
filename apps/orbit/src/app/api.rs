@@ -874,13 +874,17 @@ impl OrbitApp {
                 out
             })
             .collect();
-        json!({
+        let mut out = json!({
             "id": short_id(ws.id),
             "name": ws.name,
             "folder": ws.cwd,
             "on_screen": on_screen,
             "tabs": tabs,
-        })
+        });
+        if ws.hidden {
+            out["hidden"] = json!(true);
+        }
+        out
     }
 
     // --- Grupos ------------------------------------------------------------------------
@@ -928,6 +932,7 @@ impl OrbitApp {
         if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == id) {
             ws.name.clone_from(&name);
         }
+        self.sync_hidden_in_palette();
         self.persist_state();
         done(json!({ "id": short_id(id), "name": name }))
     }
@@ -1073,6 +1078,8 @@ impl OrbitApp {
                 tab.set_custom_title(title);
             }
         }
+        // A hidden project with a new terminal is in use again.
+        self.unhide_project(ws);
         let task = self.api_settle(sid, ws, shown, args.flag("focus"));
         let mut out = self.api_terminal_json(sid, "terminal");
         out["group"] = json!(short_id(ws));

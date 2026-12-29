@@ -401,6 +401,9 @@ pub struct RemoteWorkspaceSummary {
     pub path: String,
     #[serde(default)]
     pub sessions: Vec<RemoteSessionSummary>,
+    /// Hidden from the project list on the computer. Omitted when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// State of one Orchestrator subtask as seen by the mobile client.
@@ -3938,6 +3941,7 @@ mod tests {
                             finished: false,
                         },
                     ],
+                    hidden: true,
                 }],
             },
             RemoteMessage::AgentStatus {

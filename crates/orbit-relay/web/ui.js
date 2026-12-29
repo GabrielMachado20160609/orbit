@@ -56,6 +56,26 @@ function urgency(row) {
   return row.info.attention ? 2 : row.status === "finished" ? 1 : 0;
 }
 
+// Projects hidden on the computer go to the end, so that the first one is never hidden.
+export function hiddenLast(workspaces = []) {
+  return [...workspaces.filter((workspace) => !workspace.hidden), ...workspaces.filter((workspace) => workspace.hidden)];
+}
+
+// Something is running, waits for the person or just finished.
+export function sessionBusy(row) {
+  return urgency(row) > 0 || row.status === "running";
+}
+
+// The hidden projects apart. Closed, their group still lists the ones with something going on.
+export function splitHidden(projects = [], open = false) {
+  const hidden = projects.filter((project) => project.hidden);
+  return {
+    shown: projects.filter((project) => !project.hidden),
+    hidden,
+    listed: open ? hidden : hidden.filter((project) => project.rows.some(sessionBusy)),
+  };
+}
+
 // Flattens workspaces into one row per session, attention first (stable).
 export function flattenSessions(workspaces = [], statuses = new Map(), activity = new Map()) {
   const rows = [];
@@ -71,6 +91,7 @@ export function flattenSessions(workspaces = [], statuses = new Map(), activity 
         info,
         folder: folderName(workspace.path) || workspace.name || "",
         at: activity.get(session.id) ?? null,
+        hidden: Boolean(workspace.hidden),
       });
     }
   }
@@ -96,6 +117,7 @@ export function groupByProject(workspaces = [], statuses = new Map(), activity =
       id: String(workspace.id ?? index),
       name: workspace.name || folderName(workspace.path) || t("Projeto"),
       path: workspace.path ?? "",
+      hidden: Boolean(workspace.hidden),
       rows,
       attention,
       running,

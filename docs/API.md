@@ -45,7 +45,7 @@ claude.ai in the browser and the mobile app cannot reach it: they only talk to M
 
 ## Tools
 
-"Group" is what the sidebar calls a project. Groups are found by name or id, terminals by the short id that `list_groups` returns. Nothing changes what is on screen unless `focus` is asked for.
+"Group" is what the sidebar calls a project. Groups are found by name or id, terminals by the short id that `list_groups` returns. Nothing changes what is on screen unless `focus` is asked for. A project the person hid comes with `"hidden": true`; opening a terminal in it, or bringing it to the screen, puts it back in the sidebar list.
 
 | Area | Tools |
 | --- | --- |

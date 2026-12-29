@@ -47,6 +47,15 @@ pub struct ServerEntry {
     /// Server static public key (base64url), authenticated on every reconnect.
     pub public_key_b64: String,
     pub paired_at: DateTime<Utc>,
+    /// Ids of the projects this computer keeps out of the sidebar list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_projects: Vec<String>,
+}
+
+impl ServerEntry {
+    pub fn hides(&self, project: &str) -> bool {
+        self.hidden_projects.iter().any(|id| id == project)
+    }
 }
 
 /// Contents of `servers.json`.
@@ -98,7 +107,14 @@ impl ServersFile {
     /// Adds or replaces (same id) a server, keeping the list order.
     pub fn upsert(&mut self, entry: ServerEntry) {
         match self.servers.iter_mut().find(|s| s.id == entry.id) {
-            Some(existing) => *existing = entry,
+            // Pairing again does not bring back what was hidden.
+            Some(existing) => {
+                let hidden_projects = std::mem::take(&mut existing.hidden_projects);
+                *existing = ServerEntry {
+                    hidden_projects,
+                    ..entry
+                };
+            }
             None => self.servers.push(entry),
         }
     }
@@ -293,6 +309,22 @@ impl ServersState {
 
     pub fn server(&self, server_id: &str) -> Option<&ServerEntry> {
         self.file.servers.iter().find(|s| s.id == server_id)
+    }
+
+    /// Hides a server project from this computer's sidebar, or shows it again.
+    pub fn set_project_hidden(&mut self, server_id: &str, project: &str, hidden: bool) {
+        let Some(entry) = self.file.servers.iter_mut().find(|s| s.id == server_id) else {
+            return;
+        };
+        if entry.hides(project) == hidden {
+            return;
+        }
+        if hidden {
+            entry.hidden_projects.push(project.to_string());
+        } else {
+            entry.hidden_projects.retain(|id| id != project);
+        }
+        self.persist();
     }
 
     /// Servers that connected (again) since the last call.
@@ -614,6 +646,7 @@ async fn pair_server(
         relay_url: relay_ws_url,
         public_key_b64: parsed.desktop_public_key_b64,
         paired_at: Utc::now(),
+        hidden_projects: Vec::new(),
     })
 }
 
@@ -747,6 +780,34 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn hidden_server_projects_are_saved_and_survive_pairing_again() {
+        let dir = temp_dir("hidden");
+        let path = ServersFile::path_in(&dir);
+        let mut file = ServersFile::default();
+        file.upsert(entry("srv", "oracle"));
+        file.save(&path).unwrap();
+        // Nothing new in the file of someone who hides nothing.
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("hidden_projects"));
+
+        let mut state = ServersState::load(&dir);
+        state.set_project_hidden("srv", "w1", true);
+        state.set_project_hidden("srv", "w1", true);
+        state.set_project_hidden("other", "w1", true);
+        let (mut file, _) = ServersFile::load(&path).unwrap();
+        assert_eq!(file.servers[0].hidden_projects, ["w1"]);
+
+        file.upsert(entry("srv", "oracle-new"));
+        assert_eq!(file.servers[0].name, "oracle-new");
+        assert!(file.servers[0].hides("w1"));
+
+        state.set_project_hidden("srv", "w1", false);
+        assert!(!state.servers()[0].hides("w1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn entry(id: &str, name: &str) -> ServerEntry {
         ServerEntry {
             id: id.to_string(),
@@ -754,6 +815,7 @@ mod tests {
             relay_url: "wss://relay.example.com".to_string(),
             public_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
             paired_at: Utc::now(),
+            hidden_projects: Vec::new(),
         }
     }
 
@@ -889,6 +951,7 @@ mod tests {
                 status: RemoteAgentStatus::Idle,
                 finished: false,
             }],
+            hidden: false,
         }];
         let (_, inbound) = state.update(ServersMsg::Worker(
             "srv".into(),

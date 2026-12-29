@@ -82,7 +82,7 @@ pub const TOOLS: &[Tool] = &[
         name: "list_groups",
         title: "List groups and terminals",
         kind: Read,
-        description: "Every terminal group (called 'project' in Orbit's window) with its folder, tabs and terminals: id, title, folder, whether it is idle or running a command, and agent status. Start here: other tools take the ids it returns.",
+        description: "Every terminal group (called 'project' in Orbit's window) with its folder, tabs and terminals: id, title, folder, whether it is idle or running a command, and agent status. A group with hidden: true is one the person took out of the project list. Start here: other tools take the ids it returns.",
         params: &[opt("group", Str, "Only this group (id or name).")],
     },
     Tool {

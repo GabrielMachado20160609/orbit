@@ -9,6 +9,7 @@ use orbit_host::queue::Hold;
 
 use crate::agent_inbox::InboxEntry;
 use crate::agent_map::{MapCanvas, Moon, Planet};
+use crate::density::DensityMetrics;
 
 /// Releitura do que os agentes estão fazendo, só com a Órbita na tela.
 pub(super) const TICK: StdDuration = StdDuration::from_secs(1);
@@ -37,6 +38,8 @@ pub enum Msg {
     Input(String),
     Send,
     CloseReply,
+    /// Troca a lista de cartões pelo editor da aparência, e de volta.
+    Customize,
     NewAgent,
     Tick,
     Read(Vec<(SessionId, ClaudeTraceReader)>),
@@ -51,6 +54,8 @@ pub(super) struct AgentMapState {
     reply: Option<Reply>,
     work: HashMap<SessionId, Work>,
     reading: bool,
+    /// O editor da aparência está no lugar da lista.
+    customizing: bool,
 }
 
 struct Reply {
@@ -200,9 +205,14 @@ fn count_label(agents: usize, projects: usize) -> String {
 
 impl OrbitApp {
     /// A Órbita está na tela. Os cartões de aviso do canto não aparecem por cima dela: ela já
-    /// mostra os mesmos pedidos.
+    /// mostra os mesmos pedidos ou, com o editor da aparência aberto, quantos são.
     pub(super) fn agent_map_shown(&self) -> bool {
         self.remote_tabs.active.is_none() && self.tool_tab_active(ToolTabKind::AgentMap)
+    }
+
+    /// Com as Configurações abertas por cima, o editor é o de lá.
+    fn look_editor_in_map(&self) -> bool {
+        self.agent_map.customizing && !self.settings_open
     }
 
     /// Abre uma aba que fala de todos os projetos. Ela é uma só: a que ficou aberta em outro sai
@@ -230,6 +240,7 @@ impl OrbitApp {
 
     /// Abre a aba da Órbita, ou a traz para a frente.
     pub(super) fn open_agent_map(&mut self) -> Task<Message> {
+        self.agent_map.customizing = false;
         self.open_shared_tool_tab(ToolTabKind::AgentMap);
         // Os botões de resposta acabaram de aparecer: um clique que já vinha não vale.
         self.approvals.pending.moved();
@@ -245,6 +256,22 @@ impl OrbitApp {
                 if self.agent_map.hover == Some(sid) {
                     self.agent_map.hover = None;
                 }
+            }
+            // Com o editor aberto, um clique no mapa escolhe o que editar.
+            Msg::Project(id) if self.agent_map.customizing => {
+                self.look.edit(look::Subject::Project(id));
+            }
+            Msg::Jump(sid) if self.agent_map.customizing => {
+                if let Some(kind) = self.session_ref(sid).and_then(|s| s.agent_kind) {
+                    self.look.edit(look::Subject::Agent(kind));
+                }
+            }
+            Msg::Customize => {
+                self.agent_map.customizing = !self.agent_map.customizing;
+                self.agent_map.only = None;
+                // Ao voltar, os botões de resposta acabam de aparecer: um clique que já vinha não
+                // vale.
+                self.approvals.pending.moved();
             }
             Msg::Project(id) => {
                 self.agent_map.only = (self.agent_map.only != Some(id)).then_some(id);
@@ -417,6 +444,21 @@ impl OrbitApp {
         }
     }
 
+    /// Abre o editor da aparência: ao lado do mapa ou, sem agentes para mostrar, nas
+    /// Configurações.
+    pub(super) fn open_look_editor(&mut self) -> Task<Message> {
+        if self.agent_inbox_entries().is_empty() {
+            let open = self.open_settings();
+            let go = self.go_to_settings(SettingsSection::Appearance, Some("Agentes na Órbita"));
+            return Task::batch([open, go]);
+        }
+        self.active_activity = ActivityItem::AgentMap;
+        let open = self.open_agent_map();
+        self.agent_map.customizing = true;
+        self.agent_map.only = None;
+        open
+    }
+
     pub(super) fn view_agent_map(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let now = Utc::now();
@@ -452,10 +494,21 @@ impl OrbitApp {
                 .size(type_scale::META)
                 .color(tokens.text_muted),
         ]
-        .spacing(3);
+        .spacing(3)
+        .width(Length::Fill);
+        let customizing = self.look_editor_in_map();
+        let customize = map_button(
+            if customizing {
+                tr("Voltar aos agentes")
+            } else {
+                tr("Personalizar")
+            },
+            Msg::Customize,
+            tokens,
+        );
 
         let map = column![
-            container(title).padding(Padding {
+            container(row![title, customize].align_y(Alignment::Center)).padding(Padding {
                 top: 20.0,
                 right: 24.0,
                 bottom: 4.0,
@@ -466,6 +519,9 @@ impl OrbitApp {
                 hover: self.agent_map.hover,
                 only,
                 pulse: self.pulse_phase,
+                agents_as: self.config.look.agents,
+                projects_as: self.config.look.projects,
+                stars: self.config.look.stars,
                 tokens,
                 font: tokens.font_regular(),
                 strong_font: tokens.font_semibold(),
@@ -478,6 +534,92 @@ impl OrbitApp {
         ]
         .width(Length::Fill);
 
+        let width = self.side_layout().main;
+        let side_by_side = width >= SIDE_BY_SIDE;
+        let list_width = (width * 0.48).clamp(LIST_MIN, LIST_MAX);
+        let side: Element<'_, Message> = if customizing {
+            let room = if side_by_side { list_width } else { width };
+            let density = DensityMetrics::for_density(self.config.block_density);
+            // 40 das margens e 32 dos cartões.
+            let editor = self.view_look_editor(room - 72.0 < settings_ui::STACK_BELOW, density);
+            column![]
+                .push_maybe(self.view_waiting_while_customizing())
+                .push(
+                    scrollable(container(editor).padding([18, 20]))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(theme::subtle_scrollbar),
+                )
+                .into()
+        } else {
+            self.view_map_list(entries, only, &projects, now)
+        };
+        if !side_by_side {
+            column![
+                container(map).height(Length::FillPortion(2)),
+                horizontal_rule(1).style(theme::hairline_rule),
+                container(side).height(Length::FillPortion(3)),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            row![
+                map,
+                vertical_rule(1).style(theme::hairline_rule),
+                container(side).width(Length::Fixed(list_width)),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        }
+    }
+
+    /// Com o editor no lugar da lista, uma linha diz quantos agentes esperam e volta a eles.
+    fn view_waiting_while_customizing(&self) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let line = match self.agent_counts().waiting {
+            0 => return None,
+            1 => tr("1 agente precisa de você").to_string(),
+            n => trf("{count} agentes precisam de você", &[("count", &n)]),
+        };
+        let content = row![
+            status_dot(tokens.warning, 7.0),
+            ui_text(line, tokens)
+                .size(type_scale::META)
+                .font(tokens.font_medium())
+                .color(tokens.text_primary)
+                .width(Length::Fill),
+            map_button(tr("Responder"), Msg::Customize, tokens),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let border = theme::with_alpha(tokens.warning, 0.55);
+        let card = container(content)
+            .padding([8, 14])
+            .width(Length::Fill)
+            .style(theme::agent_map_card(border));
+        Some(
+            container(card)
+                .padding(Padding {
+                    top: 18.0,
+                    right: 20.0,
+                    bottom: 0.0,
+                    left: 20.0,
+                })
+                .into(),
+        )
+    }
+
+    /// Os cartões dos agentes, por seção, com o campo do próximo pedido embaixo.
+    fn view_map_list(
+        &self,
+        entries: Vec<InboxEntry>,
+        only: Option<WorkspaceId>,
+        projects: &HashMap<SessionId, &Workspace>,
+        now: DateTime<Utc>,
+    ) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
         let mut list = Column::new().spacing(8).padding([18, 20]);
         if let Some(name) = only.and_then(|id| self.workspaces.iter().find(|w| w.id == id)) {
             list = list.push(
@@ -520,34 +662,13 @@ impl OrbitApp {
                 list = list.push(self.view_map_card(entry, project.unwrap_or_default(), now));
             }
         }
-        let list = column![scrollable(list)
+        column![scrollable(list)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::subtle_scrollbar)]
         .push_maybe(self.view_map_reply())
-        .height(Length::Fill);
-
-        let width = self.panel_widths().main_pane;
-        if width < SIDE_BY_SIDE {
-            column![
-                container(map).height(Length::FillPortion(2)),
-                horizontal_rule(1).style(theme::hairline_rule),
-                container(list).height(Length::FillPortion(3)),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-        } else {
-            let list_width = (width * 0.48).clamp(LIST_MIN, LIST_MAX);
-            row![
-                map,
-                vertical_rule(1).style(theme::hairline_rule),
-                container(list).width(Length::Fixed(list_width)),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-        }
+        .height(Length::Fill)
+        .into()
     }
 
     fn view_agent_map_empty(&self) -> Element<'_, Message> {
@@ -596,12 +717,14 @@ impl OrbitApp {
                         id: e.session_id,
                         name: self.session_tab_title(e.session_id),
                         look: e.look,
+                        agent: e.agent,
+                        skin: self.agent_skin(e.agent),
                     })
                     .collect();
                 (!moons.is_empty()).then(|| Planet {
                     id: w.id,
                     name: w.name.clone(),
-                    hue,
+                    skin: self.project_skin(w.id, hue),
                     moons,
                 })
             })

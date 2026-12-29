@@ -28,7 +28,9 @@ mod first_run;
 mod floating;
 mod flow_control;
 mod flow_panel;
+mod hidden_projects;
 mod launch_configs;
+mod look;
 mod output_cards;
 mod phone_agent;
 mod pr_notices;
@@ -41,6 +43,7 @@ mod remote_flow;
 mod request_undo;
 mod self_update;
 mod send_comments;
+mod side_panels;
 mod spend;
 mod startup_tasks;
 mod status_strip;
@@ -91,10 +94,10 @@ use orbit_core::{
     ManualEntry, ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink,
     PasteConfirmMode, PersistedSession, PersistedState, PersistedTab, PersistedTabKind,
     PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session,
-    SessionId, SessionKind, TaskTier, TerminalCursorStyle, ThemeCatalog, ThemeExportFormat,
-    ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext,
-    DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
-    SUPPORTED_BACKGROUND_EXTENSIONS,
+    SessionId, SessionKind, SidePanelWidths, TaskTier, TerminalCursorStyle, ThemeCatalog,
+    ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace, WorkspaceId,
+    WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
+    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_host::SessionHost;
 use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
@@ -343,6 +346,36 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Imagem de fundo",
             description: "Imagem atrás do terminal, com opacidade.",
             keywords: "background wallpaper papel de parede opacidade",
+        },
+        E {
+            section: A,
+            label: "Agentes na Órbita",
+            description: "Bolinha, planeta ou a imagem do provider.",
+            keywords: "orbita mapa agente bolinha planeta logo imagem provider personalizar",
+        },
+        E {
+            section: A,
+            label: "Projetos na Órbita",
+            description: "Planeta com textura ou bolinha.",
+            keywords: "orbita mapa projeto planeta bolinha personalizar",
+        },
+        E {
+            section: A,
+            label: "Estrelas no fundo",
+            description: "Céu estrelado atrás do mapa.",
+            keywords: "orbita mapa ceu estrela fundo",
+        },
+        E {
+            section: A,
+            label: "Planeta de cada projeto",
+            description: "Textura, cor ou uma imagem sua.",
+            keywords: "orbita mapa textura cor planeta oceano vulcao gelo aneis crateras imagem personalizar",
+        },
+        E {
+            section: A,
+            label: "Imagem de cada agente",
+            description: "Marca oficial, planeta, bolinha ou uma imagem sua.",
+            keywords: "agente provider icone logo avatar imagem claude codex antigravity copilot opencode qwen",
         },
         E {
             section: A,
@@ -715,6 +748,7 @@ pub enum Message {
     SidebarSessionHover(Option<SessionId>),
     SidebarSessionMenu(SessionId),
     ProjectIcon(project_icon::ProjectIconMsg),
+    HiddenProjects(hidden_projects::Msg),
     NewSession(SessionKind),
 
     // Welcome (empty) screen
@@ -924,6 +958,7 @@ pub enum Message {
     /// Resumo de enquanto você estava fora.
     Away(away::Msg),
     AgentMap(agent_map::Msg),
+    Look(look::Msg),
     OutputCards(output_cards::Msg),
     SetOutputCards(bool),
     /// Fila de pedidos para os agentes.
@@ -1167,6 +1202,9 @@ pub enum Message {
     TabRenameConfirm,
     TabRenameCancel,
     ExplorerMenu(explorer_menu::Msg),
+    SidePanel(side_panels::Msg),
+    /// Pointer over a row of the notes tree, which then shows its link actions.
+    NotesRowHover(PathBuf, bool),
     ExplorerOpenTerminalAt(PathBuf),
     ExplorerOpenInExternalEditor(PathBuf),
 
@@ -1510,12 +1548,16 @@ pub struct OrbitApp {
     project_images: HashMap<WorkspaceId, iced::widget::image::Handle>,
     /// Projeto com o seletor de ícone aberto.
     icon_menu: Option<WorkspaceId>,
+    hidden_projects: hidden_projects::HiddenProjects,
     /// Variáveis resolvidas (com os segredos do cofre) dos perfis em uso, por nome.
     resolved_env: HashMap<String, Vec<(String, String)>>,
     /// Pasta do Claude das abas cujo perfil de ambiente define `CLAUDE_CONFIG_DIR`.
     claude_dirs: HashMap<SessionId, PathBuf>,
     active_activity: ActivityItem,
     sidebar_visible: bool,
+    /// Widths the person dragged the side panels to.
+    side_widths: SidePanelWidths,
+    hovered_note_row: Option<PathBuf>,
     inspector_visible: bool,
     /// Modo foco (paleta Ctrl+K): esconde sidebar, rail de atividades, inspetor
     /// e abas, com zoom de fonte no painel focado. Nao persistido.
@@ -1582,6 +1624,7 @@ pub struct OrbitApp {
     agent_flow: Option<AgentFlowPanel>,
     away: away::AwayState,
     agent_map: agent_map::AgentMapState,
+    look: look::LookState,
     output_cards: output_cards::OutputCards,
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
@@ -2027,9 +2070,11 @@ impl OrbitApp {
         let mut explorer_open = false;
         let mut notes_open = false;
         let mut news_seen = 0;
+        let mut side_widths = SidePanelWidths::default();
 
         if let Some(persisted) = storage.load_state() {
             news_seen = persisted.news_seen;
+            side_widths = persisted.side_widths;
             explorer_open = persisted.explorer_open;
             notes_open = persisted.notes_open;
             for pws in persisted.workspaces {
@@ -2049,6 +2094,7 @@ impl OrbitApp {
                     vault_choices: pws.vault_choices,
                     env_profile: pws.env_profile,
                     icon: pws.icon,
+                    hidden: pws.hidden,
                 };
                 let mut tab_mgr = TabManager::new();
 
@@ -2263,10 +2309,13 @@ impl OrbitApp {
             env_form: env_settings::EnvForm::default(),
             project_images: HashMap::new(),
             icon_menu: None,
+            hidden_projects: Default::default(),
             resolved_env: HashMap::new(),
             claude_dirs: HashMap::new(),
             active_activity: initial_activity,
             sidebar_visible: false,
+            side_widths,
+            hovered_note_row: None,
             inspector_visible: false,
             focus_mode: FocusModeState::default(),
             pending_close: None,
@@ -2309,6 +2358,7 @@ impl OrbitApp {
             agent_flow: None,
             away,
             agent_map: agent_map::AgentMapState::default(),
+            look: look::LookState::default(),
             output_cards: output_cards::OutputCards::default(),
             voice_hold: None,
             dictation_in_flight: None,
@@ -2425,6 +2475,7 @@ impl OrbitApp {
         app.queue.list =
             orbit_core::agent_queue::AgentQueue::load(app.storage.config_dir(), &projects);
 
+        app.sync_hidden_in_palette();
         app.refresh_active_workspace_links_state();
         app.config.custom_agents =
             orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
@@ -2894,6 +2945,7 @@ impl OrbitApp {
                     .map(|w| w.cwd.clone())
                 {
                     self.active_workspace = workspace_id;
+                    self.unhide_project(workspace_id);
                     if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) {
                         ws.last_opened_at = Some(Utc::now());
                     }
@@ -2948,13 +3000,11 @@ impl OrbitApp {
                 self.new_workspace_path_input = path.display().to_string();
                 self.new_workspace_error = None;
                 if create {
-                    self.confirm_new_workspace();
+                    return self.confirm_new_workspace();
                 }
             }
             Message::NewWorkspaceFolderPicked(None, _) => {}
-            Message::ConfirmNewWorkspace => {
-                self.confirm_new_workspace();
-            }
+            Message::ConfirmNewWorkspace => return self.confirm_new_workspace(),
             Message::RemoveWorkspace(workspace_id) => {
                 self.remove_workspace(workspace_id);
             }
@@ -2969,6 +3019,7 @@ impl OrbitApp {
                 }
             }
             Message::ProjectIcon(msg) => return self.handle_project_icon(msg),
+            Message::HiddenProjects(msg) => return self.handle_hidden_projects(msg),
             Message::SidebarSessionMenu(session_id) => {
                 self.sidebar_menu_session = if self.sidebar_menu_session == Some(session_id) {
                     None
@@ -3964,8 +4015,14 @@ impl OrbitApp {
                 if trigger.themes {
                     self.reload_themes_from_disk();
                 }
-                if trigger.config && self.reload_config_from_disk() {
-                    return self.spawn_background_decode_task();
+                if trigger.config {
+                    let background = self.reload_config_from_disk();
+                    let pictures = self.load_look_pictures();
+                    return if background {
+                        Task::batch([self.spawn_background_decode_task(), pictures])
+                    } else {
+                        pictures
+                    };
                 }
             }
             Message::GlyphFontFound => self.mark_all_terminals_dirty(),
@@ -4175,6 +4232,7 @@ impl OrbitApp {
             Message::ResetSettingsDefaults => {
                 let defaults = AppConfig::default();
                 let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
+                self.drop_look_pictures();
                 self.config = defaults;
                 self.preview_theme_id = None;
                 let default_theme = self
@@ -4424,6 +4482,7 @@ impl OrbitApp {
             }
             Message::Away(msg) => return self.handle_away(msg),
             Message::AgentMap(msg) => return self.handle_agent_map(msg),
+            Message::Look(msg) => return self.handle_look(msg),
             Message::OutputCards(msg) => self.handle_output_cards(msg),
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
@@ -5017,6 +5076,14 @@ impl OrbitApp {
                 }
             },
             Message::ExplorerMenu(msg) => return self.handle_explorer_menu(msg),
+            Message::SidePanel(msg) => return self.handle_side_panel(msg),
+            Message::NotesRowHover(path, entered) => {
+                if entered {
+                    self.hovered_note_row = Some(path);
+                } else if self.hovered_note_row.as_ref() == Some(&path) {
+                    self.hovered_note_row = None;
+                }
+            }
             Message::ExplorerOpenInExternalEditor(path) => {
                 match ExternalEditor::first_installed() {
                     Some(editor) => self.open_in_external_editor(editor, &path, None),
@@ -6215,12 +6282,18 @@ impl OrbitApp {
             ActivityItem::Sessions => self.view_sidebar(),
             ActivityItem::Files => self.view_explorer_panel(),
             ActivityItem::Git => {
-                git_view::sidebar(&self.git_view, self.active_tokens, self.git_mono_font())
-                    .map(Message::GitView)
+                let width = self.side_layout().left;
+                git_view::sidebar(
+                    &self.git_view,
+                    self.active_tokens,
+                    self.git_mono_font(),
+                    width,
+                )
+                .map(Message::GitView)
             }
             ActivityItem::Notes if !self.config.panels.notes => self.view_sidebar(),
             ActivityItem::Notes => container(self.view_notes_sidebar())
-                .width(Length::Fixed(248.0))
+                .width(Length::Fixed(self.side_layout().left))
                 .height(Length::Fill)
                 .style(theme::sidebar_container)
                 .into(),
@@ -6284,7 +6357,7 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(248.0))
+            .width(Length::Fixed(self.side_layout().left))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -6405,7 +6478,7 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(248.0))
+            .width(Length::Fixed(self.side_layout().left))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -6512,42 +6585,10 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(320.0))
+            .width(Length::Fixed(self.side_layout().context))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
-    }
-
-    fn panel_widths(&self) -> PanelWidths {
-        let focus = self.focus_mode.is_on();
-        let inspector_width = if self.inspector_visible && !focus {
-            321.0
-        } else {
-            0.0
-        };
-        let flow_width = if self.agent_flow_shown() {
-            AGENT_FLOW_WIDTH + 1.0
-        } else {
-            0.0
-        };
-        let rail_width = if focus {
-            theme::dim::PANEL_MARGIN_RIGHT
-        } else {
-            ACTIVITY_BAR_WIDTH
-        };
-        let content_width = (self.window_size.width
-            - rail_width
-            - theme::dim::PANEL_MARGIN_RIGHT
-            - inspector_width
-            - flow_width)
-            .max(0.0);
-        compute_panel_widths_with_sidebar(
-            content_width,
-            self.sidebar_visible && !focus,
-            false,
-            false,
-            false,
-        )
     }
 
     pub fn view(&self, window: window::Id) -> Element<'_, Message> {
@@ -6599,6 +6640,7 @@ impl OrbitApp {
                 .height(Length::Fill)
                 .style(theme::content_panel),
             panel_frame.view(),
+            self.view_side_edges(),
         ]
         .width(Length::Fill)
         .height(Length::Fill);
@@ -7695,8 +7737,9 @@ impl OrbitApp {
         let active_session = self.active_session_id();
         let can_remove_ws = self.workspaces.len() > 1;
         let mut ws_list = column![].spacing(4);
-        for ws in &self.workspaces {
+        for ws in self.workspaces.iter().filter(|w| !w.hidden) {
             let active = ws.id == self.active_workspace;
+            let project = hidden_projects::ProjectRef::Local(ws.id);
             let tab_count = self
                 .workspace_tabs
                 .get(&ws.id)
@@ -7730,9 +7773,13 @@ impl OrbitApp {
             ]
             .push_maybe(self.workspace_attention(ws))
             .push(
-                container(ui_text(format!("{tab_count}"), tokens).size(10))
-                    .padding([1, 6])
-                    .style(theme::count_pill(active)),
+                self.project_row_trailing(
+                    project.clone(),
+                    container(ui_text(format!("{tab_count}"), tokens).size(10))
+                        .padding([1, 6])
+                        .style(theme::count_pill(active))
+                        .into(),
+                ),
             )
             .spacing(8)
             .align_y(Alignment::Center);
@@ -7742,10 +7789,10 @@ impl OrbitApp {
                 .padding([7, 10])
                 .style(theme::nav_item_button(active))
                 .on_press(Message::SelectWorkspace(ws.id));
-            // Botão direito abre o seletor de ícone.
-            let select_btn = mouse_area(select_btn).on_right_press(Message::ProjectIcon(
-                project_icon::ProjectIconMsg::Menu(ws.id),
-            ));
+            // Botão direito abre o menu do projeto (ocultar e ícone).
+            let select_btn = Self::project_row_hover(project, select_btn).on_right_press(
+                Message::ProjectIcon(project_icon::ProjectIconMsg::Menu(ws.id)),
+            );
 
             if can_remove_ws {
                 let remove_btn = button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
@@ -7764,6 +7811,7 @@ impl OrbitApp {
                 ws_list = ws_list.push(self.view_icon_menu(ws.id));
             }
         }
+        ws_list = ws_list.push_maybe(self.view_hidden_projects());
 
         let ws_header = row![
             text("Workspaces")
@@ -8218,7 +8266,7 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(248.0))
+            .width(Length::Fixed(self.side_layout().left))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -8369,7 +8417,12 @@ impl OrbitApp {
         for server in servers {
             let runtime = self.servers.runtime(&server.id);
             let dot_color = crate::servers_settings::server_status_color(runtime, tokens);
-            let projects = runtime.map(|r| r.workspaces.as_slice()).unwrap_or(&[]);
+            let projects: Vec<_> = runtime
+                .map(|r| r.workspaces.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .filter(|ws| !server.hides(&ws.id))
+                .collect();
             if projects.is_empty() {
                 col = col.push(
                     container(
@@ -8400,7 +8453,13 @@ impl OrbitApp {
                         workspace_id: ws.id.clone(),
                     });
                 }
-                col = col.push(
+                let project = hidden_projects::ProjectRef::Server {
+                    server: server.id.clone(),
+                    project: ws.id.clone(),
+                };
+                let hide = self.project_row_trailing(project.clone(), Space::new(0, 0).into());
+                col = col.push(Self::project_row_hover(
+                    project,
                     container(
                         row![
                             icons::icon(Icon::Cloud, 14.0, tokens.text_muted),
@@ -8415,6 +8474,7 @@ impl OrbitApp {
                                 .color(tokens.text_muted)
                                 .wrapping(Wrapping::None),
                             horizontal_space(),
+                            hide,
                             new_shell,
                             status_dot(dot_color, 6.0),
                         ]
@@ -8422,7 +8482,7 @@ impl OrbitApp {
                         .align_y(Alignment::Center),
                     )
                     .padding([5, 10]),
-                );
+                ));
                 for session in &ws.sessions {
                     let open_tab = self.remote_tabs.find(&server.id, &session.id);
                     let active = open_tab.is_some_and(|t| self.remote_tabs.active == Some(t.id));
@@ -8473,6 +8533,7 @@ impl OrbitApp {
                 }
             }
         }
+        col = col.push_maybe(self.view_hidden_server_projects());
         Some(col.into())
     }
 
@@ -8781,7 +8842,7 @@ impl OrbitApp {
         }
 
         let panel = container(panel_col.padding([12, 8]))
-            .width(Length::Fixed(244.0))
+            .width(Length::Fixed(self.side_layout().left))
             .height(Length::Fill)
             .style(theme::sidebar_container);
         mouse_area(self.explorer_with_menu(panel.into()))
@@ -9578,7 +9639,7 @@ impl OrbitApp {
                 );
         }
         container(col)
-            .width(Length::Fixed(AGENT_FLOW_WIDTH))
+            .width(Length::Fixed(self.side_layout().agent_flow))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -10490,6 +10551,10 @@ impl OrbitApp {
                     (None, Some(t)) => (AgentLook::from(t), t.waiting_since()),
                     (None, None) => continue,
                 };
+                // An agent with nothing to do does not bring a hidden project back into sight.
+                if ws.hidden && look.is_quiet() {
+                    continue;
+                }
                 entries.push(agent_inbox::InboxEntry {
                     session_id: session.id,
                     title: self.session_display_title(session.id, &session.title),
@@ -11419,7 +11484,7 @@ impl OrbitApp {
     fn view_pane_header(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let ws = self.active_workspace();
-        let main_pane = self.panel_widths().main_pane;
+        let main_pane = self.side_layout().main;
         let compact_actions = main_pane < 700.0;
         let bar_spacing = if compact_actions { 6 } else { 10 };
         let bar_padding = if compact_actions { [7, 10] } else { [7, 14] };
@@ -12702,7 +12767,7 @@ impl OrbitApp {
         }
         if let Some(viewer) = self.pdf_viewers.get(&file_id) {
             return viewer
-                .view(self.active_tokens, self.panel_widths().main_pane)
+                .view(self.active_tokens, self.side_layout().main)
                 .map(move |msg| Message::Pdf(file_id, msg));
         }
         let Some(doc) = self.editors.get(&file_id) else {
@@ -13522,7 +13587,7 @@ impl OrbitApp {
             ));
         }
 
-        let mut recent_workspaces: Vec<_> = self.workspaces.iter().collect();
+        let mut recent_workspaces: Vec<_> = self.workspaces.iter().filter(|w| !w.hidden).collect();
         recent_workspaces
             .sort_by_key(|w| std::cmp::Reverse(w.last_opened_at.unwrap_or(w.created_at)));
 
@@ -15356,7 +15421,8 @@ impl OrbitApp {
                 density_block,
                 language_block,
                 transparency_block,
-                background_block
+                background_block,
+                self.view_look_editor(narrow, density)
             ]
             .spacing(26)
             .into(),
@@ -16487,6 +16553,7 @@ impl OrbitApp {
                 self.active_activity = ActivityItem::AgentMap;
                 task = self.open_agent_map();
             }
+            Command::CustomizeAgentMap => task = self.open_look_editor(),
             Command::OpenAwaySummary => self.open_away_summary(),
             Command::NextWaitingAgent => self.go_to_next_waiting_agent(),
             Command::OpenQueue => task = self.open_queue(),
@@ -16708,6 +16775,10 @@ impl OrbitApp {
                 self.active_activity = ActivityItem::Sessions;
                 self.sidebar_visible = true;
                 self.icon_menu = Some(self.active_workspace);
+            }
+            Command::HideProject => task = self.hide_project(self.active_workspace),
+            Command::OpenHiddenProject { id, .. } => {
+                task = self.update(Message::SelectWorkspace(id));
             }
             Command::OpenSettings => task = self.open_settings(),
             Command::OpenFirstRun => self.open_first_run(),
@@ -17885,6 +17956,7 @@ impl OrbitApp {
         self.active_theme_name = resolved.name.clone();
         self.active_tokens = self.build_active_tokens(&resolved);
 
+        self.apply_provider_pictures();
         self.appearance =
             TerminalAppearance::from_config_and_tokens(&self.config, self.active_tokens);
         for term in self.terminals.values_mut() {
@@ -18582,6 +18654,7 @@ impl OrbitApp {
             .entry(workspace_id)
             .or_default()
             .open_tab(session_id, title);
+        self.unhide_project(workspace_id);
         self.persist_state();
         Ok(session_id)
     }
@@ -18657,6 +18730,7 @@ impl OrbitApp {
             .entry(workspace_id)
             .or_default()
             .open_tab(session_id, kind.tab_title());
+        self.unhide_project(workspace_id);
         self.persist_state();
         Ok(session_id)
     }
@@ -18914,6 +18988,7 @@ impl OrbitApp {
                 vault_choices: ws.vault_choices.clone(),
                 env_profile: ws.env_profile.clone(),
                 icon: ws.icon.clone(),
+                hidden: ws.hidden,
             });
         }
 
@@ -18924,6 +18999,7 @@ impl OrbitApp {
             explorer_open: self.explorer.is_open(),
             notes_open: self.notes.is_open(),
             news_seen: self.whats_new.seen,
+            side_widths: self.side_widths,
         }
     }
 
@@ -19724,7 +19800,7 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
-    fn confirm_new_workspace(&mut self) {
+    fn confirm_new_workspace(&mut self) -> Task<Message> {
         let raw_path = self.new_workspace_path_input.trim();
         let candidate = if raw_path.is_empty() {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -19734,7 +19810,19 @@ impl OrbitApp {
 
         if !candidate.is_dir() {
             self.new_workspace_error = Some(tr("Pasta não encontrada ou inacessível").to_string());
-            return;
+            return Task::none();
+        }
+
+        if let Some(id) = self.hidden_project_of(&candidate) {
+            self.close_new_workspace_form();
+            let task = self.update(Message::SelectWorkspace(id));
+            if let Some(ws) = self.active_workspace() {
+                self.block_notice = Some(trf(
+                    "{name} já estava no Orbit, oculto. Ele voltou para a lista.",
+                    &[("name", &ws.name)],
+                ));
+            }
+            return task;
         }
 
         let name_trimmed = self.new_workspace_name_input.trim();
@@ -19753,6 +19841,7 @@ impl OrbitApp {
         self.new_workspace_form_open = false;
         self.new_workspace_error = None;
         self.sync_terminal_focus();
+        Task::none()
     }
 
     fn add_workspace_with(&mut self, name: String, cwd: PathBuf) {
@@ -19794,6 +19883,7 @@ impl OrbitApp {
         };
         self.closed_tabs.forget_workspace(workspace_id);
         self.forget_project_image(workspace_id);
+        self.forget_project_look(workspace_id);
 
         let session_ids: Vec<SessionId> =
             self.workspaces[idx].sessions.iter().map(|s| s.id).collect();
@@ -19810,13 +19900,14 @@ impl OrbitApp {
         ));
 
         if self.active_workspace == workspace_id {
-            let next_idx = idx.min(self.workspaces.len().saturating_sub(1));
-            self.active_workspace = self.workspaces[next_idx].id;
-            let next_cwd = self.workspaces[next_idx].cwd.clone();
-            self.palette.set_workspace_root(next_cwd.clone());
-            self.explorer.set_root(next_cwd);
+            self.active_workspace = self.project_after_removal(idx);
+            if let Some(next_cwd) = self.active_workspace().map(|w| w.cwd.clone()) {
+                self.palette.set_workspace_root(next_cwd.clone());
+                self.explorer.set_root(next_cwd);
+            }
             self.refresh_active_workspace_links_state();
         }
+        self.sync_hidden_in_palette();
         self.acknowledge_focused_agent();
         self.sync_terminal_focus();
         self.persist_state();
@@ -22333,6 +22424,9 @@ impl OrbitApp {
 
         if let Some(ws_id) = target_ws {
             self.active_workspace = ws_id;
+            if self.unhide_project(ws_id) {
+                self.persist_state();
+            }
             if let Some(tabs) = self.workspace_tabs.get_mut(&ws_id) {
                 tabs.focus_session(session_id);
             }
@@ -24342,36 +24436,63 @@ impl OrbitApp {
     fn view_notes_sidebar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
 
-        let header = row![
-            icons::icon(Icon::FileMarkdown, 14.0, tokens.accent),
-            text(tr("Notas"))
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_secondary),
-            horizontal_space(),
-            button(ui_text(tr("Projeto"), tokens).size(10))
-                .padding([3, 7])
-                .style(theme::secondary_button)
-                .on_press(Message::NotesOpenProjectNote),
-            button(ui_text(tr("Hoje"), tokens).size(10))
-                .padding([3, 7])
-                .style(theme::secondary_button)
-                .on_press(Message::NotesOpenDailyNote),
-            button(icons::icon(Icon::FolderPlus, 12.0, tokens.text_secondary))
-                .padding([4, 5])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::SettingsPickVaultFolder),
-            button(icons::icon(Icon::Plus, 12.0, tokens.text_secondary))
-                .padding([4, 5])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::NotesBeginCreate),
-            button(icons::icon(Icon::Refresh, 12.0, tokens.text_muted))
-                .padding([4, 5])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::NotesRescan),
+        let tip = |label: &'static str| {
+            container(ui_text(label, tokens).size(11))
+                .padding([4, 8])
+                .style(theme::tooltip_box)
+        };
+        let action = |icon: Icon, label: &'static str, msg: Message| {
+            tooltip(
+                button(icons::icon(icon, 12.0, tokens.text_secondary))
+                    .padding([4, 5])
+                    .style(theme::icon_ghost_button)
+                    .on_press(msg),
+                tip(label),
+                tooltip::Position::Bottom,
+            )
+            .gap(4)
+        };
+        let open_note = |label: &'static str, msg: Message| {
+            button(
+                ui_text(label, tokens)
+                    .size(11)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center)
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .padding([4, 6])
+            .style(theme::secondary_button)
+            .on_press(msg)
+        };
+        // Two lines, so that nothing is cut in the narrowest sidebar.
+        let header = column![
+            row![
+                icons::icon(Icon::FileMarkdown, 14.0, tokens.accent),
+                Space::with_width(Length::Fixed(4.0)),
+                text(tr("Notas"))
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_secondary)
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fill),
+                action(Icon::Plus, tr("Nova nota"), Message::NotesBeginCreate),
+                action(
+                    Icon::FolderPlus,
+                    tr("Adicionar vault"),
+                    Message::SettingsPickVaultFolder
+                ),
+                action(Icon::Refresh, tr("Recarregar"), Message::NotesRescan),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+            row![
+                open_note(tr("Projeto"), Message::NotesOpenProjectNote),
+                open_note(tr("Hoje"), Message::NotesOpenDailyNote),
+            ]
+            .spacing(6),
         ]
-        .spacing(5)
-        .align_y(Alignment::Center);
+        .spacing(8);
 
         if self.config.vaults.is_empty() {
             let empty_state = column![
@@ -24459,17 +24580,14 @@ impl OrbitApp {
             panel_col = panel_col.push(bar);
         }
 
-        let search_input = text_input(
-            tr("Buscar notas (nome ou conteúdo)..."),
-            &self.notes.search_query,
-        )
-        .id(text_input::Id::new("orbit-notes-search"))
-        .on_input(Message::NotesSearchChanged)
-        .font(tokens.font_regular())
-        .padding([6, 8])
-        .size(12)
-        .width(Length::Fill)
-        .style(theme::command_input_style);
+        let search_input = text_input(tr("Buscar nas notas..."), &self.notes.search_query)
+            .id(text_input::Id::new("orbit-notes-search"))
+            .on_input(Message::NotesSearchChanged)
+            .font(tokens.font_regular())
+            .padding([6, 8])
+            .size(12)
+            .width(Length::Fill)
+            .style(theme::command_input_style);
         panel_col = panel_col.push(search_input);
 
         // Tags filter bar
@@ -24703,18 +24821,22 @@ impl OrbitApp {
             .and_then(|w| self.project_files.get(&w.id))
             .is_some_and(|f| f.accepts_edits());
         if let (Some(idx), Some(_ws)) = (in_scope, ws) {
-            if let Some(link_controls) = self.view_vault_row_link(&vaults[idx], true, in_git) {
+            if let Some(link_controls) = self.view_vault_link(&vaults[idx], in_git) {
                 bar = bar.push(
-                    row![
-                        icons::icon(Icon::Link, 11.0, tokens.text_muted),
-                        ui_text(vault_label(&vaults[idx]), tokens)
-                            .size(10)
-                            .color(tokens.text_secondary),
-                        horizontal_space(),
+                    column![
+                        row![
+                            icons::icon(Icon::Link, 11.0, tokens.text_muted),
+                            clipped_name(
+                                ui_text(vault_label(&vaults[idx]), tokens)
+                                    .size(11)
+                                    .color(tokens.text_secondary)
+                            ),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
                         link_controls,
                     ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
+                    .spacing(5),
                 );
             }
         }
@@ -24784,20 +24906,20 @@ impl OrbitApp {
                 Space::with_width(Length::Fixed(indent)),
                 chevron,
                 icons::icon(icon_kind, 14.0, icon_color),
-                text(label)
-                    .size(12)
-                    .font(if is_active || item.kind == VaultTreeKind::VaultRoot {
-                        tokens.font_medium()
-                    } else {
-                        tokens.font_regular()
-                    })
-                    .color(if is_active {
-                        tokens.text_primary
-                    } else {
-                        tokens.text_secondary
-                    })
-                    .wrapping(Wrapping::None),
-                horizontal_space(),
+                clipped_name(
+                    text(label)
+                        .size(12)
+                        .font(if is_active || item.kind == VaultTreeKind::VaultRoot {
+                            tokens.font_medium()
+                        } else {
+                            tokens.font_regular()
+                        })
+                        .color(if is_active {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_secondary
+                        })
+                ),
             ]
             .spacing(6)
             .height(Length::Fill)
@@ -24807,7 +24929,8 @@ impl OrbitApp {
                     text(item.note_count.to_string())
                         .size(10)
                         .font(tokens.font_regular())
-                        .color(tokens.text_muted),
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
                 );
             }
             let on_click = if is_note {
@@ -24821,13 +24944,16 @@ impl OrbitApp {
                 .padding([0, 6])
                 .style(theme::explorer_row_button(is_active))
                 .on_press(on_click);
+            let hovered = self.hovered_note_row.as_ref() == Some(&item.path);
             let link = self
                 .active_workspace()
-                .and_then(|_| self.view_vault_row_link(&item.path, !is_note, in_git));
-            col = col.push(match link {
-                Some(link) => Element::from(row![entry, link].align_y(Alignment::Center)),
-                None => entry.into(),
-            });
+                .and_then(|_| self.view_vault_row_link(&item.path, !is_note, in_git, hovered));
+            let line = row![entry].push_maybe(link).align_y(Alignment::Center);
+            col = col.push(
+                mouse_area(line)
+                    .on_enter(Message::NotesRowHover(item.path.clone(), true))
+                    .on_exit(Message::NotesRowHover(item.path.clone(), false)),
+            );
         }
         col
     }
@@ -27379,6 +27505,15 @@ fn usage_label(u: Usage) -> String {
     }
 }
 
+/// A name that takes the space left in its row and is cut at the end, without wrapping or pushing
+/// its neighbors out.
+fn clipped_name<'a>(name: text::Text<'a>) -> Element<'a, Message> {
+    container(name.wrapping(Wrapping::None))
+        .width(Length::Fill)
+        .clip(true)
+        .into()
+}
+
 fn ui_text<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
     text(content).font(tokens.font_regular())
 }
@@ -27479,127 +27614,9 @@ const AGENT_FLOW_INTERVAL: StdDuration = StdDuration::from_millis(750);
 const NOTICE_CARD_WIDTH: f32 = 380.0;
 /// Avisos no canto de uma vez; os outros ficam na lista de agentes.
 const NOTICE_CARD_LIMIT: usize = 3;
-/// Largura do painel do fluxo ao vivo (sem a linha divisória).
-const AGENT_FLOW_WIDTH: f32 = 420.0;
 /// Passos mostrados no grafo da execucao (os pedidos mais recentes que cabem).
 const AGENT_RUN_MAX_TURNS: usize = 40;
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
-const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
-const SIDEBAR_MIN_WIDTH: f32 = 196.0;
-const EXPLORER_PREFERRED_WIDTH: f32 = 236.0;
-const EXPLORER_MIN_WIDTH: f32 = 186.0;
-const NOTES_PREFERRED_WIDTH: f32 = 360.0;
-const NOTES_MIN_WIDTH: f32 = 260.0;
-const BROWSER_PREFERRED_WIDTH: f32 = 320.0;
-const BROWSER_MIN_WIDTH: f32 = 250.0;
-const MAIN_PANE_MIN_WIDTH: f32 = 560.0;
-const MAIN_PANE_MIN_WIDTH_CROWDED: f32 = 520.0;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PanelWidths {
-    sidebar: f32,
-    explorer: f32,
-    notes: f32,
-    browser: f32,
-    main_pane: f32,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn compute_panel_widths(
-    window_width: f32,
-    explorer_open: bool,
-    notes_open: bool,
-    browser_open: bool,
-) -> PanelWidths {
-    compute_panel_widths_with_sidebar(window_width, true, explorer_open, notes_open, browser_open)
-}
-
-fn compute_panel_widths_with_sidebar(
-    window_width: f32,
-    sidebar_open: bool,
-    explorer_open: bool,
-    notes_open: bool,
-    browser_open: bool,
-) -> PanelWidths {
-    let aux_count =
-        usize::from(explorer_open) + usize::from(notes_open) + usize::from(browser_open);
-    let dividers = (usize::from(sidebar_open) + aux_count) as f32;
-    let min_main = if aux_count >= 3 {
-        MAIN_PANE_MIN_WIDTH_CROWDED
-    } else {
-        MAIN_PANE_MIN_WIDTH
-    };
-
-    let sb_pref = if sidebar_open {
-        SIDEBAR_PREFERRED_WIDTH
-    } else {
-        0.0
-    };
-    let sb_min = if sidebar_open { SIDEBAR_MIN_WIDTH } else { 0.0 };
-    let ex_pref = if explorer_open {
-        EXPLORER_PREFERRED_WIDTH
-    } else {
-        0.0
-    };
-    let ex_min = if explorer_open {
-        EXPLORER_MIN_WIDTH
-    } else {
-        0.0
-    };
-    let nt_pref = if notes_open {
-        NOTES_PREFERRED_WIDTH
-    } else {
-        0.0
-    };
-    let nt_min = if notes_open { NOTES_MIN_WIDTH } else { 0.0 };
-    let br_pref = if browser_open {
-        BROWSER_PREFERRED_WIDTH
-    } else {
-        0.0
-    };
-    let br_min = if browser_open { BROWSER_MIN_WIDTH } else { 0.0 };
-
-    let preferred_sum = sb_pref + ex_pref + nt_pref + br_pref;
-    let available_for_panels = window_width - dividers - min_main;
-
-    let (sidebar, explorer, notes, browser) = if preferred_sum <= available_for_panels {
-        (sb_pref, ex_pref, nt_pref, br_pref)
-    } else {
-        let deficit = preferred_sum - available_for_panels;
-        let shrink_cap =
-            (sb_pref - sb_min) + (ex_pref - ex_min) + (nt_pref - nt_min) + (br_pref - br_min);
-        let ratio = if shrink_cap > 0.0 {
-            (deficit / shrink_cap).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-
-        let shrink = |pref: f32, min: f32| -> f32 {
-            if pref <= 0.0 {
-                0.0
-            } else {
-                (pref - (pref - min) * ratio).floor().clamp(min, pref)
-            }
-        };
-
-        (
-            shrink(sb_pref, sb_min),
-            shrink(ex_pref, ex_min),
-            shrink(nt_pref, nt_min),
-            shrink(br_pref, br_min),
-        )
-    };
-
-    let main_pane = (window_width - dividers - sidebar - explorer - notes - browser).max(0.0);
-
-    PanelWidths {
-        sidebar,
-        explorer,
-        notes,
-        browser,
-        main_pane,
-    }
-}
 
 /// Detect the active Git branch (or short detached commit hash) by reading `.git/HEAD`
 /// from `start_dir` or its ancestors, supporting standard repos and worktrees.
@@ -27908,7 +27925,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::RaceAgents | Command::CompareAgents => Icon::GitFork,
         Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,
-        Command::OpenAgentMap => Icon::Orbit,
+        Command::OpenAgentMap | Command::CustomizeAgentMap => Icon::Orbit,
         Command::OpenAwaySummary => Icon::History,
         Command::OpenWorktrees => Icon::GitFork,
         Command::OpenLibrary => Icon::Package,
@@ -27937,6 +27954,8 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::OpenFileDialog => Icon::FolderOpen,
         Command::NewWorkspace => Icon::FolderPlus,
         Command::ProjectIcon => Icon::Image,
+        Command::HideProject => Icon::EyeOff,
+        Command::OpenHiddenProject { .. } => Icon::Eye,
         Command::CreateNote => Icon::FilePlus,
         Command::ThemeFromImage => Icon::Image,
         Command::SelectTheme(_) => Icon::Image,
@@ -29016,68 +29035,6 @@ mod tests {
     }
 
     #[test]
-    fn computes_responsive_panel_widths_at_1280x800() {
-        // Explorer + Editor/Terminal + Notes open simultaneously
-        let both = compute_panel_widths(1280.0, true, true, false);
-        assert!(
-            both.main_pane >= MAIN_PANE_MIN_WIDTH,
-            "expected main_pane >= 560, got {}",
-            both.main_pane
-        );
-        assert!((SIDEBAR_MIN_WIDTH..=SIDEBAR_PREFERRED_WIDTH).contains(&both.sidebar));
-        assert!((EXPLORER_MIN_WIDTH..=EXPLORER_PREFERRED_WIDTH).contains(&both.explorer));
-        assert!((NOTES_MIN_WIDTH..=NOTES_PREFERRED_WIDTH).contains(&both.notes));
-        assert_eq!(both.browser, 0.0);
-
-        // Only Notes open
-        let only_notes = compute_panel_widths(1280.0, false, true, false);
-        assert_eq!(only_notes.sidebar, SIDEBAR_PREFERRED_WIDTH);
-        assert_eq!(only_notes.explorer, 0.0);
-        assert_eq!(only_notes.notes, NOTES_PREFERRED_WIDTH);
-        assert_eq!(only_notes.browser, 0.0);
-        assert!(only_notes.main_pane >= MAIN_PANE_MIN_WIDTH);
-
-        // Only Explorer open
-        let only_explorer = compute_panel_widths(1280.0, true, false, false);
-        assert_eq!(only_explorer.sidebar, SIDEBAR_PREFERRED_WIDTH);
-        assert_eq!(only_explorer.explorer, EXPLORER_PREFERRED_WIDTH);
-        assert_eq!(only_explorer.notes, 0.0);
-        assert!(only_explorer.main_pane >= MAIN_PANE_MIN_WIDTH);
-
-        // Nothing open (sidebar + main only)
-        let minimal = compute_panel_widths(1280.0, false, false, false);
-        assert_eq!(minimal.sidebar, SIDEBAR_PREFERRED_WIDTH);
-        assert_eq!(minimal.explorer, 0.0);
-        assert_eq!(minimal.notes, 0.0);
-        assert_eq!(minimal.browser, 0.0);
-        assert_eq!(minimal.main_pane, 1280.0 - 1.0 - SIDEBAR_PREFERRED_WIDTH);
-    }
-
-    #[test]
-    fn computes_responsive_panel_widths_at_1024x768_and_1920x1080() {
-        // 1024x768 with only Notes shrinks proportionally to preserve >= 560px main pane
-        let narrow_notes = compute_panel_widths(1024.0, false, true, false);
-        assert!(narrow_notes.main_pane >= MAIN_PANE_MIN_WIDTH);
-        assert!((SIDEBAR_MIN_WIDTH..=SIDEBAR_PREFERRED_WIDTH).contains(&narrow_notes.sidebar));
-        assert!((NOTES_MIN_WIDTH..=NOTES_PREFERRED_WIDTH).contains(&narrow_notes.notes));
-
-        // 1024x768 with Explorer + Notes clamps panels to their minimums without going below
-        let narrow_both = compute_panel_widths(1024.0, true, true, false);
-        assert_eq!(narrow_both.sidebar, SIDEBAR_MIN_WIDTH);
-        assert_eq!(narrow_both.explorer, EXPLORER_MIN_WIDTH);
-        assert_eq!(narrow_both.notes, NOTES_MIN_WIDTH);
-        assert!(narrow_both.main_pane > 0.0);
-
-        // 1920x1080 keeps all panels at preferred width even with all 3 auxiliary panels open
-        let wide_all = compute_panel_widths(1920.0, true, true, true);
-        assert_eq!(wide_all.sidebar, SIDEBAR_PREFERRED_WIDTH);
-        assert_eq!(wide_all.explorer, EXPLORER_PREFERRED_WIDTH);
-        assert_eq!(wide_all.notes, NOTES_PREFERRED_WIDTH);
-        assert_eq!(wide_all.browser, BROWSER_PREFERRED_WIDTH);
-        assert!(wide_all.main_pane >= MAIN_PANE_MIN_WIDTH_CROWDED);
-    }
-
-    #[test]
     fn compacts_status_label_and_scales_adaptive_truncation() {
         assert_eq!(
             compact_status_text("Connected (/bin/bash)", false),
@@ -29139,15 +29096,6 @@ mod tests {
         let tokens = ThemeTokens::from_resolved(&teal_dark);
         assert_eq!(tokens.accent_tint.a, 0.14);
         assert_eq!(apply_accent(dark, Some("garbage")), dark.clone());
-    }
-
-    #[test]
-    fn collapsed_sidebar_returns_full_width_to_main_pane() {
-        let content_width = 1280.0 - ACTIVITY_BAR_WIDTH - theme::dim::PANEL_MARGIN_RIGHT;
-        let collapsed =
-            compute_panel_widths_with_sidebar(content_width, false, false, false, false);
-        assert_eq!(collapsed.sidebar, 0.0);
-        assert_eq!(collapsed.main_pane, content_width);
     }
 
     #[test]

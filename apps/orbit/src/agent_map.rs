@@ -5,17 +5,16 @@
 //! O lugar de cada agente depende só da ordem das abas, nunca do estado: quem você achou no alto
 //! à direita continua lá quando termina.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 
 use iced::widget::canvas::{self, gradient, Frame, Geometry, Path, Stroke};
-use iced::widget::image::Handle;
 use iced::{alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
-use orbit_core::{SessionId, WorkspaceId};
+use orbit_core::{AgentKind, AgentShape, ProjectShape, SessionId, WorkspaceId};
 
 use crate::agent_look::AgentLook;
 use crate::agent_map_art as art;
 use crate::i18n::trf;
+use crate::look_art::{self, Skin};
 use crate::theme::{with_alpha, ThemeTokens};
 
 /// Órbita em tamanho cheio: raios da elipse e inclinação (radianos, subindo para a direita).
@@ -29,28 +28,54 @@ const LABEL: f32 = 112.0;
 const LABEL_GAP: f32 = 15.0;
 /// Distância mínima, na vertical, entre dois nomes do mesmo lado.
 const LINE: f32 = 18.0;
+/// Raio de um agente mostrado como planeta ou imagem, e a distância mínima entre dois deles.
+const BIG_MOON: f32 = 13.0;
+const BIG_LINE: f32 = 34.0;
+/// Até onde vai o anel que pulsa em volta de um agente desses.
+const BIG_RING: f32 = BIG_MOON + 7.0;
 const MARGIN: f32 = 16.0;
 const MAX_SCALE: f32 = 1.1;
 /// Menor que isso, os nomes passam por cima das órbitas: os projetos que sobram ficam só na lista.
 const MIN_SCALE: f32 = 0.34;
 /// Largura média de uma letra dos nomes, para cortar o que não cabe.
 const CHAR: f32 = 6.5;
-/// Raio do clique em volta de um agente.
+/// Raio do clique em volta de um agente desenhado como bolinha.
 const HIT: f32 = 14.0;
+
+/// Do centro de um agente até onde o clique vale e os nomes dos projetos não chegam.
+fn reach_of(shape: AgentShape) -> f32 {
+    match shape {
+        AgentShape::Ball => HIT,
+        AgentShape::Planet | AgentShape::Provider => BIG_RING,
+    }
+}
+
+/// Distância mínima, na vertical, entre dois agentes do mesmo lado.
+fn line_of(shape: AgentShape) -> f32 {
+    match shape {
+        AgentShape::Ball => LINE,
+        AgentShape::Planet | AgentShape::Provider => BIG_LINE,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moon {
     pub id: SessionId,
     pub name: String,
     pub look: AgentLook,
+    /// `None` num agente cadastrado pela pessoa.
+    pub agent: Option<AgentKind>,
+    /// O planeta dele, quando os agentes são planetas.
+    pub skin: Skin,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Planet {
     pub id: WorkspaceId,
     pub name: String,
-    /// Posição na lista de projetos: a cor não muda quando outro projeto entra ou sai do mapa.
-    pub hue: usize,
+    /// Cor e textura. Sem escolha, vêm da posição na lista de projetos, então não mudam quando
+    /// outro projeto entra ou sai do mapa.
+    pub skin: Skin,
     pub moons: Vec<Moon>,
 }
 
@@ -119,13 +144,13 @@ fn heights(count: usize, right: bool) -> Vec<f32> {
 }
 
 /// Quantos agentes cabem de cada lado sem um nome encostar no outro.
-fn per_side(scale: f32) -> usize {
+fn per_side(scale: f32, line: f32) -> usize {
     let (_, half) = extent();
-    ((1.6 * half * scale / LINE).floor() as usize + 1).max(1)
+    ((1.6 * half * scale / line).floor() as usize + 1).max(1)
 }
 
-fn place_moons(count: usize, center: Point, scale: f32) -> Vec<PlacedMoon> {
-    let count = count.min(per_side(scale) * 2);
+fn place_moons(count: usize, center: Point, scale: f32, line: f32) -> Vec<PlacedMoon> {
+    let count = count.min(per_side(scale, line) * 2);
     // Um de cada lado, começando pela esquerda.
     let (left, right) = (count.div_ceil(2), count / 2);
     let (left, right) = (heights(left.max(1), false), heights(right.max(1), true));
@@ -159,8 +184,9 @@ fn scale_for(count: usize, columns: usize, size: Size) -> f32 {
         .min(MAX_SCALE)
 }
 
-/// O lugar de cada projeto. Devolve menos do que recebeu quando não cabem todos.
-fn place(planets: &[Planet], size: Size) -> Vec<PlacedPlanet> {
+/// O lugar de cada projeto, com pelo menos `line` entre os agentes de um lado. Devolve menos do
+/// que recebeu quando não cabem todos.
+fn place(planets: &[Planet], size: Size, line: f32) -> Vec<PlacedPlanet> {
     let (half_w, _) = extent();
     let best = |count: usize| {
         (1..=count)
@@ -201,7 +227,7 @@ fn place(planets: &[Planet], size: Size) -> Vec<PlacedPlanet> {
                 scale,
                 left,
                 right: left + cell_w,
-                moons: place_moons(planet.moons.len(), center, scale),
+                moons: place_moons(planet.moons.len(), center, scale, line),
             }
         })
         .collect()
@@ -209,29 +235,15 @@ fn place(planets: &[Planet], size: Size) -> Vec<PlacedPlanet> {
 
 /// Largura para o nome do projeto, centrado na altura `y`: sem passar por cima da órbita nem de um
 /// agente que esteja ao lado.
-fn name_width(spot: &PlacedPlanet, y: f32) -> f32 {
+fn name_width(spot: &PlacedPlanet, y: f32, reach: f32) -> f32 {
     let (half_w, _) = extent();
     let half = spot
         .moons
         .iter()
         .filter(|moon| (moon.at.y - y).abs() < LINE)
-        .map(|moon| (moon.at.x - spot.center.x).abs() - HIT)
+        .map(|moon| (moon.at.x - spot.center.x).abs() - reach)
         .fold(half_w * spot.scale * 0.65, f32::min);
     2.0 * half
-}
-
-/// Cor de um projeto. Verde, amarelo e vermelho ficam de fora: aqui eles são estado.
-pub fn planet_color(hue: usize, tokens: &ThemeTokens) -> Color {
-    let (dark, light) = match hue % 6 {
-        0 => return tokens.accent,
-        1 => (0x37B5C8, 0x16879A),
-        2 => (0xE08B55, 0xB8622B),
-        3 => (0xBE7BDB, 0x8F47B0),
-        4 => (0x5E9CE8, 0x2F6FC0),
-        _ => (0xD9709F, 0xB0406F),
-    };
-    let hex: u32 = if tokens.is_light { light } else { dark };
-    Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
 /// Corta com reticências o que passa de `width`.
@@ -250,9 +262,6 @@ enum Hit {
     Project(WorkspaceId),
 }
 
-/// Cor, tema claro e lado em pixels de uma imagem de planeta.
-type SpriteKey = ([u8; 4], bool, usize);
-
 #[derive(Debug, Default)]
 pub struct MapState {
     hover: Option<SessionId>,
@@ -260,8 +269,6 @@ pub struct MapState {
     /// O céu de fundo, refeito quando o tema ou o tamanho mudam.
     sky: canvas::Cache,
     sky_theme: Cell<Option<([u8; 4], [u8; 4])>>,
-    /// A imagem de cada planeta, por cor, tema e tamanho: um `Handle` novo a enviaria de novo.
-    planets: RefCell<HashMap<SpriteKey, Handle>>,
 }
 
 pub struct MapCanvas<Message> {
@@ -272,6 +279,9 @@ pub struct MapCanvas<Message> {
     pub only: Option<WorkspaceId>,
     /// Meio segundo aceso, meio apagado: o halo de quem espera você.
     pub pulse: bool,
+    pub agents_as: AgentShape,
+    pub projects_as: ProjectShape,
+    pub stars: bool,
     pub tokens: ThemeTokens,
     pub font: Font,
     pub strong_font: Font,
@@ -282,7 +292,7 @@ pub struct MapCanvas<Message> {
 
 impl<Message> MapCanvas<Message> {
     fn hit(&self, size: Size, at: Point) -> Option<Hit> {
-        let placed = place(&self.planets, size);
+        let placed = place(&self.planets, size, line_of(self.agents_as));
         let near = |p: Point, radius: f32| (p.x - at.x).hypot(p.y - at.y) <= radius;
         // Os agentes primeiro: eles ficam por cima. Entre dois, o mais perto.
         let agent = self
@@ -290,7 +300,7 @@ impl<Message> MapCanvas<Message> {
             .iter()
             .zip(&placed)
             .flat_map(|(planet, spot)| planet.moons.iter().zip(&spot.moons))
-            .filter(|(_, spot)| near(spot.at, HIT))
+            .filter(|(_, spot)| near(spot.at, reach_of(self.agents_as)))
             .min_by(|(_, a), (_, b)| {
                 let far = |p: Point| (p.x - at.x).hypot(p.y - at.y);
                 far(a.at).total_cmp(&far(b.at))
@@ -343,29 +353,7 @@ impl<Message> MapCanvas<Message> {
         }
     }
 
-    fn planet_image(&self, state: &MapState, color: Color, seed: usize, side: f32) -> Handle {
-        let light = self.tokens.is_light;
-        let key = color.into_rgba8();
-        let size = art::sprite_size(side);
-        state
-            .planets
-            .borrow_mut()
-            .entry((key, light, size))
-            .or_insert_with(|| {
-                let rgb = [key[0], key[1], key[2]];
-                let pixels = art::planet_sprite(rgb, light, seed as u32 % 6, size);
-                Handle::from_rgba(size as u32, size as u32, pixels)
-            })
-            .clone()
-    }
-
-    fn draw_planet(
-        &self,
-        state: &MapState,
-        frame: &mut Frame,
-        planet: &Planet,
-        spot: &PlacedPlanet,
-    ) {
+    fn draw_planet(&self, frame: &mut Frame, planet: &Planet, spot: &PlacedPlanet) {
         let t = &self.tokens;
         let chosen = self.only == Some(planet.id);
         // A mistura é em luz linear: no escuro, apagar pede um alfa bem menor.
@@ -380,7 +368,7 @@ impl<Message> MapCanvas<Message> {
             _ => 1.0,
         };
         let fade = |color: Color| with_alpha(color, color.a * dim);
-        let color = planet_color(planet.hue, t);
+        let color = planet.skin.color;
 
         let ring = Path::new(|b| {
             const STEPS: usize = 96;
@@ -416,14 +404,21 @@ impl<Message> MapCanvas<Message> {
         );
 
         let radius = PLANET * spot.scale;
-        let side = 2.0 * radius * art::GLOW;
-        frame.draw_image(
-            Rectangle::new(
-                Point::new(spot.center.x - side / 2.0, spot.center.y - side / 2.0),
-                Size::new(side, side),
-            ),
-            canvas::Image::new(self.planet_image(state, color, planet.hue, side)).opacity(dim),
-        );
+        match self.projects_as {
+            ProjectShape::Planet => {
+                let side = 2.0 * radius * planet.skin.reach(false);
+                frame.draw_image(
+                    Rectangle::new(
+                        Point::new(spot.center.x - side / 2.0, spot.center.y - side / 2.0),
+                        Size::new(side, side),
+                    ),
+                    canvas::Image::new(planet.skin.image(t.is_light, false, side)).opacity(dim),
+                );
+            }
+            ProjectShape::Ball => {
+                frame.fill(&Path::circle(spot.center, radius * 0.72), fade(color));
+            }
+        }
         if chosen {
             frame.stroke(
                 &Path::circle(spot.center, radius + 5.0),
@@ -434,7 +429,10 @@ impl<Message> MapCanvas<Message> {
         let under = spot.center.y + radius + 14.0;
         self.text(
             frame,
-            fit(&planet.name, name_width(spot, under)),
+            fit(
+                &planet.name,
+                name_width(spot, under, reach_of(self.agents_as)),
+            ),
             Point::new(spot.center.x, under),
             fade(t.text_primary),
             true,
@@ -455,6 +453,39 @@ impl<Message> MapCanvas<Message> {
         for (moon, place) in planet.moons.iter().zip(&spot.moons) {
             self.draw_moon(frame, moon, place, spot, dim);
         }
+    }
+
+    /// Um agente como planeta ou com a imagem do provider. O estado é o anel em volta, que fica
+    /// fora da imagem: as marcas oficiais não são tingidas nem cobertas.
+    fn draw_big_moon(&self, frame: &mut Frame, moon: &Moon, at: Point, radius: f32, dim: f32) {
+        let t = &self.tokens;
+        let provider = moon
+            .agent
+            .filter(|_| self.agents_as == AgentShape::Provider);
+        // Um anel na cor do fundo separa o agente da linha da órbita.
+        frame.fill(&Path::circle(at, radius + 4.0), t.bg_root);
+        match provider {
+            Some(kind) => {
+                let official = look_art::is_official(kind);
+                if official {
+                    frame.fill(&Path::circle(at, radius), t.bg_surface);
+                }
+                // A marca oficial precisa de respiro; a escolhida ocupa o círculo todo.
+                let half = if official { radius * 0.64 } else { radius };
+                let area = Rectangle::new(
+                    Point::new(at.x - half, at.y - half),
+                    Size::new(2.0 * half, 2.0 * half),
+                );
+                crate::icons::draw_agent_brand(frame, kind, area, t.is_light);
+            }
+            None => moon.skin.draw_small(frame, at, radius, t.is_light, dim),
+        }
+        frame.stroke(
+            &Path::circle(at, radius + 2.0),
+            Stroke::default()
+                .with_width(2.0)
+                .with_color(with_alpha(moon.look.color(t), dim)),
+        );
     }
 
     fn draw_moon(
@@ -493,7 +524,17 @@ impl<Message> MapCanvas<Message> {
             moon.look,
             AgentLook::Idle | AgentLook::Exited | AgentLook::Finished { seen: true }
         );
-        let radius = if quiet { 5.0 } else { 7.0 } + if hovered { 1.5 } else { 0.0 };
+        // Num projeto apagado todos são bolinhas: uma marca oficial não pode ficar transparente.
+        let big = match self.agents_as {
+            AgentShape::Ball => false,
+            AgentShape::Planet => true,
+            AgentShape::Provider => dim == 1.0,
+        };
+        let radius = match (big, quiet) {
+            (true, _) => BIG_MOON,
+            (false, true) => 5.0,
+            (false, false) => 7.0,
+        } + if hovered { 1.5 } else { 0.0 };
         let glow = |frame: &mut Frame, extra: f32, alpha: f32| {
             frame.fill(
                 &Path::circle(place.at, radius + extra),
@@ -502,37 +543,44 @@ impl<Message> MapCanvas<Message> {
         };
         if moon.look.needs_you() {
             // Um anel claro em volta de quem espera você, que pulsa.
-            let ring = if self.pulse { 15.0 } else { 12.5 };
+            let ring = match (big, self.pulse) {
+                (true, true) => BIG_RING,
+                (true, false) => BIG_RING - 2.0,
+                (false, true) => 15.0,
+                (false, false) => 12.5,
+            };
             frame.fill(
                 &Path::circle(place.at, ring + 2.0),
                 fade(with_alpha(color, 0.06)),
             );
             frame.stroke(
                 &Path::circle(place.at, ring),
-                Stroke::default().with_width(2.0).with_color(fade(color)),
+                Stroke::default()
+                    .with_width(if big { 1.5 } else { 2.0 })
+                    .with_color(fade(color)),
             );
         }
-        if !quiet || hovered {
+        if !big && (!quiet || hovered) {
             glow(frame, 6.0, 0.035);
             glow(frame, 3.5, if hovered { 0.12 } else { 0.065 });
         }
-        // Um anel na cor do fundo separa o agente da linha da órbita.
-        frame.fill(&Path::circle(place.at, radius + 2.0), t.bg_root);
-        frame.fill(&Path::circle(place.at, radius), fade(color));
-        // Um reflexo do lado da luz, o mesmo dos planetas.
-        frame.fill(
-            &Path::circle(
-                Point::new(place.at.x - radius * 0.3, place.at.y - radius * 0.3),
-                radius * 0.42,
-            ),
-            fade(with_alpha(Color::WHITE, 0.45)),
-        );
+        if big {
+            self.draw_big_moon(frame, moon, place.at, radius, dim);
+        } else {
+            // Um anel na cor do fundo separa o agente da linha da órbita.
+            frame.fill(&Path::circle(place.at, radius + 2.0), t.bg_root);
+            look_art::draw_ball(frame, place.at, radius, fade(color));
+        }
 
+        let gap = match self.agents_as {
+            AgentShape::Ball => LABEL_GAP,
+            AgentShape::Planet | AgentShape::Provider => BIG_RING + 5.0,
+        };
         let (x, room, align) = if place.label_right {
-            let x = place.at.x + LABEL_GAP;
+            let x = place.at.x + gap;
             (x, spot.right - x, alignment::Horizontal::Left)
         } else {
-            let x = place.at.x - LABEL_GAP;
+            let x = place.at.x - gap;
             (x, x - spot.left, alignment::Horizontal::Right)
         };
         self.text(
@@ -619,6 +667,7 @@ impl<Message> canvas::Program<Message> for MapCanvas<Message> {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let size = bounds.size();
+        let mut layers = Vec::with_capacity(2);
         let theme = (
             self.tokens.text_primary.into_rgba8(),
             self.tokens.bg_root.into_rgba8(),
@@ -626,11 +675,13 @@ impl<Message> canvas::Program<Message> for MapCanvas<Message> {
         if state.sky_theme.replace(Some(theme)) != Some(theme) {
             state.sky.clear();
         }
-        let sky = state.sky.draw(renderer, size, |frame| self.draw_sky(frame));
+        if self.stars {
+            layers.push(state.sky.draw(renderer, size, |frame| self.draw_sky(frame)));
+        }
         let mut frame = Frame::new(renderer, size);
-        let placed = place(&self.planets, size);
+        let placed = place(&self.planets, size, line_of(self.agents_as));
         for (planet, spot) in self.planets.iter().zip(&placed) {
-            self.draw_planet(state, &mut frame, planet, spot);
+            self.draw_planet(&mut frame, planet, spot);
         }
         let hidden = self.planets.len() - placed.len();
         if hidden > 0 {
@@ -643,7 +694,8 @@ impl<Message> canvas::Program<Message> for MapCanvas<Message> {
                 alignment::Horizontal::Center,
             );
         }
-        vec![sky, frame.into_geometry()]
+        layers.push(frame.into_geometry());
+        layers
     }
 }
 
@@ -652,6 +704,15 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
+    fn skin(seed: usize) -> Skin {
+        Skin {
+            color: Color::WHITE,
+            texture: orbit_core::PlanetTexture::Auto,
+            seed,
+            picture: None,
+        }
+    }
+
     fn planets(counts: &[usize]) -> Vec<Planet> {
         counts
             .iter()
@@ -659,12 +720,14 @@ mod tests {
             .map(|(hue, &count)| Planet {
                 id: Uuid::new_v4(),
                 name: format!("projeto {hue}"),
-                hue,
+                skin: skin(hue),
                 moons: (0..count)
                     .map(|i| Moon {
                         id: Uuid::new_v4(),
                         name: format!("agente {i}"),
                         look: AgentLook::Running,
+                        agent: Some(AgentKind::Claude),
+                        skin: skin(i),
                     })
                     .collect(),
             })
@@ -687,17 +750,19 @@ mod tests {
                 vec![1, 9, 4, 2, 1],
             ] {
                 let list = planets(&counts);
-                let placed = place(&list, size);
-                assert!(!placed.is_empty(), "{size:?} {counts:?}");
-                for (planet, spot) in list.iter().zip(&placed) {
-                    assert!(!spot.moons.is_empty() && spot.moons.len() <= planet.moons.len());
-                    for side in [true, false] {
-                        let mut last = f32::MIN;
-                        for moon in spot.moons.iter().filter(|m| m.label_right == side) {
-                            assert!(moon.at.x > spot.left && moon.at.x < spot.right);
-                            assert!(moon.at.y > 0.0 && moon.at.y < size.height);
-                            assert!(moon.at.y - last >= LINE - 0.1, "{size:?} {counts:?}");
-                            last = moon.at.y;
+                for line in [LINE, BIG_LINE] {
+                    let placed = place(&list, size, line);
+                    assert!(!placed.is_empty(), "{size:?} {counts:?}");
+                    for (planet, spot) in list.iter().zip(&placed) {
+                        assert!(!spot.moons.is_empty() && spot.moons.len() <= planet.moons.len());
+                        for side in [true, false] {
+                            let mut last = f32::MIN;
+                            for moon in spot.moons.iter().filter(|m| m.label_right == side) {
+                                assert!(moon.at.x > spot.left && moon.at.x < spot.right);
+                                assert!(moon.at.y > 0.0 && moon.at.y < size.height);
+                                assert!(moon.at.y - last >= line - 0.1, "{size:?} {counts:?}");
+                                last = moon.at.y;
+                            }
                         }
                     }
                 }
@@ -709,10 +774,10 @@ mod tests {
     fn an_agent_keeps_its_place_whatever_its_state() {
         let size = Size::new(740.0, 860.0);
         let mut list = planets(&[4, 2]);
-        let before = place(&list, size);
+        let before = place(&list, size, LINE);
         list[0].moons[2].look = AgentLook::NeedsYou;
         list[1].moons[0].look = AgentLook::Exited;
-        assert_eq!(place(&list, size), before);
+        assert_eq!(place(&list, size, LINE), before);
     }
 
     #[test]
@@ -728,22 +793,25 @@ mod tests {
     #[test]
     fn projects_that_do_not_fit_are_left_to_the_list() {
         let list = planets(&[1; 40]);
-        let placed = place(&list, Size::new(600.0, 500.0));
+        let placed = place(&list, Size::new(600.0, 500.0), LINE);
         assert!(!placed.is_empty() && placed.len() < 40);
-        assert!(place(&[], Size::new(600.0, 500.0)).is_empty());
+        assert!(place(&[], Size::new(600.0, 500.0), LINE).is_empty());
     }
 
     #[test]
     fn clicks_find_agents_and_projects() {
         let list = planets(&[2, 1]);
         let size = Size::new(740.0, 860.0);
-        let placed = place(&list, size);
+        let placed = place(&list, size, LINE);
         let (agent, project) = (list[0].moons[1].id, list[1].id);
         let map = MapCanvas {
             planets: list,
             hover: None,
             only: None,
             pulse: false,
+            agents_as: AgentShape::Ball,
+            projects_as: ProjectShape::Planet,
+            stars: true,
             tokens: ThemeTokens::from_resolved(
                 orbit_core::ThemeCatalog::builtins_only()
                     .find("orbit-dark")
@@ -766,11 +834,11 @@ mod tests {
     #[test]
     fn a_project_name_does_not_reach_an_agent_beside_it() {
         let list = planets(&[2, 2, 1]);
-        let small = &place(&list, Size::new(820.0, 260.0))[0];
+        let small = &place(&list, Size::new(820.0, 260.0), LINE)[0];
         let moon = small.moons[1].at;
-        let width = name_width(small, moon.y);
+        let width = name_width(small, moon.y, HIT);
         assert!(small.center.x + width / 2.0 < moon.x);
-        assert!(name_width(small, small.center.y - 200.0) > width);
+        assert!(name_width(small, small.center.y - 200.0, HIT) > width);
     }
 
     #[test]

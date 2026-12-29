@@ -10,6 +10,7 @@ Index of the documents in this folder, one per line.
 - [CONTRAST-AA.md](CONTRAST-AA.md): study and application of WCAG AA contrast (4.5:1) in the built-in themes.
 - [CONVERSATIONS.md](CONVERSATIONS.md): past agent conversations: find and resume Claude Code, Codex, Antigravity, GitHub Copilot and Qwen Code sessions.
 - [COSTS.md](COSTS.md): agent costs: where the value shown per tab comes from and how the spend warning works.
+- [HIDDEN-PROJECTS.md](HIDDEN-PROJECTS.md): hidden projects: take a project out of the list without removing it, and what each screen does with it.
 - [I18N.md](I18N.md): interface language: Portuguese or English, chosen in Settings and applied without restarting.
 - [LIBRARY.md](LIBRARY.md): skills, agents and instructions: what each agent reads from the open project and the user folder.
 - [OUTPUT-CARDS.md](OUTPUT-CARDS.md): output cards: tests and JSON become a card below the command when it finishes.

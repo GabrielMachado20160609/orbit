@@ -36,6 +36,7 @@ pub mod i18n;
 pub mod launch_configs;
 pub mod link_peek;
 pub mod links;
+pub mod look;
 pub mod lsp;
 pub mod notes;
 pub mod opencode_hooks;
@@ -107,6 +108,10 @@ pub use links::{
     LinkDetector, LinkRuleConfig, LinkTarget, LinksConfigFile, ParsedPathLink, ProjectLink,
     WorkspaceLinkContext, LINKS_FILE_NAME,
 };
+pub use look::{
+    AgentShape, LookConfig, PlanetColor, PlanetLook, PlanetTexture, ProjectShape, ProviderLook,
+    ProviderPicture,
+};
 pub use lsp::{
     LspDiagnostic, LspLanguage, LspManager, LspServerCommand, LspServerRegistry, LspServerState,
     LspSeverity, DEFAULT_LSP_DEBOUNCE,
@@ -156,11 +161,11 @@ pub use storage::{
     resolve_config_dir_with, resolve_existing_dir, truncate_output_bytes, ApiAccess, AppConfig,
     BlockDensity, DisplayMode, KeepAwakeMode, OrbitStorage, PanelVisibility, PasteConfirmMode,
     PersistedBlock, PersistedPaneNode, PersistedSession, PersistedSplitAxis, PersistedState,
-    PersistedTab, PersistedTabKind, PersistedWorkspace, RailItem, RemoteConfig, TerminalBell,
-    TerminalCursorStyle, ThemeMode, CONFIG_DIR_ENV, CONFIG_FILE_NAME, DEFAULT_FONT_FAMILY,
-    DEFAULT_FONT_SIZE, FONT_SIZE_STEP, MAX_FONT_SIZE, MAX_PERSISTED_BLOCKS_PER_SESSION,
-    MAX_PERSISTED_BLOCK_OUTPUT_BYTES, MIN_FONT_SIZE, MIN_WINDOW_OPACITY, REMOTE_FILE_NAME,
-    STATE_FILE_NAME, STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
+    PersistedTab, PersistedTabKind, PersistedWorkspace, RailItem, RemoteConfig, SidePanelWidths,
+    TerminalBell, TerminalCursorStyle, ThemeMode, CONFIG_DIR_ENV, CONFIG_FILE_NAME,
+    DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONT_SIZE_STEP, MAX_FONT_SIZE,
+    MAX_PERSISTED_BLOCKS_PER_SESSION, MAX_PERSISTED_BLOCK_OUTPUT_BYTES, MIN_FONT_SIZE,
+    MIN_WINDOW_OPACITY, REMOTE_FILE_NAME, STATE_FILE_NAME, STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
 };
 pub use theme::{
     accent_preset, builtin_theme_file, builtin_theme_files, is_builtin_theme_id,
@@ -609,6 +614,9 @@ pub struct Workspace {
     /// Ícone do projeto: `icon:<nome>` ou `image:<arquivo>`; sem valor, a pasta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Kept out of the project list, with everything it has, until it is opened again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Workspace {
@@ -628,6 +636,7 @@ impl Workspace {
             vault_choices: Default::default(),
             env_profile: None,
             icon: None,
+            hidden: false,
         }
     }
 

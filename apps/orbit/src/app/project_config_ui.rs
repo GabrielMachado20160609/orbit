@@ -3,18 +3,20 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, row, text};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length, Task};
 use orbit_core::project_config::{self, MergedLink, ProjectEdit};
 use orbit_core::vault_exposure;
 use orbit_core::vault_links::{
-    LinkOrigin, LinkStatus, Resolution, VaultLink, VaultName, VaultRelPath, VaultTarget,
+    LinkOrigin, LinkState, LinkStatus, Resolution, VaultLink, VaultName, VaultRelPath, VaultTarget,
 };
 use orbit_core::{AzureDevOpsConfig, VaultApproval, VaultScope, Workspace};
 
 use super::{Message, OrbitApp, WorkspaceLinks};
 use crate::git_panel::run_blocking;
 use crate::i18n::from_english;
+use crate::icons::{self, Icon};
 use crate::theme;
 
 /// Change of one vault link asked from the notes tree or the approval banner.
@@ -321,59 +323,171 @@ impl OrbitApp {
         )
     }
 
-    /// Badge or link buttons of one row of the notes tree.
+    /// Link state and actions of the vault in use, with their names written out.
+    pub(super) fn view_vault_link(
+        &self,
+        vault: &Path,
+        in_git: bool,
+    ) -> Option<Element<'_, Message>> {
+        let link = link_at(&self.config.vaults, vault, true)?;
+        let tokens = self.active_tokens;
+        let state = RowLink::of(&self.vault_state.states, &link);
+        let mut line = row![].spacing(6).align_y(Alignment::Center);
+        if let Some(label) = state.label() {
+            line = line.push(text(label).size(10).color(tokens.text_muted));
+        }
+        for action in state.actions(link, vault, in_git) {
+            line = line.push(
+                button(text(action.label).size(10).wrapping(Wrapping::None))
+                    .padding([2, 6])
+                    .style(theme::choice_button(false))
+                    .on_press(Message::VaultLink(action.run)),
+            );
+        }
+        // Not everything fits side by side in the narrowest sidebar.
+        Some(line.wrap().into())
+    }
+
+    /// Link state of one row of the notes tree, as an icon, and its actions while the pointer is
+    /// over the row. The names stay readable because nothing else is written here.
     pub(super) fn view_vault_row_link(
         &self,
         path: &Path,
         is_dir: bool,
         in_git: bool,
+        hovered: bool,
     ) -> Option<Element<'_, Message>> {
         let link = link_at(&self.config.vaults, path, is_dir)?;
         let tokens = self.active_tokens;
-        let badge = |label: &'static str| text(label).size(10).color(tokens.text_muted);
-        let small = |label: &'static str, action: VaultLinkAction| {
-            button(text(label).size(10))
-                .padding([0, 4])
-                .style(theme::choice_button(false))
-                .on_press(Message::VaultLink(action))
+        let state = RowLink::of(&self.vault_state.states, &link);
+        if state == RowLink::None && !hovered {
+            return None;
+        }
+        let tip = |label: &'static str| {
+            container(text(label).size(11))
+                .padding([4, 8])
+                .style(theme::tooltip_box)
         };
-        let states = &self.vault_state.states;
-        if let Some(state) = states.iter().find(|s| s.link == link) {
-            let label = match state.status {
-                LinkStatus::Pending => return Some(badge(from_english("Pending")).into()),
-                LinkStatus::NotFound => from_english("Not found"),
-                LinkStatus::Ambiguous => from_english("Ambiguous"),
-                LinkStatus::Included => from_english("Included"),
-                LinkStatus::Linked if state.origin == LinkOrigin::Repository => {
-                    from_english("Linked (repository)")
+        let mut line = row![].align_y(Alignment::Center);
+        if let Some(label) = state.label() {
+            let (icon, color) = match state {
+                RowLink::Linked { .. } => (Icon::Link, tokens.accent),
+                RowLink::Pending | RowLink::NotFound | RowLink::Ambiguous => {
+                    (Icon::Alert, tokens.warning)
                 }
-                LinkStatus::Linked => from_english("Linked"),
+                RowLink::Included { .. } | RowLink::None => (Icon::Link, tokens.text_muted),
             };
-            return Some(
-                row![
-                    badge(label),
-                    small(from_english("Unlink"), VaultLinkAction::Unlink(link)),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .into(),
+            line = line.push(
+                tooltip(
+                    container(icons::icon(icon, 11.0, color)).padding([4, 5]),
+                    tip(label),
+                    tooltip::Position::Bottom,
+                )
+                .gap(4),
             );
         }
-        if states
-            .iter()
-            .any(|s| s.status == LinkStatus::Linked && s.link.covers(&link))
-        {
-            return Some(badge(from_english("Included")).into());
+        if hovered {
+            for action in state.actions(link, path, in_git) {
+                line = line.push(
+                    tooltip(
+                        button(icons::icon(action.icon, 12.0, tokens.text_secondary))
+                            .padding([4, 5])
+                            .style(theme::icon_ghost_button)
+                            .on_press(Message::VaultLink(action.run)),
+                        tip(action.label),
+                        tooltip::Position::Bottom,
+                    )
+                    .gap(4),
+                );
+            }
         }
-        let link_to = |in_repository| VaultLinkAction::Link {
-            path: path.to_path_buf(),
-            in_repository,
-        };
-        let mut actions = row![small(from_english("Link here"), link_to(false))].spacing(4);
-        if in_git {
-            actions = actions.push(small(from_english("Link in repo"), link_to(true)));
+        Some(line.into())
+    }
+}
+
+/// How one item of the notes tree is linked to the project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowLink {
+    None,
+    Pending,
+    NotFound,
+    Ambiguous,
+    /// Covered by a wider link. `own` when this item also has a link of its own.
+    Included {
+        own: bool,
+    },
+    Linked {
+        repository: bool,
+    },
+}
+
+struct RowAction {
+    icon: Icon,
+    label: &'static str,
+    run: VaultLinkAction,
+}
+
+impl RowLink {
+    fn of(states: &[LinkState], link: &VaultLink) -> Self {
+        if let Some(state) = states.iter().find(|s| s.link == *link) {
+            return match state.status {
+                LinkStatus::Pending => Self::Pending,
+                LinkStatus::NotFound => Self::NotFound,
+                LinkStatus::Ambiguous => Self::Ambiguous,
+                LinkStatus::Included => Self::Included { own: true },
+                LinkStatus::Linked => Self::Linked {
+                    repository: state.origin == LinkOrigin::Repository,
+                },
+            };
         }
-        Some(actions.into())
+        let covered = |s: &LinkState| s.status == LinkStatus::Linked && s.link.covers(link);
+        if states.iter().any(covered) {
+            Self::Included { own: false }
+        } else {
+            Self::None
+        }
+    }
+
+    fn label(self) -> Option<&'static str> {
+        Some(match self {
+            Self::None => return None,
+            Self::Pending => from_english("Pending"),
+            Self::NotFound => from_english("Not found"),
+            Self::Ambiguous => from_english("Ambiguous"),
+            Self::Included { .. } => from_english("Included"),
+            Self::Linked { repository: true } => from_english("Linked (repository)"),
+            Self::Linked { repository: false } => from_english("Linked"),
+        })
+    }
+
+    fn actions(self, link: VaultLink, path: &Path, in_git: bool) -> Vec<RowAction> {
+        match self {
+            // The banner at the top approves these.
+            Self::Pending | Self::Included { own: false } => Vec::new(),
+            Self::NotFound
+            | Self::Ambiguous
+            | Self::Included { own: true }
+            | Self::Linked { .. } => vec![RowAction {
+                icon: Icon::Close,
+                label: from_english("Unlink"),
+                run: VaultLinkAction::Unlink(link),
+            }],
+            Self::None => {
+                let action = |icon, label, in_repository| RowAction {
+                    icon,
+                    label,
+                    run: VaultLinkAction::Link {
+                        path: path.to_path_buf(),
+                        in_repository,
+                    },
+                };
+                let mut out = vec![action(Icon::Link, from_english("Link here"), false)];
+                if in_git {
+                    out.push(action(Icon::GitBranch, from_english("Link in repo"), true));
+                }
+                out
+            }
+        }
     }
 }
 
@@ -419,4 +533,70 @@ pub(super) fn linked_names(resolution: &Resolution) -> Vec<String> {
         .filter(|s| s.status == LinkStatus::Linked)
         .map(|s| s.link.to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(target: VaultTarget) -> VaultLink {
+        VaultLink {
+            vault: VaultName::of(Path::new("/home/ana/Notes")).unwrap(),
+            target,
+        }
+    }
+
+    fn folder(name: &str) -> VaultLink {
+        let root = Path::new("/home/ana/Notes");
+        link(VaultTarget::Folder(
+            VaultRelPath::within(root, &root.join(name)).unwrap(),
+        ))
+    }
+
+    fn labels(state: RowLink, in_git: bool) -> Vec<&'static str> {
+        state
+            .actions(folder("Ideas"), Path::new("/home/ana/Notes/Ideas"), in_git)
+            .iter()
+            .map(|a| a.label)
+            .collect()
+    }
+
+    #[test]
+    fn a_free_row_offers_to_link_and_a_linked_one_to_unlink() {
+        let here = from_english("Link here");
+        let repo = from_english("Link in repo");
+        assert_eq!(labels(RowLink::None, false), [here]);
+        assert_eq!(labels(RowLink::None, true), [here, repo]);
+        let unlink = from_english("Unlink");
+        for state in [
+            RowLink::Linked { repository: true },
+            RowLink::Linked { repository: false },
+            RowLink::Included { own: true },
+            RowLink::NotFound,
+            RowLink::Ambiguous,
+        ] {
+            assert_eq!(labels(state, true), [unlink], "{state:?}");
+            assert!(state.label().is_some());
+        }
+        assert!(labels(RowLink::Pending, true).is_empty());
+        assert!(labels(RowLink::Included { own: false }, true).is_empty());
+    }
+
+    #[test]
+    fn a_row_inside_a_linked_folder_is_included() {
+        let states = [LinkState {
+            link: link(VaultTarget::Vault),
+            origin: LinkOrigin::Repository,
+            status: LinkStatus::Linked,
+        }];
+        assert_eq!(
+            RowLink::of(&states, &link(VaultTarget::Vault)),
+            RowLink::Linked { repository: true }
+        );
+        assert_eq!(
+            RowLink::of(&states, &folder("Ideas")),
+            RowLink::Included { own: false }
+        );
+        assert_eq!(RowLink::of(&[], &folder("Ideas")), RowLink::None);
+    }
 }

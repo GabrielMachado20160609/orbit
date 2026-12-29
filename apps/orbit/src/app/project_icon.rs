@@ -253,20 +253,20 @@ impl OrbitApp {
             .on_press(msg(on))
         };
         container(
-            column![
-                grid,
-                entry(
+            column![]
+                .push_maybe(self.hide_menu_entry(id))
+                .push(grid)
+                .push(entry(
                     Icon::Image,
                     "Escolher imagem…",
-                    ProjectIconMsg::PickImage(id)
-                ),
-                entry(
+                    ProjectIconMsg::PickImage(id),
+                ))
+                .push(entry(
                     Icon::Folder,
                     "Voltar à pasta",
-                    ProjectIconMsg::Builtin(id, None)
-                ),
-            ]
-            .spacing(4),
+                    ProjectIconMsg::Builtin(id, None),
+                ))
+                .spacing(4),
         )
         .padding(4)
         .width(Length::Fill)

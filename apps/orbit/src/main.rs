@@ -60,6 +60,7 @@ mod keyboard_focus;
 mod library_panel;
 mod link_peek;
 mod links;
+mod look_art;
 mod markdown_paste;
 mod mermaid;
 mod note_cells;

@@ -53,7 +53,7 @@ path = "Projects/Portal"  # omitted for scope = "vault"
 
 ## Layered Obsidian vault linking
 
-You can link Obsidian reference content at three levels from the Notes sidebar (at the vault header, any folder row, or any note row):
+You can link Obsidian reference content at three levels from the Notes sidebar (at the vault header, any folder row, or any note row; on a row, the actions appear while the pointer is over it, and an icon shows the state of a linked item):
 
 - **Vault:** exposes the entire configured vault.
 - **Folder:** exposes only that subfolder and its descendants.

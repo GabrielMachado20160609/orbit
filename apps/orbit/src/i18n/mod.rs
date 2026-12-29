@@ -30,6 +30,7 @@ mod en_env;
 mod en_flow;
 mod en_git;
 mod en_git_view;
+mod en_hidden_projects;
 mod en_library;
 mod en_messages;
 mod en_misc;
@@ -73,6 +74,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_worktree::ENTRIES,
     en_worktrees::ENTRIES,
     en_queue::ENTRIES,
+    en_hidden_projects::ENTRIES,
 ];
 
 /// Language before [`apply_preference`] runs, as for the argument errors of `orbit ask`: English.

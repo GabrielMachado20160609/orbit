@@ -45,6 +45,14 @@ impl AgentLook {
         self == Self::NeedsYou
     }
 
+    /// Nothing going on and nothing new to see.
+    pub fn is_quiet(self) -> bool {
+        matches!(
+            self,
+            Self::Finished { seen: true } | Self::Idle | Self::Exited
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => tr("Aguardando você"),

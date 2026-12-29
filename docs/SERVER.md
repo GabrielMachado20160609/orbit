@@ -363,6 +363,8 @@ In Orbit desktop, open **Settings › Remote › Servers**, paste the link gener
 - Each server reconnects by itself (1, 2, 4… up to 30 s). If the server revokes the desktop
   (`orbit-server revoke`), the app stops trying and shows *Access revoked*.
 - The server's projects appear in the sidebar with a cloud icon and the server name.
+- A server project can be hidden from this computer's sidebar: point at it and click the crossed-out
+  eye. The choice is in `servers.json`; the server and the other devices are not affected.
 - Click a server session to open it in a remote tab (the same Orbit terminal); the `+` next to the
   project opens a new shell on the server. Closing the tab only closes the view on the desktop;
   *End on server* ends the session there. File links, the explorer and block actions act on this

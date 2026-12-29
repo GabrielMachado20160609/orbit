@@ -170,6 +170,7 @@ impl OrbitApp {
                 .or_default()
                 .open_tab(session_id, kind.tab_title());
         }
+        self.unhide_project(ws_id);
         self.persist_state();
         Ok(session_id)
     }

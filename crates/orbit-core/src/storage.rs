@@ -278,6 +278,9 @@ pub struct AppConfig {
     /// a chave mostra todos; instalações novas começam no modo essencial.
     #[serde(default, skip_serializing_if = "PanelVisibility::is_default")]
     pub panels: PanelVisibility,
+    /// Planets of the Orbit map and the picture of each agent (Settings > Appearance).
+    #[serde(default, skip_serializing_if = "crate::look::LookConfig::is_default")]
+    pub look: crate::look::LookConfig,
     /// Pastas em que a pessoa deixou o Orbit ligar servidores de linguagem. Um servidor
     /// como o rust-analyzer roda código do projeto (build.rs, macros), então uma pasta nova
     /// só liga depois de um "Confiar".
@@ -666,6 +669,7 @@ impl Default for AppConfig {
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
+            look: Default::default(),
             lsp_trusted_folders: Vec::new(),
             api_access: ApiAccess::default(),
             pinned: Vec::new(),
@@ -1114,6 +1118,9 @@ pub struct PersistedWorkspace {
     /// Ícone do projeto, como em [`crate::Workspace::icon`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Out of the project list, as in [`crate::Workspace::hidden`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Default for PersistedWorkspace {
@@ -1133,6 +1140,7 @@ impl Default for PersistedWorkspace {
             vault_choices: Default::default(),
             env_profile: None,
             icon: None,
+            hidden: false,
         }
     }
 }
@@ -1182,6 +1190,26 @@ pub struct PersistedState {
     /// Última edição da tela de Novidades que a pessoa viu; 0 em quem vem de antes dela.
     #[serde(default)]
     pub news_seen: u32,
+    #[serde(default)]
+    pub side_widths: SidePanelWidths,
+}
+
+/// Width, in pixels, the person gave each side panel. `None` follows the panel's default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidePanelWidths {
+    /// Left sidebar, whatever it shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<u16>,
+    /// Live flow of the agent in the active tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_flow: Option<u16>,
+    /// Context panel (project links).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u16>,
+    /// Inspector inside the Flow screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_inspector: Option<u16>,
 }
 
 impl Default for PersistedState {
@@ -1193,6 +1221,7 @@ impl Default for PersistedState {
             explorer_open: false,
             notes_open: false,
             news_seen: 0,
+            side_widths: SidePanelWidths::default(),
         }
     }
 }
@@ -1205,13 +1234,17 @@ impl PersistedState {
             .into_iter()
             .map(PersistedWorkspace::sanitized)
             .collect();
-        if let Some(active) = self.active_workspace_id {
-            if !self.workspaces.iter().any(|w| w.id == active) {
-                self.active_workspace_id = self.workspaces.first().map(|w| w.id);
-            }
-        } else {
-            self.active_workspace_id = self.workspaces.first().map(|w| w.id);
-        }
+        let saved = self
+            .active_workspace_id
+            .and_then(|active| self.workspaces.iter().position(|w| w.id == active));
+        // The project on screen is never a hidden one.
+        let on_screen = saved
+            .or_else(|| self.workspaces.iter().position(|w| !w.hidden))
+            .unwrap_or(0);
+        self.active_workspace_id = self.workspaces.get_mut(on_screen).map(|w| {
+            w.hidden = false;
+            w.id
+        });
         self
     }
 }
@@ -2139,6 +2172,7 @@ host = "-oProxyCommand=x"
                 context_warn_pct: 45,
             },
             environment: Default::default(),
+            look: Default::default(),
             panels: PanelVisibility {
                 docker: true,
                 ..PanelVisibility::ESSENTIAL
@@ -2248,6 +2282,7 @@ host = "-oProxyCommand=x"
             autonomy: Default::default(),
             usage: Default::default(),
             environment: Default::default(),
+            look: Default::default(),
             panels: PanelVisibility::default(),
             lsp_trusted_folders: Vec::new(),
             api_access: ApiAccess::default(),
@@ -2427,6 +2462,10 @@ theme = "dark"
             explorer_open: false,
             notes_open: false,
             news_seen: 1,
+            side_widths: SidePanelWidths {
+                left: Some(312),
+                ..SidePanelWidths::default()
+            },
             workspaces: vec![
                 PersistedWorkspace {
                     id: ws1_id,
@@ -2487,6 +2526,7 @@ theme = "dark"
                     vault_choices: Default::default(),
                     env_profile: None,
                     icon: None,
+                    hidden: false,
                 },
                 PersistedWorkspace {
                     id: ws2_id,
@@ -2522,6 +2562,7 @@ theme = "dark"
                     vault_choices: Default::default(),
                     env_profile: None,
                     icon: None,
+                    hidden: false,
                 },
             ],
         };
@@ -2659,6 +2700,10 @@ theme = "dark"
             explorer_open: false,
             notes_open: false,
             news_seen: 1,
+            side_widths: SidePanelWidths {
+                left: Some(312),
+                ..SidePanelWidths::default()
+            },
         };
         store.save_state(&empty_state).expect("save empty state");
 
@@ -2667,6 +2712,42 @@ theme = "dark"
         assert!(loaded.workspaces.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_projects_are_saved_and_the_active_one_is_never_hidden() {
+        let project = |hidden| PersistedWorkspace {
+            hidden,
+            ..PersistedWorkspace::default()
+        };
+        let state = PersistedState {
+            workspaces: vec![project(true), project(false), project(true)],
+            ..PersistedState::default()
+        };
+        let hidden = |s: &PersistedState| s.workspaces.iter().map(|w| w.hidden).collect::<Vec<_>>();
+
+        // No saved project on screen: the first one in sight.
+        let loaded = state.clone().sanitized();
+        assert_eq!(loaded.active_workspace_id, Some(state.workspaces[1].id));
+        assert_eq!(hidden(&loaded), [true, false, true]);
+
+        let json = serde_json::to_string(&loaded).unwrap();
+        assert_eq!(json.matches("\"hidden\"").count(), 2);
+        assert_eq!(
+            serde_json::from_str::<PersistedState>(&json).unwrap(),
+            loaded
+        );
+
+        let mut on_screen = state.clone();
+        on_screen.active_workspace_id = Some(state.workspaces[2].id);
+        let loaded = on_screen.sanitized();
+        assert_eq!(loaded.active_workspace_id, Some(state.workspaces[2].id));
+        assert_eq!(hidden(&loaded), [true, false, false]);
+
+        // Every project hidden: one has to come back.
+        let mut all = state;
+        all.workspaces[1].hidden = true;
+        assert_eq!(hidden(&all.sanitized()), [false, true, true]);
     }
 
     #[test]
@@ -2682,6 +2763,10 @@ theme = "dark"
             explorer_open: true,
             notes_open: true,
             news_seen: 1,
+            side_widths: SidePanelWidths {
+                left: Some(312),
+                ..SidePanelWidths::default()
+            },
             workspaces: vec![PersistedWorkspace {
                 id: ws_id,
                 name: "Orbit".to_string(),
@@ -2737,6 +2822,7 @@ theme = "dark"
                 vault_choices: Default::default(),
                 env_profile: None,
                 icon: None,
+                hidden: false,
             }],
         };
 
