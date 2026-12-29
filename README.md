@@ -196,6 +196,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Reopen a closed tab or pane with `Ctrl+Shift+T` (or the palette, "Reopen closed tab"): up to 20 per workspace; shells come back in the same folder with the previous screen and blocks, agent tabs resume the same conversation, panes return as a split of their tab.
 - Close terminals and agents from the Sessions sidebar: hover shows a close button, middle-click closes, right-click opens a menu; running commands or agents ask for confirmation first.
 - First-run guide: on a fresh install (no `config.toml` and no `state.json`) a welcome card shows the detected shell and agents, language, theme, and Claude defaults; reopen it from the palette ("First run: setup guide").
+- Calm desktop chrome: the primary rail has Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access open from the command palette, show in the rail while active and can be pinned with a right-click. The status strip has four pills (Project, Agents, AI, System) with popovers that close on `Esc` or an outside click.
 - Essential mode: fresh installs start with Notes, Docker, and Azure DevOps hidden from the activity bar and palette; turn each on in Settings > Appearance > Panels (`[panels]` in `config.toml`). Older configs without `[panels]` keep every panel visible.
 
 </details>
