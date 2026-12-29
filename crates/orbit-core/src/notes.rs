@@ -7,10 +7,6 @@ use std::path::{Component, Path, PathBuf};
 
 use chrono::NaiveDate;
 
-/// Internal URI scheme used to turn `[[wikilinks]]` into clickable Markdown links
-/// inside Iced's `markdown::view` widget.
-pub const ORBIT_NOTE_SCHEME: &str = "orbit-note";
-
 const MAX_NOTE_BYTES: u64 = 2 * 1024 * 1024;
 const IGNORED_DIRS: &[&str] = &[".git", ".obsidian", ".trash", "node_modules", "target"];
 
@@ -22,33 +18,6 @@ pub struct WikiLink {
     pub target: String,
     pub heading: Option<String>,
     pub alias: Option<String>,
-}
-
-impl WikiLink {
-    /// Text shown to the reader when rendering this wikilink.
-    pub fn display_label(&self) -> String {
-        if let Some(alias) = self.alias.as_deref().filter(|s| !s.is_empty()) {
-            return alias.to_string();
-        }
-        match self.heading.as_deref().filter(|s| !s.is_empty()) {
-            Some(heading) if !self.target.is_empty() => format!("{}#{}", self.target, heading),
-            Some(heading) => format!("#{heading}"),
-            None => self.target.clone(),
-        }
-    }
-
-    /// Encoded `orbit-note://` URL that carries both `target` and optional `heading`.
-    pub fn to_orbit_url(&self) -> String {
-        let mut combined = self.target.clone();
-        if let Some(heading) = self.heading.as_deref().filter(|s| !s.is_empty()) {
-            combined.push('#');
-            combined.push_str(heading);
-        }
-        format!(
-            "{ORBIT_NOTE_SCHEME}://open?target={}",
-            percent_encode(&combined)
-        )
-    }
 }
 
 /// Indexed metadata for a Markdown note inside a configured Obsidian vault.
@@ -907,71 +876,6 @@ fn find_wikilinks_in_line(line: &str) -> Vec<(usize, usize, WikiLink)> {
     found
 }
 
-/// Prepare a vault Markdown note for rendering in Iced's `markdown::view`:
-/// - Strips leading YAML frontmatter.
-/// - Rewrites `[[wikilinks]]` (outside code blocks/inline code) into clickable
-///   standard Markdown links using the `orbit-note://` scheme.
-pub fn preprocess_markdown_for_render(content: &str) -> String {
-    let (_, body) = extract_frontmatter_and_body(content);
-    let mut out = String::with_capacity(body.len() + 64);
-    let mut in_fence = false;
-
-    for (line_idx, line) in body.lines().enumerate() {
-        if line_idx > 0 {
-            out.push('\n');
-        }
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            out.push_str(line);
-            continue;
-        }
-        if in_fence {
-            out.push_str(line);
-            continue;
-        }
-
-        let links = find_wikilinks_in_line(line);
-        if links.is_empty() {
-            out.push_str(line);
-            continue;
-        }
-
-        let mut cursor = 0usize;
-        for (start, end, link) in links {
-            out.push_str(&line[cursor..start]);
-            let label = escape_markdown_link_label(&link.display_label());
-            let url = link.to_orbit_url();
-            out.push('[');
-            out.push_str(&label);
-            out.push_str("](");
-            out.push_str(&url);
-            out.push(')');
-            cursor = end;
-        }
-        out.push_str(&line[cursor..]);
-    }
-
-    out
-}
-
-/// Decode an `orbit-note://open?target=...` URL emitted by Iced's markdown widget
-/// back into `(note_target, optional_heading)`.
-pub fn decode_orbit_note_url(url: &str) -> Option<(String, Option<String>)> {
-    let rest = url.strip_prefix("orbit-note://")?;
-    let query = rest.split_once('?')?.1;
-    for pair in query.split('&') {
-        if let Some((key, value)) = pair.split_once('=') {
-            if key == "target" {
-                let decoded = percent_decode(value)?;
-                let (target, heading) = split_wikilink_target_and_heading(&decoded);
-                return Some((target, heading));
-            }
-        }
-    }
-    None
-}
-
 /// Truncate to at most `max` chars on a char boundary (appending `…` within the limit).
 pub(crate) fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -1377,10 +1281,6 @@ fn truncate_context(line: &str, max_chars: usize) -> String {
     }
 }
 
-fn escape_markdown_link_label(label: &str) -> String {
-    label.replace('[', "\\[").replace(']', "\\]")
-}
-
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
@@ -1395,27 +1295,6 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
-            i += 3;
-        } else if bytes[i] == b'+' {
-            out.push(b' ');
-            i += 1;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// Cleans a tag typed by the user (`#Projetos/Orbit ` → `Projetos/Orbit`), keeping its case.
@@ -1866,32 +1745,6 @@ let x = 1;
         // Tag counts
         assert!(index.tags().contains(&("rust".to_string(), 2)));
         assert!(index.tags().contains(&("design".to_string(), 1)));
-    }
-
-    #[test]
-    fn preprocesses_wikilinks_and_decodes_orbit_note_urls() {
-        let src = "\
----
-tags: [a]
----
-# Nota
-
-Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
-";
-        let rendered = preprocess_markdown_for_render(src);
-        assert!(!rendered.contains("tags: [a]"));
-        assert!(rendered.contains("[Arch](orbit-note://open?target=Arquitetura)"));
-        assert!(rendered.contains("[Roadmap#M11](orbit-note://open?target=Roadmap%23M11)"));
-        assert!(rendered.contains("`[[ignorado]]`"));
-
-        assert_eq!(
-            decode_orbit_note_url("orbit-note://open?target=Roadmap%23M11"),
-            Some(("Roadmap".to_string(), Some("M11".to_string())))
-        );
-        assert_eq!(
-            decode_orbit_note_url("orbit-note://open?target=Minha%20Nota%23Se%C3%A7%C3%A3o"),
-            Some(("Minha Nota".to_string(), Some("Seção".to_string())))
-        );
     }
 
     #[test]

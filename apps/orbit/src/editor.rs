@@ -113,7 +113,7 @@ pub(crate) fn content_with_text(text: &str) -> text_editor::Content {
 /// Marca do arquivo no disco para perceber mudanças feitas fora do Orbit (agentes, Git,
 /// outro editor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DiskStamp {
+pub(crate) struct DiskStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,
 }
@@ -137,7 +137,7 @@ enum ConflictNote {
 }
 
 impl DiskStamp {
-    fn read(path: &Path) -> Option<Self> {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
         let meta = fs::metadata(path).ok()?;
         meta.is_file().then(|| Self {
             len: meta.len(),

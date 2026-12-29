@@ -31,6 +31,7 @@ mod flow_panel;
 mod hidden_projects;
 mod launch_configs;
 mod look;
+mod note_stage;
 mod output_cards;
 mod phone_agent;
 mod pr_notices;
@@ -63,9 +64,9 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, markdown, mouse_area, pane_grid,
-    pick_list, row, scrollable, stack, text, text_editor, text_input, toggler, tooltip,
-    vertical_rule, vertical_space, Column, Space,
+    button, column, container, horizontal_rule, horizontal_space, mouse_area, pane_grid, pick_list,
+    row, scrollable, stack, text, text_editor, text_input, toggler, tooltip, vertical_rule,
+    vertical_space, Column, Space,
 };
 use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
@@ -84,20 +85,19 @@ use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry,
 use orbit_core::orchestrator_advisor::{AdvisorSettings, Usage};
 use orbit_core::project_config::ProjectEdit;
 use orbit_core::{
-    decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
-    duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
-    normalize_theme_id, orchestrator_providers, persist_blocks, rename_user_theme,
-    resolve_active_provider, resolve_existing_dir, save_as_new_theme, save_user_theme,
-    suggested_github_links, ActiveCredentialPrompt, AgentKind, AgentStateMachine, AgentStatus,
-    AppConfig, AzureDevOpsConfig, BackgroundScope, BlockDensity, BlockId, CommandBlock,
-    DetectedAgent, DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget,
-    ManualEntry, ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink,
-    PasteConfirmMode, PersistedSession, PersistedState, PersistedTab, PersistedTabKind,
-    PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session,
-    SessionId, SessionKind, SidePanelWidths, TaskTier, TerminalCursorStyle, ThemeCatalog,
-    ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace, WorkspaceId,
-    WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
-    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    delete_user_theme, detect_agents, detect_git_remote_in_dir, duplicate_theme, export_theme,
+    import_themes_from_path, import_themes_from_str, normalize_theme_id, orchestrator_providers,
+    persist_blocks, rename_user_theme, resolve_active_provider, resolve_existing_dir,
+    save_as_new_theme, save_user_theme, suggested_github_links, ActiveCredentialPrompt, AgentKind,
+    AgentStateMachine, AgentStatus, AppConfig, AzureDevOpsConfig, BackgroundScope, BlockDensity,
+    BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode,
+    LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
+    OrchestratorMode, ParsedPathLink, PasteConfirmMode, PersistedSession, PersistedState,
+    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
+    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, SidePanelWidths, TaskTier,
+    TerminalCursorStyle, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
+    VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_host::SessionHost;
 use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
@@ -1270,12 +1270,8 @@ pub enum Message {
     NotesCancelTagRename,
     NotesSelectNote(PathBuf),
     NotesCloseActiveNote,
-    NotesToggleEdit(bool),
-    NotesEditorAction(text_editor::Action),
-    /// `Ctrl+V` no editor de notas: lê o clipboard e cola (URL sobre seleção vira link).
-    NotesPaste,
-    NotesPasteText(Option<String>),
-    NotesUndo(bool),
+    /// The open note: what the person does in it, and its file.
+    Note(note_stage::Msg),
     /// `Ctrl+V` num arquivo Markdown do editor nativo.
     EditorPaste(FileId),
     EditorPasteText(FileId, Option<String>),
@@ -1292,12 +1288,8 @@ pub enum Message {
     ComposerSuggestionAccept,
     ComposerSuggestionDismiss,
     ComposerSuggestionPick(usize),
-    NotesSaveActive,
     NotesOpenInEditorTab(PathBuf),
     NotesOpenInObsidian,
-    NotesMarkdownLinkClicked(markdown::Url),
-    /// Command of a note's shell block: run it (`true`) or type it at the prompt.
-    NotesRunCommand(String, bool),
     NotesOpenProjectNote,
     NotesOpenDailyNote,
     NotesBeginCreate,
@@ -2761,6 +2753,9 @@ impl OrbitApp {
                 iced::time::every(StdDuration::from_millis(1500)).map(|_| Message::EditorDiskTick),
             );
         }
+        if let Some(interval) = self.note_tick_interval() {
+            subs.push(iced::time::every(interval).map(|_| Message::Note(note_stage::Msg::Tick)));
+        }
         if self.floating.tracks_pointer() {
             subs.push(event::listen_with(floating::listen_float_pointer));
         }
@@ -3243,6 +3238,8 @@ impl OrbitApp {
                 if !focused {
                     self.modifiers = keyboard::Modifiers::empty();
                     self.tab_switcher.cancel();
+                    // Another program may read the note now, like Obsidian or Git.
+                    self.notes.save();
                 }
                 self.sync_terminal_focus();
                 if focused {
@@ -5363,22 +5360,16 @@ impl OrbitApp {
                 }
                 self.open_tool_tab(ToolTabKind::Notes);
                 self.sync_terminal_focus();
+                return self.scan_vaults_if_stale();
             }
             Message::NotesCloseActiveNote => {
-                self.notes.clear_active_note();
+                if let Err(err) = self.notes.close_note() {
+                    self.notes.error = Some(err);
+                }
                 self.sync_terminal_focus();
+                return self.scan_vaults_if_stale();
             }
-            Message::NotesToggleEdit(editing) => {
-                self.notes.set_editing(editing);
-                self.sync_terminal_focus();
-            }
-            Message::NotesEditorAction(action) => {
-                self.notes.apply_editor_action(action);
-            }
-            Message::NotesPaste => return iced::clipboard::read().map(Message::NotesPasteText),
-            Message::NotesPasteText(Some(text)) => self.notes.paste_text(&text),
-            Message::NotesPasteText(None) => {}
-            Message::NotesUndo(redo) => self.notes.undo(redo),
+            Message::Note(msg) => return self.handle_note(msg),
             Message::EditorPaste(file_id) => {
                 return iced::clipboard::read()
                     .map(move |text| Message::EditorPasteText(file_id, text));
@@ -5389,70 +5380,20 @@ impl OrbitApp {
                 }
             }
             Message::EditorPasteText(_, None) => {}
-            Message::NotesSaveActive => {
-                if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
-                    self.notes.error = Some(err);
-                }
-            }
-            Message::NotesRunCommand(code, run) => {
-                let name = self
-                    .notes
-                    .active_note_meta()
-                    .map(|meta| meta.title.clone())
-                    .unwrap_or_else(|| tr("Nota").to_string());
-                let outcome = self.snippet_runner.start(orbit_core::snippets::Snippet {
-                    name,
-                    command: code,
-                    description: String::new(),
-                });
-                // Sem variáveis o runner já devolve "rodar"; o botão Inserir vira inserir.
-                let outcome = match outcome {
-                    snippet_runner::Outcome::Run { name, command } if !run => {
-                        snippet_runner::Outcome::Insert { name, command }
-                    }
-                    other => other,
-                };
-                return self.apply_snippet_outcome(outcome);
-            }
             Message::NotesOpenInEditorTab(path) => {
+                self.notes.save();
                 return self.open_file_in_active_workspace(path, None, None);
             }
             Message::NotesOpenInObsidian => {
+                self.notes.save();
                 if let Some(url) = self.notes.active_note_meta().and_then(|m| m.obsidian_url()) {
                     if let Err(err) = crate::links::open_url_after_confirmation(&url) {
                         self.notes.error = Some(err);
                     }
                 }
             }
-            Message::NotesMarkdownLinkClicked(url) => {
-                if url.scheme() == ORBIT_NOTE_SCHEME {
-                    if let Some((target, heading)) = decode_orbit_note_url(url.as_str()) {
-                        let raw = match heading {
-                            Some(ref h) if !h.is_empty() => format!("{target}#{h}"),
-                            _ => target,
-                        };
-                        let target = self.notes_target_vault();
-                        let template = self.note_template_text();
-                        if let Err(err) = self.notes.open_or_create_wikilink(
-                            &raw,
-                            &self.config.vaults,
-                            target.as_deref(),
-                            template.as_deref(),
-                        ) {
-                            self.notes.error = Some(err);
-                        }
-                    }
-                } else {
-                    let external = self.modifiers.shift();
-                    self.open_web_url(url.as_str(), external);
-                }
-            }
-            Message::NotesOpenProjectNote => {
-                self.open_project_note_in_panel();
-            }
-            Message::NotesOpenDailyNote => {
-                self.open_daily_note_in_panel();
-            }
+            Message::NotesOpenProjectNote => return self.open_project_note_in_panel(),
+            Message::NotesOpenDailyNote => return self.open_daily_note_in_panel(),
             Message::NotesBeginCreate => {
                 self.notes.set_open(true);
                 self.notes.begin_create_note();
@@ -5474,6 +5415,7 @@ impl OrbitApp {
                     self.notes.error = Some(err);
                 }
                 self.sync_terminal_focus();
+                return self.focus_note_if_writing();
             }
             Message::NotesCancelCreate => {
                 self.notes.cancel_create_note();
@@ -8535,48 +8477,6 @@ impl OrbitApp {
         }
         col = col.push_maybe(self.view_hidden_server_projects());
         Some(col.into())
-    }
-
-    /// A shell code block of a note, with buttons to run it or type it at the prompt.
-    fn view_note_command_cell<'a>(&self, lang: &'a str, code: &'a str) -> Element<'a, Message> {
-        let tokens = self.active_tokens;
-        let run = button(
-            row![
-                icons::icon(Icon::Zap, 11.0, tokens.on_accent),
-                ui_text(tr("Rodar"), tokens).size(11),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        )
-        .padding([3, 8])
-        .style(theme::primary_button)
-        .on_press(Message::NotesRunCommand(code.to_string(), true));
-        let insert = button(ui_text(tr("Inserir no prompt"), tokens).size(11))
-            .padding([3, 8])
-            .style(theme::secondary_button)
-            .on_press(Message::NotesRunCommand(code.to_string(), false));
-        let header = row![
-            text(lang).size(10).color(tokens.text_muted),
-            horizontal_space(),
-            insert,
-            run,
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        container(
-            column![
-                header,
-                text(code)
-                    .font(self.appearance.font_for_style(false, false))
-                    .size(12)
-                    .color(tokens.text_primary),
-            ]
-            .spacing(6),
-        )
-        .padding([8, 10])
-        .width(Length::Fill)
-        .style(theme::settings_section_card)
-        .into()
     }
 
     fn view_explorer_panel(&self) -> Element<'_, Message> {
@@ -16383,14 +16283,12 @@ impl OrbitApp {
             AppShortcut::QuickOpenFile => self.toggle_file_finder(),
             AppShortcut::OpenFileDialog => self.trigger_open_file_dialog(),
             AppShortcut::SaveFile => {
-                if self.notes.is_open() && self.notes.is_editing() {
-                    if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
-                        self.notes.error = Some(err);
-                    }
+                if self.tool_tab_active(ToolTabKind::Notes) {
+                    self.notes.save();
+                    self.scan_vaults_if_stale()
                 } else {
-                    return self.save_active_editor();
+                    self.save_active_editor()
                 }
-                Task::none()
             }
             AppShortcut::FindInFile => {
                 if self.active_editor().is_some() {
@@ -16909,12 +16807,8 @@ impl OrbitApp {
             Command::SaveScrollback => {
                 task = self.save_scrollback();
             }
-            Command::OpenProjectNote => {
-                self.open_project_note_in_panel();
-            }
-            Command::OpenDailyNote => {
-                self.open_daily_note_in_panel();
-            }
+            Command::OpenProjectNote => task = self.open_project_note_in_panel(),
+            Command::OpenDailyNote => task = self.open_daily_note_in_panel(),
             Command::CreateNote => {
                 self.show_sidebar(ActivityItem::Notes);
                 self.open_tool_tab(ToolTabKind::Notes);
@@ -17139,7 +17033,7 @@ impl OrbitApp {
             || self.file_finder.is_open()
             || self.explorer.has_inline_action()
             || self.notes.creating_note
-            || (self.notes.is_open() && self.notes.is_editing())
+            || self.note_has_keyboard()
             || self.pending_close.is_some()
             || self.pending_dirty_close.is_some()
             || self.explorer_menu.is_open()
@@ -22669,6 +22563,14 @@ impl OrbitApp {
             self.sync_terminal_focus();
             return Task::none();
         }
+        if let Err(err) = self.notes.save_before_exit() {
+            // Neither the note nor a copy could be written. Closing again leaves it behind.
+            if self.notes.warn_before_exit(err) {
+                self.open_tool_tab(ToolTabKind::Notes);
+                self.sync_terminal_focus();
+                return Task::none();
+            }
+        }
         self.finalize_window_close(window_id)
     }
 
@@ -22830,6 +22732,7 @@ impl OrbitApp {
 
     /// Settings, open tabs and terminal history, on disk when this returns.
     fn save_before_exit(&mut self) {
+        let _ = self.notes.save_before_exit();
         self.persist_config();
         self.persist_state();
         self.save_scrollbacks_now();
@@ -24389,7 +24292,7 @@ impl OrbitApp {
         self.persist_state();
     }
 
-    fn open_project_note_in_panel(&mut self) {
+    fn open_project_note_in_panel(&mut self) -> Task<Message> {
         self.active_activity = ActivityItem::Notes;
         self.open_tool_tab(ToolTabKind::Notes);
         let ws_name = self
@@ -24411,9 +24314,10 @@ impl OrbitApp {
             }
         }
         self.sync_terminal_focus();
+        self.focus_note_if_writing()
     }
 
-    fn open_daily_note_in_panel(&mut self) {
+    fn open_daily_note_in_panel(&mut self) -> Task<Message> {
         self.active_activity = ActivityItem::Notes;
         self.open_tool_tab(ToolTabKind::Notes);
         self.notes.set_open(true);
@@ -24431,6 +24335,7 @@ impl OrbitApp {
             }
         }
         self.sync_terminal_focus();
+        self.focus_note_if_writing()
     }
 
     fn view_notes_sidebar(&self) -> Element<'_, Message> {
@@ -25006,290 +24911,6 @@ impl OrbitApp {
             );
         }
         col
-    }
-
-    fn view_notes_stage(&self) -> Element<'_, Message> {
-        let tokens = self.active_tokens;
-        let active_path = self.notes.active_note_path();
-        let mut panel_col = column![].spacing(8);
-
-        let Some(note_path) = active_path.filter(|_| !self.config.vaults.is_empty()) else {
-            let (message, label, msg) = if self.config.vaults.is_empty() {
-                (
-                    tr("Configure um vault Obsidian para abrir notas."),
-                    tr("Configurar vault"),
-                    Message::OpenSettingsNotes,
-                )
-            } else {
-                (
-                    tr("Selecione uma nota na lista ao lado."),
-                    tr("Nota de hoje"),
-                    Message::NotesOpenDailyNote,
-                )
-            };
-            return container(
-                column![
-                    icons::icon(Icon::FileMarkdown, 22.0, tokens.text_muted),
-                    ui_text(message, tokens).size(12).color(tokens.text_muted),
-                    button(ui_text(label, tokens).size(11))
-                        .padding([6, 12])
-                        .style(theme::secondary_button)
-                        .on_press(msg),
-                ]
-                .spacing(10)
-                .align_x(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(theme::editor_root_container)
-            .into();
-        };
-        {
-            let note_meta = self.notes.active_note_meta();
-            let note_title = note_meta
-                .map(|m| m.title.clone())
-                .or_else(|| {
-                    note_path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                })
-                .unwrap_or_else(|| tr("Nota").to_string());
-            let note_rel = note_meta
-                .map(|m| m.relative_path.clone())
-                .unwrap_or_else(|| note_path.display().to_string());
-
-            let dirty_marker = if self.notes.is_editor_dirty() {
-                " *"
-            } else {
-                ""
-            };
-            let mut note_header = row![column![
-                text(format!("{note_title}{dirty_marker}"))
-                    .size(13)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary),
-                ui_text(note_rel, tokens).size(10).color(tokens.text_muted),
-            ]
-            .spacing(1)
-            .width(Length::Fill),]
-            .spacing(4)
-            .align_y(Alignment::Center);
-
-            if self.notes.is_editing() {
-                note_header = note_header
-                    .push(
-                        button(
-                            row![
-                                icons::icon(Icon::Save, 11.0, tokens.text_primary),
-                                ui_text(tr("Salvar"), tokens).size(10),
-                            ]
-                            .spacing(4)
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([4, 8])
-                        .style(theme::primary_button)
-                        .on_press(Message::NotesSaveActive),
-                    )
-                    .push(
-                        button(ui_text(tr("Ver"), tokens).size(10))
-                            .padding([4, 8])
-                            .style(theme::secondary_button)
-                            .on_press(Message::NotesToggleEdit(false)),
-                    );
-            } else {
-                note_header = note_header.push(
-                    button(
-                        row![
-                            icons::icon(Icon::Edit, 11.0, tokens.text_secondary),
-                            ui_text(tr("Editar"), tokens).size(10),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([4, 8])
-                    .style(theme::secondary_button)
-                    .on_press(Message::NotesToggleEdit(true)),
-                );
-            }
-
-            if note_meta.is_some_and(|m| m.obsidian_url().is_some()) {
-                note_header = note_header.push(
-                    tooltip(
-                        button(ui_text("Obsidian", tokens).size(10))
-                            .padding([4, 8])
-                            .style(theme::secondary_button)
-                            .on_press(Message::NotesOpenInObsidian),
-                        container(
-                            text(tr("Abrir no Obsidian"))
-                                .size(11)
-                                .font(tokens.font_medium())
-                                .color(tokens.text_primary),
-                        )
-                        .padding([4, 8])
-                        .style(theme::tooltip_box),
-                        tooltip::Position::Bottom,
-                    )
-                    .gap(6),
-                );
-            }
-
-            note_header = note_header
-                .push(
-                    button(icons::icon(Icon::ExternalLink, 11.0, tokens.text_muted))
-                        .padding([4, 5])
-                        .style(theme::icon_ghost_button)
-                        .on_press(Message::NotesOpenInEditorTab(note_path.to_path_buf())),
-                )
-                .push(
-                    button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
-                        .padding([4, 5])
-                        .style(theme::icon_ghost_button)
-                        .on_press(Message::NotesCloseActiveNote),
-                );
-
-            panel_col = panel_col.push(note_header);
-
-            if let Some(heading) = self.notes.active_heading() {
-                panel_col = panel_col.push(
-                    container(
-                        ui_text(trf("Seção: #{heading}", &[("heading", &heading)]), tokens)
-                            .size(10)
-                            .color(tokens.accent),
-                    )
-                    .padding([2, 7])
-                    .style(theme::status_badge(tokens.accent)),
-                );
-            }
-
-            if self.notes.is_editing() {
-                let note_editor = text_editor(&self.notes.editor_content)
-                    .placeholder(tr("Escreva sua nota em Markdown..."))
-                    .font(FONT_REGULAR)
-                    .size(Pixels(13.0))
-                    .padding(10)
-                    .height(Length::Fill)
-                    .highlight_with::<crate::code_highlight::Highlighter>(
-                        crate::code_highlight::Settings::new("md", &tokens),
-                        crate::code_highlight::Highlight::editor_format,
-                    )
-                    .on_action(Message::NotesEditorAction)
-                    .key_binding(notes_editor_key_binding)
-                    .style(theme::code_editor_style);
-
-                panel_col = panel_col.push(note_editor);
-            } else {
-                let mut reader_col = column![].spacing(10);
-
-                if let Some(meta) = note_meta {
-                    if !meta.tags.is_empty() {
-                        let mut note_tags_row = row![].spacing(4);
-                        for tag in &meta.tags {
-                            note_tags_row = note_tags_row.push(
-                                button(ui_text(format!("#{tag}"), tokens).size(10))
-                                    .padding([2, 6])
-                                    .style(theme::choice_button(
-                                        self.notes.selected_tag.as_deref() == Some(tag.as_str()),
-                                    ))
-                                    .on_press(Message::NotesToggleTag(tag.clone())),
-                            );
-                        }
-                        reader_col = reader_col.push(note_tags_row);
-                    }
-                }
-
-                let md_style = markdown::Style {
-                    inline_code_highlight: markdown::Highlight {
-                        background: tokens.bg_surface_alt.into(),
-                        border: iced::border::rounded(3),
-                    },
-                    inline_code_padding: Padding::from([1, 4]),
-                    inline_code_color: tokens.text_primary,
-                    link_color: tokens.accent,
-                };
-                let md_settings = markdown::Settings {
-                    h1_size: Pixels(22.0),
-                    h2_size: Pixels(19.0),
-                    h3_size: Pixels(16.0),
-                    h4_size: Pixels(14.0),
-                    code_size: Pixels(12.0),
-                    ..markdown::Settings::with_text_size(13)
-                };
-                for segment in self.notes.segments() {
-                    let piece: Element<'_, Message> = match segment {
-                        note_cells::NoteSegment::Markdown(items) => {
-                            markdown::view(items, md_settings, md_style)
-                                .map(Message::NotesMarkdownLinkClicked)
-                        }
-                        note_cells::NoteSegment::Command { lang, code } => {
-                            self.view_note_command_cell(lang, code)
-                        }
-                    };
-                    reader_col = reader_col.push(container(piece).width(Length::Fill));
-                }
-
-                let backlinks = self.notes.active_backlinks();
-                reader_col = reader_col.push(horizontal_rule(1).style(theme::subtle_rule));
-                let mut bl_col = column![text(format!("BACKLINKS ({})", backlinks.len()))
-                    .size(10)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_muted)]
-                .spacing(4);
-
-                if backlinks.is_empty() {
-                    bl_col = bl_col.push(
-                        ui_text(tr("Nenhuma outra nota aponta para esta."), tokens)
-                            .size(11)
-                            .color(tokens.text_muted),
-                    );
-                } else {
-                    for bl in backlinks {
-                        let target_label = match bl.heading.as_deref() {
-                            Some(h) => format!("{} (#{h})", bl.source_title),
-                            None => bl.source_title.clone(),
-                        };
-                        bl_col = bl_col.push(
-                            button(
-                                column![
-                                    row![
-                                        icons::icon(Icon::Link, 10.0, tokens.accent),
-                                        text(target_label)
-                                            .size(11)
-                                            .font(tokens.font_medium())
-                                            .color(tokens.text_primary),
-                                    ]
-                                    .spacing(5)
-                                    .align_y(Alignment::Center),
-                                    ui_text(bl.context.clone(), tokens)
-                                        .size(10)
-                                        .color(tokens.text_muted),
-                                ]
-                                .spacing(2),
-                            )
-                            .width(Length::Fill)
-                            .padding([5, 7])
-                            .style(theme::nav_item_button(false))
-                            .on_press(Message::NotesSelectNote(bl.source_path.clone())),
-                        );
-                    }
-                }
-                reader_col = reader_col.push(bl_col);
-
-                panel_col = panel_col.push(
-                    scrollable(container(reader_col).padding([4, 6]).width(Length::Fill))
-                        .height(Length::Fill)
-                        .width(Length::Fill)
-                        .style(theme::subtle_scrollbar),
-                );
-            }
-        }
-
-        container(panel_col.padding([12, 16]).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::editor_root_container)
-            .into()
     }
 
     fn view_browser_panel(&self) -> Element<'_, Message> {
@@ -26797,21 +26418,6 @@ fn editor_key_binding(
             ]));
         }
         return None;
-    }
-    text_editor::Binding::from_key_press(press)
-}
-
-/// Teclas do editor de notas: `Ctrl+V` passa pelo app (URL sobre seleção vira link) e
-/// `Ctrl+Z` desfaz essa colagem; o resto segue o padrão do iced.
-fn notes_editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
-    if press.status != text_editor::Status::Focused {
-        return None;
-    }
-    if crate::markdown_paste::is_link_paste_press(&press) {
-        return Some(text_editor::Binding::Custom(Message::NotesPaste));
-    }
-    if let Some(redo) = undo_press(&press.key, press.modifiers) {
-        return Some(text_editor::Binding::Custom(Message::NotesUndo(redo)));
     }
     text_editor::Binding::from_key_press(press)
 }
