@@ -157,7 +157,6 @@ pub struct Picture {
 #[derive(Debug, Clone)]
 pub struct Tile {
     pub handle: image::Handle,
-    pub x: f32,
     pub y: f32,
     pub size: (f32, f32),
 }
@@ -325,7 +324,6 @@ fn raster(svg: &str, plan: Plan) -> Result<Vec<Tile>, String> {
                 .collect();
             tiles.push(Tile {
                 handle: image::Handle::from_rgba(tw, th, pixels),
-                x: x0 as f32 / plan.factor,
                 y: y0 as f32 / plan.factor,
                 size: (tw as f32 / plan.factor, th as f32 / plan.factor),
             });
@@ -336,13 +334,26 @@ fn raster(svg: &str, plan: Plan) -> Result<Vec<Tile>, String> {
     Ok(tiles)
 }
 
-/// Fontes do sistema, lidas uma vez na thread de desenho.
+/// Fontes do sistema, lidas uma vez na thread de desenho. Sem Arial (Linux, por exemplo), o
+/// `sans-serif` do fontdb continua apontando para Arial e o texto some; então usa a primeira
+/// família instalada como sans-serif. Sem nenhuma fonte, o texto não é desenhado (sem pânico).
 fn fonts() -> Arc<usvg::fontdb::Database> {
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     FONTS
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
+            let has_arial = db
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == "Arial"));
+            if !has_arial {
+                let first = db
+                    .faces()
+                    .find_map(|face| face.families.first().map(|(name, _)| name.clone()));
+                if let Some(name) = first {
+                    db.set_sans_serif_family(name);
+                }
+            }
             Arc::new(db)
         })
         .clone()
@@ -1009,14 +1020,23 @@ mod tests {
         let diagram = render(&wide_flowchart()).unwrap();
         let picture = picture(&diagram, true, 2.0).unwrap();
         assert!(picture.tiles.len() > 1, "wide image is split");
-        let mut x = 0.0;
         for tile in &picture.tiles {
             let (w, h, _) = pixels_of(&tile.handle);
             assert!(w <= TILE_PHYSICAL && h <= TILE_PHYSICAL);
-            assert!((tile.x - x).abs() < 0.01, "tiles are contiguous");
-            x += tile.size.0;
         }
-        assert!((x - picture.size.0).abs() < 0.01);
+        // Os pedaços de cada linha (mesmo y, na ordem) somam a largura; as linhas somam a altura.
+        let mut rows: Vec<(f32, f32, f32)> = Vec::new();
+        for tile in &picture.tiles {
+            match rows.last_mut() {
+                Some(row) if row.0 == tile.y => row.1 += tile.size.0,
+                _ => rows.push((tile.y, tile.size.0, tile.size.1)),
+            }
+        }
+        for (_, width, _) in &rows {
+            assert!((width - picture.size.0).abs() < 0.01);
+        }
+        let height: f32 = rows.iter().map(|row| row.2).sum();
+        assert!((height - picture.size.1).abs() < 0.01);
     }
 
     #[test]
@@ -1030,7 +1050,10 @@ mod tests {
         assert!(labelled_pixels.chunks(4).any(|px| px[3] > 0));
         assert_eq!(labelled_pixels.len(), (lw * lh * 4) as usize);
         assert_eq!(empty_pixels.len(), (ew * eh * 4) as usize);
-        assert_ne!(labelled_pixels, empty_pixels);
+        // Sem nenhuma fonte instalada (CI sem fontes) o texto não sai; a comparação só vale com fontes.
+        if !fonts().is_empty() {
+            assert_ne!(labelled_pixels, empty_pixels);
+        }
     }
 
     #[test]
