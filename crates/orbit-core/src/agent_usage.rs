@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -77,6 +77,8 @@ pub struct SessionUsage {
     /// Tokens por modelo, base da estimativa de custo (o Claude Code pode trocar de modelo no
     /// meio da sessão). Vazio no Codex.
     pub by_model: BTreeMap<String, TokenUsage>,
+    /// Tokens per local day and model, from the time of each response. Claude Code only.
+    pub by_day: BTreeMap<NaiveDate, BTreeMap<String, TokenUsage>>,
     /// Prompt cache as of the latest response. Claude Code only.
     pub cache: Option<CacheState>,
 }
@@ -156,6 +158,8 @@ pub struct ClaudeUsageReader {
     by_message: HashMap<String, TokenUsage>,
     /// Modelo de cada resposta, pela mesma chave de `by_message`.
     message_model: HashMap<String, String>,
+    /// Local day of each response, by the same key.
+    message_day: HashMap<String, NaiveDate>,
     order: Vec<String>,
     anonymous: usize,
     model: Option<String>,
@@ -233,22 +237,34 @@ impl ClaudeUsageReader {
             self.order.push(key.clone());
         }
         if let Some(model) = message.model.filter(|m| !m.starts_with('<')) {
-            self.message_model.insert(key, model.clone());
+            self.message_model.insert(key.clone(), model.clone());
             self.model = Some(model);
         }
         self.last_prompt = usage.prompt();
+        let at = line.timestamp.and_then(|t| t.parse::<DateTime<Utc>>().ok());
+        if let Some(at) = at {
+            // The first line of a response fixes its day.
+            self.message_day
+                .entry(key.clone())
+                .or_insert_with(|| at.with_timezone(&Local).date_naive());
+        }
         // A subagent has its own cache.
         if !line.sidechain {
-            let at = line.timestamp.and_then(|t| t.parse::<DateTime<Utc>>().ok());
             if let Some(at) = at {
                 self.cache = CacheState::after_response(self.cache.as_ref(), &usage, at);
             }
         }
     }
 
+    /// The transcript being read, once found.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     pub fn summary(&self) -> SessionUsage {
         let mut totals = TokenUsage::default();
         let mut by_model: BTreeMap<String, TokenUsage> = BTreeMap::new();
+        let mut by_day: BTreeMap<NaiveDate, BTreeMap<String, TokenUsage>> = BTreeMap::new();
         for (key, usage) in &self.by_message {
             totals.add(usage);
             let model = self
@@ -256,6 +272,10 @@ impl ClaudeUsageReader {
                 .get(key)
                 .cloned()
                 .unwrap_or_else(|| "?".to_string());
+            if let Some(day) = self.message_day.get(key) {
+                let models = by_day.entry(*day).or_default();
+                models.entry(model.clone()).or_default().add(usage);
+            }
             by_model.entry(model).or_default().add(usage);
         }
         SessionUsage {
@@ -265,6 +285,7 @@ impl ClaudeUsageReader {
             last_prompt: self.last_prompt,
             context_window: None,
             by_model,
+            by_day,
             cache: self.cache,
         }
     }
@@ -577,5 +598,30 @@ mod tests {
         assert_eq!(compact_count_in(en, 3_140_000), "3.1M");
         assert_eq!(grouped_count_in(en, 1_234_567), "1,234,567");
         assert_eq!(grouped_count_in(Language::Portuguese, 6_300), "6.300");
+    }
+}
+
+#[cfg(test)]
+mod by_day_tests {
+    use super::*;
+
+    #[test]
+    fn responses_are_split_by_the_local_day_of_their_time() {
+        let line = |id: &str, at: &str| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{at}","message":{{"id":"{id}","model":"m","usage":{{"input_tokens":10}}}}}}"#
+            ) + "\n"
+        };
+        let mut reader = ClaudeUsageReader::default();
+        reader.feed(line("a", "2026-12-01T12:00:00Z").as_bytes());
+        reader.feed(line("b", "2026-12-03T12:00:00Z").as_bytes());
+        reader.feed(line("a", "2026-12-03T12:00:00Z").as_bytes());
+        let days: Vec<u64> = reader
+            .summary()
+            .by_day
+            .values()
+            .map(|models| models.values().map(TokenUsage::total).sum())
+            .collect();
+        assert_eq!(days, vec![10, 10]);
     }
 }

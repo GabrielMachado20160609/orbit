@@ -286,7 +286,8 @@ impl EditorDocument {
     }
 
     /// Grava um buffer virtual em `path`; depois disso ele passa a ser um arquivo normal.
-    pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
+    /// Returns the text the buffer had before this save.
+    pub fn save_as(&mut self, path: PathBuf) -> Result<String, String> {
         let serialized = self.serialize_text();
         fs::write(&path, serialized.as_bytes()).map_err(|err| {
             trf(
@@ -304,10 +305,10 @@ impl EditorDocument {
         self.conflict = None;
         self.path = path;
         self.virtual_title = None;
-        self.saved_text = serialized;
+        let previous = std::mem::replace(&mut self.saved_text, serialized);
         self.dirty = false;
         self.status_notice = None;
-        Ok(())
+        Ok(previous)
     }
 
     /// O arquivo mudou de nome ou de pasta; o texto e o que falta salvar continuam aqui.
@@ -468,7 +469,8 @@ impl EditorDocument {
     }
 
     /// Write current buffer contents to disk and clear the dirty indicator.
-    pub fn save(&mut self) -> Result<(), String> {
+    /// Returns the previously saved text.
+    pub fn save(&mut self) -> Result<String, String> {
         if self.is_virtual() {
             return Err(tr("Buffer virtual: use Salvar como").to_string());
         }
@@ -502,7 +504,7 @@ impl EditorDocument {
                 &[("path", &self.path.display()), ("err", &err)],
             )
         })?;
-        self.saved_text = serialized;
+        let previous = std::mem::replace(&mut self.saved_text, serialized);
         self.dirty = false;
         self.disk_stamp = DiskStamp::read(&self.path);
         self.overwrite_armed = None;
@@ -510,7 +512,12 @@ impl EditorDocument {
         self.missing = false;
         // The status bar already shows a "Salvo" state badge; keep notices for other messages.
         self.status_notice = None;
-        Ok(())
+        Ok(previous)
+    }
+
+    /// The text as last read from or written to disk.
+    pub fn saved_text(&self) -> &str {
+        &self.saved_text
     }
 
     /// O arquivo no disco tem outro conteúdo que o lido ou salvo pela última vez.
@@ -2426,5 +2433,26 @@ mod tests {
         assert_eq!(line, Some(7));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod saved_text_tests {
+    use super::*;
+
+    #[test]
+    fn saving_returns_the_previously_saved_text() {
+        let dir = std::env::temp_dir().join(format!("orbit-saved-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        let mut doc = EditorDocument::from_virtual("out".to_string(), "one\n");
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('!')));
+        let before = doc.save_as(path.clone()).unwrap();
+        assert_eq!(before, "one\n");
+        assert_eq!(doc.saved_text(), "!one\n");
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('?')));
+        assert_eq!(doc.save().unwrap(), "!one\n");
+        assert_eq!(doc.saved_text(), "!?one\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

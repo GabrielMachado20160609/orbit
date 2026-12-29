@@ -327,6 +327,7 @@ impl StatusSnapshot {
     pub fn session_usage(&self) -> Option<SessionUsage> {
         let totals = self.tokens?;
         Some(SessionUsage {
+            by_day: Default::default(),
             totals,
             responses: 0,
             model: self.model_name.clone().or_else(|| self.model.clone()),

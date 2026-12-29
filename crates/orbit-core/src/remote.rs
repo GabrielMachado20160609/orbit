@@ -26,6 +26,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::activity_metrics::{ActivityStore, DailyRange, Metric, ProjectKey, Query, Series};
 use crate::agent_hooks::{AskKind, AskQuestion};
 use crate::flow::{keep_within, FlowView, SessionMetrics, MAX_FLOW_STATE_BYTES};
 use crate::orchestrator_history::{OrchestratorRunRecord, RunOutcome, SubtaskRecord};
@@ -112,6 +113,8 @@ pub mod capabilities {
     /// [`super::RemoteMessage::StartSelfUpdate`]. Sent even when this installation cannot update
     /// itself, so that the client can say why; absent when the owner of the host opted out.
     pub const REMOTE_UPDATE: &str = "remote_update";
+    /// Host records activity and answers [`super::RemoteMessage::GetActivityMetrics`].
+    pub const ACTIVITY_METRICS: &str = "activity_metrics";
 }
 
 /// Codes in the `error` field of the [`capabilities::FLOW_CONTROL`] replies.
@@ -1620,6 +1623,32 @@ pub enum RemoteMessage {
         #[serde(default)]
         queued: Vec<String>,
     },
+    /// Asks for the activity insights ([`capabilities::ACTIVITY_METRICS`]). `metric` picks the
+    /// heatmap value (`contributions`, `lines`, `tokens` or `cost`), `days` is 14 or 30 and
+    /// `project` is an id of a previous reply.
+    GetActivityMetrics {
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        metric: String,
+        #[serde(default)]
+        days: u32,
+    },
+    /// Reply to [`RemoteMessage::GetActivityMetrics`], echoing `project` and `metric`.
+    ActivityMetricsResult {
+        /// The day of the host; clients use it instead of their own date.
+        today: String,
+        #[serde(default)]
+        tracked_since: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+        metric: String,
+        heatmap: Box<RemoteActivityHeatmap>,
+        daily: Box<RemoteActivitySeries>,
+        monthly: Box<RemoteActivitySeries>,
+        #[serde(default)]
+        projects: Vec<RemoteActivityProject>,
+    },
     /// Request agent quota & usage summary (Claude, Antigravity, recent sessions).
     GetAgentUsage,
     /// Agent quota & usage summary matching desktop "Custos e uso".
@@ -2504,16 +2533,29 @@ pub fn git_workspace_commit(
     message: &str,
     force_with_secrets: bool,
 ) -> Vec<RemoteMessage> {
+    git_workspace_commit_with_oid(cwd, workspace_id, message, force_with_secrets).0
+}
+
+/// Like [`git_workspace_commit`], also returning the repository root and the new commit.
+pub fn git_workspace_commit_with_oid(
+    cwd: &Path,
+    workspace_id: String,
+    message: &str,
+    force_with_secrets: bool,
+) -> (Vec<RemoteMessage>, Option<(PathBuf, String)>) {
     let root = match git_root_or_err(cwd) {
         Ok(r) => r,
         Err(e) => {
-            return vec![RemoteMessage::GitOpResult {
-                workspace_id,
-                op: "commit".to_string(),
-                ok: false,
-                message: e.to_string(),
-                secret_warning: false,
-            }];
+            return (
+                vec![RemoteMessage::GitOpResult {
+                    workspace_id,
+                    op: "commit".to_string(),
+                    ok: false,
+                    message: e.to_string(),
+                    secret_warning: false,
+                }],
+                None,
+            );
         }
     };
     if !force_with_secrets {
@@ -2524,42 +2566,51 @@ pub fn git_workspace_commit(
                 } else {
                     String::new()
                 };
-                return vec![RemoteMessage::GitOpResult {
-                    workspace_id,
-                    op: "commit".to_string(),
-                    ok: false,
-                    message: trf(
-                        "Possível segredo em {path}:{line}{extra}",
-                        &[
-                            ("path", &first.path),
-                            ("line", &first.line),
-                            ("extra", &extra),
-                        ],
-                    ),
-                    secret_warning: true,
-                }];
+                return (
+                    vec![RemoteMessage::GitOpResult {
+                        workspace_id,
+                        op: "commit".to_string(),
+                        ok: false,
+                        message: trf(
+                            "Possível segredo em {path}:{line}{extra}",
+                            &[
+                                ("path", &first.path),
+                                ("line", &first.line),
+                                ("extra", &extra),
+                            ],
+                        ),
+                        secret_warning: true,
+                    }],
+                    None,
+                );
             }
         }
     }
     match crate::git::commit(&root, message) {
-        Ok(short) => vec![
-            RemoteMessage::GitOpResult {
-                workspace_id: workspace_id.clone(),
+        Ok(short) => (
+            vec![
+                RemoteMessage::GitOpResult {
+                    workspace_id: workspace_id.clone(),
+                    op: "commit".to_string(),
+                    ok: true,
+                    message: trf("Commit {hash} criado", &[("hash", &short)]),
+                    secret_warning: false,
+                },
+                git_workspace_status(&root, workspace_id.clone()),
+                git_workspace_log(&root, workspace_id, Some(40)),
+            ],
+            Some((root, short)),
+        ),
+        Err(e) => (
+            vec![RemoteMessage::GitOpResult {
+                workspace_id,
                 op: "commit".to_string(),
-                ok: true,
-                message: trf("Commit {hash} criado", &[("hash", &short)]),
+                ok: false,
+                message: e.to_string(),
                 secret_warning: false,
-            },
-            git_workspace_status(&root, workspace_id.clone()),
-            git_workspace_log(&root, workspace_id, Some(40)),
-        ],
-        Err(e) => vec![RemoteMessage::GitOpResult {
-            workspace_id,
-            op: "commit".to_string(),
-            ok: false,
-            message: e.to_string(),
-            secret_warning: false,
-        }],
+            }],
+            None,
+        ),
     }
 }
 
@@ -2750,6 +2801,123 @@ pub struct RemoteNoteSummary {
     pub tags: Vec<String>,
     #[serde(default)]
     pub vault_index: usize,
+}
+
+/// Heatmap of [`RemoteMessage::ActivityMetricsResult`]: one value and level per day.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteActivityHeatmap {
+    pub start: String,
+    pub values: Vec<u64>,
+    /// One digit (0 to 4) per value.
+    pub levels: String,
+    pub current_streak: u32,
+    pub longest_streak: u32,
+    pub active_days: u32,
+}
+
+/// Dense columns from `start`, one day or one month per entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteActivitySeries {
+    pub start: String,
+    pub commits: Vec<u32>,
+    pub turns: Vec<u32>,
+    pub files: Vec<u32>,
+    pub added: Vec<u64>,
+    pub removed: Vec<u64>,
+    pub tokens: Vec<u64>,
+    pub cost_micros: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteActivityProject {
+    pub id: String,
+    pub name: String,
+}
+
+/// Most projects listed in one activity reply, and the longest name of each.
+const ACTIVITY_PROJECTS: usize = 20;
+const ACTIVITY_NAME_CHARS: usize = 40;
+
+/// Answers [`RemoteMessage::GetActivityMetrics`] from the recorded activity.
+pub fn activity_metrics_message(
+    store: &ActivityStore,
+    project: Option<String>,
+    metric: &str,
+    days: u32,
+    today: chrono::NaiveDate,
+) -> RemoteMessage {
+    let (kind, metric) = match metric {
+        "lines" => (Metric::Lines, "lines"),
+        "tokens" => (Metric::Tokens, "tokens"),
+        "cost" => (Metric::Cost, "cost"),
+        _ => (Metric::Contributions, "contributions"),
+    };
+    let wanted = project.clone().map(ProjectKey);
+    if wanted
+        .as_ref()
+        .is_some_and(|key| !store.projects.contains_key(key))
+    {
+        return RemoteMessage::Error {
+            code: "invalid_payload".to_string(),
+            message: "Unknown activity project".to_string(),
+        };
+    }
+    let insights = store.insights(&Query {
+        today,
+        project: wanted,
+        metric: kind,
+        daily: if days > 14 {
+            DailyRange::D30
+        } else {
+            DailyRange::D14
+        },
+    });
+    let series = |series: Series| {
+        let rows = &series.rows;
+        RemoteActivitySeries {
+            start: series.start.to_string(),
+            commits: rows.iter().map(|r| r.commits).collect(),
+            turns: rows.iter().map(|r| r.turns).collect(),
+            files: rows.iter().map(|r| r.files).collect(),
+            added: rows.iter().map(|r| r.added).collect(),
+            removed: rows.iter().map(|r| r.removed).collect(),
+            tokens: rows.iter().map(|r| r.tokens).collect(),
+            cost_micros: rows.iter().map(|r| r.cost_micros).collect(),
+        }
+    };
+    let heatmap = insights.heatmap;
+    RemoteMessage::ActivityMetricsResult {
+        today: today.to_string(),
+        tracked_since: insights.tracked_since.map(|day| day.to_string()),
+        project,
+        metric: metric.to_string(),
+        heatmap: Box::new(RemoteActivityHeatmap {
+            start: heatmap.start.to_string(),
+            values: heatmap.values,
+            levels: heatmap
+                .levels
+                .iter()
+                .map(|level| char::from(b'0' + (*level).min(4)))
+                .collect(),
+            current_streak: heatmap.current_streak,
+            longest_streak: heatmap.longest_streak,
+            active_days: heatmap.active_days,
+        }),
+        daily: Box::new(series(insights.daily)),
+        monthly: Box::new(series(insights.monthly)),
+        projects: store
+            .projects
+            .iter()
+            .take(ACTIVITY_PROJECTS)
+            .map(|(key, name)| RemoteActivityProject {
+                id: key.0.clone(),
+                name: name.chars().take(ACTIVITY_NAME_CHARS).collect(),
+            })
+            .collect(),
+    }
 }
 
 /// Quota and cost summary for one agent provider in [`RemoteMessage::AgentUsageResult`].
@@ -4855,5 +5023,73 @@ mod tests {
         };
         assert_eq!(status.phase, SelfUpdatePhase::Unknown);
         assert_eq!((status.target_version, status.unsaved_files), (None, 0));
+    }
+}
+
+#[cfg(test)]
+mod commit_oid_tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_commit_returns_its_oid_only_when_it_succeeds() {
+        let root = std::env::temp_dir().join(format!("orbit-phone-oid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let status = crate::git::git_command(&root).args(args).status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&["add", "a.txt"]);
+        let (_, commit) = git_workspace_commit_with_oid(&root, "ws".into(), "add a", false);
+        let (at, oid) = commit.expect("commit");
+        assert_eq!(at.canonicalize().unwrap(), root.canonicalize().unwrap());
+        assert!(!oid.is_empty());
+        // Nothing staged: the commit fails and reports no oid.
+        let (_, none) = git_workspace_commit_with_oid(&root, "ws".into(), "again", false);
+        assert!(none.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use crate::activity_metrics::{SourceEntry, WriteMode};
+
+    #[test]
+    fn the_activity_reply_fits_the_limit_and_refuses_unknown_projects() {
+        let today = chrono::NaiveDate::from_ymd_opt(2028, 2, 29).expect("date");
+        let mut store = ActivityStore::new();
+        for n in 0..30 {
+            let key = ProjectKey(format!("{n:016x}"));
+            store.name_project(&key, &format!("{n:02}{}", "p".repeat(60)), None);
+        }
+        for back in 0..371u64 {
+            let day = today - chrono::Days::new(back);
+            let stats = crate::activity_metrics::DayStats {
+                commits: 99_999,
+                added: 999_999,
+                tokens: 9_999_999,
+                ..Default::default()
+            };
+            store
+                .frozen
+                .entry(day)
+                .or_default()
+                .insert(ProjectKey(format!("{:016x}", 0)), stats);
+        }
+        let entry = SourceEntry::new(today, ProjectKey(format!("{:016x}", 0)));
+        store.record("x", entry, WriteMode::Add, today);
+        let reply = activity_metrics_message(&store, None, "tokens", 30, today);
+        let json = serde_json::to_string(&reply).expect("json");
+        assert!(json.len() <= 12 * 1024, "{} bytes", json.len());
+        assert!(matches!(
+            activity_metrics_message(&store, Some("nope".into()), "", 14, today),
+            RemoteMessage::Error { .. }
+        ));
     }
 }

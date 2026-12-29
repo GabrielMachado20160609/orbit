@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Activity record (engine for Activity Insights)**: the desktop app now keeps a local `activity.json` with commits made in the Git panel, the Git area (including amends) and from your phone, agent turns, lines changed by editor saves, commits and agent requests, commits agents make in the terminal (with request undo on), Flow commits, and daily agent tokens with an estimated cost. Lines edited and then committed are counted once. Desktop hosts answer a new `activity_metrics` remote capability. Nothing is sent anywhere and there is no screen for it yet; `[activity] enabled = false` in `config.toml` turns it off.
+
+### Fixed
+- Files saved by **Save all** on close and by **Save as** are now marked as saved by you, so undoing an agent request no longer treats them as the agent's changes.
+
 ## [0.110.0] - 2026-12-28
 
 ### Added

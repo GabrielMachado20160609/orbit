@@ -64,6 +64,26 @@ impl ThemeMode {
     }
 }
 
+/// `[activity]` in `config.toml`: the local record behind Activity Insights.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActivityConfig {
+    /// Record commits, agent turns and editor saves. `false` records nothing.
+    pub enabled: bool,
+}
+
+impl Default for ActivityConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl ActivityConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// User preferences persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -202,6 +222,9 @@ pub struct AppConfig {
     /// Guarda os arquivos do repositório antes de cada pedido a um agente, para poder desfazer.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub request_undo: bool,
+    /// Local activity record (`[activity] enabled = false` turns it off).
+    #[serde(default, skip_serializing_if = "ActivityConfig::is_default")]
+    pub activity: ActivityConfig,
     /// Agentes CLI cadastrados em Configurações > Agentes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_agents: Vec<crate::custom_agents::CustomAgent>,
@@ -583,6 +606,7 @@ impl Default for AppConfig {
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
+            activity: ActivityConfig::default(),
             worktree_setup: Default::default(),
             orchestrator_advisor: None,
             keybindings: Default::default(),
@@ -1929,6 +1953,15 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn activity_recording_is_on_by_default_and_can_be_turned_off() {
+        assert!(toml::from_str::<AppConfig>("").unwrap().activity.enabled);
+        let off: AppConfig = toml::from_str("[activity]\nenabled = false\n").unwrap();
+        assert!(!off.activity.enabled);
+        let text = toml::to_string(&off).unwrap();
+        assert!(text.contains("[activity]\nenabled = false"), "{text}");
+    }
+
+    #[test]
     fn round_trips_app_config_toml_and_clamps_font_size() {
         let dir = temp_test_dir("config-roundtrip");
         let store = OrbitStorage::new(&dir);
@@ -1991,6 +2024,7 @@ host = "-oProxyCommand=x"
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
+            activity: Default::default(),
             worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 7,
@@ -2116,6 +2150,7 @@ host = "-oProxyCommand=x"
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
+            activity: Default::default(),
             worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 0,

@@ -635,3 +635,57 @@ fn a_worktree_index_that_lost_its_objects_is_rebuilt() {
     let second = there.capture().unwrap();
     assert!(there.blob_in(&second.tree, "solto.txt").unwrap().is_some());
 }
+
+fn commit_as_ana(lab: &Lab, message: &str) -> String {
+    git_in(&lab.root, &["config", "user.email", "ana@example.com"]);
+    git_in(&lab.root, &["add", "-A"]);
+    git_in(&lab.root, &["commit", "-qm", message]);
+    git_in(&lab.root, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+#[test]
+fn an_agent_delta_reports_its_commit_and_edits_only_once() {
+    let lab = Lab::new("delta-commit");
+    lab.begin();
+    lab.write("c.txt", "one\ntwo\n");
+    let oid = commit_as_ana(&lab, "agent");
+    lab.finish();
+    let delta = lab.repo.take_agent_delta(lab.tab).unwrap().unwrap();
+    assert_eq!(delta.commits, vec![oid]);
+    assert_eq!(
+        (delta.files[0].path.as_str(), delta.files[0].added),
+        ("c.txt", 2)
+    );
+    let again = lab.repo.take_agent_delta(lab.tab).unwrap().unwrap();
+    assert!(again.files.is_empty() && again.commits.is_empty());
+}
+
+#[test]
+fn overlapping_agents_count_each_change_once() {
+    let lab = Lab::new("delta-overlap");
+    let other = Uuid::new_v4();
+    lab.begin();
+    lab.repo.begin(other, "Claude", None).unwrap();
+    lab.write("c.txt", "one\n");
+    lab.finish();
+    lab.repo.finish(other, Asked::Unknown, false).unwrap();
+    let first = lab.repo.take_agent_delta(lab.tab).unwrap().unwrap();
+    let second = lab.repo.take_agent_delta(other).unwrap().unwrap();
+    assert_eq!((first.files.len(), second.files.len()), (1, 0));
+}
+
+#[test]
+fn commits_brought_from_elsewhere_drop_the_tree_changes() {
+    let lab = Lab::new("delta-pull");
+    lab.begin();
+    lab.write("theirs.txt", "x\n");
+    git_in(&lab.root, &["config", "user.email", "ana@example.com"]);
+    git_in(&lab.root, &["add", "-A"]);
+    git_in(
+        &lab.root,
+        &["commit", "-qm", "old", "--date=2001-01-01T00:00:00Z"],
+    );
+    lab.finish();
+    let delta = lab.repo.take_agent_delta(lab.tab).unwrap().unwrap();
+    assert!(delta.files.is_empty() && delta.commits.is_empty());
+}

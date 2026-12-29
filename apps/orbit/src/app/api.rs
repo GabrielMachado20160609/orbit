@@ -1658,7 +1658,13 @@ impl OrbitApp {
             "git_commit" => {
                 let message = args.need("message")?.to_string();
                 // Nunca passa por cima do aviso de segredo: essa decisão é da pessoa.
-                work(move || remote_values(r::git_workspace_commit(&cwd, ws, &message, false)))
+                let activity = self.activity.handle();
+                work(move || {
+                    let (replies, commit) =
+                        r::git_workspace_commit_with_oid(&cwd, ws, &message, false);
+                    activity.record_commit(commit);
+                    remote_values(replies)
+                })
             }
             "git_sync" => {
                 let op = args.need("operation")?.to_string();

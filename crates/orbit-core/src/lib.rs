@@ -1,3 +1,4 @@
+pub mod activity_metrics;
 pub mod agent;
 pub mod agent_conversations;
 pub mod agent_costs;

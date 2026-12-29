@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod activity;
 mod agent_actions;
 mod agent_library;
 mod agent_map;
@@ -1373,6 +1374,9 @@ pub struct OrbitApp {
     storage: OrbitStorage,
     /// Grava estado e custos sem prender a interface.
     saver: orbit_core::background_save::BackgroundSaver,
+    /// Activity Insights recorder; it reads nothing until the first fact.
+    activity: orbit_host::activity::Recorder,
+    turns: orbit_host::activity::TurnTracker,
     config: AppConfig,
     theme_catalog: ThemeCatalog,
     theme_watcher: ThemeWatcher,
@@ -2098,9 +2102,14 @@ impl OrbitApp {
         let workspace_counter = workspaces.len().max(1);
         let session_counter = total_sessions.max(1);
 
+        let activity =
+            orbit_host::activity::Recorder::start(storage.config_dir(), config.activity.enabled);
+
         let mut app = Self {
             storage,
             saver: Default::default(),
+            activity,
+            turns: Default::default(),
             config,
             theme_catalog,
             theme_watcher,
@@ -2311,6 +2320,9 @@ impl OrbitApp {
             snippets_read: false,
             launch_configs_read: false,
         };
+        app.git.activity = app.activity.handle();
+        app.git_view.activity = app.activity.handle();
+        app.orchestrator.activity = app.activity.handle();
         let projects: Vec<WorkspaceId> = app.workspaces.iter().map(|w| w.id).collect();
         app.queue.list =
             orbit_core::agent_queue::AgentQueue::load(app.storage.config_dir(), &projects);
@@ -4172,8 +4184,13 @@ impl OrbitApp {
                         let update = self.cost_update(sid, usage.as_ref(), status);
                         history_changed |= self.usage_history.apply(&update, now);
                     }
+                    let talk = conversation.clone();
                     self.note_conversation(sid, conversation, seen.as_ref());
                     if let Some(usage) = usage {
+                        if let Some(reader) = self.usage_readers.remove(&sid) {
+                            self.record_usage(sid, &reader, &usage, talk.as_deref());
+                            self.usage_readers.insert(sid, reader);
+                        }
                         self.agent_usage.insert(sid, usage);
                     }
                 }
@@ -4359,7 +4376,8 @@ impl OrbitApp {
             Message::VirtualSavePicked(id, Some(path)) => {
                 let result = self.editors.get_mut(&id).map(|d| d.save_as(path));
                 match result {
-                    Some(Ok(())) => {
+                    Some(Ok(before)) => {
+                        self.editor_saved(id, before);
                         self.block_notice = None;
                         self.persist_state();
                         if self.explorer.is_open() {
@@ -18022,6 +18040,7 @@ impl OrbitApp {
     fn apply_config_live(&mut self, resize_terminals: bool) {
         crate::i18n::apply_preference(self.config.language);
         crate::shortcuts::set_overrides(&self.config.keybindings);
+        self.activity.set_enabled(self.config.activity.enabled);
         self.palette.refresh_shortcuts();
         let resolved = self.effective_active_theme();
         self.active_theme_id = resolved.id.clone();
@@ -18377,13 +18396,16 @@ impl OrbitApp {
                 let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
                     return self.send_workspace_not_found(device_id);
                 };
+                let activity = self.activity.handle();
                 self.run_remote_background(device_id, move || {
-                    orbit_core::remote::git_workspace_commit(
+                    let (replies, commit) = orbit_core::remote::git_workspace_commit_with_oid(
                         &cwd,
                         workspace_id,
                         &message,
                         force_with_secrets,
-                    )
+                    );
+                    activity.record_commit(commit);
+                    replies
                 })
             }
             RemoteMessage::GitSync { workspace_id, op } => {
@@ -18518,6 +18540,26 @@ impl OrbitApp {
             RemoteMessage::GetAgentUsage => {
                 let msg = orbit_core::remote::agent_usage_message(&self.usage_history, Utc::now());
                 self.send_remote_message(device_id, msg)
+            }
+            RemoteMessage::GetActivityMetrics {
+                project,
+                metric,
+                days,
+            } => {
+                let activity = self.activity.handle();
+                // The first query may read the file.
+                self.run_remote_background(device_id, move || {
+                    let today = chrono::Local::now().date_naive();
+                    activity
+                        .snapshot()
+                        .map(|store| {
+                            orbit_core::remote::activity_metrics_message(
+                                &store, project, &metric, days, today,
+                            )
+                        })
+                        .into_iter()
+                        .collect()
+                })
             }
             _ => Task::none(),
         }
@@ -20311,6 +20353,7 @@ impl OrbitApp {
             self.phone_fitted.remove(&sid);
             self.agent_trackers.remove(&sid);
             self.unwatch_requests(sid);
+            self.turns.forget(sid);
             self.notifier.forget(sid);
             self.queue.stops.forget(sid);
             self.bell_marks.remove(&sid);
@@ -21109,6 +21152,9 @@ impl OrbitApp {
             tracker.on_pty_write(bytes, Utc::now());
         }
         self.request_typed(session_id, bytes);
+        if request_undo::is_enter(bytes) {
+            self.turns.entered(session_id);
+        }
         if let Err(err) = self.transport_for(session_id).write(session_id, bytes) {
             if let Some(term) = self.terminals.get_mut(&session_id) {
                 let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
@@ -21925,6 +21971,7 @@ impl OrbitApp {
         match self.host.spawn_agent(session_id, spec) {
             Ok(_) => {
                 self.watch_requests(session_id, kind, agent_cwd, hooked);
+                self.turns.watch(session_id, hooked);
                 self.session_shells
                     .insert(session_id, kind.tab_title().to_string());
                 self.session_status
@@ -22755,6 +22802,7 @@ impl OrbitApp {
         self.persist_state();
         self.save_scrollbacks_now();
         self.saver.flush();
+        self.activity.flush();
     }
 
     fn finalize_window_close(&mut self, window_id: window::Id) -> Task<Message> {
@@ -22780,13 +22828,14 @@ impl OrbitApp {
             DirtyCloseAction::CloseTab { tab_id, file_id } => {
                 if save {
                     if let Some(doc) = self.editors.get_mut(&file_id) {
-                        if let Err(err) = doc.save() {
-                            self.block_notice = Some(err);
-                            self.sync_terminal_focus();
-                            return Task::none();
+                        match doc.save() {
+                            Ok(before) => self.editor_saved(file_id, before),
+                            Err(err) => {
+                                self.block_notice = Some(err);
+                                self.sync_terminal_focus();
+                                return Task::none();
+                            }
                         }
-                        let path = doc.path.clone();
-                        self.note_editor_save(Some(path));
                     }
                 }
                 self.close_tab(tab_id);
@@ -22813,10 +22862,14 @@ impl OrbitApp {
     /// `false` when one of them could not be saved; the notice says which error.
     fn save_files(&mut self, files: &[FileId]) -> bool {
         for id in files {
-            if let Some(Err(err)) = self.editors.get_mut(id).map(EditorDocument::save) {
-                self.block_notice = Some(err);
-                self.sync_terminal_focus();
-                return false;
+            match self.editors.get_mut(id).map(EditorDocument::save) {
+                Some(Ok(before)) => self.editor_saved(*id, before),
+                Some(Err(err)) => {
+                    self.block_notice = Some(err);
+                    self.sync_terminal_focus();
+                    return false;
+                }
+                None => {}
             }
         }
         true
@@ -22895,9 +22948,11 @@ impl OrbitApp {
             None => return Task::none(),
         };
         match result {
-            Ok(()) => {
+            Ok(before) => {
                 self.block_notice = None;
-                self.note_editor_save(self.active_editor().map(|d| d.path.clone()));
+                if let Some(id) = self.active_editor().map(|d| d.id) {
+                    self.editor_saved(id, before);
+                }
                 if let Some(id) = self.active_file_id() {
                     if self.lsp_files.contains_key(&id) {
                         self.lsp_pending.insert(id);
@@ -28183,6 +28238,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::CHAT.to_string(),
             orbit_core::remote::capabilities::FLOW.to_string(),
             orbit_core::remote::capabilities::FLOW_CONTROL.to_string(),
+            orbit_core::remote::capabilities::ACTIVITY_METRICS.to_string(),
             orbit_core::remote::capabilities::SESSION_METRICS.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
             orbit_core::remote::capabilities::RESIZE.to_string(),

@@ -3158,3 +3158,18 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod activity_guest_tests {
+    use super::*;
+
+    #[test]
+    fn guests_never_read_the_activity() {
+        let message = RemoteMessage::GetActivityMetrics {
+            project: None,
+            metric: String::new(),
+            days: 14,
+        };
+        assert_eq!(guest_decision(&message, "shared"), GuestDecision::Deny);
+    }
+}

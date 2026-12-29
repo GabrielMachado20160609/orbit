@@ -704,6 +704,33 @@ pub enum Msg {
     OpenTerminal(PathBuf),
 }
 
+/// Runs `op`, reporting a commit or amend to the activity recorder.
+fn run_and_record(
+    op: &Op,
+    root: &Path,
+    refs: &RepoRefs,
+    has_head: bool,
+    activity: &orbit_host::activity::ActivityHandle,
+) -> Result<String, GitError> {
+    let amend = matches!(op, Op::Commit { amend: true, .. });
+    // The commit an amend replaces has to be read before it runs.
+    let amended_from = (amend && activity.enabled())
+        .then(|| orbit_host::activity::head_commit(root))
+        .flatten();
+    let done = op.run(root, refs, has_head)?;
+    // An amend of an unknown commit would count as a new one, so it is not reported.
+    if matches!(op, Op::Commit { .. }) && activity.enabled() && amend == amended_from.is_some() {
+        if let Some(oid) = orbit_host::activity::head_commit(root) {
+            activity.record(orbit_host::activity::ActivityFact::Commit {
+                root: root.to_path_buf(),
+                oid,
+                amended_from,
+            });
+        }
+    }
+    Ok(done)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClickTarget {
     Commit(usize),
@@ -711,6 +738,8 @@ enum ClickTarget {
 }
 
 pub struct GitView {
+    /// Where commits and amends made here are reported.
+    pub activity: orbit_host::activity::ActivityHandle,
     cwd: Option<PathBuf>,
     root: Option<PathBuf>,
     error: Option<GitError>,
@@ -800,6 +829,7 @@ impl Default for GitView {
         let mut collapsed = HashSet::new();
         collapsed.insert(Section::Tags);
         Self {
+            activity: Default::default(),
             cwd: None,
             root: None,
             error: None,
@@ -1421,8 +1451,9 @@ impl GitView {
         let refs = self.refs.clone();
         let has_head = self.has_head();
         let done = op.clone();
+        let activity = self.activity.clone();
         Task::perform(
-            run_blocking(move || op.run(&root, &refs, has_head)),
+            run_blocking(move || run_and_record(&op, &root, &refs, has_head, &activity)),
             move |result| {
                 Msg::OpDone(
                     done.clone(),
@@ -2762,5 +2793,43 @@ mod tests {
         assert_eq!(root, PathBuf::from("/repo"));
         assert!(!scope.is_empty());
         assert_eq!(files, vec!["src/a.rs".to_string(), "src/z.rs".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use orbit_host::activity::Recorder;
+
+    #[test]
+    fn commits_and_amends_from_the_git_area_reach_the_recorder() {
+        let dir = std::env::temp_dir().join(format!("orbit-gitview-{}", uuid::Uuid::new_v4()));
+        let root = dir.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let status = orbit_core::git::git_command(&root).args(args).status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        let recorder = Recorder::start(&dir.join("config"), true);
+        let commit = |text: &str, amend: bool| {
+            std::fs::write(root.join("a.txt"), text).unwrap();
+            git(&["add", "a.txt"]);
+            let op = Op::Commit {
+                message: "change".to_string(),
+                amend,
+            };
+            run_and_record(&op, &root, &RepoRefs::default(), true, &recorder).unwrap();
+        };
+        commit("a\n", false);
+        commit("a\nb\n", true);
+        let days = recorder.snapshot().unwrap().days();
+        let stats = days.values().next().unwrap();
+        assert_eq!((stats.commits, stats.added), (1, 2));
+        drop(recorder);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

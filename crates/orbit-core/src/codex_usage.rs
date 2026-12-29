@@ -207,6 +207,7 @@ impl CodexUsageReader {
 
     pub fn summary(&self) -> SessionUsage {
         SessionUsage {
+            by_day: Default::default(),
             totals: self.totals,
             responses: self.responses,
             model: self.model.clone(),

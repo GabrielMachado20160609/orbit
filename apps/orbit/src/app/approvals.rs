@@ -327,6 +327,7 @@ impl OrbitApp {
                 self.note_agent_topic(session, &text);
                 self.agent_trackers.get_mut(&session)?.on_prompt(now);
                 self.queue.stops.resumed(session);
+                self.turns.prompt(session);
                 self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 None

@@ -649,6 +649,15 @@ computer and does not force plan approval. The web app sends it only to hosts wi
 With `flow_control`, the Orchestrator task field on the project's **Graph** tab opens the **New run**
 form instead, and it no longer queues a follow-up while a run is active.
 
+### Activity metrics
+
+A desktop host announces `activity_metrics`. `get_activity_metrics` (`project` or `null`,
+`metric`: `contributions`, `lines`, `tokens` or `cost`, `days`: 14 or 30) is answered with
+`activity_metrics_result`: the host's `today`, a 53-week heatmap with streaks, the daily and
+12-month series, and up to 20 projects. `project` and `metric` are echoed so a client can drop
+stale replies; an unknown project gets `invalid_payload`. Guests are refused. The reply stays
+under 12 KiB. `orbit-server` does not record activity yet, and the web app has no screen for it.
+
 ### Worktrees from the phone
 
 Usage is in `docs/WORKTREES.md`. The host announces the `worktrees` capability. The phone sends

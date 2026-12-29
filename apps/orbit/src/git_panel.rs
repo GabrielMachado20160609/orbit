@@ -452,8 +452,21 @@ pub enum Msg {
     GenerateTestsForDiff,
 }
 
+/// Commits what is staged and reports it to the activity recorder.
+fn commit_and_record(
+    root: &std::path::Path,
+    message: &str,
+    activity: &orbit_host::activity::ActivityHandle,
+) -> Result<OpOutcome, GitError> {
+    let oid = git::commit(root, message)?;
+    activity.record_commit(Some((root.to_path_buf(), oid.clone())));
+    Ok(OpOutcome::Committed(oid))
+}
+
 #[derive(Debug, Default)]
 pub struct GitPanel {
+    /// Where commits made here are reported.
+    pub activity: orbit_host::activity::ActivityHandle,
     open: bool,
     /// Pasta de partida (cwd da sessao ativa ou raiz do workspace).
     cwd: Option<PathBuf>,
@@ -950,6 +963,7 @@ impl GitPanel {
         let has_head = matches!(&self.status, Some(Ok(s)) if s.branch.oid.is_some());
         self.busy = true;
         self.notice = None;
+        let activity = self.activity.clone();
         Task::perform(
             run_blocking(move || match op {
                 Op::Stage(paths) => git::stage(&root, &paths).map(|_| OpOutcome::Changed),
@@ -961,9 +975,9 @@ impl GitPanel {
                 Op::Commit(message) => match git::staged_secrets(&root) {
                     // Se a conferencia falhar, o commit segue: ela nunca deve travar o trabalho.
                     Ok(found) if !found.is_empty() => Ok(OpOutcome::SecretsFound(found)),
-                    _ => git::commit(&root, &message).map(OpOutcome::Committed),
+                    _ => commit_and_record(&root, &message, &activity),
                 },
-                Op::CommitAnyway(message) => git::commit(&root, &message).map(OpOutcome::Committed),
+                Op::CommitAnyway(message) => commit_and_record(&root, &message, &activity),
                 Op::Switch(name) => {
                     git::switch_branch(&root, &name).map(|_| OpOutcome::Switched(name))
                 }
@@ -3428,5 +3442,34 @@ mod tests {
         panel.scope = Scope::Staged;
         let (_, _, staged_files) = panel.current_scope_summary().unwrap();
         assert!(staged_files.len() <= files.len());
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use orbit_host::activity::Recorder;
+
+    #[test]
+    fn a_commit_from_the_git_panel_reaches_the_recorder() {
+        let dir = std::env::temp_dir().join(format!("orbit-gitpanel-{}", uuid::Uuid::new_v4()));
+        let root = dir.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let status = orbit_core::git::git_command(&root).args(args).status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&["add", "a.txt"]);
+        let recorder = Recorder::start(&dir.join("config"), true);
+        commit_and_record(&root, "add a", &recorder).unwrap();
+        let days = recorder.snapshot().unwrap().days();
+        assert_eq!(days.values().next().unwrap().commits, 1);
+        drop(recorder);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

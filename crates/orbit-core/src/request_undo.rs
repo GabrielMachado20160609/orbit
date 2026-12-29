@@ -267,6 +267,9 @@ impl From<io::Error> for UndoError {
 
 type Result<T> = std::result::Result<T, UndoError>;
 
+mod delta;
+pub use delta::AgentDelta;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Records {
     #[serde(default)]
@@ -275,6 +278,9 @@ struct Records {
     cleaned_at: Option<DateTime<Utc>>,
     #[serde(default)]
     records: Vec<Record>,
+    /// Activity Insights: agent changes up to this snapshot were already counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counted: Option<Snapshot>,
 }
 
 /// As fotos de um repositório.
@@ -638,6 +644,8 @@ impl UndoRepo {
             self.keep(&now.tree)?;
             all.records[open].after = Some(now);
             all.records[open].interrupted = true;
+            // What changed while Orbit was closed may be the person's: never counted.
+            all.counted = all.records[open].after.clone();
             self.save(&mut all)?;
         }
         Ok(())
@@ -650,6 +658,10 @@ impl UndoRepo {
         let before = self.snapshot()?;
         self.keep(&before.tree)?;
         let mut all = self.load();
+        // With no other request at work, what changed since the last one is the person's.
+        if !all.records.iter().any(|r| delta::is_at_work(r, before.at)) {
+            all.counted = Some(before.clone());
+        }
         // O pedido anterior da aba que ficou sem fim acaba aqui.
         if let Some(last) = index_of_last(&all.records, session) {
             all.records[last]
@@ -1090,7 +1102,11 @@ impl UndoRepo {
         let after = self.snapshot()?;
         self.keep(&after.tree)?;
         let mut all = self.load();
-        if after.tree != before.tree {
+        // Undoing is not editing.
+        all.counted = Some(after.clone());
+        if after.tree == before.tree {
+            self.save(&mut all)?;
+        } else {
             let record = Record {
                 id: Uuid::new_v4(),
                 session: plan.record.session,
@@ -1392,7 +1408,7 @@ impl UndoRepo {
         let first = all.cleaned_at.is_none();
         all.cleaned_at = Some(now);
         if !first {
-            let _ = self.drop_unused(&all.records);
+            let _ = self.drop_unused(&all.records, all.counted.as_ref());
         }
     }
 
@@ -1410,11 +1426,12 @@ impl UndoRepo {
         Ok(())
     }
 
-    fn drop_unused(&self, records: &[Record]) -> Result<()> {
+    fn drop_unused(&self, records: &[Record], counted: Option<&Snapshot>) -> Result<()> {
         let used: BTreeSet<&str> = records
             .iter()
             .flat_map(|r| [Some(&r.before), r.after.as_ref()])
             .flatten()
+            .chain(counted)
             .map(|s| s.tree.as_str())
             .collect();
         self.drop_refs("refs/undo", &|tree| used.contains(tree))?;

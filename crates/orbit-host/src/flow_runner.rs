@@ -38,6 +38,7 @@ use orbit_core::{
     with_review_feedback, AgentRole, FlowBudget, FlowSpend, SquadPolicy,
 };
 
+use crate::activity::{ActivityFact, ActivityHandle};
 use crate::flow_process::{run_process, OnLine};
 use crate::flow_text::{tr, trf};
 use crate::flow_worktree::{self, NodeError, NodeRequest};
@@ -913,6 +914,8 @@ pub struct FlowRunner {
     pub finished_at: Option<Instant>,
     /// Persisted past runs, newest first.
     pub history: Vec<OrchestratorRunRecord>,
+    /// Activity Insights; the default records nothing.
+    pub activity: ActivityHandle,
     /// Id of the past run open in read-only mode.
     pub viewing: Option<String>,
     /// Where finished runs are written.
@@ -980,6 +983,7 @@ impl FlowRunner {
             started_at: None,
             finished_at: None,
             history: Vec::new(),
+            activity: ActivityHandle::default(),
             viewing: None,
             history_dir,
             view_models: HashMap::new(),
@@ -1937,6 +1941,22 @@ impl FlowRunner {
         self.summary = md;
     }
 
+    /// Tells Activity Insights about the commit of a finished node.
+    fn record_node(&self, id: &str, outcome: Option<&NodeOutcome>) {
+        let (Some(cfg), Some(outcome)) = (self.cfg.as_ref(), outcome) else {
+            return;
+        };
+        if outcome.commit.is_none() {
+            return;
+        }
+        self.activity.record(ActivityFact::FlowNode {
+            run: self.run_id.clone(),
+            node: id.to_string(),
+            root: cfg.cwd.clone(),
+            files: outcome.files.clone(),
+        });
+    }
+
     /// Why the next node may not start (SQUAD mode).
     fn over_budget(&self) -> Option<String> {
         let cfg = self.cfg.as_ref()?;
@@ -2180,6 +2200,7 @@ impl FlowRunner {
                             continue;
                         }
                     };
+                    self.record_node(&id, outcome.as_ref());
                     let step = (self.is_advisor() && code != Some(0)).then(|| {
                         let n = self.failures.entry(id.clone()).or_insert(0);
                         *n += 1;
@@ -2221,6 +2242,14 @@ impl FlowRunner {
                     node,
                     usage,
                 } if generation == self.generation => {
+                    if let (true, Some(cfg)) = (generation == self.generation, &self.cfg) {
+                        self.activity.record(ActivityFact::FlowUsage {
+                            run: self.run_id.clone(),
+                            cwd: cfg.cwd.clone(),
+                            tokens: usage.total_tokens(),
+                            cost_micros: (usage.cost_usd.unwrap_or(0.0) * 1e6).round() as u64,
+                        });
+                    }
                     self.usage.entry(role).or_default().add(usage);
                     if let Some(node) = node {
                         self.node_usage.entry(node).or_default().add(usage);
