@@ -19345,7 +19345,8 @@ impl OrbitApp {
             BlockAction::FixWithAgent => self.fix_block_with_agent(session_id, block_id),
             BlockAction::ExplainError => return self.explain_block_error(session_id, block_id),
             BlockAction::Bookmark => self.toggle_block_bookmark(session_id, block_id),
-            BlockAction::More => {
+            // The widget opens its menu for `More`; only the menu's last row gets here.
+            BlockAction::More | BlockAction::AllCommands => {
                 // Focus the block so the palette's block commands act on it.
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     term.select_block_by_id(block_id);

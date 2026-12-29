@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Orbit Aurora theme**: a new built-in dark theme with indigo surfaces and a violet accent, available in Settings next to Obsidian and Paper. Existing theme folders are not rewritten to add it.
 
 ### Changed
+- **Shorter block action bar**: a terminal block now shows up to three actions for its state (failed: Fix with agent, Explain error, Rerun; running: Stop, Copy output; succeeded: Copy command, Copy output, Rerun) and a **…** menu with all the others, including **More commands…** for the command palette. The menu works with the arrow keys, Enter and Esc, and the bar now fits narrower panes.
 - **Desktop shell refresh**: the workspace is now a floating canvas with a thin outline and a small gap above and below it, and tabs are borderless pills without the accent line.
 - **Orbit Dark is now Orbit Obsidian and Orbit Light is now Orbit Paper**, with new palettes whose text, accent and status colors meet WCAG AA. Saved selections keep working; theme files you edited are kept as they are, and untouched ones are upgraded.
 

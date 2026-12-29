@@ -52,6 +52,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Favoritar bloco", "Bookmark block"),
     ("Tirar dos favoritos", "Remove bookmark"),
     ("Mais", "More"),
+    ("Mais comandos…", "More commands…"),
     ("Mostrar menos", "Show less"),
     ("Mostrar mais {count} linhas", "Show {count} more lines"),
     ("aguardando você · {prompt} · {time}", "waiting for you · {prompt} · {time}"),

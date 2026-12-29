@@ -5,7 +5,7 @@ use iced::advanced::graphics::geometry::Renderer as GeometryRenderer;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::tree::{self, Tree};
-use iced::advanced::{Clipboard, Renderer as _, Shell, Widget};
+use iced::advanced::{overlay, Clipboard, Renderer as _, Shell, Widget};
 use iced::alignment;
 use iced::event::{self, Event};
 use iced::keyboard;
@@ -15,7 +15,8 @@ use iced::widget::text::{LineHeight, Shaping};
 use iced::window;
 use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
 use orbit_core::{
-    BlockId, BlockStatus, LinkDetector, SessionId, TerminalCursorStyle, WorkspaceLinkContext,
+    BlockId, BlockStatus, CommandBlock, LinkDetector, SessionId, TerminalCursorStyle,
+    WorkspaceLinkContext,
 };
 use orbit_term::{
     block_visual_span, encode_mouse_button_report, encode_mouse_wheel_alt_scroll,
@@ -30,6 +31,10 @@ use super::output_card::{CardAction, OutputShown, PlacedCard};
 use super::perf;
 use super::{TerminalAppearance, TerminalSession, TERMINAL_LEFT_PADDING, TERMINAL_PADDING};
 use crate::i18n::{tr, trf};
+
+mod block_menu;
+
+use block_menu::{BlockMenu, BlockMenuOverlay};
 
 const DOUBLE_CLICK_MS: u64 = 400;
 const WHEEL_LINES_PER_NOTCH: f32 = 3.0;
@@ -154,6 +159,8 @@ struct WidgetState {
     hovered_block: Option<BlockId>,
     hovered_action: Option<BlockAction>,
     hovered_card: Option<(BlockId, CardAction)>,
+    /// Overflow menu opened by the `…` button of a block's action bar.
+    menu: Option<BlockMenu>,
     /// Hyperlink OSC 8 sob o mouse: sublinhado forte e dica com o destino real.
     hovered_hyperlink: Option<TerminalHyperlink>,
 }
@@ -335,22 +342,24 @@ impl<'a, Message> TerminalWidget<'a, Message> {
             hovered,
             self.appearance.always_show_block_actions,
         )?;
+        let (block, bar) = self.action_bar(target, bounds.width)?;
+        let point = Point::new(pos.x - bounds.x, pos.y - bounds.y);
+        action_hit_test(bar, block_actions(block.status), point).map(|action| (target, action))
+    }
+
+    /// A visible block and its action bar (widget coordinates), when the pane has room for it.
+    fn action_bar(&self, id: BlockId, width: f32) -> Option<(&CommandBlock, Rectangle)> {
         let row_layout = BlockRowLayout::for_session(self.session, &self.appearance);
         let visible = visible_blocks(self.session, &row_layout)
             .into_iter()
-            .find(|visible| visible.block.id == target)?;
-        let actions = block_actions(visible.block.status);
+            .find(|visible| visible.block.id == id)?;
         let bar = action_bar_rect(
-            bounds.width,
+            width,
             visible.y_top,
             self.appearance.cell_height,
-            actions.len(),
+            block_actions(visible.block.status).len(),
         );
-        if bar.x <= TERMINAL_LEFT_PADDING + 80.0 {
-            return None;
-        }
-        action_hit_test(bar, actions, Point::new(pos.x - bounds.x, pos.y - bounds.y))
-            .map(|action| (target, action))
+        (bar.x > TERMINAL_LEFT_PADDING + 80.0).then_some((visible.block, bar))
     }
 
     /// Card under `pos` (window coordinates): its block and the button there, if any.
@@ -528,10 +537,16 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     if let Some((block_id, action)) =
                         self.action_at(state.hovered_block, bounds, pos)
                     {
-                        shell.publish((self.on_event)(
-                            session_id,
-                            TerminalEvent::BlockAction(block_id, action),
-                        ));
+                        let event = match self.action_bar(block_id, bounds.width) {
+                            Some((block, _)) if action == BlockAction::More => {
+                                state.menu = Some(BlockMenu::new(block_id, block.status));
+                                state.hovered_block = Some(block_id);
+                                state.hovered_action = None;
+                                TerminalEvent::HoverChanged
+                            }
+                            _ => TerminalEvent::BlockAction(block_id, action),
+                        };
+                        shell.publish((self.on_event)(session_id, event));
                         return event::Status::Captured;
                     }
 
@@ -979,11 +994,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         let effective_blocks = self.effective_blocks_mode();
         let appearance = self.appearance;
         let state = tree.state.downcast_ref::<WidgetState>();
-        let hover = (
-            state.hovered_block,
-            state.hovered_action,
-            state.hovered_card,
-        );
+        let hover = Hover {
+            block: state.menu.map(|menu| menu.block).or(state.hovered_block),
+            action: state.hovered_action,
+            card: state.hovered_card,
+            menu_open: state.menu.is_some(),
+        };
         let link_detector = self.link_detector;
         let link_context = self.link_context;
         let mut rebuilt = None;
@@ -1003,6 +1019,43 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         });
         perf::record_frame(rebuilt);
 
+        let action_bar_overlay = effective_blocks
+            .then(|| {
+                let target = bar_target_block(
+                    self.session,
+                    hover.block,
+                    appearance.always_show_block_actions,
+                )?;
+                let row_layout = BlockRowLayout::for_session(self.session, &appearance);
+                let visible = visible_blocks(self.session, &row_layout)
+                    .into_iter()
+                    .find(|visible| visible.block.id == target)?;
+                let actions = block_actions(visible.block.status);
+                let bar = action_bar_rect(
+                    bounds.width,
+                    visible.y_top,
+                    appearance.cell_height,
+                    actions.len(),
+                );
+                if bar.x <= TERMINAL_LEFT_PADDING + 80.0 {
+                    return None;
+                }
+                let hovered = hover.block.and(hover.action);
+                let card = row_layout.card_bottom(target).is_some();
+                let mut frame = Frame::new(renderer, bounds.size());
+                draw_action_bar(
+                    &mut frame,
+                    bar,
+                    actions,
+                    appearance,
+                    hovered,
+                    hover.menu_open,
+                    card,
+                );
+                Some(frame.into_geometry())
+            })
+            .flatten();
+
         let hyperlink_overlay = state.hovered_hyperlink.as_ref().map(|link| {
             let mut frame = Frame::new(renderer, bounds.size());
             let row_layout = if effective_blocks {
@@ -1017,16 +1070,53 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
             renderer.draw_geometry(geometry);
         });
-        // Camada própria: o texto do terminal não pode vazar por cima da dica.
-        // A camada existe sempre (vazia sem hover) para o número de camadas não
-        // mudar entre quadros, o que confunde o cálculo de dano do tiny-skia.
+        // Separate layer above terminal text so the floating action bar and hyperlink
+        // tooltips are never overpainted by terminal glyphs. The layer is always emitted
+        // (even when empty) so the layer count stays constant for tiny-skia damage tracking.
         renderer.with_layer(bounds, |renderer| {
+            if let Some(overlay) = action_bar_overlay {
+                renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+                    renderer.draw_geometry(overlay);
+                });
+            }
             if let Some(overlay) = hyperlink_overlay {
                 renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
                     renderer.draw_geometry(overlay);
                 });
             }
         });
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let state = tree.state.downcast_mut::<WidgetState>();
+        let menu = state.menu?;
+        let bounds = layout.bounds() + translation;
+        let anchor = self
+            .effective_blocks_mode()
+            .then(|| self.action_bar(menu.block, bounds.width))
+            .flatten();
+        // The block scrolled away, the pane got too narrow or a full-screen program started.
+        let Some((block, bar)) = anchor else {
+            state.menu = None;
+            return None;
+        };
+        Some(
+            BlockMenuOverlay {
+                menu: &mut state.menu,
+                bar: bar + Vector::new(bounds.x, bounds.y),
+                bookmarked: block.bookmarked,
+                appearance: self.appearance,
+                session_id: self.session.session_id,
+                on_event: self.on_event,
+            }
+            .into(),
+        )
     }
 }
 
@@ -1181,6 +1271,16 @@ impl BgRun {
     }
 }
 
+/// What the mouse is over, for the parts of the canvas that react to it.
+#[derive(Clone, Copy, Default)]
+struct Hover {
+    block: Option<BlockId>,
+    action: Option<BlockAction>,
+    card: Option<(BlockId, CardAction)>,
+    /// The overflow menu of `block` is open: its button stays lit.
+    menu_open: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_terminal(
     frame: &mut Frame,
@@ -1190,11 +1290,7 @@ fn draw_terminal(
     appearance: TerminalAppearance,
     link_detector: &LinkDetector,
     link_context: &WorkspaceLinkContext,
-    hover: (
-        Option<BlockId>,
-        Option<BlockAction>,
-        Option<(BlockId, CardAction)>,
-    ),
+    hover: Hover,
 ) {
     let palette = appearance.palette();
     let default_bg_color = rgb_to_color(palette.default_bg);
@@ -1225,7 +1321,7 @@ fn draw_terminal(
             size,
             appearance,
             &row_layout,
-            focus_block_id(session, hover.0),
+            focus_block_id(session, hover.block),
         );
     }
 
@@ -1711,11 +1807,11 @@ fn draw_terminal(
     if blocks_mode {
         if session.has_cards() {
             for (id, card) in placed_cards(session, &row_layout, appearance, size) {
-                let hovered = hover.2.filter(|(over, _)| *over == id);
+                let hovered = hover.card.filter(|(over, _)| *over == id);
                 card.draw(frame, hovered.map(|(_, action)| action));
             }
         }
-        draw_block_overlay(frame, session, size, appearance, hover.0, hover.1);
+        draw_block_overlay(frame, session, size, appearance, hover);
     }
 
     // Draw subtle scrollback indicator bar when viewing scrollback history.
@@ -1960,7 +2056,10 @@ pub enum BlockAction {
     Rerun,
     /// Marca ou desmarca o bloco como favorito.
     Bookmark,
+    /// Opens the overflow menu; handled by the widget, never sent to the app.
     More,
+    /// Last row of the overflow menu: the command palette with the block selected.
+    AllCommands,
 }
 
 impl BlockAction {
@@ -1976,43 +2075,27 @@ impl BlockAction {
             Self::Rerun => tr("Reexecutar"),
             Self::Bookmark => tr("Favoritar bloco"),
             Self::More => tr("Mais"),
+            Self::AllCommands => tr("Mais comandos…"),
+        }
+    }
+
+    /// Label in the overflow menu, where the bookmark row undoes itself.
+    fn label_for(self, bookmarked: bool) -> &'static str {
+        match self {
+            Self::Bookmark if bookmarked => tr("Tirar dos favoritos"),
+            _ => self.label(),
         }
     }
 }
 
-/// Buttons shown for a block, left to right.
+/// Buttons shown for a block, left to right: up to three actions, then the overflow menu with
+/// the others (see [`block_menu`]).
 pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
     use BlockAction::*;
     match status {
-        BlockStatus::Failed(_) => &[
-            FixWithAgent,
-            ExplainError,
-            CopyCommand,
-            CopyOutput,
-            CopyMarkdown,
-            Filter,
-            Rerun,
-            Bookmark,
-            More,
-        ],
-        BlockStatus::Running | BlockStatus::Pending => &[
-            Stop,
-            CopyCommand,
-            CopyOutput,
-            CopyMarkdown,
-            Filter,
-            Bookmark,
-            More,
-        ],
-        BlockStatus::Succeeded => &[
-            CopyCommand,
-            CopyOutput,
-            CopyMarkdown,
-            Filter,
-            Rerun,
-            Bookmark,
-            More,
-        ],
+        BlockStatus::Failed(_) => &[FixWithAgent, ExplainError, Rerun, More],
+        BlockStatus::Running | BlockStatus::Pending => &[Stop, CopyOutput, More],
+        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, Rerun, More],
     }
 }
 
@@ -2834,15 +2917,14 @@ fn draw_block_overlay(
     session: &TerminalSession,
     size: Size,
     appearance: TerminalAppearance,
-    hovered_block: Option<BlockId>,
-    hovered_action: Option<BlockAction>,
+    hover: Hover,
 ) {
     if session.blocks().blocks().is_empty() {
         return;
     }
     let row_layout = BlockRowLayout::for_session(session, &appearance);
     let tokens = &appearance.tokens;
-    let focus = bar_target_block(session, hovered_block, appearance.always_show_block_actions);
+    let focus = bar_target_block(session, hover.block, appearance.always_show_block_actions);
     let now = Utc::now();
     let meta_size = (appearance.font_size - 1.5).clamp(10.0, 12.0);
 
@@ -2886,17 +2968,8 @@ fn draw_block_overlay(
                 actions.len(),
             );
             if bar.x > TERMINAL_LEFT_PADDING + 80.0 {
-                let hovered = hovered_block.and(hovered_action);
-                let card = row_layout.card_bottom(block.id).is_some();
-                draw_action_bar(
-                    frame,
-                    bar,
-                    actions,
-                    appearance,
-                    hovered,
-                    block.bookmarked,
-                    card,
-                );
+                // Drawn in the dedicated overlay layer in `TerminalWidget::draw` so terminal
+                // text never paints over the bar on narrow panes.
                 continue;
             }
         }
@@ -3121,7 +3194,7 @@ fn draw_action_bar(
     actions: &[BlockAction],
     appearance: TerminalAppearance,
     hovered_action: Option<BlockAction>,
-    bookmarked: bool,
+    menu_open: bool,
     // The canvas draws text over any shape: above a card, the tooltip would mix with its text.
     tip_above: bool,
 ) {
@@ -3140,32 +3213,27 @@ fn draw_action_bar(
     for (index, action) in actions.iter().enumerate() {
         let rect = action_button_rect(bar, index);
         let hovered = hovered_action == Some(*action);
-        if hovered {
+        let lit = hovered || (menu_open && *action == BlockAction::More);
+        if lit {
             frame.fill(
                 &Path::rounded_rectangle(rect.position(), rect.size(), 6.0.into()),
                 over(panel_bg, tokens.sel),
             );
+        }
+        if hovered {
             tooltip = Some((*action, rect));
         }
-        let color = if hovered {
+        let color = if lit {
             tokens.text_primary
         } else {
             tokens.text_muted
         };
-        if *action == BlockAction::Bookmark && bookmarked {
-            draw_star(frame, rect.center(), ACTION_ICON_SIZE, tokens.accent, true);
-        } else {
-            draw_action_icon(frame, *action, rect.center(), ACTION_ICON_SIZE, color);
-        }
+        draw_action_icon(frame, *action, rect.center(), ACTION_ICON_SIZE, color);
     }
 
     if let Some((action, rect)) = tooltip {
         let font_size = 11.5;
-        let label = if action == BlockAction::Bookmark && bookmarked {
-            tr("Tirar dos favoritos")
-        } else {
-            action.label()
-        };
+        let label = action.label();
         let width = label.chars().count() as f32 * font_size * 0.6 + 16.0;
         let height = 24.0;
         let x = (rect.center_x() - width / 2.0).min(bar.x + bar.width - width);
@@ -3379,7 +3447,7 @@ fn draw_action_icon(
             );
             frame.stroke(&polyline(&[(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)]), stroke);
         }
-        BlockAction::More => {
+        BlockAction::More | BlockAction::AllCommands => {
             for x in [5.0, 12.0, 19.0] {
                 frame.fill(&Path::circle(p(x, 12.0), 1.6 * s.max(0.5)), color);
             }
@@ -3964,48 +4032,26 @@ mod tests {
         let actions = block_actions(BlockStatus::Failed(2));
         assert_eq!(actions[0], BlockAction::FixWithAgent);
         let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
-        assert_eq!(bar.width, 9.0 * 28.0 + 4.0);
+        assert_eq!(bar.width, 4.0 * 28.0 + 4.0);
         assert_eq!(bar.height, 32.0);
         assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
         assert_eq!(bar.y, 94.0);
 
         let center_of = |index: usize| action_button_rect(bar, index).center();
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(0)),
-            Some(BlockAction::FixWithAgent)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(1)),
-            Some(BlockAction::ExplainError)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(2)),
-            Some(BlockAction::CopyCommand)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(3)),
-            Some(BlockAction::CopyOutput)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(4)),
-            Some(BlockAction::CopyMarkdown)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(5)),
-            Some(BlockAction::Filter)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(6)),
-            Some(BlockAction::Rerun)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(7)),
-            Some(BlockAction::Bookmark)
-        );
-        assert_eq!(
-            action_hit_test(bar, actions, center_of(8)),
-            Some(BlockAction::More)
-        );
+        for (index, action) in [
+            BlockAction::FixWithAgent,
+            BlockAction::ExplainError,
+            BlockAction::Rerun,
+            BlockAction::More,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                action_hit_test(bar, actions, center_of(index)),
+                Some(action)
+            );
+        }
         // Bar padding, above the bar and left of it are not buttons.
         assert_eq!(
             action_hit_test(bar, actions, Point::new(bar.x + 1.0, bar.y + 16.0)),
@@ -4023,22 +4069,18 @@ mod tests {
 
     #[test]
     fn block_actions_follow_block_status() {
+        use BlockAction::*;
         assert_eq!(
             block_actions(BlockStatus::Succeeded),
-            &[
-                BlockAction::CopyCommand,
-                BlockAction::CopyOutput,
-                BlockAction::CopyMarkdown,
-                BlockAction::Filter,
-                BlockAction::Rerun,
-                BlockAction::Bookmark,
-                BlockAction::More
-            ]
+            &[CopyCommand, CopyOutput, Rerun, More]
         );
-        assert_eq!(block_actions(BlockStatus::Running)[0], BlockAction::Stop);
-        assert!(!block_actions(BlockStatus::Running).contains(&BlockAction::Rerun));
-        assert!(!block_actions(BlockStatus::Succeeded).contains(&BlockAction::FixWithAgent));
-        assert!(!block_actions(BlockStatus::Succeeded).contains(&BlockAction::ExplainError));
+        assert_eq!(
+            block_actions(BlockStatus::Failed(1)),
+            &[FixWithAgent, ExplainError, Rerun, More]
+        );
+        for status in [BlockStatus::Running, BlockStatus::Pending] {
+            assert_eq!(block_actions(status), &[Stop, CopyOutput, More]);
+        }
     }
 
     #[test]
@@ -4247,7 +4289,7 @@ mod bench {
                 appearance,
                 &detector,
                 &context,
-                (None, None, None),
+                super::Hover::default(),
             );
             let took = started.elapsed();
             let geometry = frame.into_geometry();
