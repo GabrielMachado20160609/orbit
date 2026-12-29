@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.113.0] - 2026-12-29
+
 ### Added
+- **Desktop Activity Insights**: the Usage & Activity overlay now has **Activity** and **Costs** tabs plus a **Show activity** palette command. Activity data loads off the UI thread and displays 4 summary KPIs (Today, 30-day Total, Current Streak, Best Day), metric and workspace switching (Contributions, Lines, Tokens, Cost), a cached 52-week heatmap canvas with hover/click day inspection, and explicit loading, empty, and error states.
 - **Desktop Activity Insights bar charts**: the Activity tab now shows daily bars (14 or 30 days, with the daily average) and monthly bars for the last 12 months, with the current month striped as partial. They follow the selected metric and workspace, show exact values on hover, and draw lines added above and removed below the baseline.
 
 ## [0.112.0] - 2026-12-29
 
 ### Added
-- **Desktop Activity Insights (slice 1)**: the Usage & Activity overlay now has **Activity** and **Costs** tabs plus a **Show activity** palette command. Activity data loads off the UI thread and displays 4 summary KPIs (Today, 30-day Total, Current Streak, Best Day), metric and workspace switching (Contributions, Lines, Tokens, Cost), a cached 52-week heatmap canvas with hover/click day inspection, and explicit loading, empty, and error states.
 - **Activity Insights screen in the Relay web app**: paired owners connected to a host with the `activity_metrics` capability can view a 52-week contribution heatmap, 14-day/30-day daily bars, 12-month monthly bars, metric switching (Contributions, Lines, Tokens, Cost), and project filtering, with host-clock dates and explicit empty, loading, and unsupported states.
 
 ### Fixed
