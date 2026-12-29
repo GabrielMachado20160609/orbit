@@ -40,6 +40,7 @@ import {
   resolveInitialHome,
 } from "./flow.js";
 import { FlowControl, MAX_TASK_BYTES, taskBytes } from "./flow-control.js";
+import { ActivityController, renderActivityView } from "./activity.js";
 import { announcedSize, gridFor, nextFit, sameSize } from "./fit.js";
 import { TerminalScreen, outputDecoder } from "./term.js";
 import {
@@ -245,6 +246,7 @@ const state = {
   orchSending: false,
   usageData: null,
   usageLoading: false,
+  activityMetrics: new ActivityController(),
   hostCapabilities: [],
   /** Tabs opened in this connection, and whether a new screen of the current one is to come. */
   subscribed: new Set(),
@@ -505,6 +507,7 @@ const icons = {
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   chart: '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
+  activity: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   note: '<path d="M4 4h16v16H4z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="12" y2="17"/>',
 };
 
@@ -965,6 +968,7 @@ async function switchDesktop(desktop) {
   state.chat.clear();
   state.flow.clear();
   state.flowControl.clear();
+  state.activityMetrics.reset();
   state.selfUpdate?.clear(false);
   state.workspaces = [];
   selectProject(null);
@@ -1259,6 +1263,19 @@ function hasFlowControl() {
   return hasFlow() && hasCapability(state.hostCapabilities, "flow_control");
 }
 
+/** Activity Insights (`activity_metrics`); owner sessions only, gated on its own capability. */
+function hasActivity() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "activity_metrics");
+}
+
+function requestActivity() {
+  return state.activityMetrics.request({
+    connected: connected(),
+    capable: hasActivity(),
+    send: sendApp,
+  });
+}
+
 /** What the Flow view needs to show its controls, or nothing for a read-only host. */
 function flowControlView() {
   return hasFlowControl() ? { control: state.flowControl, online: connected() } : {};
@@ -1429,6 +1446,11 @@ function handleRemoteMessage(message) {
       if (!hasFlowControl()) {
         closeFlowSheet();
         state.flowControl.clear();
+      }
+      if (!hasActivity()) {
+        state.activityMetrics.reset();
+      } else if (state.screen === "activity") {
+        requestActivity();
       }
       if (!hasFlow()) {
         state.flow.clear();
@@ -1609,6 +1631,7 @@ function handleRemoteMessage(message) {
       state.noteSaving = false;
       state.orchSending = false;
       state.usageLoading = false;
+      state.activityMetrics.onError(message);
       if (state.noteOpen?.loading) state.noteOpen = null;
       render();
       break;
@@ -1763,6 +1786,9 @@ function handleRemoteMessage(message) {
       state.usageData = message;
       state.usageLoading = false;
       if (state.screen === "usage") render();
+      break;
+    case "activity_metrics_result":
+      if (state.activityMetrics.onResult(message) && state.screen === "activity") render();
       break;
     case "orchestrator_runs": {
       const runs = Array.isArray(message.runs) ? message.runs : [];
@@ -3053,6 +3079,21 @@ function renderUsage() {
   ${renderNav("usage")}`;
 }
 
+function renderActivity() {
+  const body = renderActivityView(state.activityMetrics, {
+    capable: hasActivity(),
+    readOnly: readOnly(),
+    connected: connected(),
+    escapeHtml,
+    icon,
+  });
+  return `<main class="page activity-page">
+    ${renderOffline()}
+    ${body}
+  </main>
+  ${renderNav("activity")}`;
+}
+
 function splitPathParts(rel) {
   const idx = rel.lastIndexOf("/");
   if (idx < 0) return { name: rel, dir: "" };
@@ -4052,6 +4093,7 @@ function renderWideShell() {
       </div>
       <div class="ds-foot">
         <button data-screen="new-agent" title="${t("Agentes")}">${icon("bot", "icon-xs")} ${t("Agentes")}</button>
+        ${hasActivity() ? `<button data-screen="activity" title="${t("Atividade")}">${icon("activity", "icon-xs")} ${t("Atividade")}</button>` : ""}
         ${desktopOnlyAreas(state.hostCapabilities) ? `<button data-screen="usage" title="${t("Uso e cotas")}">${icon("chart", "icon-xs")} ${t("Uso")}</button>` : ""}
         <button data-screen="settings" title="${t("Ajustes")}">${icon("sliders", "icon-xs")} ${t("Ajustes")}</button>
       </div>
@@ -4096,7 +4138,7 @@ function renderNav(active) {
   const hasUpdate = versionSummary().some((row) => row.status === "update");
   const item = (screen, name, label, dot = false, dotLabel = "") => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""} ${dot ? `aria-label="${dotLabel || t("{0}: precisa de você", label)}"` : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot" aria-hidden="true"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="${t("Navegação principal")}"><div>
-    ${hasFlow() ? item("flow", "flow", "Flow", flowAttention) : ""}${item("home", "home", t("Início"), hasFlow() ? false : hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"), hasUpdate, t("{0}: atualização disponível", t("Ajustes")))}
+    ${hasFlow() ? item("flow", "flow", "Flow", flowAttention) : ""}${item("home", "home", t("Início"), hasFlow() ? false : hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${hasActivity() ? item("activity", "activity", t("Atividade")) : ""}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"), hasUpdate, t("{0}: atualização disponível", t("Ajustes")))}
   </div></nav>`;
 }
 
@@ -4397,6 +4439,8 @@ function render() {
     content = renderNewAgent();
   } else if (state.screen === "usage") {
     content = renderUsage();
+  } else if (state.screen === "activity") {
+    content = renderActivity();
   } else if (state.screen === "settings") {
     content = renderSettings();
   } else if (state.screen === "graph") {
@@ -4475,8 +4519,14 @@ function render() {
     diffLeft: $("#flow-sheet .fc-diff")?.scrollLeft ?? 0,
     out: $("#flow-sheet pre.fc-out")?.scrollTop ?? 0,
   };
+  const prevHeatWrap = $("#activity-heatwrap");
+  const prevHeatScroll = prevHeatWrap ? prevHeatWrap.scrollLeft : null;
   if ($("#conversation-list")) state.conversations.scroll = $("#conversation-list").scrollTop;
   app.innerHTML = content + sheetOverlay + approvalOverlay;
+  const nextHeatWrap = $("#activity-heatwrap");
+  if (nextHeatWrap) {
+    nextHeatWrap.scrollLeft = prevHeatScroll === null ? nextHeatWrap.scrollWidth : prevHeatScroll;
+  }
   if (pastOpen) $("#conversations")?.classList.add("still");
   const nextFlowSheet = $("#flow-sheet");
   if (nextFlowSheet) {
@@ -5141,6 +5191,72 @@ function bindEvents() {
   app.querySelectorAll('[data-action="usage-refresh"]').forEach((button) => {
     button.addEventListener("click", () => requestUsage());
   });
+  app.querySelectorAll('[data-action="activity-refresh"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      requestActivity();
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="activity-project-toggle"]').forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      state.activityMetrics.menuOpen = !state.activityMetrics.menuOpen;
+      render();
+    });
+  });
+  app.querySelectorAll("[data-act-project]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.activityMetrics.setProject(button.dataset.actProject || null, {
+        connected: connected(),
+        capable: hasActivity(),
+        send: sendApp,
+      });
+      render();
+    });
+  });
+  app.querySelectorAll("[data-act-metric]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.activityMetrics.setMetric(button.dataset.actMetric, {
+        connected: connected(),
+        capable: hasActivity(),
+        send: sendApp,
+      });
+      render();
+    });
+  });
+  app.querySelectorAll("[data-act-days]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.activityMetrics.setDays(Number(button.dataset.actDays), {
+        connected: connected(),
+        capable: hasActivity(),
+        send: sendApp,
+      });
+      render();
+    });
+  });
+  app.querySelectorAll("[data-act-day]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.activityMetrics.selectedDay = Number(button.dataset.actDay);
+      state.activityMetrics.menuOpen = false;
+      render();
+    });
+  });
+  app.querySelectorAll("[data-act-daily]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const idx = Number(button.dataset.actDaily);
+      state.activityMetrics.selectedDaily = state.activityMetrics.selectedDaily === idx ? null : idx;
+      state.activityMetrics.menuOpen = false;
+      render();
+    });
+  });
+  app.querySelectorAll("[data-act-month]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const idx = Number(button.dataset.actMonth);
+      state.activityMetrics.selectedMonth = state.activityMetrics.selectedMonth === idx ? null : idx;
+      state.activityMetrics.menuOpen = false;
+      render();
+    });
+  });
   app.querySelectorAll("[data-git-subtab]").forEach((button) => {
     button.addEventListener("click", () => {
       state.gitSubtab = button.dataset.gitSubtab;
@@ -5385,6 +5501,10 @@ function bindEvents() {
       }
       setScreen(target);
       if (target === "usage") requestUsage();
+      if (target === "activity") {
+        requestActivity();
+        render();
+      }
       if (target === "settings") refreshVersionInfo();
     });
   });

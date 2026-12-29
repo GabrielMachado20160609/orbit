@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Activity Insights screen in the Relay web app**: paired owners connected to a host with the `activity_metrics` capability can view a 52-week contribution heatmap, 14-day/30-day daily bars, 12-month monthly bars, metric switching (Contributions, Lines, Tokens, Cost), and project filtering, with host-clock dates and explicit empty, loading, and unsupported states.
+
 ### Fixed
 - A `.orbit/project.toml` that cannot be loaded (invalid TOML, symlink, newer `schema_version`, size or read error), or whose `[[vault_links]]` are all rejected, no longer makes remote notes and `orbit-server` fall back to every configured vault (#356).
 
