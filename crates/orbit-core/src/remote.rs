@@ -20,6 +20,7 @@
 //!    out-of-range acks) and drains newly eligible chunks up to the window limit.
 
 use crate::i18n::{tr, trf};
+use crate::vault_links::VaultAccess;
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -2960,8 +2961,77 @@ pub struct RemoteUsageSession {
 /// Maximum number of notes listed in [`RemoteMessage::NotesList`].
 pub const MAX_REMOTE_NOTES: usize = 200;
 
-/// Scans `vaults` and builds a [`RemoteMessage::NotesList`].
-pub fn list_vault_notes(vaults: &[PathBuf], workspace_id: String) -> RemoteMessage {
+/// The notes a paired device may reach for one workspace.
+#[derive(Debug, Clone, Default)]
+pub struct NoteScope {
+    /// Vaults, in the order their index is sent to the device.
+    pub roots: Vec<PathBuf>,
+    /// The linked content, when the project links less than its vaults.
+    pub limit: Option<VaultAccess>,
+}
+
+impl NoteScope {
+    /// Every note of `vaults`.
+    pub fn all(vaults: Vec<PathBuf>) -> Self {
+        Self {
+            roots: vaults,
+            limit: None,
+        }
+    }
+
+    /// Only the linked content. `configured` tells which vault holds a linked folder or file.
+    pub fn linked(access: VaultAccess, configured: &[PathBuf]) -> Self {
+        let mut roots = access.vaults.clone();
+        for vault in configured
+            .iter()
+            .filter_map(|v| dunce::canonicalize(v).ok())
+        {
+            let holds = access
+                .folders
+                .iter()
+                .chain(&access.files)
+                .any(|p| p.starts_with(&vault));
+            if holds && !roots.contains(&vault) {
+                roots.push(vault);
+            }
+        }
+        Self {
+            roots,
+            limit: Some(access),
+        }
+    }
+
+    /// Whether the note at `relative` inside `root` may be reached.
+    fn allows(&self, root: &Path, relative: &str) -> bool {
+        match &self.limit {
+            None => true,
+            Some(access) => {
+                dunce::canonicalize(root.join(relative)).is_ok_and(|real| access.allows(&real))
+            }
+        }
+    }
+
+    /// Whether a note may be created at `path`, which does not exist yet.
+    fn allows_new(&self, path: &Path) -> bool {
+        let Some(access) = &self.limit else {
+            return true;
+        };
+        path.parent()
+            .and_then(|p| dunce::canonicalize(p).ok())
+            .is_some_and(|parent| access.dirs().any(|d| parent.starts_with(d)))
+    }
+}
+
+fn outside_scope() -> RemoteMessage {
+    RemoteMessage::Error {
+        code: error_codes::INVALID_PAYLOAD.to_string(),
+        message: tr("Caminho fora do vault.").to_string(),
+    }
+}
+
+/// Scans the vaults of `scope` and builds a [`RemoteMessage::NotesList`].
+pub fn list_vault_notes(scope: &NoteScope, workspace_id: String) -> RemoteMessage {
+    let vaults = &scope.roots;
     if vaults.is_empty() {
         return RemoteMessage::NotesList {
             workspace_id,
@@ -2979,6 +3049,11 @@ pub fn list_vault_notes(vaults: &[PathBuf], workspace_id: String) -> RemoteMessa
     let mut notes: Vec<RemoteNoteSummary> = index
         .notes()
         .iter()
+        .filter(|n| {
+            vaults
+                .get(n.vault_index)
+                .is_some_and(|root| scope.allows(root, &n.relative_path))
+        })
         .map(|n| RemoteNoteSummary {
             path: n.relative_path.clone(),
             title: n.title.clone(),
@@ -2999,20 +3074,21 @@ pub fn list_vault_notes(vaults: &[PathBuf], workspace_id: String) -> RemoteMessa
     }
 }
 
-/// Reads one Markdown note from `vaults[vault_index]` with path canonicalization.
+/// Reads one Markdown note from a vault of `scope` with path canonicalization.
 pub fn read_vault_note(
-    vaults: &[PathBuf],
+    scope: &NoteScope,
     workspace_id: String,
     vault_index: usize,
     rel_path: &str,
 ) -> RemoteMessage {
-    let Some(vault_root) = vaults.get(vault_index) else {
+    let Some(vault_root) = scope.roots.get(vault_index) else {
         return RemoteMessage::Error {
             code: error_codes::INVALID_PAYLOAD.to_string(),
             message: tr("Nenhum vault de notas configurado.").to_string(),
         };
     };
     match read_workspace_file(vault_root, rel_path) {
+        Ok((clean, ..)) if !scope.allows(vault_root, &clean) => outside_scope(),
         Ok((clean, content, _size, truncated, binary)) => {
             if binary {
                 return RemoteMessage::Error {
@@ -3063,7 +3139,7 @@ fn note_was_sent_whole(path: &Path) -> bool {
 
 /// Saves an existing note or creates a new Markdown note inside `vaults[vault_index]`.
 pub fn save_vault_note(
-    vaults: &[PathBuf],
+    scope: &NoteScope,
     workspace_id: String,
     vault_index: usize,
     rel_path: &str,
@@ -3071,7 +3147,7 @@ pub fn save_vault_note(
     create: bool,
     revision: Option<&str>,
 ) -> Vec<RemoteMessage> {
-    let Some(vault_root) = vaults.get(vault_index) else {
+    let Some(vault_root) = scope.roots.get(vault_index) else {
         return vec![RemoteMessage::Error {
             code: error_codes::INVALID_PAYLOAD.to_string(),
             message: tr("Nenhum vault de notas configurado.").to_string(),
@@ -3089,6 +3165,10 @@ pub fn save_vault_note(
                 code: error_codes::INVALID_PAYLOAD.to_string(),
                 message: tr("Já existe uma nota com esse nome.").to_string(),
             }];
+        }
+        let new_note = crate::notes::note_file_name(rel_path).map(|name| vault_root.join(name));
+        if new_note.is_ok_and(|path| !scope.allows_new(&path)) {
+            return vec![outside_scope()];
         }
         match crate::notes::create_note_in_vault(vault_root, rel_path, None) {
             Ok(full_path) => {
@@ -3128,6 +3208,9 @@ pub fn save_vault_note(
         }
     } else {
         let (clean, target) = match resolve_workspace_path(vault_root, rel_path) {
+            Ok(pair) if !pair.0.is_empty() && !scope.allows(vault_root, &pair.0) => {
+                return vec![outside_scope()];
+            }
             Ok(pair) if !pair.0.is_empty() && !pair.1.is_dir() => pair,
             Ok(_) => {
                 return vec![RemoteMessage::Error {
@@ -3175,8 +3258,8 @@ pub fn save_vault_note(
             path: saved_rel.clone(),
             vault_index,
         },
-        list_vault_notes(vaults, workspace_id.clone()),
-        read_vault_note(vaults, workspace_id, vault_index, &saved_rel),
+        list_vault_notes(scope, workspace_id.clone()),
+        read_vault_note(scope, workspace_id, vault_index, &saved_rel),
     ]
 }
 
@@ -4728,7 +4811,7 @@ mod tests {
     fn saving_a_note_never_erases_what_the_editor_did_not_see() {
         let vault = std::env::temp_dir().join(format!("orbit-notes-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&vault).unwrap();
-        let vaults = vec![vault.clone()];
+        let vaults = NoteScope::all(vec![vault.clone()]);
         let save = |path: &str, content: &str, create: bool| {
             save_vault_note(&vaults, "ws".into(), 0, path, content, create, None)
         };
@@ -4767,7 +4850,7 @@ mod tests {
         let vault = std::env::temp_dir().join(format!("orbit-remote-rev-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&vault);
         std::fs::create_dir_all(&vault).unwrap();
-        let vaults = vec![vault.clone()];
+        let vaults = NoteScope::all(vec![vault.clone()]);
         let note = vault.join("Plano.md");
         std::fs::write(&note, "um\r\ndois\r\n").unwrap();
         let RemoteMessage::NoteContent {
@@ -4816,11 +4899,45 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_link_limits_the_remote_notes() {
+        let base = std::env::temp_dir().join(format!("orbit-scope-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("Project")).unwrap();
+        std::fs::write(base.join("Project/In.md"), "in").unwrap();
+        std::fs::write(base.join("Secret.md"), "secret").unwrap();
+        let base = dunce::canonicalize(base).unwrap();
+        let access = VaultAccess {
+            folders: vec![base.join("Project")],
+            ..VaultAccess::default()
+        };
+        let scope = NoteScope::linked(access, std::slice::from_ref(&base));
+
+        let RemoteMessage::NotesList { notes, .. } = list_vault_notes(&scope, "ws".into()) else {
+            panic!("expected NotesList");
+        };
+        assert_eq!(notes.len(), 1);
+        for hidden in ["Secret.md", "Project/../Secret.md"] {
+            assert!(matches!(
+                read_vault_note(&scope, "ws".into(), 0, hidden),
+                RemoteMessage::Error { .. }
+            ));
+        }
+        for (path, create) in [("Secret.md", false), ("New", true)] {
+            let replies = save_vault_note(&scope, "ws".into(), 0, path, "x", create, None);
+            assert!(matches!(replies.first(), Some(RemoteMessage::Error { .. })));
+        }
+        assert_eq!(
+            std::fs::read_to_string(base.join("Secret.md")).unwrap(),
+            "secret"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn remote_notes_orchestrator_queue_and_agent_usage() {
         let base = std::env::temp_dir().join(format!("orbit-remote-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        let vaults = vec![base.clone()];
+        let vaults = NoteScope::all(vec![base.clone()]);
 
         // Empty vault lists cleanly.
         let RemoteMessage::NotesList { notes, .. } = list_vault_notes(&vaults, "ws-1".into())

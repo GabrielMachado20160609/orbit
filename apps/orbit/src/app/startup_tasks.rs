@@ -22,19 +22,6 @@ impl OrbitApp {
             self.load_project_images_task(),
         ];
 
-        if let Some((workspace_id, cwd)) = self.active_workspace().map(|w| (w.id, w.cwd.clone())) {
-            tasks.push(Task::perform(
-                run_blocking(move || WorkspaceLinks::detect(&cwd)),
-                move |links| match links {
-                    Some(links) => Message::StartupWorkspaceLinksReady {
-                        workspace_id,
-                        links,
-                    },
-                    None => Message::Noop,
-                },
-            ));
-        }
-
         let history_dir = self.orchestrator.history_dir.clone();
         tasks.push(Task::perform(
             run_blocking(move || orbit_core::orchestrator_history::load_runs_in(&history_dir)),
@@ -183,16 +170,6 @@ impl OrbitApp {
         }
         if let Some(list) = layouts.filter(|_| !self.launch_configs_read) {
             self.palette.set_launch_configs(&list);
-        }
-    }
-
-    pub(super) fn startup_workspace_links_ready(
-        &mut self,
-        workspace_id: WorkspaceId,
-        links: WorkspaceLinks,
-    ) {
-        if self.workspaces.iter().any(|w| w.id == workspace_id) {
-            self.apply_workspace_links(workspace_id, links);
         }
     }
 }

@@ -156,7 +156,7 @@ impl OrbitApp {
             LaunchMode::Restore,
         );
         self.active_workspace = on_screen;
-        if !self.host.contains(session_id) {
+        if !self.host.contains(session_id) && !self.vault_jobs.is_waiting(session_id) {
             if open.is_none() {
                 self.cleanup_sessions(&[session_id]);
             }

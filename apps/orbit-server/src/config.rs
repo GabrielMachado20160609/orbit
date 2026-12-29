@@ -19,6 +19,10 @@ pub struct WorkspaceConfig {
     pub path: PathBuf,
     #[serde(default)]
     pub linked_vaults: Vec<PathBuf>,
+    /// Accept the vault links that this repository declares in `.orbit/project.toml`. They are
+    /// looked up in the server's `vaults`.
+    #[serde(default)]
+    pub trust_repo_vault_links: bool,
 }
 
 /// Main configuration loaded from `$ORBIT_SERVER_CONFIG` or `~/.config/orbit-server/config.toml`.
@@ -117,7 +121,7 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
 ];
 
 /// Keys accepted in each `[[workspace]]` (mirrors `WorkspaceConfig`).
-const KNOWN_WORKSPACE_KEYS: &[&str] = &["name", "path", "linked_vaults"];
+const KNOWN_WORKSPACE_KEYS: &[&str] = &["name", "path", "linked_vaults", "trust_repo_vault_links"];
 
 /// Summary of a successful `check-config`, for the CLI to print. It carries no secret: `relay_url`
 /// goes as configured and whoever prints it sanitizes it (see `control::sanitize_relay_url`),

@@ -94,7 +94,7 @@ impl Lab {
             advisor: None,
             squad: None,
             vault_context: None,
-            linked_vaults: Vec::new(),
+            vaults: Default::default(),
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,

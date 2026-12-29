@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentKind;
 use crate::orchestrator::OrchestratorProvider;
+use crate::vault_exposure::VaultExposure;
 
 /// Complexity tier of a subtask; decides the model/effort used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -224,6 +225,7 @@ pub fn headless_command(
     model: &ModelChoice,
     prompt: &str,
     access: HeadlessAccess,
+    vaults: &VaultExposure,
 ) -> (PathBuf, Vec<String>) {
     let s = |v: &str| v.to_string();
     let permissions = permission_args(provider, access).iter().map(|a| s(a));
@@ -275,6 +277,16 @@ pub fn headless_command(
             args.extend(permissions);
             args.extend([s("-p"), s(prompt)]);
         }
+    }
+    // Before the prompt: some flags take several values and would swallow a trailing one.
+    let mut all = Vec::new();
+    vaults.apply_args(&mut all);
+    let at = usize::from(matches!(provider, AgentKind::Codex | AgentKind::OpenCode));
+    if at == 0 {
+        all.append(&mut args);
+        args = all;
+    } else {
+        args.splice(at..at, all);
     }
     (PathBuf::from(provider.binary()), args)
 }
@@ -641,8 +653,13 @@ mod tests {
             for (access, flags) in [ReadOnly, Edit, Unrestricted].into_iter().zip(permissions) {
                 // The prompt stays one argument, whatever it contains.
                 let prompt = "fix --yolo; it's \"broken\"";
-                let (program, args) =
-                    headless_command(*kind, &choice("m", *effort), prompt, access);
+                let (program, args) = headless_command(
+                    *kind,
+                    &choice("m", *effort),
+                    prompt,
+                    access,
+                    &VaultExposure::default(),
+                );
                 assert_eq!(program, PathBuf::from(kind.binary()));
                 let want: Vec<String> = [*before, *flags, *after]
                     .iter()
@@ -658,7 +675,14 @@ mod tests {
     fn headless_defaults_leave_out_optional_flags() {
         let args = |kind| {
             let model = model_for(kind, TaskTier::Light);
-            headless_command(kind, &model, "hi", HeadlessAccess::Edit).1
+            headless_command(
+                kind,
+                &model,
+                "hi",
+                HeadlessAccess::Edit,
+                &Default::default(),
+            )
+            .1
         };
         assert!(!args(AgentKind::Claude).contains(&"--effort".to_string()));
         assert_eq!(

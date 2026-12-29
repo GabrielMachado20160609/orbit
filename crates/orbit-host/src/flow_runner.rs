@@ -31,7 +31,7 @@ use orbit_core::{
     parse_plan, planning_prompt, ready_batch, reset_for_rerun, resolve_subtask_model,
     worktree_plan, AgentKind, HeadlessAccess, ManualEntry, ManualProfile, ModelChoice, NodeOutcome,
     OrchestratorMode, OrchestratorProvider, Plan, PlanSubtask, SubtaskRun, SubtaskState, TaskTier,
-    Verdict, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+    VaultExposure, VaultScope, Verdict, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 use orbit_core::{
     codebase_map, depends_on, review_instructions, squad_planning_prompt, squad_ready_batch,
@@ -134,8 +134,8 @@ pub struct RunnerConfig {
     pub squad: Option<SquadSetup>,
     /// Reference notes from the vaults mapped to the project (opt-in), appended to prompts.
     pub vault_context: Option<String>,
-    /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
-    pub linked_vaults: Vec<PathBuf>,
+    /// Vault content linked to the project, the same for planner, advisor and every node.
+    pub vaults: VaultScope,
     /// Variables of the project's environment profile.
     pub session_env: Vec<(String, String)>,
     /// What to copy and run in each new worktree.
@@ -199,10 +199,10 @@ pub struct ManualSetup {
 }
 
 impl RunnerConfig {
-    /// Attach the project's reference-vault context and the vault paths.
-    pub fn with_vault_context(mut self, context: Option<String>, vaults: Vec<PathBuf>) -> Self {
+    /// Attach the project's reference-vault context and linked content.
+    pub fn with_vault_context(mut self, context: Option<String>, vaults: VaultScope) -> Self {
         self.vault_context = context;
-        self.linked_vaults = vaults;
+        self.vaults = vaults;
         self
     }
 
@@ -211,16 +211,22 @@ impl RunnerConfig {
         orbit_core::with_vault_context(prompt, self.vault_context.as_deref(), max_chars)
     }
 
-    /// Export `ORBIT_PROJECT_VAULTS` (OS path list) to a spawned process.
-    fn apply_vault_env(&self, cmd: &mut Command) {
+    /// Export the project environment to a spawned process and return what `kind` gets for the
+    /// linked vault content.
+    fn apply_vault_env(
+        &self,
+        cmd: &mut Command,
+        kind: AgentKind,
+        access: HeadlessAccess,
+    ) -> VaultExposure {
+        let program = self.program_for(kind);
+        // Headless runs carry the context in the prompt and never set a system prompt.
+        let exposure = self.vaults.expose_headless(kind, access, Some(&program));
         // Environment profile of the project (Settings > Agents), e.g. Microsoft Foundry.
-        cmd.envs(self.session_env.iter().map(|(k, v)| (k, v)));
-        if self.linked_vaults.is_empty() {
-            return;
-        }
-        if let Ok(joined) = std::env::join_paths(&self.linked_vaults) {
-            cmd.env("ORBIT_PROJECT_VAULTS", joined);
-        }
+        let mut env = self.session_env.clone();
+        exposure.apply_env(&mut env);
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
+        exposure
     }
 
     /// Switch this run to MANUAL mode. In fake mode every provider counts as
@@ -318,7 +324,7 @@ impl RunnerConfig {
                 advisor: None,
                 squad: None,
                 vault_context: None,
-                linked_vaults: Vec::new(),
+                vaults: VaultScope::default(),
                 session_env: Vec::new(),
                 worktree_setup: WorktreeSetup::default(),
                 skip_permissions: false,
@@ -335,7 +341,7 @@ impl RunnerConfig {
                 advisor: None,
                 squad: None,
                 vault_context: None,
-                linked_vaults: Vec::new(),
+                vaults: VaultScope::default(),
                 session_env: Vec::new(),
                 worktree_setup: WorktreeSetup::default(),
                 skip_permissions: false,
@@ -445,7 +451,7 @@ impl RunnerConfig {
                 .arg(script)
                 .env("ORBIT_ADVISOR_POINT", point.id())
                 .env("ORBIT_ADVISOR_PROMPT", prompt);
-            self.apply_vault_env(&mut c);
+            self.apply_vault_env(&mut c, self.kind, HeadlessAccess::ReadOnly);
             return c;
         }
         let (kind, model) = self
@@ -463,11 +469,19 @@ impl RunnerConfig {
         prompt: &str,
         access: HeadlessAccess,
     ) -> Command {
-        let (_, args) = headless_command(kind, model, prompt, access);
+        // The exposure depends only on the provider, so it is computed once and used for both
+        // the environment and the arguments.
+        let mut env_only = Command::new("");
+        let exposure = self.apply_vault_env(&mut env_only, kind, access);
+        let (_, args) = headless_command(kind, model, prompt, access, &exposure);
         let (program, args) = orbit_pty::direct_program(&self.program_for(kind), args);
         let mut c = Command::new(program);
         c.args(args);
-        self.apply_vault_env(&mut c);
+        for (key, value) in env_only.get_envs() {
+            if let Some(value) = value {
+                c.env(key, value);
+            }
+        }
         c
     }
 
@@ -498,7 +512,8 @@ impl RunnerConfig {
             c.env("ORBIT_SUBTASK_ID", &t.id)
                 .env("ORBIT_SUBTASK_TIER", t.tier.id())
                 .env("ORBIT_SUBTASK_PROMPT", node_prompt(&task, dependencies));
-            self.apply_vault_env(&mut c);
+            let access = HeadlessAccess::for_node(t.changes_code, self.skip_permissions);
+            self.apply_vault_env(&mut c, self.kind, access);
             c
         } else {
             let (kind, model) = self.resolve_model(&t.id, t.tier);
@@ -2327,7 +2342,7 @@ mod tests {
             advisor: None,
             squad: None,
             vault_context: None,
-            linked_vaults: Vec::new(),
+            vaults: VaultScope::default(),
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
@@ -2445,14 +2460,69 @@ mod tests {
         let vaults = vec![PathBuf::from("/v/a"), PathBuf::from("/v/b")];
         let plain = config(false);
         assert_eq!(plain.prompt_with_vaults("task", 100), "task");
-        let cfg = plain.with_vault_context(Some("## Notes\n- x".into()), vaults.clone());
+        let scope = VaultScope {
+            access: orbit_core::VaultAccess {
+                vaults: vaults.clone(),
+                folders: vec![PathBuf::from("/v/folder")],
+                files: vec![PathBuf::from("/v/single.md")],
+            },
+            ..VaultScope::default()
+        };
+        let cfg = plain.with_vault_context(Some("## Notes\n- x".into()), scope);
         assert_eq!(cfg.prompt_with_vaults("task", 100), "task\n\n## Notes\n- x");
-        let c = cfg.subtask_command(&node(false), &[]);
-        assert!(args(&c)[1].starts_with("do it\n\n## Notes\n- x"));
-        let joined = std::env::join_paths(&vaults).unwrap();
-        assert!(c
-            .get_envs()
-            .any(|(k, v)| k == "ORBIT_PROJECT_VAULTS" && v == Some(joined.as_os_str())));
+
+        let joined_vaults = std::env::join_paths(&vaults).unwrap();
+        let assert_same_access = |cmd: &Command, label: &str| {
+            let sent = args(cmd);
+            let prompt = sent.iter().position(|a| a == "-p").map(|i| i + 1).unwrap();
+            assert!(
+                sent.iter().position(|a| a == "--add-dir").unwrap() < prompt,
+                "{label}: vault flags must precede prompt"
+            );
+            assert!(
+                !sent.contains(&"--append-system-prompt".to_string()),
+                "{label}: headless run must not also set a system prompt"
+            );
+            assert!(
+                cmd.get_envs()
+                    .any(|(k, v)| k == "ORBIT_PROJECT_VAULTS"
+                        && v == Some(joined_vaults.as_os_str())),
+                "{label}: missing ORBIT_PROJECT_VAULTS"
+            );
+            assert!(
+                cmd.get_envs()
+                    .any(|(k, v)| k == "ORBIT_PROJECT_VAULT_FOLDERS"
+                        && v == Some(std::ffi::OsStr::new("/v/folder"))),
+                "{label}: missing ORBIT_PROJECT_VAULT_FOLDERS"
+            );
+            assert!(
+                cmd.get_envs().any(|(k, v)| k == "ORBIT_PROJECT_VAULT_FILES"
+                    && v == Some(std::ffi::OsStr::new("/v/single.md"))),
+                "{label}: missing ORBIT_PROJECT_VAULT_FILES"
+            );
+        };
+
+        // Planner, advisor, read-only node, and code/worktree node all receive the same access.
+        let (p_kind, p_model) = cfg.planner_model();
+        let planner = cfg.agent_command(
+            p_kind,
+            &p_model,
+            &cfg.prompt_with_vaults("plan", 6000),
+            HeadlessAccess::ReadOnly,
+        );
+        assert_same_access(&planner, "planner");
+
+        let advisor = cfg.advisor_command(AdvisorPoint::Plan, "review");
+        assert_same_access(&advisor, "advisor");
+
+        let ro_node = cfg.subtask_command(&node(false), &[]);
+        let sent = args(&ro_node);
+        let prompt = sent.iter().position(|a| a == "-p").map(|i| i + 1).unwrap();
+        assert!(sent[prompt].starts_with("do it\n\n## Notes\n- x"));
+        assert_same_access(&ro_node, "read-only node");
+
+        let code_node = cfg.subtask_command(&node(true), &[]);
+        assert_same_access(&code_node, "worktree/code node");
     }
 
     #[test]

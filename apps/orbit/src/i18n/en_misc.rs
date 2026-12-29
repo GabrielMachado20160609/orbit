@@ -137,4 +137,46 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("agentes rodando", "agents running"),
     ("arquivo não salvo", "unsaved file"),
     ("arquivos não salvos", "unsaved files"),
+    (
+        "Abra um projeto para vincular conteúdo de vaults.",
+        "Open a project to link vault content.",
+    ),
+    (
+        "As configurações do projeto ainda estão carregando. Tente de novo.",
+        "Project settings are still loading. Try again.",
+    ),
+    (
+        "Este item não pode ser vinculado.",
+        "This item cannot be linked.",
+    ),
+    (
+        "Links de vault salvos. Reinicie as sessões de agente em execução para aplicar.",
+        "Vault links saved. Restart running agent sessions to apply them.",
+    ),
+    (
+        "Este repositório pede para compartilhar estas notas com ferramentas de IA:",
+        "This repository asks to share these notes with AI tools:",
+    ),
+    ("Aprovar neste computador", "Approve on this computer"),
+    (
+        "Escolha qual vault usar para",
+        "Choose which vault to use for",
+    ),
+    ("Não encontrado", "Not found"),
+    ("Ambíguo", "Ambiguous"),
+    ("Incluído", "Included"),
+    ("Vinculado (repositório)", "Linked (repository)"),
+    ("Vinculado", "Linked"),
+    ("Desvincular", "Unlink"),
+    ("Vincular aqui", "Link here"),
+    ("Vincular no repo", "Link in repo"),
+    ("Cofre", "Vault"),
+    ("Pasta", "Folder"),
+    ("No repositório", "In the repository"),
+    ("Somente neste computador", "Only on this computer"),
+    ("Mover para o repositório", "Move to repository"),
+    (
+        "Execuções sem restrição podem contornar as regras somente leitura dos vaults.",
+        "Unrestricted runs can bypass read-only vault rules.",
+    ),
 ];

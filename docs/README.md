@@ -13,6 +13,7 @@ Index of the documents in this folder, one per line.
 - [I18N.md](I18N.md): interface language: Portuguese or English, chosen in Settings and applied without restarting.
 - [LIBRARY.md](LIBRARY.md): skills, agents and instructions: what each agent reads from the open project and the user folder.
 - [OUTPUT-CARDS.md](OUTPUT-CARDS.md): output cards: tests and JSON become a card below the command when it finishes.
+- [PROJECT-CONFIG.md](PROJECT-CONFIG.md): committable `.orbit/project.toml` project settings and layered Obsidian vault links (vault, folder, or file).
 - [QUEUE.md](QUEUE.md): request queue for agents: write what comes next and Orbit sends one request at a time.
 - [REMOTE.md](REMOTE.md): Orbit Remote: follow and control the desktop Orbit from your phone, without opening ports.
 - [REVIEW.md](REVIEW.md): diff review: comment on lines the agent changed and send all comments in a single message.

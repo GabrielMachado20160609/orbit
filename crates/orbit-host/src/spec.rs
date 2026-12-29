@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use orbit_core::agent_options::{self, AgentRunOptions, ClaudeDefaults};
 use orbit_core::agent_resume::{self, LaunchMode};
-use orbit_core::{AgentKind, SessionId};
+use orbit_core::{AgentKind, SessionId, VaultExposure};
 use orbit_pty::{PtyWaker, ShellConfig};
 
 use crate::HostedKind;
@@ -103,9 +103,8 @@ pub struct BuiltinAgentLaunch<'a> {
     /// Argumentos da linha de status (Claude Code e Antigravity) e dos hooks (Claude Code e
     /// GitHub Copilot), montados pelo app.
     pub status_line_args: Vec<String>,
-    /// Cofres de notas ligados ao projeto e o resumo deles para conversa nova.
-    pub vaults: &'a [PathBuf],
-    pub vault_context: Option<&'a str>,
+    /// What the CLI gets for the vault content linked to the project.
+    pub vaults: &'a VaultExposure,
     /// Variaveis da sessao (perfis de ambiente).
     pub session_env: Vec<(String, String)>,
     /// `PATH` atual do processo, para incluir a pasta do agente achado fora dele.
@@ -134,17 +133,10 @@ pub fn builtin_agent_spec(launch: BuiltinAgentLaunch<'_>) -> AgentSpec {
         }
     }
     args.extend(launch.status_line_args);
-    if !launch.vaults.is_empty() {
-        args.extend(agent_resume::vault_launch_args(
-            kind,
-            launch.vaults,
-            launch.vault_context,
-            launch.mode,
-        ));
-    }
+    launch.vaults.apply_args(&mut args);
 
     let mut env = launch.session_env;
-    env.extend(agent_resume::vault_env(launch.vaults));
+    launch.vaults.apply_env(&mut env);
     // Agente achado fora do PATH (app aberto pelo menu do sistema no Linux): a pasta dele
     // entra no PATH da sessao, para o CLI achar o `node` instalado junto (npm, nvm).
     if let Some(path) = agent_dir_path(&launch.binary_path, launch.current_path, cfg!(windows)) {
@@ -203,7 +195,7 @@ mod tests {
         kind: AgentKind,
         options: Option<&'a AgentRunOptions>,
         defaults: &'a ClaudeDefaults,
-        vaults: &'a [PathBuf],
+        vaults: &'a VaultExposure,
     ) -> BuiltinAgentLaunch<'a> {
         BuiltinAgentLaunch {
             session_id: SessionId::nil(),
@@ -216,7 +208,6 @@ mod tests {
             claude_defaults: defaults,
             status_line_args: Vec::new(),
             vaults,
-            vault_context: Some("notas"),
             session_env: env(),
             current_path: Some("/usr/bin"),
             size: (100, 40),
@@ -257,7 +248,12 @@ mod tests {
     #[test]
     fn builtin_agent_codex_gets_env_and_agent_dir_in_path() {
         let defaults = ClaudeDefaults::default();
-        let spec = builtin_agent_spec(launch(AgentKind::Codex, None, &defaults, &[]));
+        let spec = builtin_agent_spec(launch(
+            AgentKind::Codex,
+            None,
+            &defaults,
+            &VaultExposure::default(),
+        ));
         assert_eq!(spec.kind, HostedKind::Agent(AgentKind::Codex));
         assert_eq!(spec.program, "/opt/agents/bin/agent");
         assert!(spec.args.is_empty());
@@ -283,7 +279,11 @@ mod tests {
     fn builtin_agent_claude_args_follow_app_order() {
         let defaults = ClaudeDefaults::default();
         let options = AgentRunOptions::default();
-        let vaults = vec![PathBuf::from("/vault")];
+        let vaults = VaultExposure {
+            args: vec!["--add-dir".to_string(), "/vault".to_string()],
+            env: vec![("ORBIT_PROJECT_VAULTS".to_string(), "/vault".to_string())],
+            ..VaultExposure::default()
+        };
         let mut l = launch(AgentKind::Claude, Some(&options), &defaults, &vaults);
         l.status_line_args = vec!["--status".to_string()];
         let spec = builtin_agent_spec(l);
@@ -298,12 +298,7 @@ mod tests {
         expected.extend(agent_options::option_args(AgentKind::Claude, &options));
         expected.extend(agent_options::claude_default_args(&defaults, &options));
         expected.push("--status".to_string());
-        expected.extend(agent_resume::vault_launch_args(
-            AgentKind::Claude,
-            &vaults,
-            Some("notas"),
-            LaunchMode::New,
-        ));
+        expected.extend(vaults.args.clone());
         assert_eq!(spec.args, expected);
         assert!(spec.args.iter().any(|a| a == "--add-dir"));
         assert!(spec
@@ -318,7 +313,12 @@ mod tests {
             skip_permissions: true,
             ..ClaudeDefaults::default()
         };
-        let spec = builtin_agent_spec(launch(AgentKind::Claude, None, &defaults, &[]));
+        let spec = builtin_agent_spec(launch(
+            AgentKind::Claude,
+            None,
+            &defaults,
+            &VaultExposure::default(),
+        ));
         assert!(!spec
             .args
             .iter()

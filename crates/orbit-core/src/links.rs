@@ -341,6 +341,8 @@ pub struct CompiledLinkRule {
 #[derive(Debug, Clone, Default)]
 pub struct LinkDetector {
     custom_rules: Vec<CompiledLinkRule>,
+    /// Rules of the project on screen (`.orbit/project.toml`), after the built-in ones.
+    repo_rules: Vec<CompiledLinkRule>,
 }
 
 impl LinkDetector {
@@ -374,7 +376,13 @@ impl LinkDetector {
             }
         }
 
-        (Self { custom_rules }, warnings)
+        (
+            Self {
+                custom_rules,
+                repo_rules: Vec::new(),
+            },
+            warnings,
+        )
     }
 
     /// Seed `links.toml` if missing, load it, and build a [`LinkDetector`].
@@ -384,6 +392,23 @@ impl LinkDetector {
         let (detector, mut rule_warnings) = Self::from_config(&cfg);
         warnings.append(&mut rule_warnings);
         (detector, warnings)
+    }
+
+    /// Replace the project rules. They must have passed `project_config::check_link_rule`.
+    pub fn set_repo_rules(&mut self, rules: &[LinkRuleConfig]) {
+        self.repo_rules = rules
+            .iter()
+            .filter_map(|rule| {
+                Some(CompiledLinkRule {
+                    name: rule.name.clone(),
+                    regex: regex::RegexBuilder::new(&rule.pattern)
+                        .size_limit(1 << 16)
+                        .build()
+                        .ok()?,
+                    url_template: rule.url.clone(),
+                })
+            })
+            .collect();
     }
 
     pub fn custom_rules(&self) -> &[CompiledLinkRule] {
@@ -549,10 +574,32 @@ impl LinkDetector {
             }
         }
 
+        // Rules declared by the project.
+        for (idx, rule) in self.repo_rules.iter().enumerate() {
+            for caps in rule.regex.captures_iter(line) {
+                let Some(full) = caps.get(0).filter(|m| !m.is_empty()) else {
+                    continue;
+                };
+                if let Some(url) = expand_url_template(&rule.url_template, &caps, ctx) {
+                    if crate::project_config::check_expanded_rule_url(&rule.url_template, &url)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    candidates.push(Candidate {
+                        priority: builtin_base + 4 + idx,
+                        byte_range: full.start()..full.end(),
+                        target: LinkTarget::Url(url),
+                        rule_name: rule.name.clone(),
+                    });
+                }
+            }
+        }
+
         // 6. File paths with :line or recognizable path structure
         for (range, parsed) in scan_file_path_candidates(line) {
             candidates.push(Candidate {
-                priority: builtin_base + 4,
+                priority: builtin_base + 4 + self.repo_rules.len(),
                 byte_range: range,
                 target: LinkTarget::File {
                     raw_path: parsed.raw_path,

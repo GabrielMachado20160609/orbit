@@ -1060,6 +1060,7 @@ pub(super) mod e2e {
                     name: "demo".to_string(),
                     path: project,
                     linked_vaults: Vec::new(),
+                    trust_repo_vault_links: false,
                 }],
             };
             let (server_stop, server_rx) = oneshot::channel::<()>();

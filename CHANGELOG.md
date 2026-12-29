@@ -8,10 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Committable project config (`.orbit/project.toml`)**: repositories can now commit project links (`https://`, `http://`, `obsidian://open`, `obsidian://search`), `[azure_devops]` settings, repository-scoped `[[link_rules]]`, and proposed `[[vault_links]]`. Orbit loads the file automatically in the background on open, activation, and file changes, preserves comments on edits via `toml_edit`, and badges legacy local-only links with a **Move to repository** action.
+- **Layered Obsidian vault links (Vault, Folder, File)**: link an entire vault, a single folder, or a single Markdown note from the Notes sidebar (either only on this computer or in `.orbit/project.toml`), with **Linked**, **Included**, **Pending**, **Not found**, and **Ambiguous** badges plus a per-computer approval and disambiguation banner.
+- **Multi-provider read-only vault exposure**: agent tabs, Flow runs (planner, advisor, and worktree/code nodes), and `orbit-server` share one `VaultExposure` pipeline exporting `ORBIT_PROJECT_VAULTS`, `ORBIT_PROJECT_VAULT_FOLDERS`, and `ORBIT_PROJECT_VAULT_FILES`, using private read-only staging copies under `<config_dir>/vault-refs/<workspace_id>/` for single-file links on Copilot, OpenCode, Qwen Code, and Antigravity, merged `--settings` read/deny rules for Claude Code, and `OPENCODE_CONFIG_CONTENT` rules for OpenCode V1/V2.
+- **Server opt-in for repo vault links**: `orbit-server` supports `trust_repo_vault_links = true` per `[[workspace]]` (default `false`) and enforces folder/file scope on remote note listing, reading, and saving.
 - **Activity record (engine for Activity Insights)**: the desktop app now keeps a local `activity.json` with commits made in the Git panel, the Git area (including amends) and from your phone, agent turns, lines changed by editor saves, commits and agent requests, commits agents make in the terminal (with request undo on), Flow commits, and daily agent tokens with an estimated cost. Lines edited and then committed are counted once. Desktop hosts answer a new `activity_metrics` remote capability. Nothing is sent anywhere and there is no screen for it yet; `[activity] enabled = false` in `config.toml` turns it off.
 
 ### Fixed
 - Files saved by **Save all** on close and by **Save as** are now marked as saved by you, so undoing an agent request no longer treats them as the agent's changes.
+
+### Security
+- **Untrusted repository protection**: `.orbit/project.toml` enforces strict URL allowlists (rechecked after link-rule expansion), file/entry size caps, regex size limits, and symlink refusal. Repository `[[vault_links]]` require per-computer approval before exposing local notes to AI tools, disable the all-vaults fallback even while pending, and never grant directory access to parent folders when linking a single file.
 
 ## [0.110.0] - 2026-12-28
 

@@ -5330,6 +5330,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "uuid",
  "windows-sys 0.52.0",
 ]

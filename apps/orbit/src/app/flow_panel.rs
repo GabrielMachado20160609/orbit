@@ -871,12 +871,9 @@ impl OrbitApp {
             extras = extras.push(queue_col);
         }
 
-        if let Some(ws) = self
-            .active_workspace()
-            .filter(|w| !w.linked_vaults.is_empty())
-        {
+        let names = super::project_config_ui::linked_names(&self.vault_state);
+        if !names.is_empty() {
             has_extras = true;
-            let names: Vec<String> = ws.linked_vaults.iter().map(|v| vault_label(v)).collect();
             extras = extras.push(
                 row![
                     icons::icon(Icon::Link, 11.0, tokens.text_muted),
@@ -892,6 +889,16 @@ impl OrbitApp {
                 .spacing(6)
                 .align_y(Alignment::Center),
             );
+            if self.config.claude_defaults.skip_permissions {
+                extras = extras.push(
+                    text(from_english(
+                        "Unrestricted runs can bypass read-only vault rules.",
+                    ))
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.warning),
+                );
+            }
         }
 
         if !can_run {

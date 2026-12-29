@@ -99,16 +99,18 @@ impl OrbitApp {
     ) -> Result<String, &'static str> {
         let workspace = flow_workspace(&self.workspaces, &request.workspace_id)?;
         let (task, run) = RemoteRun::parse(request)?;
+        // A start that is still reading notes counts as a run too.
+        if self.orchestrator.is_active() || self.flow_start_pending() {
+            return Err(flow_errors::BUSY);
+        }
+        let (vaults, context) = self.remote_flow_vaults(workspace, &task);
         let target = RunTarget {
             cwd: workspace.cwd.clone(),
             workspace_name: workspace.name.clone(),
-            vaults: workspace.linked_vaults.clone(),
+            vaults,
             session_env: self.workspace_env(Some(workspace)),
         };
-        if self.orchestrator.is_active() {
-            return Err(flow_errors::BUSY);
-        }
-        if !self.start_orchestrator_run_with(task, None, target, Some(run)) {
+        if !self.start_orchestrator_run_with(task, None, target, context, Some(run)) {
             return Err(flow_errors::AGENT_UNAVAILABLE);
         }
         Ok(self.orchestrator.run_id().to_string())

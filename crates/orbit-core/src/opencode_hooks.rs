@@ -78,6 +78,11 @@ fn plugin_dependencies_ready(dir: &Path) -> bool {
     dir.join("package-lock.json").is_file() && dir.join("node_modules/@opencode-ai/plugin").is_dir()
 }
 
+/// The OpenCode line installed at `binary`, when it is a supported one.
+pub fn line(config_dir: &Path, binary: &Path) -> Option<Line> {
+    line_of(config_dir, binary)
+}
+
 fn line_of(config_dir: &Path, binary: &Path) -> Option<Line> {
     match agent_hooks::exact_version(&OPENCODE, config_dir, binary)? {
         version if version.0 == 1 && version >= MIN_V1 => Some(Line::V1),

@@ -66,6 +66,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             name: "demo".to_string(),
             path: ws_dir.clone(),
             linked_vaults: Vec::new(),
+            trust_repo_vault_links: false,
         }],
     };
     let (srv_shutdown_tx, srv_shutdown_rx) = oneshot::channel::<()>();

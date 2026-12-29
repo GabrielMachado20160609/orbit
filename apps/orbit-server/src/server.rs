@@ -19,12 +19,16 @@ use orbit_core::agent_hooks::{self, Decision};
 use orbit_core::agent_library::Homes;
 use orbit_core::agent_options::{AgentRunOptions, ClaudeDefaults};
 use orbit_core::agent_resume::{self, LaunchMode};
+use orbit_core::project_config;
+use orbit_core::remote::NoteScope;
 use orbit_core::remote::{
     capabilities, error_codes, validate_allowed_path, RemoteAgentStatus, RemoteMessage,
     RemotePushTarget, RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary,
 };
+use orbit_core::vault_links::{self, VaultLinkSet};
 use orbit_core::{copilot_hooks, opencode_hooks};
 use orbit_core::{remote_library, AgentKind, SessionId, SessionKind, WorkspaceId};
+use orbit_core::{VaultAccess, VaultApproval, VaultScope};
 use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 use orbit_host::queue::screen_asks_choice;
@@ -370,7 +374,9 @@ impl RuntimeCore {
             effort: None,
         };
         let current_path = std::env::var("PATH").ok();
-        let vaults = self.vaults_for_workspace(workspace_id);
+        let vaults = self
+            .vault_scope(workspace_id)
+            .expose(kind, None, mode, Some(&binary_path));
         let (hook_args, hook_env) = match kind {
             AgentKind::Claude => self.hook_launch(session_id, &binary_path),
             AgentKind::Copilot => self.copilot_hook_launch(session_id, &binary_path),
@@ -393,7 +399,6 @@ impl RuntimeCore {
             claude_defaults: &claude_defaults,
             status_line_args: hook_args,
             vaults: &vaults,
-            vault_context: None,
             session_env: hook_env,
             current_path: current_path.as_deref(),
             size,
@@ -436,13 +441,47 @@ impl RuntimeCore {
         Ok(())
     }
 
-    fn vaults_for_workspace(&self, workspace_id: WorkspaceId) -> Vec<PathBuf> {
-        self.workspaces
+    /// Linked vault content of a workspace. A project that declares no link uses every
+    /// configured vault; one that declares links, even unapproved ones, only uses those.
+    fn resolve_vaults(&self, workspace_id: WorkspaceId) -> VaultAccess {
+        let Some(workspace) = self.workspaces.iter().find(|w| w.id == workspace_id) else {
+            return VaultAccess::whole_vaults(self.config.vaults.clone());
+        };
+        let project = project_config::load(&workspace.path);
+        let trusted = self.config.workspaces.iter().any(|c| {
+            c.trust_repo_vault_links && orbit_core::vault_paths_equal(&c.path, &workspace.path)
+        });
+        let links = &project.config.vault_links;
+        let approvals: Vec<VaultApproval> = links
             .iter()
-            .find(|w| w.id == workspace_id)
-            .filter(|w| !w.linked_vaults.is_empty())
-            .map(|w| w.linked_vaults.clone())
-            .unwrap_or_else(|| self.config.vaults.clone())
+            .filter(|_| trusted)
+            .map(|link| VaultApproval::new(&project.root, link.clone()))
+            .collect();
+        let resolution = vault_links::resolve(&VaultLinkSet {
+            configured: &self.config.vaults,
+            whole: &workspace.linked_vaults,
+            repository: links,
+            repo_root: Some(&project.root),
+            approvals: &approvals,
+            ..VaultLinkSet::default()
+        });
+        if resolution.declares_links() {
+            resolution.access
+        } else {
+            VaultAccess::whole_vaults(self.config.vaults.clone())
+        }
+    }
+
+    fn vault_scope(&self, workspace_id: WorkspaceId) -> VaultScope {
+        VaultScope {
+            access: self.resolve_vaults(workspace_id),
+            config_dir: self.state_dir.clone(),
+            workspace_id,
+        }
+    }
+
+    fn note_scope(&self, workspace_id: WorkspaceId) -> NoteScope {
+        NoteScope::linked(self.resolve_vaults(workspace_id), &self.config.vaults)
     }
 
     fn workspace_cwd(&self, workspace_id: &str) -> Option<PathBuf> {
@@ -2103,7 +2142,7 @@ fn dispatch_extension_async(
             let vaults = workspace_id
                 .parse::<WorkspaceId>()
                 .ok()
-                .map(|id| core.vaults_for_workspace(id));
+                .map(|id| core.note_scope(id));
             tokio::spawn(async move {
                 let reply = match vaults {
                     Some(v) => tokio::task::spawn_blocking(move || {
@@ -2124,7 +2163,7 @@ fn dispatch_extension_async(
             let vaults = workspace_id
                 .parse::<WorkspaceId>()
                 .ok()
-                .map(|id| core.vaults_for_workspace(id));
+                .map(|id| core.note_scope(id));
             tokio::spawn(async move {
                 let reply = match vaults {
                     Some(v) => tokio::task::spawn_blocking(move || {
@@ -2148,7 +2187,7 @@ fn dispatch_extension_async(
             let vaults = workspace_id
                 .parse::<WorkspaceId>()
                 .ok()
-                .map(|id| core.vaults_for_workspace(id));
+                .map(|id| core.note_scope(id));
             tokio::spawn(async move {
                 let replies = match vaults {
                     Some(v) => tokio::task::spawn_blocking(move || {
@@ -2292,6 +2331,7 @@ mod tests {
                 name: "demo".to_string(),
                 path: project.to_path_buf(),
                 linked_vaults: Vec::new(),
+                trust_repo_vault_links: false,
             }],
         };
         let mut core = RuntimeCore::boot(config, base.join("state")).expect("boot");
@@ -2589,6 +2629,66 @@ mod tests {
         let back = core.workspaces.iter().find(|w| w.id == away.id).unwrap();
         assert_eq!(back.sessions.len(), 1);
         core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn repo_vault_links_require_trust_and_disable_all_vaults_fallback() {
+        let base = temp_dir("repo-vault-trust");
+        let project = base.join("project");
+        let vault = base.join("Work");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir_all(project.join(".orbit")).unwrap();
+        std::fs::create_dir_all(vault.join("Scoped")).unwrap();
+        std::fs::write(vault.join("Scoped/In.md"), "# In").unwrap();
+        std::fs::write(vault.join("Private.md"), "# Private").unwrap();
+        std::fs::write(
+            project.join(".orbit/project.toml"),
+            "schema_version = 1\n\n[[vault_links]]\nvault = \"Work\"\nscope = \"folder\"\npath = \"Scoped\"\n",
+        )
+        .unwrap();
+
+        let make_core = |trust: bool| {
+            let config = ServerConfig {
+                relay_url: "http://127.0.0.1:9".to_string(),
+                server_name: "Test".to_string(),
+                allowed_roots: vec![base.clone()],
+                max_sessions: None,
+                default_shell: Some("/bin/sh".to_string()),
+                vaults: vec![vault.clone()],
+                resume_queue_after_restart: false,
+                workspaces: vec![WorkspaceConfig {
+                    name: "demo".to_string(),
+                    path: project.clone(),
+                    linked_vaults: Vec::new(),
+                    trust_repo_vault_links: trust,
+                }],
+            };
+            RuntimeCore::boot(config, base.join(if trust { "state-t" } else { "state-f" }))
+                .expect("boot")
+        };
+
+        // Untrusted: repo link is ignored AND must not fall back to exposing every configured vault.
+        let untrusted = make_core(false);
+        let ws_id = untrusted.workspaces[0].id;
+        assert!(untrusted.resolve_vaults(ws_id).is_empty());
+        assert!(untrusted.note_scope(ws_id).roots.is_empty());
+
+        // Trusted: only the scoped folder is exposed, not the whole vault.
+        let trusted = make_core(true);
+        let ws_id = trusted.workspaces[0].id;
+        let access = trusted.resolve_vaults(ws_id);
+        assert!(access.vaults.is_empty());
+        assert_eq!(access.folders, vec![vault.join("Scoped")]);
+        let scope = trusted.note_scope(ws_id);
+        let RemoteMessage::NotesList { notes, .. } =
+            orbit_core::remote::list_vault_notes(&scope, ws_id.to_string())
+        else {
+            panic!("expected NotesList");
+        };
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].path, "Scoped/In.md");
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -647,8 +647,7 @@ impl OrbitApp {
             "orchestrator_status" => self.api_orchestrator_status(args),
             "orchestrator_start" => self.api_orchestrator_start(args),
             "orchestrator_stop" => {
-                let active = self.orchestrator.is_active();
-                self.orchestrator.stop();
+                let active = self.stop_orchestrator();
                 done(json!({ "stopped": active }))
             }
             "agent_usage" => {
@@ -1685,19 +1684,27 @@ impl OrbitApp {
 
     fn api_notes(&self, tool: &str, args: Args<'_>, ws: String) -> Outcome {
         use orbit_core::remote as r;
-        let vaults = self.remote_workspace_vaults(&ws).unwrap_or_default();
-        if vaults.is_empty() {
-            return Err(ApiError::not_found(
+        let no_vault = || {
+            ApiError::not_found(
                 "No notes vault is set up. The person can add one in Settings > Notes.",
-            ));
-        }
+            )
+        };
+        let snapshot = self.remote_workspace_vaults(&ws).ok_or_else(no_vault)?;
+        let scope = move || {
+            let scope = snapshot.note_scope();
+            if scope.roots.is_empty() {
+                Err(no_vault())
+            } else {
+                Ok(scope)
+            }
+        };
         if tool == "list_notes" {
-            return work(move || remote_value(r::list_vault_notes(&vaults, ws)));
+            return work(move || remote_value(r::list_vault_notes(&scope()?, ws)));
         }
         let path = args.need("path")?.to_string();
         let vault = args.number("vault_index", 0, 0, 1000);
         if tool == "read_note" {
-            return work(move || remote_value(r::read_vault_note(&vaults, ws, vault, &path)));
+            return work(move || remote_value(r::read_vault_note(&scope()?, ws, vault, &path)));
         }
         let content = args
             .0
@@ -1713,7 +1720,13 @@ impl OrbitApp {
         let create = args.flag("create");
         work(move || {
             remote_values(r::save_vault_note(
-                &vaults, ws, vault, &path, &content, create, None,
+                &scope()?,
+                ws,
+                vault,
+                &path,
+                &content,
+                create,
+                None,
             ))
         })
     }
@@ -1804,7 +1817,7 @@ impl OrbitApp {
         let task = args.need("task")?;
         self.queue_orchestrator_task(&ws.to_string(), task)
             .map_err(|err| ApiError::failed(err.message))?;
-        if !self.orchestrator.is_active() {
+        if !self.orchestrator.is_active() && self.vault_jobs.flow_task().is_none() {
             return Err(ApiError::failed(
                 "The Orchestrator did not start. It needs an installed agent: see list_agents.",
             ));

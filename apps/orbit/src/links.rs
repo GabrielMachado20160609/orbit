@@ -27,6 +27,18 @@ pub fn normalize_web_url(raw: &str) -> Result<String, String> {
     Ok(format!("https://{trimmed}"))
 }
 
+/// Normalize a user-entered project link URL, allowing `http://`, `https://`, plus the two
+/// read-only Obsidian deep-link actions (`obsidian://open`, `obsidian://search`).
+pub fn normalize_project_link_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("obsidian://") {
+        orbit_core::project_config::check_link_url(trimmed)?;
+        return Ok(trimmed.to_string());
+    }
+    normalize_web_url(trimmed)
+}
+
 /// Por que um link pede confirmacao antes de abrir: ele nao e http/https, ou
 /// o destino real pode ser diferente do que o texto do link sugere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +295,17 @@ mod tests {
         assert!(normalize_web_url("javascript:alert(1)").is_err());
         assert!(normalize_web_url("file:///etc/passwd").is_err());
         assert!(normalize_web_url("https://example.com/has space").is_err());
+
+        assert_eq!(
+            normalize_project_link_url("obsidian://open?vault=Work&file=Plan").unwrap(),
+            "obsidian://open?vault=Work&file=Plan"
+        );
+        assert_eq!(
+            normalize_project_link_url("obsidian://search?query=orbit").unwrap(),
+            "obsidian://search?query=orbit"
+        );
+        assert!(normalize_project_link_url("obsidian://new?file=x").is_err());
+        assert!(normalize_project_link_url("file:///etc/passwd").is_err());
     }
 
     #[test]

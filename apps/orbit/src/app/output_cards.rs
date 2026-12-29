@@ -208,7 +208,7 @@ impl OrbitApp {
 
     /// Manda as falhas ao agente que o botão mostra; se ele não pode receber agora, diz por quê
     /// e nada é enviado.
-    fn send_failures(&mut self, session: SessionId, block: BlockId) -> Task<Message> {
+    pub(super) fn send_failures(&mut self, session: SessionId, block: BlockId) -> Task<Message> {
         let Some(term) = self.terminals.get(&session) else {
             return Task::none();
         };
@@ -221,7 +221,13 @@ impl OrbitApp {
         let details = orbit_core::secrets::mask_secrets(&report.details(MAX_DETAILS)).0;
         let command = orbit_core::secrets::mask_secrets(&info.command).0;
         let (exit_code, cwd) = (info.exit_code, info.cwd.clone());
-        let vault_context = self.active_vault_context(Some(&command), 2500);
+        let Some(vault_context) = self.vault_context_for(
+            session,
+            Some(&command),
+            PromptAction::SendFailures(session, block),
+        ) else {
+            return Task::none();
+        };
         let text = build_tests_prompt(
             &command,
             &details,

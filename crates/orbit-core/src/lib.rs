@@ -49,6 +49,7 @@ pub mod orchestrator_run;
 pub mod os_theme;
 pub mod output_cards;
 pub mod pr_watch;
+pub mod project_config;
 pub mod project_tasks;
 pub mod quick_select;
 pub mod remote;
@@ -68,6 +69,8 @@ pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
 pub mod usage_stop;
+pub mod vault_exposure;
+pub mod vault_links;
 pub mod worktree_close;
 pub mod worktree_setup;
 
@@ -182,7 +185,12 @@ pub use theme_import::{
     ThemeImportResult, ALL_EXPORT_FORMATS,
 };
 pub use ui_language::{system_locale, Language, UiLanguage};
+pub use vault_exposure::{VaultExposure, VaultScope};
+pub use vault_links::{
+    VaultAccess, VaultApproval, VaultLink, VaultLinkSet, VaultName, VaultRelPath, VaultTarget,
+};
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
@@ -586,6 +594,15 @@ pub struct Workspace {
     /// Obsidian vaults the user mapped to this project as AI reference (opt-in).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_vaults: Vec<PathBuf>,
+    /// Vault, folder or file links kept only on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_vault_links: Vec<VaultLink>,
+    /// Vault links declared by the repository and approved on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_vault_links: Vec<VaultApproval>,
+    /// Vault chosen for a name that several configured vaults share.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vault_choices: BTreeMap<String, PathBuf>,
     /// Perfil de ambiente do projeto ([`env_profiles::EnvSettings::profile_for`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_profile: Option<String>,
@@ -606,6 +623,9 @@ impl Workspace {
             created_at: Utc::now(),
             last_opened_at: Some(Utc::now()),
             linked_vaults: Vec::new(),
+            local_vault_links: Vec::new(),
+            approved_vault_links: Vec::new(),
+            vault_choices: Default::default(),
             env_profile: None,
             icon: None,
         }
@@ -632,6 +652,25 @@ impl Workspace {
         let before = self.linked_vaults.len();
         self.linked_vaults.retain(|v| !vault_paths_equal(v, path));
         self.linked_vaults.len() != before
+    }
+
+    /// Resolve the vault links of this project. `repository` and `repo_root` come from
+    /// `.orbit/project.toml`.
+    pub fn resolve_vaults(
+        &self,
+        configured: &[PathBuf],
+        repository: &[VaultLink],
+        repo_root: Option<&Path>,
+    ) -> vault_links::Resolution {
+        vault_links::resolve(&VaultLinkSet {
+            configured,
+            whole: &self.linked_vaults,
+            local: &self.local_vault_links,
+            repository,
+            repo_root,
+            approvals: &self.approved_vault_links,
+            choices: Some(&self.vault_choices),
+        })
     }
 
     pub fn add_session(&mut self, title: impl Into<String>, kind: SessionKind) -> SessionId {
